@@ -215,10 +215,13 @@ def _ram_u16(ram: Any, address: int) -> int:
 _VOLLEY_ENV: dict[str, Any] = {}
 
 
-def _volley_worker(backend: str) -> None:
+def _volley_worker(backend: str, rom_path: str | None = None) -> None:
     from super_metroid.dev.common import make_search_env
 
-    env = make_search_env(backend=backend)
+    kwargs: dict[str, Any] = {"backend": backend}
+    if rom_path:
+        kwargs["rom_path"] = rom_path
+    env = make_search_env(**kwargs)
     env.reset()
     _VOLLEY_ENV["env"] = env
 
@@ -271,7 +274,13 @@ def _try_volleys(
     return landed
 
 
-def search_kraid_kill(env: Any, *, width: int = 4, jobs: int = 0) -> KraidKill:
+def search_kraid_kill(
+    env: Any,
+    *,
+    width: int = 4,
+    jobs: int = 0,
+    rom_path: str | None = None,
+) -> KraidKill:
     """Beam search over volleys from a held charge on the ledge to HP zero.
 
     Each level keeps ``width`` volleys that remove health without damage,
@@ -294,6 +303,7 @@ def search_kraid_kill(env: Any, *, width: int = 4, jobs: int = 0) -> KraidKill:
     for action in lead:
         env.step(action)
     backend = state_backend(start)
+    rom_path = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
     jobs = rollout_jobs(backend, jobs)
     rollouts = 0
 
@@ -316,7 +326,8 @@ def search_kraid_kill(env: Any, *, width: int = 4, jobs: int = 0) -> KraidKill:
     # node: (blob, actions, hp left once shots in flight land, energy lost, shots)
     root = (env.em.get_state(), lead, KRAID_BODY_HP, 0, ())
     best: tuple | None = None  # (energy lost, kill frame, actions, shots)
-    with multiprocessing.get_context("spawn").Pool(jobs, initializer=_volley_worker, initargs=(backend,)) as pool:
+    initargs = (backend, rom_path) if rom_path else (backend,)
+    with multiprocessing.get_context("spawn").Pool(jobs, initializer=_volley_worker, initargs=initargs) as pool:
 
         def run(blob: bytes, target: int, volleys: list[Volley]) -> list[tuple]:
             nonlocal rollouts
@@ -434,7 +445,11 @@ def _leave_over_rear_lip(session: ControllerSession, label: str) -> SuperMetroid
     raise RuntimeError(f"{label}: Varia room did not settle: {session.state}")
 
 
-def play_kraid_adaptive_kill(session: ControllerSession) -> SuperMetroidState:
+def play_kraid_adaptive_kill(
+    session: ControllerSession,
+    *,
+    rom_path: str | None = None,
+) -> SuperMetroidState:
     """Kill Kraid from any left-door entry, take his drops, and reach Varia.
 
     Phase-one quick kill found by :func:`search_kraid_kill`; then
@@ -458,7 +473,8 @@ def play_kraid_adaptive_kill(session: ControllerSession) -> SuperMetroidState:
             break
         hold(session, 1, "RIGHT", "X", reason=f"{label}_ledge")
     entered = session.frame
-    kill = search_kraid_kill(session.env)
+    resolved_rom = rom_path or (str(getattr(session.env, "rom_path", "") or "") or None)
+    kill = search_kraid_kill(session.env, rom_path=resolved_rom)
     for action in kill.actions:
         session.step(action, f"{label}_kill")
     if body_hp(session.state) != 0:

@@ -160,7 +160,8 @@ class _Data:
 class FastEnv:
     """A headless emulator for one worker process."""
 
-    def __init__(self, lib: ctypes.CDLL) -> None:
+    def __init__(self, lib: ctypes.CDLL, rom_path: str | Path) -> None:
+        self.rom_path: Path = Path(rom_path).resolve()
         self.em = FastEmulator(lib)
         self.wram = memoryview((ctypes.c_uint8 * WRAM_SIZE).from_address(lib.fs_wram())).cast("B")
         sram = memoryview((ctypes.c_uint8 * SRAM_SIZE).from_address(lib.fs_sram())).cast("B")
@@ -195,6 +196,7 @@ class FastEnv:
 
 
 _ENV: FastEnv | None = None
+_LOADED_ROM: Path | None = None
 
 
 def make_fast_env(
@@ -207,8 +209,15 @@ def make_fast_env(
     ``skip_dsp`` skips SPC_DSP audio synthesis (CPU, WRAM, PPU and SMP stay
     identical on games whose SMP does not read DSP output registers).
     """
-    global _ENV
-    if _ENV is None:
+    global _ENV, _LOADED_ROM
+    resolved = Path(rom_path).resolve()
+    if _ENV is not None:
+        if _LOADED_ROM is not None and _LOADED_ROM != resolved:
+            raise RuntimeError(
+                f"fastcore already loaded {_LOADED_ROM}; cannot switch to {resolved} "
+                "in the same process (use a subprocess or pool key)"
+            )
+    else:
         lib = ctypes.CDLL(str(LIB_PATH))
         lib.fs_open.argtypes = [ctypes.c_char_p, ctypes.c_size_t, ctypes.c_char_p]
         lib.fs_set_buttons.argtypes = [ctypes.c_uint, ctypes.c_uint]
@@ -231,10 +240,11 @@ def make_fast_env(
         lib.fs_idle_skipped.restype = ctypes.c_uint64
         lib.fs_smp_idle_skipped.restype = ctypes.c_uint64
         lib.fs_dsp_read_count.restype = ctypes.c_uint64
-        rom = Path(rom_path).read_bytes()
-        if not lib.fs_open(rom, len(rom), str(rom_path).encode()):
-            raise RuntimeError(f"fastcore: could not load {rom_path}")
-        _ENV = FastEnv(lib)
+        rom = resolved.read_bytes()
+        if not lib.fs_open(rom, len(rom), str(resolved).encode()):
+            raise RuntimeError(f"fastcore: could not load {resolved}")
+        _ENV = FastEnv(lib, resolved)
+        _LOADED_ROM = resolved
     _ENV.em.set_render(render)
     _ENV.em.set_idle_loop(idle_loop)
     _ENV.em.set_smp_idle_skip(True)

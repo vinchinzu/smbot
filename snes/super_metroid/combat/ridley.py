@@ -1548,9 +1548,9 @@ AI_STEER_PEN: dict[int, float] = {
 _RIDLEY_WORKER_ENV: Any = None
 
 
-def _ridley_worker_init() -> None:
+def _ridley_worker_init(rom_path: str | None = None) -> None:
     global _RIDLEY_WORKER_ENV
-    _RIDLEY_WORKER_ENV = common.make_search_env()
+    _RIDLEY_WORKER_ENV = common.make_search_env(**({"rom_path": rom_path} if rom_path else {}))
 
 
 def _ridley_worker_expand(
@@ -1582,6 +1582,7 @@ def _plan_ridley_fight(
     max_chunks: int = 420,
     jobs: int = 14,
     steer: bool = False,
+    rom_path: str | None = None,
 ) -> list[tuple[str, ...]]:
     """Parallel DPS-first macro-beam search from post-opener state to Ridley HP == 0.
 
@@ -1597,8 +1598,10 @@ def _plan_ridley_fight(
         (_eval_ridley_obs(start_obs), start_state, [], start_obs),
     ]
     n_macros = 14
+    resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
     ctx = multiprocessing.get_context("spawn")
-    with ctx.Pool(processes=n_jobs, initializer=_ridley_worker_init) as pool:
+    initargs = (resolved_rom,) if resolved_rom else ()
+    with ctx.Pool(processes=n_jobs, initializer=_ridley_worker_init, initargs=initargs) as pool:
         for step_idx in range(1, max_chunks + 1):
             tasks = [
                 (idx, st_bytes, chunk, super_floor, missile_floor, pb_floor, n_macros)
@@ -1888,6 +1891,7 @@ def play_ridley_search(
     max_chunks: int = 420,
     jobs: int = 14,
     steer: bool = False,
+    rom_path: str | None = None,
 ) -> SuperMetroidState:
     """Unified adaptive Ridley solver: equips best beams, intro volley, parallel beam fight, exit."""
     label = "ridley_search"
@@ -1905,9 +1909,11 @@ def play_ridley_search(
 
     ensure_beams_equipped(session)
     _intro_volley(session, super_floor=super_floor, missile_floor=missile_floor, label=label)
+    resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
     fight_actions = _plan_ridley_fight(
         env, super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor,
         width=width, chunk=chunk, max_chunks=max_chunks, jobs=jobs, steer=steer,
+        rom_path=resolved_rom,
     )
     for btns in fight_actions:
         hold(session, 1, *btns, reason=f"{label}_fight")

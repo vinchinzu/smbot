@@ -811,17 +811,23 @@ def _face_after(env: object, charge: list) -> bool:
         env.em.set_state(snap)  # type: ignore[attr-defined]
 
 
-def _planning_env(session: ControllerSession) -> object:
+def _planning_env(session: ControllerSession, *, rom_path: str | None = None) -> object:
     """A fast-core emulator at the live frame (the session's own when it already is one)."""
     env = session.env
     if hasattr(env, "wram"):
         return env
     from super_metroid.dev.common import make_search_env, state_backend
 
+    resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
     state = env.em.get_state()  # type: ignore[attr-defined]
-    if "env" not in _planning:
-        _planning["env"] = make_search_env(backend=state_backend(state))
-    planner = _planning["env"]
+    backend = state_backend(state)
+    cache_key = f"{backend}:{resolved_rom or ''}"
+    if cache_key not in _planning:
+        kwargs: dict[str, object] = {"backend": backend}
+        if resolved_rom:
+            kwargs["rom_path"] = resolved_rom
+        _planning[cache_key] = make_search_env(**kwargs)  # type: ignore[arg-type]
+    planner = _planning[cache_key]
     planner.em.set_state(state)  # type: ignore[attr-defined]
     return planner
 
@@ -830,7 +836,7 @@ def _key(actions: list) -> tuple:
     return tuple(tuple(int(v) for v in a) for a in actions)
 
 
-def _plan_echo_kill(session: ControllerSession, label: str) -> list | None:
+def _plan_echo_kill(session: ControllerSession, label: str, *, rom_path: str | None = None) -> list | None:
     """Buttons for the next echo kill from the live frame (charge, spark), or None.
 
     With one pirate left: the kill whose exit reaches 0xB482 soonest. With two: every charge
@@ -842,7 +848,8 @@ def _plan_echo_kill(session: ControllerSession, label: str) -> list | None:
     from super_metroid.routes.skills.race import race_map
 
     t0 = time.time()
-    env = _planning_env(session)
+    resolved_rom = rom_path or (str(getattr(session.env, "rom_path", "") or "") or None)
+    env = _planning_env(session, rom_path=resolved_rom)
     if len(_pirates(env)) == 1:
         last = _last_kill(env)
         print(f"[{label}] last pirate: room done in {last and last[0]}f ({time.time() - t0:.0f}s)", flush=True)
@@ -878,7 +885,11 @@ def _plan_echo_kill(session: ControllerSession, label: str) -> list | None:
     return list(charge) + _spark_actions(_face_after(env, charge), *plan)
 
 
-def play_metal_pirates_echo_room(session: ControllerSession) -> SuperMetroidState:
+def play_metal_pirates_echo_room(
+    session: ControllerSession,
+    *,
+    rom_path: str | None = None,
+) -> SuperMetroidState:
     """Kill both Metal Pirates with shinespark echoes, then exit to 0xB482.
 
     Each kill is a planned speed charge, crouch store and diagonal spark into the ceiling.
@@ -888,10 +899,11 @@ def play_metal_pirates_echo_room(session: ControllerSession) -> SuperMetroidStat
     label = "metal_pirates_echo"
     require_room(session, ROOM_METAL_PIRATES, label)
     env = session.env
+    resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
     if not read_wram_u16(env, _ADDR_ITEMS) & _SPEED_BOOSTER:
         return _beam_fight_from_anywhere(session, label)
     while _pirates(env):
-        buttons = _plan_echo_kill(session, label)
+        buttons = _plan_echo_kill(session, label, rom_path=resolved_rom)
         if buttons is None:
             print(f"[{label}] no echo plan from {session.state}; falling back to the beam fight", flush=True)
             return _beam_fight_from_anywhere(session, label)

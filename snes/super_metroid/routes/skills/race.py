@@ -35,8 +35,22 @@ class RolloutSession:
 _WORKER: dict[str, Any] = {}
 
 
-def _init(start: bytes) -> None:
-    env = make_search_env(backend=state_backend(start))
+def _env_rom_path(env: Any) -> str | None:
+    from super_metroid.dev import common
+
+    fn = getattr(common, "env_rom_path", None)
+    if fn is not None:
+        return fn(env)
+    return getattr(env, "rom_path", None)
+
+
+def _init(start: bytes, rom_path: str | None = None) -> None:
+    backend = state_backend(start)
+    env = (
+        make_search_env(backend=backend)
+        if rom_path is None
+        else make_search_env(backend=backend, rom_path=rom_path)
+    )
     env.reset()
     _WORKER.update(env=env, start=start)
 
@@ -55,7 +69,12 @@ def _trial(task: tuple[Callable[[Any, Any], None], Any]) -> int | None:
 
 
 def race(
-    session: ControllerSession, play: Callable[[Any, Any], None], jobs: list[Any], *, label: str
+    session: ControllerSession,
+    play: Callable[[Any, Any], None],
+    jobs: list[Any],
+    *,
+    label: str,
+    rom_path: str | None = None,
 ) -> tuple[Any, int, int]:
     """Try ``play(session, job)`` for every job in worker emulators from the live frame.
 
@@ -64,8 +83,9 @@ def race(
     ``TimeoutError`` on a failed trial; the caller replays the winner.
     """
     start = session.env.em.get_state()
+    use_rom = rom_path if rom_path is not None else _env_rom_path(session.env)
     context = multiprocessing.get_context("spawn")
-    with context.Pool(rollout_jobs(state_backend(start)), _init, (start,)) as pool:
+    with context.Pool(rollout_jobs(state_backend(start)), _init, (start, use_rom)) as pool:
         frames = pool.map(_trial, [(play, job) for job in jobs])
     clears = [(n, index) for index, n in enumerate(frames) if n is not None]
     if not clears:
@@ -86,7 +106,13 @@ def _apply(task: tuple[Callable[[Any, Any], Any], Any]) -> Any:
         return None
 
 
-def race_map(session: ControllerSession, fn: Callable[[Any, Any], Any], jobs: list[Any]) -> list[Any]:
+def race_map(
+    session: ControllerSession,
+    fn: Callable[[Any, Any], Any],
+    jobs: list[Any],
+    *,
+    rom_path: str | None = None,
+) -> list[Any]:
     """``fn(env, job)`` for every job, each from a worker emulator restored to the live frame.
 
     Results come back in job order, None where ``fn`` raised ``RuntimeError`` or
@@ -94,6 +120,7 @@ def race_map(session: ControllerSession, fn: Callable[[Any, Any], Any], jobs: li
     directly, which is much cheaper than a session that parses state every frame.
     """
     start = session.env.em.get_state()
+    use_rom = rom_path if rom_path is not None else _env_rom_path(session.env)
     context = multiprocessing.get_context("spawn")
-    with context.Pool(rollout_jobs(state_backend(start)), _init, (start,)) as pool:
+    with context.Pool(rollout_jobs(state_backend(start)), _init, (start, use_rom)) as pool:
         return pool.map(_apply, [(fn, job) for job in jobs], chunksize=1)

@@ -37,6 +37,7 @@ import numpy as np
 from retro_harness.fastcore import StateSlots
 from retro_harness.fastcore.pool import SearchContext, get_pool, worker_ctx, worker_env
 from super_metroid.ram import SuperMetroidState
+from super_metroid.rooms.pathfind import InventoryCaps
 from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.race import RolloutSession
 
@@ -69,6 +70,78 @@ def with_pumps(chords: Sequence[str]) -> tuple[str, ...]:
     return tuple(out)
 
 
+def inventory_chords(
+    caps: InventoryCaps,
+    *,
+    ascending: bool = False,
+    needs_morph: bool = False,
+    needs_bomb: bool = False,
+    needs_shoot: bool = True,
+    needs_select: bool = False,
+) -> tuple[str, ...]:
+    """Build a beam-search chord palette tailored to ``caps`` and leg needs."""
+    out: list[str] = ["-", "L", "R", "L+B", "R+B", "L+A", "R+A", "L+B+A", "R+B+A"]
+    if needs_shoot:
+        out.extend(("L+X", "R+X", "A+X"))
+    if ascending:
+        out.append("A")
+    if caps.space_jump:
+        out.extend(("L+A/L/L", "R+A/R/R", "A/-/-"))
+    if needs_morph and caps.morph:
+        out.extend(("D/-/-", "D+A", "U/-/-", "D+L", "D+R"))
+    if needs_bomb and caps.bombs:
+        out.extend(("X/-/-", "L+X/L/L", "R+X/R/R"))
+    if needs_select:
+        out.extend(("SE/-/-", "Y/-/-"))
+    return tuple(dict.fromkeys(out))
+
+
+def inventory_watch(
+    *,
+    needs_select: bool = False,
+    needs_speed: bool = False,
+    needs_spikes: bool = False,
+) -> tuple[tuple[int, int], ...]:
+    """Return ``(addr, div)`` watch tuples for item selection, speed/spark, or i-frames."""
+    out: list[tuple[int, int]] = []
+    if needs_select:
+        out.append((0x09D2, 1))
+    if needs_speed:
+        out.extend(((0x0B3E, 1), (0x0A68, 4)))
+    if needs_spikes:
+        out.append((0x18A8, 4))
+    return tuple(out)
+
+
+def _env_rom_path(env: Any) -> str | None:
+    from super_metroid.dev import common
+
+    fn = getattr(common, "env_rom_path", None)
+    if fn is not None:
+        return fn(env)
+    return getattr(env, "rom_path", None)
+
+
+def _make_search_factory(backend: str, *, skip_dsp: bool, rom_path: str | None) -> Any:
+    from super_metroid.dev.common import SearchEnvFactory
+
+    if rom_path is None:
+        return SearchEnvFactory(backend, skip_dsp=skip_dsp)
+    return SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=rom_path)
+
+
+def _guide_ascending(guide: Sequence[tuple[int, int]]) -> tuple[bool, ...]:
+    """Per-segment mask: True when segment ``i`` climbs upward by more than 8 px."""
+    return tuple(guide[i + 1][1] < guide[i][1] - 8 for i in range(len(guide) - 1))
+
+
+def _guide_cum(guide: Sequence[tuple[int, int]]) -> list[float]:
+    cum = [0.0]
+    for (ax, ay), (bx, by) in zip(guide, guide[1:]):
+        cum.append(cum[-1] + math.hypot(bx - ax, by - ay))
+    return cum
+
+
 def _row_mask(row: np.ndarray) -> int:
     bits = 0
     for i in range(len(row)):
@@ -87,9 +160,9 @@ class BeamSpec:
     goal_x: tuple[int, int]
     goal_y: tuple[int, int]
     # "region": ordinary gameplay in the box; "door": transition starts in the box;
-    # "item": the ``goal_items`` bits are collected; "power_bombs": first pack collected;
-    # "beam": the ``goal_items`` beam bits; "missiles" / "energy": missile or
-    # energy capacity reaches ``goal_items``.
+    # "item": the ``goal_items`` bits are collected; "power_bombs": pack collected;
+    # "beam": the ``goal_items`` beam bits; "missiles" / "supers" / "energy" /
+    # "reserve": capacity reaches ``goal_items``; "pickup": ``goal_words`` holds.
     goal: str = "region"
     goal_items: int = 0
     goal_grounded: bool = False  # region/door goal also needs no vertical motion
@@ -121,9 +194,12 @@ class BeamSpec:
     max_drop: int = 0  # drop a node this far below its last footing
     miss_cost: float = 0.0  # score lost for each jump or kick that gains no height
     footing_quota: float = 0.0  # beam share kept for the highest footings
+    segment_climbing: bool = False  # enforce climbing rules only on ascending guide segments
+    lookahead_segs: int = 3  # forward guide segments checked by _progress
     # A moonfall falls with vertical direction 0 (``$0B36``), so the fall-speed
     # bonus would see it as standing; set this for legs that moonfall.
     moonfall: bool = False
+    rom_path: str | None = None  # optional ROM override for search worker pools
 
     def __post_init__(self) -> None:
         # The frontier lives in ``width`` shared state slots; a share above 1
@@ -172,12 +248,17 @@ def start_footing(f: dict[str, Any]) -> Footing:
     return Footing(int(f["x"]), y, not standing, y, 0, False, f["pose"] in _WALL_KICK_POSES, int(f["y"]))
 
 
-def follow(spec: BeamSpec, footing: Footing, f: dict[str, Any]) -> tuple[Footing, bool]:
+def follow(
+    spec: BeamSpec, footing: Footing, f: dict[str, Any], *, ascending: bool = True,
+) -> tuple[Footing, bool]:
     """Advance the footing by one frame; the flag is False once Samus fell too far."""
     fx, fy, air, takeoff, misses, wall, kicking, apex = footing
     x, y = int(f["x"]), int(f["y"])
-    apex = min(apex, y)
     kick = f["pose"] in _WALL_KICK_POSES
+    if spec.segment_climbing and not ascending:
+        standing = f["vdir"] == 0 and f["yspd"] == 0
+        return Footing(x, y, not standing, y, misses, False, kick, y), True
+    apex = min(apex, y)
     if kick:
         if not kicking:
             if wall and y > fy - 12:
@@ -196,7 +277,8 @@ def follow(spec: BeamSpec, footing: Footing, f: dict[str, Any]) -> tuple[Footing
 # ---------------------------------------------------------------- worker side
 _FEAT_ADDRS = np.array(
     [0x0AF6, 0x0AF8, 0x0AFA, 0x0AFC, 0x0998, 0x079B, 0x09C2, 0x0A1C, 0x0B36, 0x0B3C,
-     0x09A4, 0x09A8, 0x09C8, 0x09C4, 0x09D0, 0x0B42, 0x0B44, 0x0B46, 0x0B48, 0x0B2E, 0x0B2C],
+     0x09A4, 0x09A8, 0x09C8, 0x09C4, 0x09D0, 0x0B42, 0x0B44, 0x0B46, 0x0B48, 0x0B2E, 0x0B2C,
+     0x09CC, 0x09D4],
     dtype=np.uint32,
 )
 _FEAT_BUF = np.zeros(len(_FEAT_ADDRS), dtype=np.uint16)
@@ -227,6 +309,8 @@ def _features_from_words(w: np.ndarray) -> dict[str, Any]:
         "vdir": int(w[8]) & 0xFF, "mx": int(w[9]) & 0xFF, "items": int(w[10]),
         "beams": int(w[11]), "max_missiles": int(w[12]), "max_energy": int(w[13]),
         "max_power_bombs": int(w[14]),
+        "max_supers": int(w[21]),
+        "max_reserve": int(w[22]),
         "spd": int(w[15]) + int(w[16]) / 65536 + int(w[17]) + int(w[18]) / 65536,
         "yspd": abs(vy) + int(w[20]) / 65536,
     }
@@ -242,6 +326,8 @@ def _features(env: Any) -> dict[str, Any]:
         "items": _u16(ram, 0x09A4), "beams": _u16(ram, 0x09A8), "max_missiles": _u16(ram, 0x09C8),
         "max_energy": _u16(ram, 0x09C4),
         "max_power_bombs": _u16(ram, 0x09D0),
+        "max_supers": _u16(ram, 0x09CC),
+        "max_reserve": _u16(ram, 0x09D4),
         "spd": _u16(ram, 0x0B42) + _u16(ram, 0x0B44) / 65536 + _u16(ram, 0x0B46) + _u16(ram, 0x0B48) / 65536,
         "yspd": abs(_i16(ram, 0x0B2E)) + _u16(ram, 0x0B2C) / 65536,
     }
@@ -253,15 +339,23 @@ def is_goal(spec: BeamSpec, f: dict[str, Any]) -> bool:
     if spec.goal == "door":
         return f["room"] == spec.room and f["gs"] in (9, 11) and in_box and on_ground
     if spec.goal == "item":
+        if spec.goal_items == 0:
+            return f["room"] == spec.room and (f["items"] > 0 or bool(spec.goal_words))
         return f["room"] == spec.room and f["items"] & spec.goal_items == spec.goal_items
     if spec.goal == "power_bombs":
-        return f["room"] == spec.room and f["max_power_bombs"] > 0
+        return f["room"] == spec.room and f["max_power_bombs"] >= max(1, spec.goal_items)
     if spec.goal == "beam":
         return f["room"] == spec.room and f["beams"] & spec.goal_items == spec.goal_items
     if spec.goal == "missiles":
         return f["room"] == spec.room and f["max_missiles"] >= spec.goal_items
+    if spec.goal == "supers":
+        return f["room"] == spec.room and f["max_supers"] >= max(1, spec.goal_items)
     if spec.goal == "energy":
         return f["room"] == spec.room and f["max_energy"] >= spec.goal_items
+    if spec.goal == "reserve":
+        return f["room"] == spec.room and f["max_reserve"] >= max(1, spec.goal_items)
+    if spec.goal == "pickup":
+        return f["room"] == spec.room and bool(spec.goal_words)
     if spec.goal == "region":
         return f["room"] == spec.room and f["gs"] == 8 and in_box and on_ground
     raise ValueError(f"unknown beam goal {spec.goal!r}")
@@ -278,10 +372,15 @@ _WORKER: dict[str, Any] = {}
 _ORIG_GET_CONTEXT = multiprocessing.get_context
 
 
-def _init(spec: BeamSpec, backend: str) -> None:
+def _init(spec: BeamSpec, backend: str, rom_path: str | None = None) -> None:
     from super_metroid.dev.common import make_search_env
 
-    env = make_search_env(backend=backend)
+    use_rom = rom_path if rom_path is not None else spec.rom_path
+    env = (
+        make_search_env(backend=backend)
+        if use_rom is None
+        else make_search_env(backend=backend, rom_path=use_rom)
+    )
     env.reset()
     _WORKER.update(env=env, **_build_beam_ctx(spec))
 
@@ -320,12 +419,11 @@ def _step_only(env: Any, action: np.ndarray, mask: int) -> None:
 
 
 def _build_beam_ctx(spec: BeamSpec) -> dict[str, Any]:
-    cum = [0.0]
-    for (ax, ay), (bx, by) in zip(spec.guide, spec.guide[1:]):
-        cum.append(cum[-1] + math.hypot(bx - ax, by - ay))
+    cum = _guide_cum(spec.guide)
     chords = [chord_cycle(c) for c in spec.chords]
     masks = [tuple(_row_mask(r) for r in cyc) for cyc in chords]
-    return {"spec": spec, "chords": chords, "masks": masks, "cum": cum}
+    ascending = _guide_ascending(spec.guide)
+    return {"spec": spec, "chords": chords, "masks": masks, "cum": cum, "ascending": ascending}
 
 
 def _look(blob: bytes) -> dict[str, Any]:
@@ -342,12 +440,15 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
         env, spec, chords = _WORKER["env"], _WORKER["spec"], _WORKER["chords"]
         chords = [c if c.ndim == 2 else c[None] for c in chords]
         masks = _WORKER.get("masks") or [tuple(_row_mask(r) for r in cyc) for cyc in chords]
-        cum = _WORKER.get("cum") or [0.0] + [math.hypot(bx - ax, by - ay) for (ax, ay), (bx, by) in zip(spec.guide, spec.guide[1:])]
+        cum = _WORKER.get("cum") or _guide_cum(spec.guide)
+        asc_mask = _WORKER.get("ascending") or _guide_ascending(spec.guide)
     else:
         energy0, floor, where, ctx_id, ctx_path = layer
         env = worker_env()
         ctx = worker_ctx(ctx_id, ctx_path, _build_beam_ctx)
-        spec, chords, masks, cum = ctx["spec"], ctx["chords"], ctx["masks"], ctx["cum"]
+        spec, chords, masks, cum, asc_mask = (
+            ctx["spec"], ctx["chords"], ctx["masks"], ctx["cum"], ctx["ascending"],
+        )
     em = env.em
     slots = None if where is None else StateSlots.attach(where)
     restore = em.set_state if slots is None else (lambda state: slots.load(env, state))
@@ -363,6 +464,7 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
         blob, node = None, dst
         slots.copy(src, dst) if last is None else slots.save(env, dst)
     entry_energy = _u16(env.get_ram() if not hasattr(env, "wram") and hasattr(env, "get_ram") else _wram(env), 0x09C2) if spec.no_damage else 0
+    seg_asc = True if not spec.segment_climbing else (asc_mask[seg] if seg < len(asc_mask) else False)
     children = []
     for idx, (act, cm) in enumerate(zip(chords, masks)):
         restore(node)
@@ -379,7 +481,7 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
                     break
                 energy = int(feat["E"])
             if spec.climbing:
-                mine, held = follow(spec, mine, feat)
+                mine, held = follow(spec, mine, feat, ascending=seg_asc)
                 if not held:
                     feat["gs"] = -1  # fell below the footing: never a node or a hit
                     break
@@ -405,11 +507,20 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
             f["footing"] = stance
             hits.append((idx, hit, int(f["E"]), f))
         elif f["gs"] == 8 and f["E"] > 0 and f["room"] == spec.room:
-            cands.append((*_rank(spec, cum, seg, energy0, f, stance), idx))
+            cands.append((*_rank(spec, cum, seg, energy0, f, stance, asc_mask=asc_mask), idx))
     return key, blob, energy0, hits, cands
 
 
-def _rank(spec: BeamSpec, cum: list[float], seg: int, energy0: int, f: dict[str, Any], stance: Footing):
+def _rank(
+    spec: BeamSpec,
+    cum: list[float],
+    seg: int,
+    energy0: int,
+    f: dict[str, Any],
+    stance: Footing,
+    *,
+    asc_mask: tuple[bool, ...] | None = None,
+):
     """``(score, key, guide segment, footing)`` of a live child."""
     along, j, dist = _progress(spec, cum, seg, f["x"], f["y"])
     run = spec.guide[j + 1][0] - spec.guide[j][0]
@@ -420,7 +531,15 @@ def _rank(spec: BeamSpec, cum: list[float], seg: int, energy0: int, f: dict[str,
     else:
         bonus = spec.speed_weight * f["spd"] * (1 if abs(run) > 4 else 0)
     score = along - 0.35 * dist + bonus - spec.energy_weight * max(0, energy0 - int(f["E"]))
-    score += f.get("reward", 0.0) - spec.miss_cost * stance.misses
+    if spec.segment_climbing:
+        mask = asc_mask if asc_mask is not None else _guide_ascending(spec.guide)
+        j_asc = mask[j] if j < len(mask) else False
+        if not j_asc:
+            x, y = int(f["x"]), int(f["y"])
+            stance = Footing(x, y, stance.airborne, y, stance.misses, False, stance.kicking, y)
+        score += f.get("reward", 0.0) - (spec.miss_cost * stance.misses if j_asc else 0.0)
+    else:
+        score += f.get("reward", 0.0) - spec.miss_cost * stance.misses
     key = (int(f["x"] // 3), int(f["y"] // 3), f["pose"], f["vdir"],
            int(f["spd"] * 2), int(f["yspd"] * 2), f["mx"], f["E"], f.get("watch"),
            f.get("reward"))
@@ -433,7 +552,7 @@ def _rank(spec: BeamSpec, cum: list[float], seg: int, energy0: int, f: dict[str,
 def _progress(spec: BeamSpec, cum: list[float], seg: int, x: float, y: float) -> tuple[float, int, float]:
     """Arc length of the nearest guide point within a few segments of ``seg``."""
     best = None
-    for j in range(max(0, seg - 1), min(len(spec.guide) - 1, seg + 3)):
+    for j in range(max(0, seg - 1), min(len(spec.guide) - 1, seg + spec.lookahead_segs)):
         (ax, ay), (bx, by) = spec.guide[j], spec.guide[j + 1]
         dx, dy = bx - ax, by - ay
         ln = math.hypot(dx, dy) or 1.0
@@ -450,16 +569,17 @@ def _progress(spec: BeamSpec, cum: list[float], seg: int, x: float, y: float) ->
 
 def beam_search(
     start: bytes, spec: BeamSpec, *, keep: int = 8, log: Callable[[str], None] | None = None,
-    footing: Footing | None = None,
+    footing: Footing | None = None, rom_path: str | None = None,
 ) -> list[BeamHit]:
     """Goal hits from ``start``, fewest frames first (then most energy, most speed).
 
     ``footing`` continues a climb from an earlier leg; each hit reports its own
     in ``features["footing"]``.
     """
-    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
+    from super_metroid.dev.common import rollout_jobs, state_backend
 
     backend = state_backend(start)
+    use_rom = rom_path if rom_path is not None else spec.rom_path
     k = spec.chunk
     jobs = rollout_jobs(backend, spec.jobs)
     frontier: list[tuple[Any, int | None, tuple[int, ...], int, Footing]] = []
@@ -469,13 +589,18 @@ def beam_search(
     energy0: int | None = None
     depth = 0
     skip_dsp = backend == "snes9x"
+    asc_mask = _guide_ascending(spec.guide) if spec.segment_climbing else ()
     custom_pool = multiprocessing.get_context is not _ORIG_GET_CONTEXT
     slots = StateSlots.create(len(start), max(1, spec.width)) if backend == "snes9x" and not custom_pool else None
     if custom_pool:
-        pool = multiprocessing.get_context("spawn").Pool(jobs, initializer=_init, initargs=(spec, backend))
+        pool = multiprocessing.get_context("spawn").Pool(jobs, initializer=_init, initargs=(spec, backend, use_rom))
         owned = True
     else:
-        pool, owned = get_pool((backend, skip_dsp), jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
+        pool, owned = get_pool(
+            (backend, skip_dsp, use_rom),
+            jobs,
+            _make_search_factory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
+        )
     try:
         with SearchContext(spec) as (ctx_id, ctx_path):
             first = pool.apply(_look, (start,))
@@ -503,12 +628,24 @@ def beam_search(
                 cands.sort(key=lambda c: -c[0])
                 frontier, cells, used = [], {}, set()
                 share = int(spec.width * spec.footing_quota)
-                footed = sorted(cands, key=lambda c: (c[6].y, c[6].misses, -c[0])) if share else []
+                if share:
+                    if spec.segment_climbing:
+                        footed = sorted(
+                            (c for c in cands if c[5] < len(asc_mask) and asc_mask[c[5]]),
+                            key=lambda c: (c[6].y, c[6].misses, -c[0]),
+                        )
+                    else:
+                        footed = sorted(cands, key=lambda c: (c[6].y, c[6].misses, -c[0]))
+                else:
+                    footed = []
                 for ranked, limit in ((footed, share), (cands, spec.width)):
                     for score, key, state, idx, path, j, stance in ranked:
                         if len(frontier) >= limit:
                             break
-                        waiting = spec.climbing and not stance.airborne
+                        climbing_here = spec.climbing and (
+                            not spec.segment_climbing or (j < len(asc_mask) and asc_mask[j])
+                        )
+                        waiting = climbing_here and not stance.airborne
                         if key in used or (
                             depth * k > 45 and not waiting and seen.get(key, 1 << 30) < depth - 2
                         ):
@@ -556,8 +693,19 @@ def smooth_actions(
     ``start``.
     """
     em = env.em
+    cum = _guide_cum(spec.guide) if spec.segment_climbing else []
+    asc_mask = _guide_ascending(spec.guide) if spec.segment_climbing else ()
 
-    def finish(blob: bytes, stance: Footing, tail: np.ndarray) -> tuple[int, int, int] | None:
+    def _step_footing(stance: Footing, seg: int, feat: dict[str, Any]) -> tuple[Footing, int, bool]:
+        if not spec.segment_climbing:
+            nxt, held = follow(spec, stance, feat)
+            return nxt, seg, held
+        _, new_seg, _ = _progress(spec, cum, seg, feat["x"], feat["y"])
+        seg_asc = asc_mask[new_seg] if new_seg < len(asc_mask) else False
+        nxt, held = follow(spec, stance, feat, ascending=seg_asc)
+        return nxt, new_seg, held
+
+    def finish(blob: bytes, stance: Footing, seg: int, tail: np.ndarray) -> tuple[int, int, int] | None:
         em.set_state(blob)
         energy = _u16(env.get_ram(), 0x09C2) if spec.no_damage else 0
         for n, action in enumerate(tail, start=1):
@@ -567,7 +715,7 @@ def smooth_actions(
                     return None
                 energy = int(feat["E"])
             if spec.climbing:
-                stance, held = follow(spec, stance, feat)
+                stance, seg, held = _step_footing(stance, seg, feat)
                 if not held:
                     return None
             if is_goal(spec, feat) and _words_hold(env, spec):
@@ -578,8 +726,9 @@ def smooth_actions(
 
     em.set_state(start)
     stance = footing or start_footing(_features(env))
+    seg = 0
     seq = np.asarray(actions, dtype=np.int8).copy()
-    base = finish(start, stance, seq)
+    base = finish(start, stance, seg, seq)
     if base is None:
         em.set_state(start)
         return seq
@@ -598,7 +747,7 @@ def smooth_actions(
                     continue
                 trial = seq.copy()
                 trial[i:j] = offer
-                got = finish(blob, stance, trial[i:])
+                got = finish(blob, stance, seg, trial[i:])
                 if got is not None and got[1] >= energy and got[2] <= misses:
                     seq = trial[: i + got[0]]
                     break
@@ -607,7 +756,7 @@ def smooth_actions(
         for action in seq[i:j]:
             feat = _step(env, action)
             if spec.climbing:
-                stance, _held = follow(spec, stance, feat)
+                stance, seg, _held = _step_footing(stance, seg, feat)
         blob, i = em.get_state(), j
     em.set_state(start)
     return seq
@@ -620,7 +769,11 @@ def _play_leg(session: ControllerSession, spec: BeamSpec, label: str, footing: F
         raise RuntimeError(f"{label}: beam search needs a session with an emulator (.env)")
     start = env.em.get_state()
     footing = footing or start_footing(_features(env))
-    hits = beam_search(start, spec, keep=1, footing=footing, log=lambda line: print(f"[{label}]{line}", flush=True))
+    use_rom = spec.rom_path or _env_rom_path(env)
+    hits = beam_search(
+        start, spec, keep=1, footing=footing, rom_path=use_rom,
+        log=lambda line: print(f"[{label}]{line}", flush=True),
+    )
     if not hits:
         raise TimeoutError(f"{label}: beam found no goal within {spec.max_frames}f from {session.state}")
     return _play_hit(session, spec, start, hits[0].actions, footing, label)
@@ -634,12 +787,21 @@ def _play_hit(
     env = session.env
     if spec.smooth:
         actions = smooth_actions(env, start, spec, actions, footing=footing)
+    cum = _guide_cum(spec.guide) if spec.segment_climbing else []
+    asc_mask = _guide_ascending(spec.guide) if spec.segment_climbing else ()
+    seg = 0
     for action in actions:
         session.step(action, label)
-        footing, _held = follow(spec, footing, _features(env))
+        feat = _features(env)
+        if spec.segment_climbing:
+            _, seg, _ = _progress(spec, cum, seg, feat["x"], feat["y"])
+            seg_asc = asc_mask[seg] if seg < len(asc_mask) else False
+            footing, _held = follow(spec, footing, feat, ascending=seg_asc)
+        else:
+            footing, _held = follow(spec, footing, feat)
     st = session.state
-    if spec.goal in ("power_bombs", "beam", "missiles", "energy"):
-        reached = is_goal(spec, _features(env))
+    if spec.goal in ("power_bombs", "beam", "missiles", "supers", "energy", "reserve", "pickup"):
+        reached = is_goal(spec, _features(env)) and _words_hold(env, spec)
     else:
         in_box = spec.goal_x[0] <= st.samus_x <= spec.goal_x[1] and spec.goal_y[0] <= st.samus_y <= spec.goal_y[1]
         reached = in_box or (spec.goal == "door" and st.room_id != spec.room) or (
@@ -670,10 +832,11 @@ def play_beam_best(session: ControllerSession, specs: Sequence[BeamSpec], *, lab
         raise RuntimeError(f"{label}: beam search needs a session with an emulator (.env)")
     start = env.em.get_state()
     footing = start_footing(_features(env))
+    env_rom = _env_rom_path(env)
     best: tuple[int, BeamSpec, BeamHit] | None = None
     for number, spec in enumerate(specs, start=1):
         log = lambda line, n=number: print(f"[{label}#{n}]{line}", flush=True)
-        hits = beam_search(start, spec, keep=1, footing=footing, log=log)
+        hits = beam_search(start, spec, keep=1, footing=footing, rom_path=spec.rom_path or env_rom, log=log)
         if hits and (best is None or hits[0].frames < best[2].frames):
             best = (number, spec, hits[0])
     if best is None:
@@ -705,10 +868,11 @@ def play_door_leg(
         raise RuntimeError(f"{label}: beam search needs a session with an emulator (.env)")
     start = env.em.get_state()
     footing = start_footing(_features(env))
+    env_rom = _env_rom_path(env)
     best: tuple[float, int, int, int, np.ndarray] | None = None
     tried = 0
     for number, spec in enumerate(specs, start=1):
-        hits = beam_search(start, spec, keep=keep, footing=footing,
+        hits = beam_search(start, spec, keep=keep, footing=footing, rom_path=spec.rom_path or env_rom,
                            log=lambda line, n=number: print(f"[{label}_{n}]{line}", flush=True))
         for hit in hits:
             actions = smooth_actions(env, start, spec, hit.actions, footing=footing) if spec.smooth else hit.actions
@@ -809,14 +973,15 @@ def _sweep_expand(job: tuple) -> tuple[int, bytes | None, list[tuple[int, int, d
 
 def sweep_drops(
     session: ControllerSession, *, label: str, exit_x: int, width: int = 96, chunk: int = 6,
-    spawn_wait: int = 260, max_frames: int = 700, jobs: int = 0,
+    spawn_wait: int = 260, max_frames: int = 700, jobs: int = 0, rom_path: str | None = None,
 ) -> int:
     """Collect every useful pickup in the room (boss death drops); frames played."""
-    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
+    from super_metroid.dev.common import rollout_jobs, state_backend
 
     env = getattr(session, "env", None)
     if env is None:
         raise RuntimeError(f"{label}: drop sweep needs a session with an emulator (.env)")
+    use_rom = rom_path if rom_path is not None else _env_rom_path(env)
     start = env.em.get_state()
     env.data.update_ram()
     first_feature = _sweep_features(_wram(env))
@@ -837,7 +1002,11 @@ def sweep_drops(
     n_jobs = rollout_jobs(backend, jobs)
     skip_dsp = backend == "snes9x"
     slots = StateSlots.create(len(start), max(1, width)) if backend == "snes9x" else None
-    pool, owned = get_pool((backend, skip_dsp), n_jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
+    pool, owned = get_pool(
+        (backend, skip_dsp, use_rom),
+        n_jobs,
+        _make_search_factory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
+    )
     try:
         root = start if slots is None else slots.put(0, start)
         frontier: list[tuple] = [(root, None, (), 0.0, 0, first_feature["have"])]
@@ -957,6 +1126,7 @@ class ClearSpec:
     # cadence fixed macros cannot hit, such as Space Jump.
     flights: tuple[str, ...] = ()
     pilot: Callable[[Any, np.ndarray], np.ndarray] | None = None
+    rom_path: str | None = None
 
 
 def _clear_macros(length: int, holds: tuple[str, ...] = ()) -> list[np.ndarray]:
@@ -1068,7 +1238,11 @@ def _clear_score(spec: ClearSpec, f: dict[str, Any], start: dict[str, Any]) -> f
                  for c, keep, have in zip(_AMMO_COST, spec.reserve, f["have"][1:]))
     if spec.exit_min_energy:
         value -= 15.0 * max(0, spec.exit_min_energy - f["have"][0])
-    if f["killed"] >= f["need"]:
+    stocked_now = (
+        all(have >= keep for have, keep in zip(f["have"][1:], spec.reserve))
+        and f["have"][0] >= spec.exit_min_energy
+    )
+    if f["killed"] >= f["need"] and stocked_now:
         return value + 4000.0 - 4.0 * (abs(x - door) if spec.owed is None else spec.owed(f))
     if f["selected"] == 0:
         value += 1.2 * min(f["charge"], 60)
@@ -1090,13 +1264,16 @@ def _clear_score(spec: ClearSpec, f: dict[str, Any], start: dict[str, Any]) -> f
     return value
 
 
-def clear_room(session: ControllerSession, spec: ClearSpec, *, label: str) -> SuperMetroidState:
+def clear_room(
+    session: ControllerSession, spec: ClearSpec, *, label: str, rom_path: str | None = None,
+) -> SuperMetroidState:
     """Search kill order, weapons and the exit from the live snapshot, then play it."""
-    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
+    from super_metroid.dev.common import rollout_jobs, state_backend
 
     env = getattr(session, "env", None)
     if env is None:
         raise RuntimeError(f"{label}: room clear needs a session with an emulator (.env)")
+    use_rom = rom_path if rom_path is not None else (spec.rom_path or _env_rom_path(env))
     start = env.em.get_state()
     env.data.update_ram()
     first = _clear_features(_wram(env), spec)
@@ -1112,7 +1289,11 @@ def clear_room(session: ControllerSession, spec: ClearSpec, *, label: str) -> Su
     n_jobs = rollout_jobs(backend, spec.jobs)
     skip_dsp = backend == "snes9x"
     slots = StateSlots.create(len(start), max(1, spec.width)) if backend == "snes9x" else None
-    pool, owned = get_pool((backend, skip_dsp), n_jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
+    pool, owned = get_pool(
+        (backend, skip_dsp, use_rom),
+        n_jobs,
+        _make_search_factory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
+    )
     try:
         root = start if slots is None else slots.put(0, start)
         frontier: list[tuple[Any, int | None, tuple[int, ...]]] = [(root, None, ())]
@@ -1141,6 +1322,11 @@ def clear_room(session: ControllerSession, spec: ClearSpec, *, label: str) -> Su
                             continue
                         if f["room"] != spec.room:
                             continue
+                        stocked_now = (
+                            all(have >= keep for have, keep in zip(f["have"][1:], spec.reserve))
+                            and f["have"][0] >= spec.exit_min_energy
+                        )
+                        eff_kills = f["killed"] if (f["killed"] < f["need"] or stocked_now) else max(0, f["need"] - 1)
                         hps = tuple(hp // 60 for _slot, hp, _x, _y in f["foes"])
                         key = (f["x"] // 12, f["y"] // 16, f["pose"], f["selected"], f["charge"] // 20,
                                f["killed"], hps)
@@ -1148,7 +1334,9 @@ def clear_room(session: ControllerSession, spec: ClearSpec, *, label: str) -> Su
                             key = (*key, f["vdir"], f["shots"] if f["killed"] >= f["need"] else 0)
                         elif spec.key_shots and f["killed"] >= f["need"]:
                             key = (*key, f["shots"])
-                        cands.append((_clear_score(spec, f, first), key, f["killed"], (state, idx, path + (idx,)), f))
+                        if spec.exit_min_energy:
+                            key = (*key, int(f["have"][0] >= spec.exit_min_energy))
+                        cands.append((_clear_score(spec, f, first), key, eff_kills, (state, idx, path + (idx,)), f))
                 if best is not None:
                     break
                 top_kills = max((c[2] for c in cands), default=newest)
@@ -1161,7 +1349,8 @@ def clear_room(session: ControllerSession, spec: ClearSpec, *, label: str) -> Su
                 frontier, seen, share = [], set(), {}
                 for score, key, killed, node, f in cands:
                     if spec.owed is None:
-                        damage, cap = (killed, key[-1]), spec.width // 3
+                        damage = (killed, key[6], key[-1]) if spec.exit_min_energy else (killed, key[-1])
+                        cap = spec.width // 3
                     else:
                         damage, cap = (killed, key[6], f["x"] // 64, f["y"] // 64), spec.width // 8
                     if key in seen or share.get(damage, 0) >= cap:
@@ -1209,6 +1398,7 @@ def clear_room(session: ControllerSession, spec: ClearSpec, *, label: str) -> Su
 
 __all__ = [
     "NO_FOOTING", "BeamHit", "BeamSpec", "ClearSpec", "Footing", "beam_search", "chord", "chord_cycle",
-    "clear_room", "follow", "is_goal", "live_drops", "play_beam", "play_climb", "play_door_leg",
-    "smooth_actions", "start_footing", "sweep_drops", "with_pumps",
+    "clear_room", "follow", "inventory_chords", "inventory_watch", "is_goal", "live_drops",
+    "play_beam", "play_climb", "play_door_leg", "smooth_actions", "start_footing", "sweep_drops",
+    "with_pumps",
 ]

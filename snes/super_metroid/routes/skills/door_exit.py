@@ -255,7 +255,7 @@ class HorizontalDoorExitConfig:
 
 def _check_exit_guards(
     state: SuperMetroidState,
-    allowed_rooms: tuple[int, ...],
+    allowed_rooms: tuple[int, ...] | None,
     *,
     label: str,
     phase: str,
@@ -266,7 +266,7 @@ def _check_exit_guards(
             f"room=0x{state.room_id:04X} xy=({state.samus_x},{state.samus_y}) "
             f"pose={state.pose} E={state.health}"
         )
-    if state.room_id not in allowed_rooms:
+    if allowed_rooms is not None and state.room_id not in allowed_rooms:
         allowed_hex = ", ".join(f"0x{r:04X}" for r in allowed_rooms)
         raise RuntimeError(
             f"{label}: unexpected room 0x{state.room_id:04X} during {phase} "
@@ -333,13 +333,30 @@ def _finalize_trace(
     }
 
 
+def _target_label(target_room: int | None, from_room: int) -> str:
+    return f"0x{target_room:04X}" if target_room is not None else f"any room != 0x{from_room:04X}"
+
+
+def _reached_dest(
+    room_id: int,
+    *,
+    from_room: int,
+    target_room: int | None,
+    allowed_rooms: tuple[int, ...] | None,
+) -> bool:
+    if allowed_rooms is None or target_room is None:
+        return room_id != from_room
+    return room_id == target_room
+
+
 def _drain_carried_transition(
     session: ControllerSession,
-    target_room: int,
+    target_room: int | None,
     config: HorizontalDoorExitConfig,
     *,
     label: str,
-    allowed_rooms: tuple[int, ...],
+    from_room: int,
+    allowed_rooms: tuple[int, ...] | None,
     entry_state: SuperMetroidState,
     trigger_state: SuperMetroidState,
     trace: DoorExitTrace | None,
@@ -356,15 +373,23 @@ def _drain_carried_transition(
     for _ in range(config.transition_timeout):
         state = session.state
         _check_exit_guards(state, allowed_rooms, label=label, phase="transition")
-        if state.room_id == target_room and trace is not None and trace.room_flip_frame is None:
+        reached = _reached_dest(
+            state.room_id,
+            from_room=from_room,
+            target_room=target_room,
+            allowed_rooms=allowed_rooms,
+        )
+        if reached and trace is not None and trace.room_flip_frame is None:
             trace.room_flip_frame = state.frame
-        if state.room_id == target_room and state.game_state == 8 and state.door_transition == 0:
+        if reached and state.game_state == 8 and state.door_transition == 0:
+            if trace is not None and target_room is None:
+                trace.target_room = state.room_id
             _finalize_trace(trace, entry_state, state, open_arc=open_arc)
             return state
         hold(session, 1, *carry_btns, reason=f"{label}_door")
     state = session.state
     raise TimeoutError(
-        f"{label}: transition timed out before settled 0x{target_room:04X}: "
+        f"{label}: transition timed out before settled {_target_label(target_room, from_room)}: "
         f"frame={state.frame} room=0x{state.room_id:04X} gs={state.game_state} "
         f"dt={state.door_transition} xy=({state.samus_x},{state.samus_y}) pose={state.pose}"
     )
@@ -372,7 +397,7 @@ def _drain_carried_transition(
 
 def dash_exit_horizontal(
     session: ControllerSession,
-    target_room: int,
+    target_room: int | None,
     config: HorizontalDoorExitConfig,
     *,
     label: str,
@@ -381,8 +406,9 @@ def dash_exit_horizontal(
     """State-driven short-hop, arm-pump, pre-open shot, and momentum-carried door exit.
 
     Separately instruments cutscene wait, active input clock, jump launch/release
-    thresholds, door trigger, room flip, and first settled frame in ``target_room``.
-    Returns on the exact first frame with ``room_id == target_room``, ``game_state == 8``,
+    thresholds, door trigger, room flip, and first settled frame in ``target_room``
+    (or any room different from the entry room when ``config.allowed_rooms is None``).
+    Returns on the exact first frame with the destination reached, ``game_state == 8``,
     and ``door_transition == 0`` (no artificial post-settle idle padding).
     """
     direction = config.direction.upper()
@@ -393,7 +419,7 @@ def dash_exit_horizontal(
 
     entry_state = session.state
     from_room = entry_state.room_id
-    allowed_rooms = config.allowed_rooms or (from_room, target_room)
+    allowed_rooms = config.allowed_rooms
     _check_exit_guards(entry_state, allowed_rooms, label=label, phase="entry")
 
     trace: DoorExitTrace | None = None
@@ -401,14 +427,19 @@ def dash_exit_horizontal(
         trace = DoorExitTrace(
             label=label,
             from_room=from_room,
-            target_room=target_room,
+            target_room=target_room if target_room is not None else 0,
             direction=direction,
             start_frame=entry_state.frame,
             entry_kinematics=DoorKinematics.from_state(entry_state),
         )
         trace_out.append(trace)
 
-    if entry_state.room_id == target_room and entry_state.game_state == 8 and entry_state.door_transition == 0:
+    if (
+        target_room is not None
+        and entry_state.room_id == target_room
+        and entry_state.game_state == 8
+        and entry_state.door_transition == 0
+    ):
         _finalize_trace(trace, entry_state, entry_state, open_arc=None)
         return entry_state
 
@@ -438,12 +469,22 @@ def dash_exit_horizontal(
         st = session.state
         _check_exit_guards(st, allowed_rooms, label=label, phase="approach")
 
-        if st.room_id == target_room or st.game_state != 8 or st.door_transition != 0:
+        if (
+            _reached_dest(
+                st.room_id,
+                from_room=from_room,
+                target_room=target_room,
+                allowed_rooms=allowed_rooms,
+            )
+            or st.game_state != 8
+            or st.door_transition != 0
+        ):
             return _drain_carried_transition(
                 session,
                 target_room,
                 config,
                 label=label,
+                from_room=from_room,
                 allowed_rooms=allowed_rooms,
                 entry_state=entry_state,
                 trigger_state=prev_state,
@@ -727,7 +768,7 @@ def dash_exit_horizontal(
 
     st = session.state
     raise TimeoutError(
-        f"{label}: timed out after {config.timeout}f before 0x{target_room:04X}: "
+        f"{label}: timed out after {config.timeout}f before {_target_label(target_room, from_room)}: "
         f"frame={st.frame} room=0x{st.room_id:04X} xy=({st.samus_x},{st.samus_y}) "
         f"vx={st.velocity_x} mx={st.momentum_x} vy={st.velocity_y} pose={st.pose} "
         f"items=0x{st.equipped_items:04X} stall={stall} recoveries={stall_recoveries}"

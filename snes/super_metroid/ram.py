@@ -16,6 +16,8 @@ import numpy as np
 
 ADDR_ROOM_ID = 0x079B
 ADDR_AREA_INDEX = 0x079F
+ADDR_ROOM_WIDTH = 0x07A5
+ADDR_ROOM_HEIGHT = 0x07A7
 ADDR_DOOR_TRANSITION = 0x0797
 ADDR_TRANSITION_DIRECTION = 0x0791
 ADDR_GAME_STATE = 0x0998
@@ -66,6 +68,14 @@ ADDR_ESCAPE_TIMER_SECONDS = 0x0946
 ADDR_ESCAPE_TIMER_MINUTES = 0x0947
 ADDR_EVENT_FLAGS = 0xD820
 ADDR_BOSS_BITS = 0xD828
+ADDR_ITEM_BITS = 0xD870
+ADDR_DOOR_BITS = 0xD8B0
+# Bank $7F (offset +0x10000 inside the 128 KiB WRAM block at SNES_WRAM_BANK):
+# $7F:0000 = level data byte length, $7F:0002 = 2-byte tiles (high nibble = clipdata),
+# $7F:6402 = 1-byte BTS per tile.
+ADDR_LEVEL_DATA_SIZE = 0x10000
+ADDR_LEVEL_DATA = 0x10002
+ADDR_BTS_DATA = 0x16402
 ADDR_NUM_ENEMIES = 0x0E4E
 ADDR_ENEMIES_KILLED = 0x0E50
 ADDR_ENEMY0_X = 0x0F7A
@@ -125,11 +135,23 @@ GS_CERES_LEAVE = frozenset({32, 33, 34})  # Ceres success / Zebes load
 # stable-retro maps bank $7E WRAM as a 128 KiB block at this base.
 SNES_WRAM_BANK = 0x7E0000
 
-MORPH_BALL_MASK = 0x0004
-BOMBS_MASK = 0x1000
 VARIA_MASK = 0x0001
-HI_JUMP_MASK = 0x0100
+SPRING_BALL_MASK = 0x0002
+MORPH_BALL_MASK = 0x0004
+SCREW_ATTACK_MASK = 0x0008
 GRAVITY_MASK = 0x0020
+HI_JUMP_MASK = 0x0100
+SPACE_JUMP_MASK = 0x0200
+BOMBS_MASK = 0x1000
+SPEED_BOOSTER_MASK = 0x2000
+GRAPPLE_MASK = 0x4000
+XRAY_MASK = 0x8000
+
+WAVE_BEAM_MASK = 0x0001
+ICE_BEAM_MASK = 0x0002
+SPAZER_BEAM_MASK = 0x0004
+PLASMA_BEAM_MASK = 0x0008
+CHARGE_BEAM_MASK = 0x1000
 # Event 0x0E is set when Mother Brain dies and the escape door sequence starts.
 EVENT_MOTHER_BRAIN_DEFEATED = 0x0E
 AREA_NAMES = (
@@ -274,6 +296,114 @@ class SuperMetroidState:
     @property
     def gravity(self) -> bool:
         return bool(self.collected_items & GRAVITY_MASK)
+
+    @property
+    def spring_ball(self) -> bool:
+        return bool(self.collected_items & SPRING_BALL_MASK)
+
+    @property
+    def screw_attack(self) -> bool:
+        return bool(self.collected_items & SCREW_ATTACK_MASK)
+
+    @property
+    def space_jump(self) -> bool:
+        return bool(self.collected_items & SPACE_JUMP_MASK)
+
+    @property
+    def speed_booster(self) -> bool:
+        return bool(self.collected_items & SPEED_BOOSTER_MASK)
+
+    @property
+    def grapple(self) -> bool:
+        return bool(self.collected_items & GRAPPLE_MASK)
+
+    @property
+    def xray(self) -> bool:
+        return bool(self.collected_items & XRAY_MASK)
+
+    @property
+    def wave_beam(self) -> bool:
+        return bool(self.collected_beams & WAVE_BEAM_MASK)
+
+    @property
+    def ice_beam(self) -> bool:
+        return bool(self.collected_beams & ICE_BEAM_MASK)
+
+    @property
+    def spazer_beam(self) -> bool:
+        return bool(self.collected_beams & SPAZER_BEAM_MASK)
+
+    @property
+    def plasma_beam(self) -> bool:
+        return bool(self.collected_beams & PLASMA_BEAM_MASK)
+
+    @property
+    def charge_beam(self) -> bool:
+        return bool(self.collected_beams & CHARGE_BEAM_MASK)
+
+    @property
+    def has_morph_ball(self) -> bool:
+        return self.morph_ball
+
+    @property
+    def has_bombs(self) -> bool:
+        return self.bombs
+
+    @property
+    def has_varia(self) -> bool:
+        return self.varia
+
+    @property
+    def has_hi_jump(self) -> bool:
+        return self.hi_jump
+
+    @property
+    def has_gravity(self) -> bool:
+        return self.gravity
+
+    @property
+    def has_spring_ball(self) -> bool:
+        return self.spring_ball
+
+    @property
+    def has_screw_attack(self) -> bool:
+        return self.screw_attack
+
+    @property
+    def has_space_jump(self) -> bool:
+        return self.space_jump
+
+    @property
+    def has_speed_booster(self) -> bool:
+        return self.speed_booster
+
+    @property
+    def has_grapple(self) -> bool:
+        return self.grapple
+
+    @property
+    def has_xray(self) -> bool:
+        return self.xray
+
+    @property
+    def has_wave_beam(self) -> bool:
+        return self.wave_beam
+
+    @property
+    def has_ice_beam(self) -> bool:
+        return self.ice_beam
+
+    @property
+    def has_spazer_beam(self) -> bool:
+        return self.spazer_beam
+
+    @property
+    def has_plasma_beam(self) -> bool:
+        return self.plasma_beam
+
+    @property
+    def has_charge_beam(self) -> bool:
+        return self.charge_beam
 
     @property
     def area_name(self) -> str:
@@ -502,6 +632,95 @@ def read_bank7e_wram(env: Any) -> np.ndarray:
     blocks = env.data.memory.blocks
     raw = blocks[SNES_WRAM_BANK]
     return np.frombuffer(raw, dtype=np.uint8).copy()
+
+
+def _as_wram_u8(env_or_wram: Any) -> np.ndarray:
+    """Resolve an emulator env or raw WRAM buffer into a 1-D ``uint8`` view."""
+    if isinstance(env_or_wram, np.ndarray):
+        return env_or_wram.reshape(-1) if env_or_wram.dtype == np.uint8 else np.asarray(env_or_wram, dtype=np.uint8).reshape(-1)
+    if isinstance(env_or_wram, (bytes, bytearray, memoryview)):
+        return np.frombuffer(env_or_wram, dtype=np.uint8)
+    wram = getattr(env_or_wram, "wram", None)
+    if wram is not None:
+        return np.frombuffer(wram, dtype=np.uint8)
+    return read_bank7e_wram(env_or_wram)
+
+
+@dataclass(frozen=True)
+class RoomClipdata:
+    """Live room block collision (clipdata high nibble) and BTS arrays."""
+
+    width: int
+    height: int
+    clip: np.ndarray
+    bts: np.ndarray
+
+
+def read_room_clipdata_from_wram(
+    wram: np.ndarray | bytes | bytearray | memoryview,
+) -> RoomClipdata:
+    """Parse ``$7F:0002`` clipdata nibbles and ``$7F:6402`` BTS bytes from 128 KiB WRAM."""
+    buf = _as_wram_u8(wram)
+    if len(buf) < ADDR_ROOM_HEIGHT + 2:
+        raise ValueError(f"WRAM buffer too short ({len(buf)} bytes) for room dimensions")
+    width = _u16(buf, ADDR_ROOM_WIDTH)
+    height = _u16(buf, ADDR_ROOM_HEIGHT)
+    if width == 0 or height == 0:
+        empty = np.empty((height, width), dtype=np.uint8)
+        return RoomClipdata(width=width, height=height, clip=empty, bts=empty.copy())
+    n = width * height
+    need_lvl = ADDR_LEVEL_DATA + 2 * n
+    need_bts = ADDR_BTS_DATA + n
+    if len(buf) < max(need_lvl, need_bts):
+        raise ValueError(
+            f"WRAM buffer too short ({len(buf)} bytes) for {width}x{height} room clipdata/BTS"
+        )
+    hi_bytes = buf[ADDR_LEVEL_DATA + 1 : need_lvl : 2]
+    clip = (hi_bytes >> 4).reshape((height, width)).copy()
+    bts = buf[ADDR_BTS_DATA:need_bts].reshape((height, width)).copy()
+    return RoomClipdata(width=width, height=height, clip=clip, bts=bts)
+
+
+def read_room_clipdata(env: Any) -> RoomClipdata:
+    """Read live room clipdata and BTS arrays from an emulator ``env``."""
+    return read_room_clipdata_from_wram(_as_wram_u8(env))
+
+
+def read_item_bits(env_or_wram: Any) -> bytes:
+    """Read the 32-byte collected-item bitfield at ``$7E:D870``."""
+    buf = _as_wram_u8(env_or_wram)
+    end = ADDR_ITEM_BITS + 32
+    if len(buf) < end:
+        raise ValueError(f"WRAM buffer too short ({len(buf)} bytes) for item bits at 0x{ADDR_ITEM_BITS:X}")
+    return bytes(buf[ADDR_ITEM_BITS:end])
+
+
+def read_door_bits(env_or_wram: Any) -> bytes:
+    """Read the 32-byte opened-door bitfield at ``$7E:D8B0``."""
+    buf = _as_wram_u8(env_or_wram)
+    end = ADDR_DOOR_BITS + 32
+    if len(buf) < end:
+        raise ValueError(f"WRAM buffer too short ({len(buf)} bytes) for door bits at 0x{ADDR_DOOR_BITS:X}")
+    return bytes(buf[ADDR_DOOR_BITS:end])
+
+
+def _is_bit_set(bits: bytes | bytearray | memoryview, index: int) -> bool:
+    if index < 0:
+        return False
+    byte_idx = index >> 3
+    if byte_idx >= len(bits):
+        return False
+    return bool(bits[byte_idx] & (1 << (index & 7)))
+
+
+def is_item_bit_set(bits: bytes, index: int) -> bool:
+    """Return True if item bit ``index`` is set in the ``$7E:D870`` bitfield."""
+    return _is_bit_set(bits, index)
+
+
+def is_door_bit_set(bits: bytes, index: int) -> bool:
+    """Return True if door bit ``index`` is set in the ``$7E:D8B0`` bitfield."""
+    return _is_bit_set(bits, index)
 
 
 def write_wram_u8(env: Any, address: int, value: int) -> None:

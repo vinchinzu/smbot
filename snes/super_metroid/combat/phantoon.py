@@ -1076,10 +1076,10 @@ def select_phantoon_beam(
 _SEARCH_WORKER: dict[str, Any] = {}
 
 
-def _search_init(length: int, backend: str) -> None:
+def _search_init(length: int, backend: str, rom_path: str | None = None) -> None:
     from super_metroid.dev.common import make_search_env
 
-    env = make_search_env(backend=backend)
+    env = make_search_env(backend=backend, **({"rom_path": rom_path} if rom_path else {}))
     env.reset()
     _SEARCH_WORKER.update(env=env, macros=phantoon_search_macros(length))
 
@@ -1114,11 +1114,8 @@ def _search_materialize(job: tuple[bytes, int]) -> bytes:
 
 
 def search_phantoon_fight(
-    start: bytes,
-    config: PhantoonSearchConfig | None = None,
-    *,
-    keep: int = 8,
-    log: Any = None,
+    start: bytes, config: PhantoonSearchConfig | None = None, *,
+    keep: int = 8, log: Any = None, rom_path: str | None = None,
 ) -> list[PhantoonPlan]:
     """Time-synchronous beam search from a live snapshot to a kill.
 
@@ -1132,7 +1129,7 @@ def search_phantoon_fight(
     backend = state_backend(start)
     cfg = config or PhantoonSearchConfig()
     if backend == "snes9x":
-        plans = _search_doppler(start, cfg, keep, log)
+        plans = _search_doppler(start, cfg, keep, log, rom_path=rom_path)
         if plans:
             return plans
     macros = phantoon_search_macros(cfg.macro_frames)
@@ -1141,7 +1138,8 @@ def search_phantoon_fight(
     beam: list[tuple[bytes, Any]] = [(start, None)]  # (snapshot, linked macro path)
     restores = best = 0
     context = multiprocessing.get_context("spawn")
-    with context.Pool(jobs, initializer=_search_init, initargs=(cfg.macro_frames, backend)) as pool:
+    initargs = (cfg.macro_frames, backend, rom_path) if rom_path else (cfg.macro_frames, backend)
+    with context.Pool(jobs, initializer=_search_init, initargs=initargs) as pool:
         for layer in range(cfg.max_frames // cfg.macro_frames):
             expanded = pool.map(_search_expand, [(i, n[0]) for i, n in enumerate(beam)])
             restores += len(beam) * len(macros)
@@ -1176,9 +1174,7 @@ def search_phantoon_fight(
 
 
 def play_phantoon_search_fight(
-    session: ControllerSession,
-    *,
-    config: PhantoonSearchConfig | None = None,
+    session: ControllerSession, *, config: PhantoonSearchConfig | None = None, rom_path: str | None = None,
 ) -> tuple[PhantoonCleanResult, int]:
     """Plan the kill from the live snapshot, play it, position cleanly to boss bit.
 
@@ -1190,8 +1186,9 @@ def play_phantoon_search_fight(
     if int(session.state.room_id) != ROOM_PHANTOON or int(session.state.enemy0_hp) <= 0:
         raise ValueError(f"phantoon search needs a live fight in 0xCD13: {session.state}")
     cfg = config or PhantoonSearchConfig()
+    resolved_rom = rom_path or (str(getattr(session.env, "rom_path", "") or "") or None)
     plan = search_phantoon_fight(
-        session.env.em.get_state(), cfg, keep=1,
+        session.env.em.get_state(), cfg, keep=1, rom_path=resolved_rom,
         log=lambda line: print(line, flush=True))[0]
     for buttons in plan.actions:
         session.step(buttons, "phantoon_search")
@@ -1689,13 +1686,17 @@ def _scout_death_drops(job: tuple) -> tuple[int, int, int, int, int]:
     return (-1, 0, 0, 0, -1350)
 
 
-def _search_doppler(start: bytes, cfg: PhantoonSearchConfig, keep: int, log: Any) -> list[PhantoonPlan]:
+def _search_doppler(
+    start: bytes, cfg: PhantoonSearchConfig, keep: int, log: Any, *, rom_path: str | None = None,
+) -> list[PhantoonPlan]:
     from retro_harness.fastcore import StateSlots
     from retro_harness.fastcore.pool import get_pool
     from super_metroid.dev.common import SearchEnvFactory, rollout_jobs
 
     jobs = rollout_jobs("snes9x", cfg.jobs)
-    pool, owned = get_pool(("snes9x", True), jobs, SearchEnvFactory("snes9x", skip_dsp=True))
+    pool_key = ("snes9x", True, rom_path) if rom_path else ("snes9x", True)
+    factory = SearchEnvFactory("snes9x", skip_dsp=True, **({"rom_path": rom_path} if rom_path else {}))
+    pool, owned = get_pool(pool_key, jobs, factory)
     slots = StateSlots.create(len(start), max(cfg.width, cfg.intro_width))
     try:
         slots.put(0, start)
@@ -1880,14 +1881,9 @@ def _exit_expand(job: tuple) -> tuple:
 
 
 def play_phantoon_fast_exit(
-    session: ControllerSession,
-    *,
-    min_energy: int = 125,
-    min_missiles: int = 9,
-    width: int = 96,
-    chunk: int = 4,
-    max_frames: int = 440,
-    jobs: int = 0,
+    session: ControllerSession, *, min_energy: int = 125, min_missiles: int = 9,
+    width: int = 96, chunk: int = 4, max_frames: int = 440, jobs: int = 0,
+    rom_path: str | None = None,
 ) -> SuperMetroidState | None:
     """Joint beam search after ``boss_bit``: grab needed death drops & exit left door fast."""
     from retro_harness.fastcore import StateSlots
@@ -1914,7 +1910,10 @@ def play_phantoon_fast_exit(
         min(cap0[3], have0[3] + avail[3]),
     )
     n_jobs = rollout_jobs("snes9x", jobs)
-    pool, owned = get_pool(("snes9x", True), n_jobs, SearchEnvFactory("snes9x", skip_dsp=True))
+    resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
+    pool_key = ("snes9x", True, resolved_rom) if resolved_rom else ("snes9x", True)
+    factory = SearchEnvFactory("snes9x", skip_dsp=True, **({"rom_path": resolved_rom} if resolved_rom else {}))
+    pool, owned = get_pool(pool_key, n_jobs, factory)
     slots = StateSlots.create(len(start), width)
     best_path: tuple[int, ...] | None = None
     best_fallback: tuple[tuple, tuple[int, ...]] | None = None

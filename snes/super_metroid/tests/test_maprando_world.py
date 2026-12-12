@@ -1,0 +1,1009 @@
+"""Unit and blind-simulation tests for ``super_metroid.maprando.world``."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import json
+from pathlib import Path
+from typing import Any, Callable, Mapping
+
+import pytest
+
+from retro_harness.adventure.planner import PlanStatus
+from super_metroid.maprando.world import (
+    BlindWorldGraph,
+    ExplorationPlan,
+    FLAG_MOTHER_BRAIN,
+    GoalStep,
+    ROOM_MOTHER_BRAIN,
+    can_open_door_lock,
+    door_lock_requirement,
+    node_key,
+    parse_node_key,
+)
+
+
+# ---------------------------------------------------------------------------
+# Lightweight stubs matching the super_metroid.maprando.logic contract
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class StubInventory:
+    items: frozenset[str] = frozenset()
+    flags: frozenset[str] = frozenset()
+    energy: int = 99
+    max_energy: int = 99
+    reserve_energy: int = 0
+    missiles: int = 0
+    max_missiles: int = 0
+    supers: int = 0
+    max_supers: int = 0
+    power_bombs: int = 0
+    max_power_bombs: int = 0
+
+    def with_item(self, name: str) -> StubInventory:
+        missiles = self.missiles + (5 if name == "Missile" else 0)
+        max_missiles = self.max_missiles + (5 if name == "Missile" else 0)
+        supers = self.supers + (5 if name == "Super" else 0)
+        max_supers = self.max_supers + (5 if name == "Super" else 0)
+        pbs = self.power_bombs + (5 if name == "PowerBomb" else 0)
+        max_pbs = self.max_power_bombs + (5 if name == "PowerBomb" else 0)
+        max_e = self.max_energy + (100 if name == "ETank" else 0)
+        e = self.energy + (100 if name == "ETank" else 0)
+        return StubInventory(
+            items=self.items | {name},
+            flags=self.flags,
+            energy=e,
+            max_energy=max_e,
+            reserve_energy=self.reserve_energy,
+            missiles=missiles,
+            max_missiles=max_missiles,
+            supers=supers,
+            max_supers=max_supers,
+            power_bombs=pbs,
+            max_power_bombs=max_pbs,
+        )
+
+    def with_flag(self, flag: str) -> StubInventory:
+        return StubInventory(
+            items=self.items,
+            flags=self.flags | {flag},
+            energy=self.energy,
+            max_energy=self.max_energy,
+            reserve_energy=self.reserve_energy,
+            missiles=self.missiles,
+            max_missiles=self.max_missiles,
+            supers=self.supers,
+            max_supers=self.max_supers,
+            power_bombs=self.power_bombs,
+            max_power_bombs=self.max_power_bombs,
+        )
+
+    def to_capabilities(self) -> frozenset[str]:
+        caps = {f"sm:{item}" for item in self.items}
+        caps |= {f"sm:{flag}" for flag in self.flags}
+        return frozenset(caps)
+
+    @property
+    def effective_energy(self) -> int:
+        return self.energy + self.reserve_energy
+
+
+@dataclass(frozen=True)
+class StubNode:
+    node_id: int
+    name: str
+    node_type: str  # "door" | "item" | "event" | "utility" | "junction"
+    node_sub_type: str = ""
+    door_orientation: str | None = None
+    door_ptr: int | None = None
+    node_address: int | None = None
+    screen_cells: tuple[tuple[int, int], ...] = ()
+    vanilla_item: str | None = None
+    locks: tuple[str, ...] = ()
+    physics: str = "air"
+
+
+@dataclass(frozen=True)
+class StubRoom:
+    maprando_id: int
+    snes_room_id: int
+    name: str
+    area: str = "Crateria"
+    subarea: str = "West"
+    heated: bool = False
+    width_screens: int = 1
+    height_screens: int = 1
+    nodes: dict[int, StubNode] = field(default_factory=dict)
+    strats: tuple[Any, ...] = ()
+    basic_strats: tuple[Any, ...] = ()
+    item_coords_blocks: dict[int, tuple[int, int]] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class StubNodeReach:
+    node_id: int
+    can_return: bool = True
+    min_heat_frames: int = 0
+    min_ammo: dict[str, int] = field(default_factory=dict)
+    strat_names: tuple[str, ...] = ("Base",)
+    obstacles_cleared: frozenset[int] = frozenset()
+
+
+@dataclass(frozen=True)
+class StubRoomReachability:
+    room_id: int
+    entry_node_id: int
+    reachable_nodes: dict[int, StubNodeReach]
+    blocked_nodes: dict[int, tuple[str, ...]] = field(default_factory=dict)
+
+
+# Edge predicate: (inv, door_locks) -> (reachable, can_return, missing_reqs, heat_frames)
+EdgeRule = Callable[[StubInventory, Mapping[int, str]], tuple[bool, bool, tuple[str, ...], int]]
+
+
+def _always_open(
+    *, can_return: bool = True, heat_frames: int = 0
+) -> EdgeRule:
+    return lambda _inv, _locks: (True, can_return, (), heat_frames)
+
+
+def _needs_items(
+    *required: str,
+    can_return_if: Callable[[StubInventory], bool] | None = None,
+) -> EdgeRule:
+    def _check(
+        inv: StubInventory,
+        _locks: Mapping[int, str],
+    ) -> tuple[bool, bool, tuple[str, ...], int]:
+        missing = tuple(item for item in required if item not in inv.items)
+        if missing:
+            return False, False, missing, 0
+        can_ret = True if can_return_if is None else can_return_if(inv)
+        return True, can_ret, (), 0
+
+    return _check
+
+
+class StubRoomLogicIndex:
+    """Deterministic in-memory ``RoomLogicIndex`` for unit testing."""
+
+    def __init__(self) -> None:
+        self._by_snes: dict[int, StubRoom] = {}
+        self._by_mr: dict[int, StubRoom] = {}
+        # (room_id, from_node) -> list[(to_node, EdgeRule)]
+        self._rules: dict[tuple[int, int], list[tuple[int, EdgeRule]]] = {}
+
+    def add_room(self, room: StubRoom) -> None:
+        self._by_snes[room.snes_room_id] = room
+        self._by_mr[room.maprando_id] = room
+
+    def add_edge(
+        self,
+        room_id: int,
+        from_node: int,
+        to_node: int,
+        rule: EdgeRule | None = None,
+        *,
+        bidirectional: bool = True,
+    ) -> None:
+        edge_rule = rule or _always_open()
+        self._rules.setdefault((room_id, from_node), []).append((to_node, edge_rule))
+        if bidirectional:
+            self._rules.setdefault((room_id, to_node), []).append((from_node, edge_rule))
+
+    def by_snes_room_id(self, room_id: int) -> StubRoom | None:
+        return self._by_snes.get(room_id)
+
+    def by_maprando_id(self, mr_id: int) -> StubRoom | None:
+        return self._by_mr.get(mr_id)
+
+    def reachable_in_room(
+        self,
+        room_id: int,
+        entry_node_id: int,
+        inv: StubInventory,
+        *,
+        door_locks: Mapping[int, str] | None = None,
+        cleared_obstacles: frozenset[int] = frozenset(),
+    ) -> StubRoomReachability:
+        del cleared_obstacles
+        locks = door_locks or {}
+        reachable: dict[int, StubNodeReach] = {entry_node_id: StubNodeReach(entry_node_id)}
+        blocked: dict[int, tuple[str, ...]] = {}
+        for target_id, rule in self._rules.get((room_id, entry_node_id), ()):
+            ok, can_ret, missing, heat = rule(inv, locks)
+            if ok:
+                prev = reachable.get(target_id)
+                if prev is None or (can_ret and not prev.can_return) or (
+                    can_ret == prev.can_return and heat < prev.min_heat_frames
+                ):
+                    reachable[target_id] = StubNodeReach(
+                        node_id=target_id,
+                        can_return=can_ret,
+                        min_heat_frames=heat,
+                    )
+                blocked.pop(target_id, None)
+            elif target_id not in reachable:
+                blocked[target_id] = missing
+        return StubRoomReachability(
+            room_id=room_id,
+            entry_node_id=entry_node_id,
+            reachable_nodes=reachable,
+            blocked_nodes=blocked,
+        )
+
+
+# ---------------------------------------------------------------------------
+# Unit tests
+# ---------------------------------------------------------------------------
+
+
+def test_node_key_roundtrip_and_validation() -> None:
+    assert node_key(0x91F8, 4) == "0x91F8:n4"
+    assert parse_node_key("0x91F8:n4") == (0x91F8, 4)
+    assert node_key(0x0008, 12) == "0x0008:n12"
+    assert parse_node_key("0x0008:n12") == (8, 12)
+
+    with pytest.raises(ValueError):
+        node_key(-1, 1)
+    with pytest.raises(ValueError):
+        parse_node_key("91F8:n4")
+    with pytest.raises(ValueError):
+        parse_node_key("0x91F8:4")
+    with pytest.raises(ValueError):
+        parse_node_key("0x91F8:nabc")
+
+
+def test_door_lock_openability_and_requirements() -> None:
+    empty = StubInventory()
+    assert can_open_door_lock("blue", empty) == (True, ())
+    assert can_open_door_lock("red", empty)[0] is False
+    assert can_open_door_lock("green", empty) == (False, ("sm:supers",))
+    assert can_open_door_lock("yellow", empty) == (False, ("sm:morph", "sm:power_bombs"))
+    assert can_open_door_lock("charge", empty) == (False, ("sm:charge",))
+    assert can_open_door_lock("ice", empty) == (False, ("sm:ice",))
+    assert can_open_door_lock("wave", empty) == (False, ("sm:wave",))
+    assert can_open_door_lock("spazer", empty) == (False, ("sm:spazer",))
+    assert can_open_door_lock("plasma", empty) == (False, ("sm:plasma",))
+    assert can_open_door_lock("wall", empty) == (False, ("sm:wall",))
+    assert can_open_door_lock("gray", empty) == (False, ("sm:gray_door_unlocked",))
+
+    with_missile = empty.with_item("Missile")
+    assert can_open_door_lock("red", with_missile) == (True, ())
+    assert can_open_door_lock("gadora", with_missile) == (True, ())
+    assert can_open_door_lock("green", with_missile)[0] is False
+
+    # Out of missiles when max_missiles > 0 blocks red door.
+    out_of_ammo = StubInventory(items=frozenset({"Missile"}), missiles=0, max_missiles=5)
+    assert can_open_door_lock("red", out_of_ammo)[0] is False
+
+    # Yellow requires both Morph and PowerBomb.
+    pb_only = empty.with_item("PowerBomb")
+    assert can_open_door_lock("yellow", pb_only) == (False, ("sm:morph",))
+    morph_and_pb = pb_only.with_item("Morph")
+    assert can_open_door_lock("yellow", morph_and_pb) == (True, ())
+
+    # Requirement integration matches retro_harness.adventure.progression.
+    yellow_req = door_lock_requirement("yellow")
+    assert not yellow_req.satisfied_by({"sm:power_bombs"})
+    assert yellow_req.satisfied_by({"sm:morph", "sm:power_bombs"})
+    red_req = door_lock_requirement("red")
+    assert red_req.satisfied_by({"sm:missiles"})
+    assert red_req.satisfied_by({"sm:supers"})
+
+
+def test_blind_door_discovery_bidirectional_one_way_and_gray_shutdown() -> None:
+    logic = StubRoomLogicIndex()
+    room_a = StubRoom(
+        1, 0x91F8, "Landing Site",
+        nodes={
+            1: StubNode(1, "Left Door", "door"),
+            2: StubNode(2, "Sandpit Exit", "exit"),
+        },
+    )
+    room_b = StubRoom(
+        2, 0x92FD, "Parlor",
+        nodes={1: StubNode(1, "Right Door", "door")},
+    )
+    room_c = StubRoom(
+        3, 0xD461, "Sandpit Below",
+        nodes={1: StubNode(1, "Top Entrance", "entrance")},
+    )
+    for r in (room_a, room_b, room_c):
+        logic.add_room(r)
+    logic.add_edge(0x91F8, 1, 2)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(0x91F8, 1, door_locks={1: "red", 2: "blue"})
+    # Cross bidirectional door (after unlocking red door).
+    world.observe_transition(0x91F8, 1, 0x92FD, 1)
+    assert world.door_links[(0x91F8, 1)] == (0x92FD, 1)
+    assert world.door_links[(0x92FD, 1)] == (0x91F8, 1)
+    assert (0x91F8, 1) in world.opened_doors
+    assert (0x92FD, 1) in world.opened_doors
+
+    # One-way transition does NOT create a reverse link.
+    world.observe_transition(0x91F8, 2, 0xD461, 1, one_way=True)
+    assert world.door_links[(0x91F8, 2)] == (0xD461, 1)
+    assert (0xD461, 1) not in world.door_links
+    assert (0x91F8, 2) in world.one_way_links
+
+    # If live PLM later reports gray lock shutting behind Samus, opened_doors is revoked.
+    world.observe_room(0x92FD, 1, door_locks={1: "gray"})
+    assert (0x92FD, 1) not in world.opened_doors
+    assert world.door_locks[(0x92FD, 1)] == "gray"
+
+
+def test_lock_blocking_item_pickup_and_automatic_backtracking() -> None:
+    """Yellow/red/green door locks block -> item pickups trigger backtracking."""
+    logic = StubRoomLogicIndex()
+    r_hub = 0x91F8
+    r_missile = 0x9201
+    r_super = 0x9202
+    r_pb = 0x9203
+    r_vault = 0x9204
+
+    logic.add_room(
+        StubRoom(
+            8, r_hub, "Landing Site",
+            nodes={
+                5: StubNode(5, "Ship", "utility", "ship"),
+                2: StubNode(2, "Blue Door", "door"),
+                3: StubNode(3, "Red Door", "door"),
+                4: StubNode(4, "Green Door", "door"),
+                6: StubNode(6, "Yellow Door", "door"),
+            },
+        )
+    )
+    for d in (2, 3, 4, 6):
+        logic.add_edge(r_hub, 5, d)
+        for d2 in (2, 3, 4, 6):
+            if d != d2:
+                logic.add_edge(r_hub, d, d2, bidirectional=False)
+
+    logic.add_room(
+        StubRoom(
+            10, r_missile, "Missile Alcove",
+            nodes={
+                1: StubNode(1, "Door", "door"),
+                2: StubNode(2, "Missile Item", "item"),
+            },
+        )
+    )
+    logic.add_edge(r_missile, 1, 2)
+
+    logic.add_room(
+        StubRoom(
+            11, r_super, "Super Alcove",
+            nodes={
+                1: StubNode(1, "Door", "door"),
+                2: StubNode(2, "Super Item", "item"),
+            },
+        )
+    )
+    logic.add_edge(r_super, 1, 2)
+
+    logic.add_room(
+        StubRoom(
+            12, r_pb, "Power Bomb Chamber",
+            nodes={
+                1: StubNode(1, "Door", "door"),
+                2: StubNode(2, "Morph Item", "item"),
+                3: StubNode(3, "PB Item", "item"),
+            },
+        )
+    )
+    logic.add_edge(r_pb, 1, 2)
+    logic.add_edge(r_pb, 1, 3)
+    logic.add_edge(r_pb, 2, 3)
+
+    logic.add_room(
+        StubRoom(
+            13, r_vault, "Space Jump Vault",
+            nodes={
+                1: StubNode(1, "Door", "door"),
+                2: StubNode(2, "SpaceJump Item", "item"),
+            },
+        )
+    )
+    logic.add_edge(r_vault, 1, 2)
+
+    # Hidden truth (world never sees this until Samus steps through).
+    hidden_links = {
+        (r_hub, 2): (r_missile, 1),
+        (r_hub, 3): (r_super, 1),
+        (r_hub, 4): (r_pb, 1),
+        (r_hub, 6): (r_vault, 1),
+    }
+    hidden_items = {
+        (r_missile, 2): "Missile",
+        (r_super, 2): "Super",
+        (r_pb, 2): "Morph",
+        (r_pb, 3): "PowerBomb",
+        (r_vault, 2): "SpaceJump",
+    }
+
+    world = BlindWorldGraph(logic)
+    inv = StubInventory()
+    cur_room, cur_node = r_hub, 5
+    world.observe_room(
+        r_hub,
+        5,
+        door_locks={2: "blue", 3: "red", 4: "green", 6: "yellow"},
+    )
+
+    # Step 1: only blue door 2 is openable; red/green/yellow are blocked.
+    p1 = world.choose_next_goal(cur_room, cur_node, inv)
+    assert p1 is not None
+    assert p1.goal_kind == "door"
+    assert (p1.target_room, p1.target_node) == (r_hub, 2)
+    assert p1.steps == (
+        GoalStep(r_hub, 5, 2, "intra_door"),
+        GoalStep(r_hub, 2, 2, "cross_door", None, None),
+    )
+    assert (r_hub, 3) in world.blockers
+    assert (r_hub, 4) in world.blockers
+    assert (r_hub, 6) in world.blockers
+
+    # Run blind exploration loop until SpaceJump is collected.
+    collected_order: list[str] = []
+    for _ in range(20):
+        plan_obj = world.choose_next_goal(cur_room, cur_node, inv)
+        if plan_obj is None:
+            break
+        for step in plan_obj.steps:
+            if step.kind == "cross_door":
+                dst_room, dst_node = hidden_links.get(
+                    (step.room_id, step.from_node),
+                    world.door_links.get((step.room_id, step.from_node), (-1, -1)),
+                )
+                assert dst_room != -1
+                world.observe_transition(step.room_id, step.from_node, dst_room, dst_node)
+                cur_room, cur_node = dst_room, dst_node
+                world.observe_room(cur_room, cur_node)
+            elif step.kind == "intra_item":
+                cur_room, cur_node = step.room_id, step.to_node
+                item_name = hidden_items[(cur_room, cur_node)]
+                world.observe_item_collected(cur_room, cur_node, item_name)
+                inv = inv.with_item(item_name)
+                collected_order.append(item_name)
+            else:
+                cur_room, cur_node = step.room_id, step.to_node
+
+    assert collected_order == ["Missile", "Super", "Morph", "PowerBomb", "SpaceJump"]
+    assert not world.blockers
+
+    # Even with 0 missiles now, already-opened red door (r_hub, 3) stays traversable!
+    empty_ammo_inv = StubInventory(items=inv.items, missiles=0, max_missiles=5)
+    route_back = world.plan_route(r_hub, 5, r_super, 2, empty_ammo_inv)
+    assert route_back.status is PlanStatus.FOUND
+
+
+def test_anti_softlock_avoids_unsafe_return_and_falls_back_only_when_allowed() -> None:
+    """Mission-Impossible style pit drop (can_return=False) is avoided until safe."""
+    logic = StubRoomLogicIndex()
+    r_mi = 0x9900
+    r_safe_neighbor = 0x9901
+
+    logic.add_room(
+        StubRoom(
+            60, r_mi, "Mission Impossible Room",
+            nodes={
+                1: StubNode(1, "Left Door", "door"),
+                2: StubNode(2, "Pit Item", "item"),
+                3: StubNode(3, "Safe Side Door", "door"),
+            },
+        )
+    )
+    logic.add_room(
+        StubRoom(
+            8, 0x91F8, "Landing Site",
+            nodes={2: StubNode(2, "Bottom Left Door", "door")},
+        )
+    )
+    logic.add_room(
+        StubRoom(
+            61, r_safe_neighbor, "Safe Room",
+            nodes={1: StubNode(1, "Door", "door")},
+        )
+    )
+    # Pit item is reachable immediately, but can_return=True ONLY with Bombs!
+    logic.add_edge(
+        r_mi,
+        1,
+        2,
+        rule=_needs_items(can_return_if=lambda inv: "Bombs" in inv.items),
+        bidirectional=False,
+    )
+    logic.add_edge(r_mi, 1, 3)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(0x91F8, 2)
+    world.observe_transition(0x91F8, 2, r_mi, 1)
+    world.observe_room(r_mi, 1)
+    inv = StubInventory()
+
+    # With require_safe_return=True, Pit Item (can_return=False) is skipped in favor of Safe Door 3.
+    p = world.choose_next_goal(r_mi, 1, inv, require_safe_return=True)
+    assert p is not None
+    assert p.goal_kind == "door"
+    assert p.target_node == 3
+    assert p.can_return is True
+
+    # Explore Safe Door 3 -> dead-end Safe Room -> backtrack to Mission Impossible.
+    world.observe_transition(r_mi, 3, r_safe_neighbor, 1)
+    world.observe_room(r_safe_neighbor, 1)
+
+    # Now ONLY Pit Item remains, and it has can_return=False:
+    assert world.choose_next_goal(r_safe_neighbor, 1, inv, require_safe_return=True) is None
+
+    # Last-resort mode (require_safe_return=False) allows it, clearly marked can_return=False.
+    unsafe_plan = world.choose_next_goal(r_safe_neighbor, 1, inv, require_safe_return=False)
+    assert unsafe_plan is not None
+    assert unsafe_plan.goal_kind == "item"
+    assert (unsafe_plan.target_room, unsafe_plan.target_node) == (r_mi, 2)
+    assert unsafe_plan.can_return is False
+
+    # Once Bombs are acquired, Pit Item becomes safely returnable and is chosen immediately!
+    inv_bombs = inv.with_item("Bombs")
+    safe_plan = world.choose_next_goal(r_safe_neighbor, 1, inv_bombs, require_safe_return=True)
+    assert safe_plan is not None
+    assert safe_plan.goal_kind == "item"
+    assert (safe_plan.target_room, safe_plan.target_node) == (r_mi, 2)
+    assert safe_plan.can_return is True
+
+
+def test_dijkstra_preserves_safe_path_over_cheaper_unsafe_shortcut() -> None:
+    """A cheaper one-way shortcut must not mask a slightly longer safe path."""
+    logic = StubRoomLogicIndex()
+    r = 0x9A00
+    logic.add_room(
+        StubRoom(
+            90, r, "Two-Path Room",
+            nodes={
+                1: StubNode(1, "Entry", "door"),
+                2: StubNode(2, "Safe Junction", "junction"),
+                3: StubNode(3, "Item", "item"),
+            },
+        )
+    )
+    # Direct path 1->3 is 1 hop (cost 1.0) but one-way (can_return=False).
+    logic.add_edge(r, 1, 3, rule=_always_open(can_return=False), bidirectional=False)
+    # Longer path 1->2->3 is 2 hops (cost 2.0) and safely returnable!
+    logic.add_edge(r, 1, 2, rule=_always_open(can_return=True))
+    logic.add_edge(r, 2, 3, rule=_always_open(can_return=True))
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r, 1)
+    p = world.choose_next_goal(r, 1, StubInventory(), require_safe_return=True)
+    assert p is not None
+    assert p.can_return is True
+    assert p.steps == (
+        GoalStep(r, 1, 2, "intra_door"),
+        GoalStep(r, 2, 3, "intra_item"),
+    )
+
+
+def test_execution_failure_backoff_and_reset_on_inventory_gain() -> None:
+    logic = StubRoomLogicIndex()
+    r = 0x9B00
+    logic.add_room(
+        StubRoom(
+            91, r, "Backoff Room",
+            nodes={
+                1: StubNode(1, "Start", "utility"),
+                2: StubNode(2, "Hard Door", "door"),
+                3: StubNode(3, "Alt Door", "door"),
+            },
+        )
+    )
+    logic.add_edge(r, 1, 2)
+    logic.add_edge(r, 1, 3)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r, 1)
+    inv = StubInventory()
+
+    # Initially tie-breaks to lower node_id (Door 2).
+    p0 = world.choose_next_goal(r, 1, inv, max_retries=3)
+    assert p0 is not None and p0.target_node == 2
+
+    # 1 failure on (1 -> 2) increases its cost, so explorer switches to Alt Door 3!
+    assert world.observe_execution_failure(r, 1, 2) == 1
+    p1 = world.choose_next_goal(r, 1, inv, max_retries=3)
+    assert p1 is not None and p1.target_node == 3
+
+    # Fail both doors to max_retries -> explorer backs off completely (returns None).
+    world.observe_execution_failure(r, 1, 2)
+    world.observe_execution_failure(r, 1, 2)
+    for _ in range(3):
+        world.observe_execution_failure(r, 1, 3)
+    assert world.choose_next_goal(r, 1, inv, max_retries=3) is None
+
+    # Acquiring an upgrade resets failure backoff -> Door 2 is retried!
+    world.reset_failures_on_inventory_gain()
+    p_retry = world.choose_next_goal(r, 1, inv.with_item("SpaceJump"), max_retries=3)
+    assert p_retry is not None and p_retry.target_node == 2
+
+
+def test_boss_room_priority_and_mother_brain_objective_gating() -> None:
+    logic = StubRoomLogicIndex()
+    r_hub = 0x91F8
+    r_kraid = 0xA59F
+    r_mb = ROOM_MOTHER_BRAIN
+
+    logic.add_room(
+        StubRoom(
+            8, r_hub, "Hub",
+            nodes={
+                1: StubNode(1, "To Kraid", "door"),
+                2: StubNode(2, "To MB", "door"),
+            },
+        )
+    )
+    logic.add_edge(r_hub, 1, 2)
+    logic.add_room(
+        StubRoom(
+            84, r_kraid, "Kraid Room",
+            nodes={
+                1: StubNode(1, "Entry", "door"),
+                2: StubNode(2, "Kraid", "event", "boss"),
+            },
+        )
+    )
+    logic.add_edge(r_kraid, 1, 2)
+    logic.add_room(
+        StubRoom(
+            238, r_mb, "Mother Brain Room",
+            nodes={
+                1: StubNode(1, "Entry", "door"),
+                2: StubNode(2, "Mother Brain", "event", "boss"),
+            },
+        )
+    )
+    logic.add_edge(r_mb, 1, 2)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_hub, 1)
+    world.observe_transition(r_hub, 1, r_kraid, 1)
+    world.observe_transition(r_hub, 2, r_mb, 1)
+
+    inv = StubInventory()
+    # Mother Brain is NOT active yet even if passed in boss_ready_rooms (0/4 bosses).
+    p_none = world.choose_next_goal(r_hub, 1, inv, boss_ready_rooms=frozenset({r_mb}))
+    assert p_none is None
+
+    # Kraid IS active when included in boss_ready_rooms.
+    p_kraid = world.choose_next_goal(r_hub, 1, inv, boss_ready_rooms=frozenset({r_kraid, r_mb}))
+    assert p_kraid is not None
+    assert p_kraid.goal_kind == "boss"
+    assert (p_kraid.target_room, p_kraid.target_node) == (r_kraid, 2)
+    assert p_kraid.steps[-1].kind == "boss"
+
+    # After all 4 bosses are defeated, Mother Brain automatically unlocks!
+    inv_all4 = (
+        inv.with_flag("f_DefeatedKraid")
+        .with_flag("f_DefeatedPhantoon")
+        .with_flag("f_DefeatedDraygon")
+        .with_flag("f_DefeatedRidley")
+    )
+    p_mb = world.choose_next_goal(r_hub, 1, inv_all4, boss_ready_rooms=frozenset({r_kraid}))
+    assert p_mb is not None
+    assert p_mb.goal_kind == "boss"
+    assert (p_mb.target_room, p_mb.target_node) == (r_mb, 2)
+
+    # Once Mother Brain is defeated too, no boss goals remain.
+    inv_done = inv_all4.with_flag(FLAG_MOTHER_BRAIN)
+    assert world.choose_next_goal(r_hub, 1, inv_done, boss_ready_rooms=frozenset({r_kraid, r_mb})) is None
+
+
+def test_adventure_planner_export_and_frontier_blockers() -> None:
+    logic = StubRoomLogicIndex()
+    r1, r2 = 0x91F8, 0x9200
+    logic.add_room(
+        StubRoom(
+            8, r1, "Landing Site",
+            nodes={
+                5: StubNode(5, "Ship", "utility"),
+                4: StubNode(4, "Right Door", "door"),
+                6: StubNode(6, "High Ledge Item", "item"),
+            },
+        )
+    )
+    logic.add_edge(r1, 5, 4)
+    logic.add_edge(r1, 5, 6, rule=_needs_items("SpaceJump"))
+    logic.add_room(
+        StubRoom(
+            71, r2, "Spazer Room",
+            nodes={
+                1: StubNode(1, "Left Door", "door"),
+                2: StubNode(2, "Item", "item"),
+            },
+        )
+    )
+    logic.add_edge(r2, 1, 2)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r1, 5, door_locks={4: "yellow"})
+    # Suppose we know the link exists from an external observation, but door 4 is still yellow.
+    world.door_links[(r1, 4)] = (r2, 1)
+    world.visited_rooms.add(r2)
+
+    empty = StubInventory()
+    # Route to High Ledge Item is blocked by SpaceJump -> FrontierBlocker reported by planner.
+    res_item = world.plan_route(r1, 5, r1, 6, empty)
+    assert res_item.status is PlanStatus.UNREACHABLE
+    assert len(res_item.frontier_blockers) >= 1
+    assert any(b.target_id == node_key(r1, 6) for b in res_item.frontier_blockers)
+
+    # Route across yellow door is blocked until Morph + PowerBomb.
+    res_door = world.plan_route(r1, 5, r2, 2, empty)
+    assert res_door.status is PlanStatus.UNREACHABLE
+    assert any(b.source_id == node_key(r1, 4) and b.target_id == node_key(r2, 1) for b in res_door.frontier_blockers)
+
+    inv_ready = empty.with_item("Morph").with_item("PowerBomb").with_item("SpaceJump")
+    res_door_ok = world.plan_route(r1, 5, r2, 2, inv_ready)
+    assert res_door_ok.status is PlanStatus.FOUND
+    assert [e.edge_id for e in res_door_ok.path] == [
+        f"intra:{node_key(r1, 5)}->{node_key(r1, 4)}",
+        f"door:{node_key(r1, 4)}->{node_key(r2, 1)}",
+        f"intra:{node_key(r2, 1)}->{node_key(r2, 2)}",
+    ]
+
+
+def test_serialization_roundtrip_and_frontier_summary() -> None:
+    logic = StubRoomLogicIndex()
+    r1, r2 = 0x91F8, 0x9200
+    logic.add_room(
+        StubRoom(
+            8, r1, "Landing Site",
+            nodes={
+                5: StubNode(5, "Ship", "utility"),
+                2: StubNode(2, "Left Door", "door"),
+                4: StubNode(4, "Right Door", "door"),
+            },
+        )
+    )
+    logic.add_edge(r1, 5, 2)
+    logic.add_edge(r1, 5, 4)
+    logic.add_room(
+        StubRoom(
+            71, r2, "Spazer Room",
+            nodes={
+                1: StubNode(1, "Left Door", "door"),
+                2: StubNode(2, "Item", "item"),
+            },
+        )
+    )
+    logic.add_edge(r2, 1, 2)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r1, 5, door_locks={2: "blue", 4: "yellow"})
+    world.observe_transition(r1, 2, r2, 1)
+    world.observe_room(r2, 1, visible_items={2: "SpaceJump"})
+    world.observe_item_collected(r2, 2, "SpaceJump")
+    world.observe_execution_failure(r1, 5, 4)
+
+    inv = StubInventory().with_item("SpaceJump")
+    world.choose_next_goal(r2, 1, inv)
+
+    payload = json.dumps(world.to_dict())
+    restored = BlindWorldGraph.from_dict(json.loads(payload), logic)
+
+    assert restored.visited_rooms == world.visited_rooms
+    assert restored.door_links == world.door_links
+    assert restored.one_way_links == world.one_way_links
+    assert restored.door_locks == world.door_locks
+    assert restored.opened_doors == world.opened_doors
+    assert restored.collected_items == world.collected_items
+    assert restored.seen_items == world.seen_items
+    assert restored.failed_attempts == world.failed_attempts
+    assert restored.blockers == world.blockers
+    assert restored.objectives == world.objectives
+
+    summary = restored.frontier_summary(inv)
+    assert summary["visited_room_count"] == 2
+    assert summary["collected_item_count"] == 1
+    assert len(summary["unexplored_locked_doors"]) == 1
+    assert summary["unexplored_locked_doors"][0]["node_key"] == node_key(r1, 4)
+    assert summary["unexplored_locked_doors"][0]["lock"] == "yellow"
+    assert summary["blocked_doors"][0]["node_key"] == node_key(r1, 4)
+
+
+# ---------------------------------------------------------------------------
+# Integration test with real RoomLogicIndex + hidden-world Seeds 1..5 simulator
+# ---------------------------------------------------------------------------
+
+
+def _load_real_logic():
+    try:
+        from super_metroid.maprando.logic import InventorySnapshot, RoomLogicIndex
+    except ImportError:
+        return None, None
+    return RoomLogicIndex, InventorySnapshot
+
+
+class _HiddenSpoilerWorld:
+    """Strictly blind simulator backed by spoiler.json.
+
+    The explorer NEVER sees this object. It only receives room observations
+    upon entering a room and door destinations upon stepping through a door.
+    """
+
+    def __init__(self, spoiler_path: Path, logic: Any) -> None:
+        raw = json.loads(spoiler_path.read_text())
+        self.logic = logic
+        self._mr_to_snes: dict[int, int] = {}
+        for room_entry in raw["game_data"]["rooms"]:
+            mr_id = int(room_entry["room_id"])
+            model = logic.by_maprando_id(mr_id)
+            if model is not None:
+                self._mr_to_snes[mr_id] = model.snes_room_id
+
+        start = raw["start_location"]
+        self.start_room = self._mr_to_snes[int(start["room_id"])]
+        self.start_node = int(start["node_id"])
+
+        verts = raw["game_data"]["vertices"]
+        self.door_links: dict[tuple[int, int], tuple[int, int]] = {}
+        for link in raw["game_data"]["links"]:
+            if link.get("strat_name") == "Base (Cross Room)":
+                v1 = verts[link["from_vertex_id"]]
+                v2 = verts[link["to_vertex_id"]]
+                r1 = self._mr_to_snes.get(int(v1["room_id"]))
+                r2 = self._mr_to_snes.get(int(v2["room_id"]))
+                if r1 is not None and r2 is not None:
+                    self.door_links[(r1, int(v1["node_id"]))] = (r2, int(v2["node_id"]))
+
+        self.door_locks: dict[tuple[int, int], str] = {}
+        for step in raw["details"]:
+            for door in step.get("doors", ()):
+                loc = door["location"]
+                r = self._mr_to_snes.get(int(loc["room_id"]))
+                if r is not None:
+                    key = (r, int(loc["node_id"]))
+                    color = str(door["door_type"]).lower()
+                    self.door_locks[key] = color
+                    partner = self.door_links.get(key)
+                    if partner is not None and partner not in self.door_locks:
+                        self.door_locks[partner] = color
+
+        self.items: dict[tuple[int, int], str] = {}
+        for item_entry in raw["all_items"]:
+            loc = item_entry["location"]
+            r = self._mr_to_snes.get(int(loc["room_id"]))
+            if r is not None:
+                self.items[(r, int(loc["node_id"]))] = str(item_entry["item"])
+
+    def locks_in_room(self, room_id: int) -> dict[int, str]:
+        return {n: c for (r, n), c in self.door_locks.items() if r == room_id}
+
+    def items_in_room(self, room_id: int) -> dict[int, str]:
+        return {n: name for (r, n), name in self.items.items() if r == room_id}
+
+
+def _simulate_blind_exploration(
+    spoiler_path: Path,
+    logic: Any,
+    inv_cls: Any,
+    *,
+    max_goals: int = 80,
+) -> tuple[BlindWorldGraph, Any, list[tuple[int, int, str]], list[ExplorationPlan]]:
+    sim = _HiddenSpoilerWorld(spoiler_path, logic)
+    world = BlindWorldGraph(logic)
+    inv = inv_cls(
+        items=frozenset(),
+        flags=frozenset(),
+        energy=99,
+        max_energy=99,
+        reserve_energy=0,
+        missiles=0,
+        max_missiles=0,
+        supers=0,
+        max_supers=0,
+        power_bombs=0,
+        max_power_bombs=0,
+    )
+    cur_room, cur_node = sim.start_room, sim.start_node
+    world.observe_room(
+        cur_room,
+        cur_node,
+        door_locks=sim.locks_in_room(cur_room),
+        visible_items=sim.items_in_room(cur_room),
+    )
+
+    picked: list[tuple[int, int, str]] = []
+    plans: list[ExplorationPlan] = []
+
+    for _ in range(max_goals):
+        plan_obj = world.choose_next_goal(cur_room, cur_node, inv, require_safe_return=True)
+        if plan_obj is None:
+            break
+        plans.append(plan_obj)
+        assert plan_obj.can_return is True
+
+        for step in plan_obj.steps:
+            if step.kind == "cross_door":
+                dest = sim.door_links.get((step.room_id, step.from_node))
+                if dest is None:
+                    world.observe_execution_failure(step.room_id, step.from_node, step.from_node)
+                    break
+                dst_room, dst_node = dest
+                reverse = sim.door_links.get((dst_room, dst_node)) == (step.room_id, step.from_node)
+                world.observe_transition(
+                    step.room_id,
+                    step.from_node,
+                    dst_room,
+                    dst_node,
+                    bidirectional=reverse,
+                )
+                cur_room, cur_node = dst_room, dst_node
+                world.observe_room(
+                    cur_room,
+                    cur_node,
+                    door_locks=sim.locks_in_room(cur_room),
+                    visible_items=sim.items_in_room(cur_room),
+                )
+            elif step.kind == "intra_item":
+                cur_room, cur_node = step.room_id, step.to_node
+                item_name = sim.items.get((cur_room, cur_node), "Nothing")
+                world.observe_item_collected(cur_room, cur_node, item_name)
+                if item_name != "Nothing":
+                    inv = inv.with_item(item_name)
+                    world.reset_failures_on_inventory_gain()
+                picked.append((cur_room, cur_node, item_name))
+            else:
+                cur_room, cur_node = step.room_id, step.to_node
+
+    return world, inv, picked, plans
+
+
+def test_blind_simulated_exploration_seeds_1_to_5() -> None:
+    """Blind exploration on real Seeds 1..5 using spoiler.json ONLY as hidden simulator."""
+    RoomLogicIndex, InventorySnapshot = _load_real_logic()
+    if RoomLogicIndex is None or InventorySnapshot is None:
+        pytest.skip("super_metroid.maprando.logic not yet installed")
+
+    repo_root = Path(__file__).resolve().parents[3]
+    seed_paths = [repo_root / "roms" / "maprando" / f"seed_{i}" / "spoiler.json" for i in range(1, 6)]
+    if not all(p.is_file() for p in seed_paths):
+        pytest.skip("roms/maprando/seed_1..5/spoiler.json not available locally")
+
+    logic = RoomLogicIndex.load_default()
+    landing_snes = logic.by_maprando_id(8).snes_room_id
+    mission_impossible_snes = logic.by_maprando_id(60).snes_room_id
+
+    for idx, spoiler_path in enumerate(seed_paths, start=1):
+        world, inv, picked, plans = _simulate_blind_exploration(
+            spoiler_path,
+            logic,
+            InventorySnapshot,
+            max_goals=60,
+        )
+        picked_names = {name for _, _, name in picked}
+
+        # Every plan executed under require_safe_return=True must guarantee safe return.
+        assert all(p.can_return for p in plans)
+
+        # Seeds 1, 2, 4, 5 (and 3) all have SpaceJump as Logic Step 1 item.
+        if idx in (1, 2, 4, 5):
+            assert "SpaceJump" in picked_names, f"Seed {idx} failed to find SpaceJump (got {picked_names})"
+
+        # Seed 2: Landing Site Bottom Left leads to Mission Impossible; must never collect
+        # Mission Impossible's item before having Bombs.
+        if idx == 2:
+            has_bombs = False
+            for room_id, _node_id, item_name in picked:
+                if room_id == mission_impossible_snes:
+                    assert has_bombs, "Seed 2 entered Mission Impossible item without Bombs!"
+                if item_name == "Bombs":
+                    has_bombs = True
+
+        # Seed 3: Landing Site Bottom Right (node 4) is a yellow door -> must never cross it
+        # before acquiring Morph + PowerBomb.
+        if idx == 3:
+            assert world.door_locks.get((landing_snes, 4)) in ("yellow", "blue")
+            if (landing_snes, 4) not in world.opened_doors:
+                assert (landing_snes, 4) in world.blockers

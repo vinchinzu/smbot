@@ -53,7 +53,13 @@ def make_dev_env(*, backend: str | None = None, movie: Path | None = None) -> An
     return make_env(GAME, "NONE", GAME_DIR, render_mode="rgb_array")
 
 
-def make_search_env(*, backend: str | None = None, skip_dsp: bool = False) -> Any:
+def make_search_env(
+    *,
+    backend: str | None = None,
+    skip_dsp: bool = False,
+    rom_path: Path | str | None = None,
+    idle_loop: int = WAIT_FOR_NMI,
+) -> Any:
     """Emulator for a rollout worker that only steps, restores and reads RAM.
 
     snes9x workers get the fast core (``retro_harness.fastcore``) when it is
@@ -62,28 +68,94 @@ def make_search_env(*, backend: str | None = None, skip_dsp: bool = False) -> An
     is also skipped (CPU, WRAM, PPU and SMP stay bit-identical on Super Metroid;
     only use for action-returning searches replayed on the caller's stock core).
     ``FASTCORE=0`` turns it off; ``FASTCORE_SKIP_DSP=0`` forces DSP on.
+
+    When ``rom_path`` is provided, loads that ROM directly via fastcore (e.g. a
+    Map Rando seed). If fastcore is disabled or unavailable, falls back to
+    ``make_dev_env`` only when ``rom_path`` matches the default integration ROM;
+    otherwise raises ``RuntimeError``.
     """
     backend = backend or emulator_backend()
+    use_skip_dsp = skip_dsp and os.environ.get("FASTCORE_SKIP_DSP", "1") != "0"
+    if rom_path is not None:
+        resolved = str(Path(rom_path).resolve())
+        if backend == "snes9x":
+            from retro_harness import fastcore
+
+            if fastcore.available() and os.environ.get("FASTCORE", "1") != "0":
+                return fastcore.make_fast_env(resolved, idle_loop=idle_loop, skip_dsp=use_skip_dsp)
+            default_rom: str | None = None
+            try:
+                add_custom_integrations(GAME_DIR)
+                default_rom = str(
+                    Path(retro.data.get_romfile_path(GAME, retro.data.Integrations.CUSTOM)).resolve()
+                )
+            except Exception:
+                default_rom = None
+            if default_rom is not None and resolved == default_rom:
+                return make_dev_env(backend=backend)
+        raise RuntimeError(
+            f"cannot load custom ROM {resolved} without fastcore "
+            f"(backend={backend!r}, FASTCORE={os.environ.get('FASTCORE', '1')!r}); "
+            "build retro_harness/fastcore and keep FASTCORE enabled"
+        )
     if backend == "snes9x":
         from retro_harness import fastcore
 
         if fastcore.available():
             add_custom_integrations(GAME_DIR)
             rom = retro.data.get_romfile_path(GAME, retro.data.Integrations.CUSTOM)
-            use_skip_dsp = skip_dsp and os.environ.get("FASTCORE_SKIP_DSP", "1") != "0"
-            return fastcore.make_fast_env(rom, idle_loop=WAIT_FOR_NMI, skip_dsp=use_skip_dsp)
+            return fastcore.make_fast_env(rom, idle_loop=idle_loop, skip_dsp=use_skip_dsp)
     return make_dev_env(backend=backend)
+
+
+def env_rom_path(env: Any) -> str | None:
+    """Return the resolved ROM path attached to ``env``, or ``None``."""
+    p = getattr(env, "rom_path", None)
+    if not p:
+        return None
+    return str(Path(p).resolve())
+
+
+def make_maprando_env(
+    rom_path: Path | str,
+    *,
+    render: bool = False,
+    skip_dsp: bool = False,
+    idle_loop: int = WAIT_FOR_NMI,
+) -> Any:
+    """Create a fastcore emulator directly for a Map Rando ROM."""
+    from retro_harness import fastcore
+
+    return fastcore.make_fast_env(
+        Path(rom_path).resolve(),
+        render=render,
+        idle_loop=idle_loop,
+        skip_dsp=skip_dsp,
+    )
 
 
 class SearchEnvFactory:
     """Picklable factory for persistent ``spawn`` search worker pools."""
 
-    def __init__(self, backend: str, skip_dsp: bool = False) -> None:
+    def __init__(
+        self,
+        backend: str,
+        skip_dsp: bool = False,
+        rom_path: Path | str | None = None,
+        idle_loop: int = WAIT_FOR_NMI,
+    ) -> None:
         self.backend = backend
         self.skip_dsp = skip_dsp
+        self.rom_path = str(Path(rom_path).resolve()) if rom_path is not None else None
+        self.idle_loop = idle_loop
 
     def __call__(self) -> Any:
-        return make_search_env(backend=self.backend, skip_dsp=self.skip_dsp)
+        return make_search_env(
+            backend=self.backend,
+            skip_dsp=self.skip_dsp,
+            rom_path=self.rom_path,
+            idle_loop=self.idle_loop,
+        )
 
 
 def endpoint_digest(env: Any) -> str:
