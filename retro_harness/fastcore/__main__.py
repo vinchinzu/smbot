@@ -57,6 +57,33 @@ def snd_block_range(blob: bytes) -> tuple[int, int]:
     raise ValueError("no SND block in state")
 
 
+# Inside SND block:
+#   0..65536:     APU RAM (64 KiB — SPC_DSP writes its echo ring buffer directly here)
+#   65536..65700: SMP registers, timers, and clock (41 * 4B — bit-exact even with skip_dsp=True)
+#   65700..66340: DSP::save_state (640B)
+#   66340..66348: spc::reference_time + spc::remainder (8B — bit-exact even with skip_dsp=True)
+#   66348..66352: SNES::dsp.clock (4B)
+#   66352..66356: SNES::cpu.registers (4B CPU-APU ports — bit-exact even with skip_dsp=True)
+_APU_RAM_SIZE = 65536
+_SMP_STATE_SIZE = _APU_RAM_SIZE + 41 * 4
+_DSP_STATE_SIZE = 640
+
+
+def snd_dsp_ranges(blob: bytes) -> tuple[tuple[int, int], tuple[int, int], tuple[int, int]]:
+    """Byte ranges inside SND touched by SPC_DSP synthesis: APU RAM (echo buffer), DSP state, dsp.clock.
+
+    Leaves SMP registers/timers/clock, spc::reference_time/remainder, and CPU-APU ports
+    completely unmasked and verified even in ``--skip-dsp`` mode.
+    """
+    snd_lo, _snd_hi = snd_block_range(blob)
+    ram_range = (snd_lo, snd_lo + _APU_RAM_SIZE)
+    dsp_lo = snd_lo + _SMP_STATE_SIZE
+    dsp_hi = dsp_lo + _DSP_STATE_SIZE
+    clk_lo = dsp_hi + 8  # after reference_time (4) + remainder (4)
+    clk_hi = clk_lo + 4
+    return ram_range, (dsp_lo, dsp_hi), (clk_lo, clk_hi)
+
+
 def _masks(frames: int, seed: int) -> np.ndarray:
     rng = np.random.default_rng(seed)
     held = rng.choice(np.array(_CHORDS, dtype=np.uint16), size=frames // 4 + 1)
@@ -76,9 +103,10 @@ def verify(rom: str, states: list[str], frames: int, seed: int, idle_loop: int, 
     for path in states:
         start = _read_state(path)
         skip = render_flag_offset(start)
-        snd_lo, snd_hi = snd_block_range(start)
+        dsp_ranges = snd_dsp_ranges(start)
         stock.set_state(start)
-        fast.set_state(start)
+        if not fast.set_state(start):
+            raise RuntimeError(f"fastcore: restore failed on {path}")
         masks = _masks(frames, seed)
         first = None
         for frame, mask in enumerate(masks):
@@ -90,13 +118,15 @@ def verify(rom: str, states: list[str], frames: int, seed: int, idle_loop: int, 
             a, b = bytearray(stock.get_state()), bytearray(fast.get_state())
             a[skip] = b[skip] = 0
             if skip_dsp:
-                a[snd_lo:snd_hi] = b[snd_lo:snd_hi] = b""
+                for lo, hi in dsp_ranges:
+                    a[lo:hi] = b[lo:hi] = b"\x00" * (hi - lo)
             if a != b:
                 first = frame
                 break
         bad += first is not None
+        scope = "exact (bar 1B renderer flag)" if not skip_dsp else "CPU/WRAM/VRAM/PPU/DMA/SRAM/SMP/ports (bar DSP+echo + 1B renderer)"
         print(f"{'OK ' if first is None else 'BAD'} {Path(path).name}: "
-              f"{frames if first is None else first} frames identical", flush=True)
+              f"{frames if first is None else first} frames identical [{scope}]", flush=True)
     print(f"idle-loop passes skipped: cpu={fast.idle_passes_skipped()} smp={fast.smp_idle_passes_skipped()} dsp_reads={fast.dsp_read_count()}")
     return bad
 
@@ -137,7 +167,7 @@ def train(
     skip_dsp: bool = False,
     max_states: int = 8,
 ) -> None:
-    from retro_harness.fastcore import StateSlots
+    from retro_harness.fastcore import STEP_STOP_DEAD, STEP_STOP_GS, StateSlots
 
     if max_states > 0 and len(states) > max_states:
         step = len(states) / max_states
@@ -146,7 +176,7 @@ def train(
     em = env.em
     addrs = np.array([0x0AF6, 0x0AFA, 0x0998, 0x079B, 0x09C2, 0x0A1C], dtype=np.uint32)
     out = np.zeros(len(addrs), dtype=np.uint16)
-    slots = StateSlots.create(em.state_size, 2)
+    slots = StateSlots.create(em.fast_state_size, 4)
     try:
         modes = (True,) if skip_dsp else (False, True)
         for use_skip in modes:
@@ -154,17 +184,28 @@ def train(
             for i, path in enumerate(states):
                 start = _read_state(path)
                 for seed in range(2):
-                    em.set_state(start)
+                    if not em.set_state(start):
+                        raise RuntimeError(f"fastcore train: restore failed on {path}")
                     slots.save(env, 0)
                     masks = _masks(frames, 100 * i + seed)
-                    for idx, mask in enumerate(masks):
-                        if idx & 3 == 0:
-                            em.step_read_u16(int(mask), addrs.ctypes.data, len(addrs), out.ctypes.data)
+                    for idx in range(0, len(masks), 8):
+                        chunk = np.ascontiguousarray(masks[idx : idx + 8], dtype=np.uint16)
+                        if (idx // 8) & 1 == 0 and hasattr(em, "step_until_u16"):
+                            em.step_until_u16(
+                                chunk.ctypes.data, len(chunk), len(chunk),
+                                STEP_STOP_GS | STEP_STOP_DEAD,
+                                0, 0, 0, 0, 0,
+                                addrs.ctypes.data, len(addrs), out.ctypes.data,
+                            )
                         else:
-                            em.step_mask(int(mask))
-                    for _ in range(10):
+                            for j, m in enumerate(chunk):
+                                if j & 3 == 0:
+                                    em.step_read_u16(int(m), addrs.ctypes.data, len(addrs), out.ctypes.data)
+                                else:
+                                    em.step_mask(int(m))
+                    for s_idx in range(4):
                         slots.load(env, 0)
-                        slots.save(env, 1)
+                        slots.save(env, slots.slot(1, s_idx))
                     for _ in range(4):
                         em.set_state(start)
                         em.get_state()

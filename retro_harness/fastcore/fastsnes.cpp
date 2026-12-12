@@ -25,12 +25,25 @@
 
 static uint16_t fs_buttons[2];
 static const char *fs_sysdir = ".";
+static uint64_t fs_rom_hash = 0;
 extern "C" {
 int fs_render = 1;
 int fs_smp_idle_skip = 1;
 int fs_skip_dsp = 0;
 uint64_t fs_smp_skipped = 0;
 uint64_t fs_dsp_reads = 0;
+}
+
+static uint64_t fs_hash_bytes(const void *data, size_t size)
+{
+   const uint8_t *p = static_cast<const uint8_t *>(data);
+   uint64_t h = 14695981039346656037ULL;
+   for (size_t i = 0; i < size; i++)
+   {
+      h ^= static_cast<uint64_t>(p[i]);
+      h *= 1099511628211ULL;
+   }
+   return h ^ static_cast<uint64_t>(size);
 }
 
 static void fs_log(enum retro_log_level, const char *, ...) {}
@@ -85,6 +98,7 @@ FS_API int fs_open(const void *rom, size_t size, const char *path)
    retro_game_info info = {path, rom, size, nullptr};
    if (!retro_load_game(&info))
       return 0;
+   fs_rom_hash = fs_hash_bytes(rom, size);
    retro_reset();
    fs_buttons[0] = fs_buttons[1] = 0;
    retro_run();
@@ -146,6 +160,174 @@ FS_API void fs_run(const uint16_t *masks, int frames)
       fs_buttons[0] = masks[i];
       fs_step();
    }
+}
+
+// Step ``frames`` frames cycling ``masks[0..cycle_len-1]``.
+FS_API void fs_run_cycle(const uint16_t *masks, int cycle_len, int frames)
+{
+   if (cycle_len <= 0 || frames <= 0)
+      return;
+   if (cycle_len == 1)
+   {
+      uint16_t m = masks[0];
+      for (int i = 0; i < frames; i++)
+      {
+         fs_buttons[0] = m;
+         fs_step();
+      }
+      return;
+   }
+   for (int i = 0; i < frames; i++)
+   {
+      fs_buttons[0] = masks[i % cycle_len];
+      fs_step();
+   }
+}
+
+static inline uint16_t fs_ram_u16(const uint8_t *ram, uint32_t addr)
+{
+   return (uint16_t)ram[addr] | ((uint16_t)ram[addr + 1] << 8);
+}
+
+// Batched rollout with early-exit conditions matching Python search loops bit-for-bit.
+// flags:
+//   1  = stop if gs ($0998) != 8
+//   2  = stop if energy ($09C2) == 0
+//   4  = stop if energy < prev_energy (no_damage)
+//   8  = accumulate damage into *hurt_out
+//   16 = stop on region goal (room == goal_room && gs == 8 && in box && optional grounded)
+//   32 = require grounded for goal ((vdir & 0xFF) == 0 && vy == 0 && vy_sub == 0)
+//   64 = stop on door goal (room == goal_room && (gs == 9 || gs == 11) && in box && optional grounded)
+// Returns status:
+//   0 = ran all frames
+//   1 = door transition (gs == 9 || gs == 11) via stop flag
+//   2 = other non-8 gs or energy == 0 via stop flag
+//   4 = took damage (no_damage)
+//   5 = goal matched
+FS_API int fs_step_until_u16(
+   const uint16_t *masks, int cycle_len, int frames,
+   uint32_t flags,
+   int32_t goal_room, int32_t gx0, int32_t gx1, int32_t gy0, int32_t gy1,
+   const uint32_t *addrs, int n_addrs, uint16_t *out,
+   int *frames_run_out, int *hurt_out)
+{
+   const uint8_t *ram = Memory.RAM;
+   int prev_e = (int)fs_ram_u16(ram, 0x09C2);
+   int hurt = 0;
+   int ran = 0;
+   int status = 0;
+   const int64_t fx0 = (int64_t)gx0 << 16;
+   const int64_t fx1 = (int64_t)gx1 << 16;
+   const int64_t fy0 = (int64_t)gy0 << 16;
+   const int64_t fy1 = (int64_t)gy1 << 16;
+   const bool check_goal = (flags & (16u | 64u)) != 0;
+   const bool want_door_goal = (flags & 64u) != 0;
+   const bool want_grounded = (flags & 32u) != 0;
+
+   for (int f = 0; f < frames; f++)
+   {
+      fs_buttons[0] = cycle_len == 1 ? masks[0] : masks[f % cycle_len];
+      fs_step();
+      ran = f + 1;
+
+      if (flags & (4u | 8u | 2u))
+      {
+         int e = (int)fs_ram_u16(ram, 0x09C2);
+         if (flags & 8u)
+         {
+            if (e < prev_e)
+               hurt += prev_e - e;
+            prev_e = e;
+         }
+         else if (flags & 4u)
+         {
+            if (e < prev_e)
+            {
+               status = 4;
+               break;
+            }
+            prev_e = e;
+         }
+         if (check_goal)
+         {
+            uint16_t gs = fs_ram_u16(ram, 0x0998);
+            bool gs_ok = want_door_goal ? (gs == 9 || gs == 11) : (gs == 8);
+            if (gs_ok && (int32_t)fs_ram_u16(ram, 0x079B) == goal_room)
+            {
+               int64_t fx = ((int64_t)fs_ram_u16(ram, 0x0AF6) << 16) | (int64_t)fs_ram_u16(ram, 0x0AF8);
+               int64_t fy = ((int64_t)fs_ram_u16(ram, 0x0AFA) << 16) | (int64_t)fs_ram_u16(ram, 0x0AFC);
+               if (fx >= fx0 && fx <= fx1 && fy >= fy0 && fy <= fy1)
+               {
+                  bool ground_ok = !want_grounded
+                     || ((fs_ram_u16(ram, 0x0B36) & 0xFFu) == 0u
+                         && fs_ram_u16(ram, 0x0B2E) == 0u
+                         && fs_ram_u16(ram, 0x0B2C) == 0u);
+                  if (ground_ok)
+                  {
+                     status = 5;
+                     break;
+                  }
+               }
+            }
+         }
+         if (flags & (1u | 2u))
+         {
+            uint16_t gs = fs_ram_u16(ram, 0x0998);
+            bool bad_gs = (flags & 1u) && gs != 8;
+            bool dead = (flags & 2u) && e <= 0;
+            if (bad_gs || dead)
+            {
+               status = (gs == 9 || gs == 11) ? 1 : 2;
+               break;
+            }
+         }
+      }
+      else
+      {
+         if (check_goal)
+         {
+            uint16_t gs = fs_ram_u16(ram, 0x0998);
+            bool gs_ok = want_door_goal ? (gs == 9 || gs == 11) : (gs == 8);
+            if (gs_ok && (int32_t)fs_ram_u16(ram, 0x079B) == goal_room)
+            {
+               int64_t fx = ((int64_t)fs_ram_u16(ram, 0x0AF6) << 16) | (int64_t)fs_ram_u16(ram, 0x0AF8);
+               int64_t fy = ((int64_t)fs_ram_u16(ram, 0x0AFA) << 16) | (int64_t)fs_ram_u16(ram, 0x0AFC);
+               if (fx >= fx0 && fx <= fx1 && fy >= fy0 && fy <= fy1)
+               {
+                  bool ground_ok = !want_grounded
+                     || ((fs_ram_u16(ram, 0x0B36) & 0xFFu) == 0u
+                         && fs_ram_u16(ram, 0x0B2E) == 0u
+                         && fs_ram_u16(ram, 0x0B2C) == 0u);
+                  if (ground_ok)
+                  {
+                     status = 5;
+                     break;
+                  }
+               }
+            }
+         }
+         if (flags & 1u)
+         {
+            uint16_t gs = fs_ram_u16(ram, 0x0998);
+            if (gs != 8)
+            {
+               status = (gs == 9 || gs == 11) ? 1 : 2;
+               break;
+            }
+         }
+      }
+   }
+
+   if (out && addrs && n_addrs > 0)
+   {
+      for (int i = 0; i < n_addrs; i++)
+         out[i] = fs_ram_u16(ram, addrs[i]);
+   }
+   if (frames_run_out)
+      *frames_run_out = ran;
+   if (hurt_out)
+      *hurt_out = hurt;
+   return status;
 }
 
 // ---------------------------------------------------------------- idle loop
@@ -229,13 +411,21 @@ FS_API void fs_set_idle_loop(uint32_t pc)
 
 FS_API uint64_t fs_idle_skipped(void) { return fs_skipped; }
 
-static constexpr uint64_t FS_RAW_MAGIC = 0x3130574152534621ULL; // "!FSRAW01"
+static constexpr uint64_t FS_RAW_MAGIC_V1 = 0x3130574152534621ULL; // "!FSRAW01" (retired)
+static constexpr uint64_t FS_RAW_MAGIC = 0x3230574152534621ULL;    // "!FSRAW02"
+static constexpr uint32_t FS_RAW_VERSION = 2u;
+static constexpr uint32_t FS_RAW_FLAG_HAS_DSP = 1u << 0;
 
 struct FsRawHeader
 {
    uint64_t magic;
+   uint32_t version;
    uint32_t flags;
+   uint32_t header_size;
+   uint32_t total_size;
    uint32_t sram_size;
+   uint32_t reserved;
+   uint64_t rom_hash;
    SCPUState cpu;
    SRegisters regs;
    SPPU ppu;
@@ -275,81 +465,100 @@ FS_API size_t fs_fast_state_size(void)
 
 FS_API int fs_save_fast(void *out, size_t size)
 {
+   if (!out)
+      return 0;
    if (!fs_can_use_raw())
-      return retro_serialize(out, size);
+      return retro_serialize(out, size) ? 1 : 0;
    size_t need = fs_fast_state_size();
    if (size < need)
       return 0;
    S9xPackStatus();
+   FsRawHeader h;
+   memset(&h, 0, sizeof(h));
+   h.magic = FS_RAW_MAGIC;
+   h.version = FS_RAW_VERSION;
+   h.flags = fs_skip_dsp ? 0u : FS_RAW_FLAG_HAS_DSP;
+   h.header_size = (uint32_t)sizeof(FsRawHeader);
+   h.total_size = (uint32_t)need;
+   h.sram_size = fs_actual_sram_size();
+   h.rom_hash = fs_rom_hash;
+   h.cpu = CPU;
+   h.regs = Registers;
+   h.ppu = PPU;
+   memcpy(h.dma, DMA, sizeof(h.dma));
+   h.timings = Timings;
+   S9xControlPreSaveState(&h.ctl);
+   h.open_bus = OpenBus;
+   h.vram_read_buf = IPPU.VRAMReadBuffer;
+   h.interlace = IPPU.Interlace;
+   h.interlace_obj = IPPU.InterlaceOBJ;
+   h.pseudo_hires = IPPU.PseudoHires;
+   h.max_brightness = IPPU.MaxBrightness;
+   h.icpu_frame = ICPU.Frame;
+   h.do_interlace = GFX.DoInterlace;
+   h.interlace_frame = GFX.InterlaceFrame;
+
    uint8_t *p = static_cast<uint8_t *>(out);
-   FsRawHeader *h = reinterpret_cast<FsRawHeader *>(p);
-   h->magic = FS_RAW_MAGIC;
-   h->flags = fs_skip_dsp ? 0u : 1u;
-   h->sram_size = fs_actual_sram_size();
-   h->cpu = CPU;
-   h->regs = Registers;
-   h->ppu = PPU;
-   memcpy(h->dma, DMA, sizeof(h->dma));
-   h->timings = Timings;
-   S9xControlPreSaveState(&h->ctl);
-   h->open_bus = OpenBus;
-   h->vram_read_buf = IPPU.VRAMReadBuffer;
-   h->interlace = IPPU.Interlace;
-   h->interlace_obj = IPPU.InterlaceOBJ;
-   h->pseudo_hires = IPPU.PseudoHires;
-   h->max_brightness = IPPU.MaxBrightness;
-   h->icpu_frame = ICPU.Frame;
-   h->do_interlace = GFX.DoInterlace;
-   h->interlace_frame = GFX.InterlaceFrame;
-   p += sizeof(FsRawHeader);
+   memcpy(p, &h, sizeof(h)); p += sizeof(h);
    memcpy(p, Memory.RAM, 0x20000u); p += 0x20000u;
    memcpy(p, Memory.VRAM, 0x10000u); p += 0x10000u;
    memcpy(p, Memory.FillRAM, 0x8000u); p += 0x8000u;
    S9xAPUFastSave(p, fs_skip_dsp); p += S9xAPUFastStateSize();
-   if (h->sram_size)
-      memcpy(p, Memory.SRAM, h->sram_size);
+   if (h.sram_size)
+      memcpy(p, Memory.SRAM, h.sram_size);
    return 1;
 }
 
 static int fs_restore_raw(const void *data, size_t size)
 {
+   if (!data || !fs_can_use_raw())
+      return 0;
    size_t need = fs_fast_state_size();
-   if (size < need)
+   if (size < sizeof(FsRawHeader) || size < need)
       return 0;
    const uint8_t *p = static_cast<const uint8_t *>(data);
-   const FsRawHeader *h = reinterpret_cast<const FsRawHeader *>(p);
-   if (h->sram_size != fs_actual_sram_size())
+   FsRawHeader h;
+   memcpy(&h, p, sizeof(h));
+   if (h.magic != FS_RAW_MAGIC || h.version != FS_RAW_VERSION)
       return 0;
+   if (h.header_size != (uint32_t)sizeof(FsRawHeader) || h.total_size != (uint32_t)need)
+      return 0;
+   if (h.sram_size != fs_actual_sram_size() || h.rom_hash != fs_rom_hash)
+      return 0;
+   const uint8_t *apu_ptr = p + sizeof(FsRawHeader) + 0x20000u + 0x10000u + 0x8000u;
+   if (!fs_skip_dsp && (!(h.flags & FS_RAW_FLAG_HAS_DSP) || !S9xAPUFastHasDsp(apu_ptr)))
+      return 0;
+
    uint32 old_flags = CPU.Flags;
-   CPU = h->cpu;
+   CPU = h.cpu;
    CPU.Flags |= old_flags & (DEBUG_MODE_FLAG | TRACE_FLAG | SINGLE_STEP_FLAG | FRAME_ADVANCE_FLAG);
-   Registers = h->regs;
-   PPU = h->ppu;
-   memcpy(DMA, h->dma, sizeof(h->dma));
-   Timings = h->timings;
-   OpenBus = h->open_bus;
-   IPPU.VRAMReadBuffer = h->vram_read_buf;
-   IPPU.Interlace = h->interlace;
-   IPPU.InterlaceOBJ = h->interlace_obj;
-   IPPU.PseudoHires = h->pseudo_hires;
-   IPPU.MaxBrightness = h->max_brightness;
-   ICPU.Frame = h->icpu_frame;
-   GFX.DoInterlace = h->do_interlace;
-   GFX.InterlaceFrame = h->interlace_frame;
+   Registers = h.regs;
+   PPU = h.ppu;
+   memcpy(DMA, h.dma, sizeof(h.dma));
+   Timings = h.timings;
+   OpenBus = h.open_bus;
+   IPPU.VRAMReadBuffer = h.vram_read_buf;
+   IPPU.Interlace = h.interlace;
+   IPPU.InterlaceOBJ = h.interlace_obj;
+   IPPU.PseudoHires = h.pseudo_hires;
+   IPPU.MaxBrightness = h.max_brightness;
+   ICPU.Frame = h.icpu_frame;
+   GFX.DoInterlace = h.do_interlace;
+   GFX.InterlaceFrame = h.interlace_frame;
    p += sizeof(FsRawHeader);
    memcpy(Memory.RAM, p, 0x20000u); p += 0x20000u;
    memcpy(Memory.VRAM, p, 0x10000u); p += 0x10000u;
    memcpy(Memory.FillRAM, p, 0x8000u); p += 0x8000u;
    S9xAPUFastLoad(p, fs_skip_dsp); p += S9xAPUFastStateSize();
-   if (h->sram_size)
-      memcpy(Memory.SRAM, p, h->sram_size);
+   if (h.sram_size)
+      memcpy(Memory.SRAM, p, h.sram_size);
 
    ICPU.ShiftedPB = Registers.PB << 16;
    ICPU.ShiftedDB = Registers.DB << 16;
    S9xSetPCBase(Registers.PBPC);
    S9xUnpackStatus();
    S9xFixCycles();
-   S9xControlPostLoadState(const_cast<SControlSnapshot *>(&h->ctl));
+   S9xControlPostLoadState(&h.ctl);
    if (fs_render)
    {
       memset(IPPU.TileCached[TILE_2BIT], 0, MAX_2BIT_TILES);
@@ -369,18 +578,29 @@ static int fs_restore_raw(const void *data, size_t size)
 }
 
 FS_API size_t fs_state_size(void) { return retro_serialize_size(); }
-FS_API int fs_save(void *out, size_t size) { return retro_serialize(out, size); }
+FS_API int fs_save(void *out, size_t size)
+{
+   if (!out || size < retro_serialize_size())
+      return 0;
+   return retro_serialize(out, size) ? 1 : 0;
+}
 FS_API int fs_restore(const void *data, size_t size)
 {
-   fs_last_cycles = -1; // a restored frame has no pass history: measure two fresh passes
+   if (!data || size == 0)
+      return 0;
    if (size >= sizeof(uint64_t))
    {
       uint64_t magic;
       memcpy(&magic, data, sizeof(magic));
       if (magic == FS_RAW_MAGIC)
          return fs_restore_raw(data, size);
+      if (magic == FS_RAW_MAGIC_V1)
+         return 0;
    }
-   return retro_unserialize(data, size);
+   if (!retro_unserialize(data, size))
+      return 0;
+   fs_last_cycles = -1; // a restored frame has no pass history: measure two fresh passes
+   return 1;
 }
 
 // Restore from ``state`` and step ``frames`` using cycling ``masks[0..cycle_len-1]``,
@@ -390,6 +610,8 @@ FS_API int fs_rollout_u16(
    const uint16_t *masks, int cycle_len, int frames,
    const uint32_t *addrs, int n_addrs, uint16_t *out)
 {
+   if (cycle_len <= 0 || frames < 0)
+      return 0;
    if (state && !fs_restore(state, state_size))
       return 0;
    const uint8_t *ram = Memory.RAM;

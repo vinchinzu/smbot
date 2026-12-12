@@ -22,6 +22,7 @@ from typing import Any, Callable
 
 _WORKER: dict[str, Any] = {}
 _POOLS: dict[tuple[Any, int], Any] = {}
+_POOL_FAST_SIZES: dict[int, int] = {}
 _CTX_SEQ = 0
 
 
@@ -36,6 +37,12 @@ def _worker_init(env_factory: Callable[[], Any]) -> None:
     _WORKER["env"] = env
     _WORKER["ctx_id"] = -1
     _WORKER["ctx"] = None
+
+
+def _worker_fast_state_size() -> int:
+    env = _WORKER.get("env")
+    em = getattr(env, "em", None)
+    return int(getattr(em, "fast_state_size", 0) or 0)
 
 
 def worker_env() -> Any:
@@ -53,6 +60,7 @@ def worker_ctx(ctx_id: int, ctx_path: str, build_fn: Callable[[Any], Any] | None
 
 
 def _close_pool(pool: Any) -> None:
+    _POOL_FAST_SIZES.pop(id(pool), None)
     try:
         pool.terminate()
         pool.join()
@@ -65,6 +73,7 @@ def shutdown_pools() -> None:
     for pool in list(_POOLS.values()):
         _close_pool(pool)
     _POOLS.clear()
+    _POOL_FAST_SIZES.clear()
 
 
 atexit.register(shutdown_pools)
@@ -90,14 +99,60 @@ def get_pool(key: Any, jobs: int, env_factory: Callable[[], Any]) -> tuple[Any, 
     return pool, False
 
 
+def pool_fast_state_size(pool: Any, fallback: int) -> int:
+    """Query and cache the worker's raw snapshot size, or return ``fallback``."""
+    if pool is None or not hasattr(pool, "apply"):
+        return fallback
+    pid = id(pool)
+    cached = _POOL_FAST_SIZES.get(pid)
+    if cached is not None:
+        return cached
+    try:
+        sz = int(pool.apply(_worker_fast_state_size, ()) or 0)
+    except Exception:
+        sz = 0
+    val = sz if sz > 0 else fallback
+    if pool in _POOLS.values():
+        _POOL_FAST_SIZES[pid] = val
+    return val
+
+
+def make_state_slots(start: bytes, count: int, pool: Any = None, *, env: Any = None) -> tuple[Any, int]:
+    """Create compact :class:`StateSlots` sized for raw snapshots when available.
+
+    Returns ``(slots, root_slot)``. When ``fast_state_size < len(start)``, the
+    two banks allocate ``fast_state_size`` per slot (~29% less shared memory)
+    and ``start`` lives once in the tail seed region (``root_slot = StateSlots.SEED``).
+    """
+    from retro_harness.fastcore import StateSlots
+
+    fast_sz = int(getattr(getattr(env, "em", None), "fast_state_size", 0) or 0)
+    if fast_sz <= 0:
+        fast_sz = pool_fast_state_size(pool, len(start))
+    if 0 < fast_sz < len(start):
+        slots = StateSlots.create(fast_sz, count, seed=start)
+        return slots, StateSlots.SEED
+    slots = StateSlots.create(max(len(start), fast_sz), count)
+    return slots, slots.put(0, start)
+
+
 class SearchContext:
     """Context manager publishing one search's config in ``/dev/shm`` for persistent workers."""
 
     def __init__(self, payload: Any) -> None:
         global _CTX_SEQ
+        root = _shm_root()
+        for old in root.glob("fastcore-ctx-*"):
+            parts = old.name.split("-")
+            if len(parts) >= 4:
+                try:
+                    os.kill(int(parts[2]), 0)
+                except ProcessLookupError:
+                    old.unlink(missing_ok=True)
+                except (PermissionError, ValueError):
+                    pass
         _CTX_SEQ += 1
         self.ctx_id = _CTX_SEQ
-        root = _shm_root()
         self.path = str(root / f"fastcore-ctx-{os.getpid()}-{self.ctx_id}.pkl")
         self._payload = payload
 
@@ -112,4 +167,12 @@ class SearchContext:
             pass
 
 
-__all__ = ["SearchContext", "get_pool", "shutdown_pools", "worker_ctx", "worker_env"]
+__all__ = [
+    "SearchContext",
+    "get_pool",
+    "make_state_slots",
+    "pool_fast_state_size",
+    "shutdown_pools",
+    "worker_ctx",
+    "worker_env",
+]

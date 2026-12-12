@@ -13,7 +13,6 @@ RAM.
 from __future__ import annotations
 
 import math
-import multiprocessing
 import time
 from dataclasses import dataclass, replace
 from typing import Any
@@ -169,10 +168,6 @@ def score(spec: MetroidRoom, f: dict[str, Any], start: dict[str, Any]) -> float:
 
 
 # ---------------------------------------------------------------- worker side
-_WORKER: dict[str, Any] = {}
-_ORIG_GET_CONTEXT = multiprocessing.get_context
-
-
 def _row_mask(row: np.ndarray) -> int:
     bits = 0
     for i, v in enumerate(row[:12]):
@@ -183,16 +178,8 @@ def _row_mask(row: np.ndarray) -> int:
 
 def _build_ctx(spec: MetroidRoom) -> dict[str, Any]:
     table = macros(spec.chunk)
-    masks = [tuple(_row_mask(r) for r in m) for m in table]
+    masks = [np.array([_row_mask(r) for r in m], dtype=np.uint16) for m in table]
     return {"spec": spec, "macros": table, "masks": masks}
-
-
-def _init(spec: MetroidRoom, backend: str) -> None:
-    from super_metroid.dev.common import make_search_env
-
-    env = make_search_env(backend=backend, skip_dsp=(backend == "snes9x"))
-    env.reset()
-    _WORKER.update(env=env, **_build_ctx(spec))
 
 
 def _is_exit(spec: MetroidRoom, f: dict[str, Any]) -> bool:
@@ -203,28 +190,33 @@ def _is_exit(spec: MetroidRoom, f: dict[str, Any]) -> bool:
     )
 
 
+def _restore_bytes(em: Any, blob: bytes) -> None:
+    if em.set_state(blob) is False:
+        raise RuntimeError("metroid_search: restore failed")
+
+
 def _expand(job: tuple) -> tuple[int, bytes | None, list]:
-    from retro_harness.fastcore import StateSlots
+    from retro_harness.fastcore import STEP_STOP_DEAD, STEP_STOP_GS, StateSlots
     from retro_harness.fastcore.pool import worker_ctx, worker_env
 
-    if len(job) == 3:
-        key, src, last = job
-        env, spec, table, masks = _WORKER["env"], _WORKER["spec"], _WORKER["macros"], _WORKER["masks"]
-        where, dst = None, 0
-    else:
-        key, src, last, dst, where, ctx_id, ctx_path = job
-        env = worker_env()
-        ctx = worker_ctx(ctx_id, ctx_path, _build_ctx)
-        spec, table, masks = ctx["spec"], ctx["macros"], ctx["masks"]
+    key, src, last, dst, where, ctx_id, ctx_path = job
+    env = worker_env()
+    ctx = worker_ctx(ctx_id, ctx_path, _build_ctx)
+    spec, table, masks = ctx["spec"], ctx["macros"], ctx["masks"]
     em = env.em
     slots = None if where is None else StateSlots.attach(where)
-    restore = em.set_state if slots is None else (lambda s: slots.load(env, s))
+    restore = (lambda b: _restore_bytes(em, b)) if slots is None else (lambda s: slots.load(env, s))
     step_mask = getattr(em, "step_mask", None)
+    run_cycle = getattr(em, "run_cycle", None)
+    step_until = getattr(em, "step_until_u16", None)
     restore(src)
     if last is not None:
-        if step_mask is not None:
+        if run_cycle is not None:
+            lm = masks[last]
+            run_cycle(lm.ctypes.data, len(lm), len(lm))
+        elif step_mask is not None:
             for m in masks[last]:
-                step_mask(m)
+                step_mask(int(m))
         else:
             for action in table[last]:
                 em.set_button_mask(action, 0)
@@ -233,24 +225,36 @@ def _expand(job: tuple) -> tuple[int, bytes | None, list]:
         blob = node = src if last is None else em.get_state()
     else:
         blob, node = None, dst
-        slots.copy(src, dst) if last is None else slots.save(env, dst)
+        if last is None and src != StateSlots.SEED:
+            slots.copy(src, dst)
+        else:
+            slots.save(env, dst)
     wram = getattr(env, "wram", None)
     children = []
     for idx, (macro, mm) in enumerate(zip(table, masks)):
         if idx > 0:
             restore(node)
         hit = None
-        for n, (action, m) in enumerate(zip(macro, mm), start=1):
-            if step_mask is not None:
-                step_mask(m)
-            else:
-                em.set_button_mask(action, 0)
-                em.step()
-            ram = env.data.memory.blocks[0x7E0000] if wram is None else wram
-            gs = _u16(ram, 0x0998)
-            if gs != 8 or not _u16(ram, 0x09C2):
-                hit = n if gs in (9, 11) else -1
-                break
+        if step_until is not None:
+            status, ran, _hurt = step_until(
+                mm.ctypes.data, len(mm), len(mm), STEP_STOP_GS | STEP_STOP_DEAD,
+            )
+            if status == 1:
+                hit = ran
+            elif status != 0:
+                hit = -1
+        else:
+            for n, (action, m) in enumerate(zip(macro, mm), start=1):
+                if step_mask is not None:
+                    step_mask(int(m))
+                else:
+                    em.set_button_mask(action, 0)
+                    em.step()
+                ram = env.data.memory.blocks[0x7E0000] if wram is None else wram
+                gs = _u16(ram, 0x0998)
+                if gs != 8 or not _u16(ram, 0x09C2):
+                    hit = n if gs in (9, 11) else -1
+                    break
         full = features(env.data.memory.blocks[0x7E0000] if wram is None else wram, spec)
         if hit is not None and hit > 0 and not _is_exit(spec, full):
             hit = -1
@@ -259,42 +263,47 @@ def _expand(job: tuple) -> tuple[int, bytes | None, list]:
 
 
 # ---------------------------------------------------------------- parent side
-def search_room(start: bytes, spec: MetroidRoom, first: dict[str, Any], *, label: str) -> tuple[np.ndarray, dict[str, Any]]:
+def search_room(
+    start: bytes,
+    spec: MetroidRoom,
+    first: dict[str, Any],
+    *,
+    label: str,
+    rom_path: str | None = None,
+) -> tuple[np.ndarray, dict[str, Any]]:
     """Fastest macro path from ``start`` through the room's exit hatch."""
-    from retro_harness.fastcore import StateSlots
-    from retro_harness.fastcore.pool import SearchContext, get_pool
+    from pathlib import Path
+    from retro_harness.fastcore.pool import SearchContext, get_pool, make_state_slots
     from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
 
     backend = state_backend(start)
+    resolved_rom = str(Path(rom_path).resolve()) if rom_path else None
     table = macros(spec.chunk)
     best: tuple | None = None
     clock = time.monotonic()
     floor, newest, since = first["killed"], first["killed"], 0
     jobs = rollout_jobs(backend, spec.jobs)
-    custom_pool = multiprocessing.get_context is not _ORIG_GET_CONTEXT
-    slots = StateSlots.create(len(start), max(1, spec.width)) if backend == "snes9x" and not custom_pool else None
-    frontier: list[tuple[Any, int | None, tuple[int, ...]]] = [
-        (slots.put(slots.slot(0, 0), start) if slots is not None else start, None, ())
-    ]
-    if custom_pool:
-        pool = multiprocessing.get_context("spawn").Pool(jobs, initializer=_init, initargs=(spec, backend))
-        owned = True
-    else:
-        skip_dsp = backend == "snes9x"
-        pool, owned = get_pool((backend, skip_dsp, None), jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
+    skip_dsp = backend == "snes9x"
+    pool, owned = get_pool(
+        (backend, skip_dsp, resolved_rom),
+        jobs,
+        SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=resolved_rom),
+    )
+    slots = None
     try:
-        ctx_cm = SearchContext(spec) if not custom_pool else None
-        ctx_info = ctx_cm.__enter__() if ctx_cm is not None else None
-        try:
+        if backend == "snes9x":
+            slots, root = make_state_slots(start, max(1, spec.width), pool=pool)
+        else:
+            root = start
+        frontier: list[tuple[Any, int | None, tuple[int, ...]]] = [(root, None, ())]
+        with SearchContext(spec) as (ctx_id, ctx_path):
             for depth in range(spec.max_frames // spec.chunk):
                 bank = (depth + 1) & 1
-                if slots is not None and ctx_info is not None:
-                    tasks = [
-                        (i, n[0], n[1], slots.slot(bank, i), slots.path, ctx_info[0], ctx_info[1])
-                        for i, n in enumerate(frontier)
-                    ]
-                else:
-                    tasks = [(i, n[0], n[1]) for i, n in enumerate(frontier)]
+                where = None if slots is None else slots.path
+                tasks = [
+                    (i, n[0], n[1], None if slots is None else slots.slot(bank, i), where, ctx_id, ctx_path)
+                    for i, n in enumerate(frontier)
+                ]
                 results = pool.map(_expand, tasks)
                 cands = []
                 for i, blob, children in results:
@@ -343,9 +352,6 @@ def search_room(start: bytes, spec: MetroidRoom, first: dict[str, Any], *, label
                     print(f"[{label}] f={(depth + 1) * spec.chunk} t={time.monotonic() - clock:.0f}s "
                           f"killed={top['killed']}/{top['need']} xy={top['x']},{top['y']} "
                           f"E,M,S={top['E']},{top['M']},{top['S']} left: {left}", flush=True)
-        finally:
-            if ctx_cm is not None:
-                ctx_cm.__exit__(None, None, None)
     finally:
         if owned:
             pool.close()
@@ -374,20 +380,26 @@ def play_metroid_room_searched(session: ControllerSession, spec: MetroidRoom) ->
     actions = last = None
     win_delay = 0
     from super_metroid.routes.controller_common import hold as _hold
+    resolved_rom = getattr(env, "rom_path", None)
     for delay in (0, 4, 8):
-        env.em.set_state(start)
+        if not env.em.set_state(start):
+            raise RuntimeError(f"{label}: restore failed")
         for _ in range(delay):
             env.step(np.zeros(12, dtype=np.int8))
         snap_d = env.em.get_state()
         env.data.update_ram()
         first_d = features(env.data.memory.blocks[0x7E0000], spec)
         try:
-            actions, last = search_room(snap_d, spec, first_d, label=label)
+            actions, last = search_room(
+                snap_d, spec, first_d, label=label,
+                rom_path=str(resolved_rom) if resolved_rom else None,
+            )
             win_delay = delay
             break
         except TimeoutError:
             continue
-    env.em.set_state(start)
+    if not env.em.set_state(start):
+        raise RuntimeError(f"{label}: restore failed")
     env.data.update_ram()
     if actions is None or last is None:
         from super_metroid.routes.kpdr.tourian.metroid_rooms import (

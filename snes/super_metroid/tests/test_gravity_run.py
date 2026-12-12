@@ -62,23 +62,26 @@ def test_damage_budget_drops_paths_that_lose_too_much(monkeypatch) -> None:
     class Pool:
         """The real worker code, in this process."""
 
-        def __init__(self, initializer, initargs) -> None:
-            initializer(*initargs)
+        def __init__(self, factory) -> None:
+            from retro_harness.fastcore.pool import _worker_init
 
-        def __enter__(self):
-            return self
+            _worker_init(factory)
 
-        def __exit__(self, *_exc):
-            return False
+        def close(self) -> None:
+            pass
 
-        def apply(self, _fn, _args):
-            return feat(10, 100)
+        def join(self) -> None:
+            pass
+
+        def apply(self, fn, args):
+            if fn is beam._look:
+                return feat(10, 100)
+            return fn(*args)
 
         def map(self, fn, jobs, chunksize=1):
             return [fn(job) for job in jobs]
 
-    context = SimpleNamespace(Pool=lambda _jobs, initializer, initargs: Pool(initializer, initargs))
-    monkeypatch.setattr(beam.multiprocessing, "get_context", lambda *_: context)
+    monkeypatch.setattr(beam, "get_pool", lambda _key, _jobs, factory: (Pool(factory), True))
     monkeypatch.setattr("super_metroid.dev.common.make_search_env",
                         lambda **_kw: SimpleNamespace(em=Emulator(), reset=lambda: None))
     monkeypatch.setattr(beam, "_step", step)

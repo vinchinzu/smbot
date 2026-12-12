@@ -27,15 +27,23 @@ covers them like any other Skill.
 from __future__ import annotations
 
 import math
-import multiprocessing
 import time
 from dataclasses import dataclass, replace
 from typing import Any, Callable, NamedTuple, Sequence
 
 import numpy as np
 
-from retro_harness.fastcore import StateSlots
-from retro_harness.fastcore.pool import SearchContext, get_pool, worker_ctx, worker_env
+from retro_harness.fastcore import (
+    STEP_GOAL_DOOR,
+    STEP_GOAL_GROUNDED,
+    STEP_GOAL_REGION,
+    STEP_NO_DAMAGE,
+    STEP_STOP_DEAD,
+    STEP_STOP_GS,
+    STEP_TRACK_HURT,
+    StateSlots,
+)
+from retro_harness.fastcore.pool import SearchContext, get_pool, make_state_slots, worker_ctx, worker_env
 from super_metroid.ram import SuperMetroidState
 from super_metroid.rooms.pathfind import InventoryCaps
 from super_metroid.routes.runtime import ControllerSession
@@ -369,20 +377,6 @@ def _words_hold(env: Any, spec: BeamSpec) -> bool:
 
 
 _WORKER: dict[str, Any] = {}
-_ORIG_GET_CONTEXT = multiprocessing.get_context
-
-
-def _init(spec: BeamSpec, backend: str, rom_path: str | None = None) -> None:
-    from super_metroid.dev.common import make_search_env
-
-    use_rom = rom_path if rom_path is not None else spec.rom_path
-    env = (
-        make_search_env(backend=backend)
-        if use_rom is None
-        else make_search_env(backend=backend, rom_path=use_rom)
-    )
-    env.reset()
-    _WORKER.update(env=env, **_build_beam_ctx(spec))
 
 
 def _step(env: Any, action: np.ndarray) -> dict[str, Any]:
@@ -418,17 +412,23 @@ def _step_only(env: Any, action: np.ndarray, mask: int) -> None:
         em.step()
 
 
+def _restore_bytes(em: Any, blob: bytes) -> None:
+    if em.set_state(blob) is False:
+        raise RuntimeError("beam: restore failed")
+
+
 def _build_beam_ctx(spec: BeamSpec) -> dict[str, Any]:
     cum = _guide_cum(spec.guide)
     chords = [chord_cycle(c) for c in spec.chords]
     masks = [tuple(_row_mask(r) for r in cyc) for cyc in chords]
+    masks_arr = [np.array(m, dtype=np.uint16) for m in masks]
     ascending = _guide_ascending(spec.guide)
-    return {"spec": spec, "chords": chords, "masks": masks, "cum": cum, "ascending": ascending}
+    return {"spec": spec, "chords": chords, "masks": masks, "masks_arr": masks_arr, "cum": cum, "ascending": ascending}
 
 
 def _look(blob: bytes) -> dict[str, Any]:
     env = _WORKER["env"] if "env" in _WORKER else worker_env()
-    env.em.set_state(blob)
+    _restore_bytes(env.em, blob)
     return _features(env)
 
 
@@ -440,57 +440,95 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
         env, spec, chords = _WORKER["env"], _WORKER["spec"], _WORKER["chords"]
         chords = [c if c.ndim == 2 else c[None] for c in chords]
         masks = _WORKER.get("masks") or [tuple(_row_mask(r) for r in cyc) for cyc in chords]
+        masks_arr = _WORKER.get("masks_arr") or [np.array(m, dtype=np.uint16) for m in masks]
         cum = _WORKER.get("cum") or _guide_cum(spec.guide)
         asc_mask = _WORKER.get("ascending") or _guide_ascending(spec.guide)
     else:
         energy0, floor, where, ctx_id, ctx_path = layer
         env = worker_env()
         ctx = worker_ctx(ctx_id, ctx_path, _build_beam_ctx)
-        spec, chords, masks, cum, asc_mask = (
-            ctx["spec"], ctx["chords"], ctx["masks"], ctx["cum"], ctx["ascending"],
+        spec, chords, masks, masks_arr, cum, asc_mask = (
+            ctx["spec"], ctx["chords"], ctx["masks"], ctx["masks_arr"], ctx["cum"], ctx["ascending"],
         )
     em = env.em
     slots = None if where is None else StateSlots.attach(where)
-    restore = em.set_state if slots is None else (lambda state: slots.load(env, state))
+    restore = (lambda b: _restore_bytes(em, b)) if slots is None else (lambda state: slots.load(env, state))
     restore(src)
     if last is not None:
-        cyc, cm = chords[last], masks[last]
-        clen = len(cyc)
-        for n in range(spec.chunk):
-            _step_only(env, cyc[n % clen], cm[n % clen])
+        if _step is _ORIG_STEP and hasattr(em, "run_cycle"):
+            ma = masks_arr[last]
+            em.run_cycle(ma.ctypes.data, len(ma), spec.chunk)
+        else:
+            cyc, cm = chords[last], masks[last]
+            clen = len(cyc)
+            for n in range(spec.chunk):
+                _step_only(env, cyc[n % clen], cm[n % clen])
     if slots is None:
         blob = node = src if last is None else em.get_state()
     else:
         blob, node = None, dst
-        slots.copy(src, dst) if last is None else slots.save(env, dst)
+        if last is None and src != StateSlots.SEED:
+            slots.copy(src, dst)
+        else:
+            slots.save(env, dst)
     entry_energy = _u16(env.get_ram() if not hasattr(env, "wram") and hasattr(env, "get_ram") else _wram(env), 0x09C2) if spec.no_damage else 0
     seg_asc = True if not spec.segment_climbing else (asc_mask[seg] if seg < len(asc_mask) else False)
+    use_batched = (
+        _step is _ORIG_STEP
+        and hasattr(em, "step_until_u16")
+        and not spec.climbing
+        and not spec.goal_words
+        and spec.goal in ("region", "door")
+        and isinstance(spec.goal_x[0], int) and isinstance(spec.goal_x[1], int)
+        and isinstance(spec.goal_y[0], int) and isinstance(spec.goal_y[1], int)
+    )
+    if use_batched:
+        b_flags = STEP_STOP_GS | STEP_STOP_DEAD
+        if spec.no_damage:
+            b_flags |= STEP_NO_DAMAGE
+        b_flags |= STEP_GOAL_REGION if spec.goal == "region" else STEP_GOAL_DOOR
+        if spec.goal_grounded:
+            b_flags |= STEP_GOAL_GROUNDED
+        gx0, gx1 = spec.goal_x
+        gy0, gy1 = spec.goal_y
     children = []
-    for idx, (act, cm) in enumerate(zip(chords, masks)):
+    for idx, (act, cm, ma) in enumerate(zip(chords, masks, masks_arr)):
         if idx > 0:
             restore(node)
         hit = None
         feat: dict[str, Any] = {}
         mine = footing
-        energy = entry_energy
-        clen = len(act)
-        for n in range(spec.chunk):
-            feat = _step_fast(env, act[n % clen], cm[n % clen])
-            if spec.no_damage:
-                if feat["E"] < energy:
-                    feat["gs"] = -1
+        if use_batched:
+            status, ran, _hurt = em.step_until_u16(
+                ma.ctypes.data, len(ma), spec.chunk, b_flags,
+                spec.room, gx0, gx1, gy0, gy1,
+                _FEAT_ADDRS.ctypes.data, len(_FEAT_ADDRS), _FEAT_BUF.ctypes.data,
+            )
+            feat = _features_from_words(_FEAT_BUF)
+            if status == 4:
+                feat["gs"] = -1
+            elif status == 5:
+                hit = ran
+        else:
+            energy = entry_energy
+            clen = len(act)
+            for n in range(spec.chunk):
+                feat = _step_fast(env, act[n % clen], cm[n % clen])
+                if spec.no_damage:
+                    if feat["E"] < energy:
+                        feat["gs"] = -1
+                        break
+                    energy = int(feat["E"])
+                if spec.climbing:
+                    mine, held = follow(spec, mine, feat, ascending=seg_asc)
+                    if not held:
+                        feat["gs"] = -1  # fell below the footing: never a node or a hit
+                        break
+                if is_goal(spec, feat) and _words_hold(env, spec):
+                    hit = n + 1
                     break
-                energy = int(feat["E"])
-            if spec.climbing:
-                mine, held = follow(spec, mine, feat, ascending=seg_asc)
-                if not held:
-                    feat["gs"] = -1  # fell below the footing: never a node or a hit
+                if feat["gs"] != 8 or feat["E"] <= 0:
                     break
-            if is_goal(spec, feat) and _words_hold(env, spec):
-                hit = n + 1
-                break
-            if feat["gs"] != 8 or feat["E"] <= 0:
-                break
         if spec.watch or spec.reward or spec.need:
             ram = _wram(env)
             feat["watch"] = tuple(_u16(ram, addr) // div for addr, div in spec.watch)
@@ -591,25 +629,23 @@ def beam_search(
     depth = 0
     skip_dsp = backend == "snes9x"
     asc_mask = _guide_ascending(spec.guide) if spec.segment_climbing else ()
-    custom_pool = multiprocessing.get_context is not _ORIG_GET_CONTEXT
-    slots = StateSlots.create(len(start), max(1, spec.width)) if backend == "snes9x" and not custom_pool else None
-    if custom_pool:
-        pool = multiprocessing.get_context("spawn").Pool(jobs, initializer=_init, initargs=(spec, backend, use_rom))
-        owned = True
-    else:
-        pool, owned = get_pool(
-            (backend, skip_dsp, use_rom),
-            jobs,
-            _make_search_factory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
-        )
+    pool, owned = get_pool(
+        (backend, skip_dsp, use_rom),
+        jobs,
+        _make_search_factory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
+    )
+    slots = None
     try:
         with SearchContext(spec) as (ctx_id, ctx_path):
             first = pool.apply(_look, (start,))
             floor = int(first["E"]) - spec.max_damage if spec.max_damage else 0
-            root = start if slots is None else slots.put(0, start)
+            if backend == "snes9x":
+                slots, root = make_state_slots(start, max(1, spec.width), pool=pool)
+            else:
+                root = start
             frontier.append((root, None, (), 0, footing or start_footing(first)))
             while frontier and depth * k < spec.max_frames:
-                layer = (energy0, floor, None) if custom_pool else (energy0, floor, None if slots is None else slots.path, ctx_id, ctx_path)
+                layer = (energy0, floor, None if slots is None else slots.path, ctx_id, ctx_path)
                 bank = (depth + 1) % 2
                 batch = [(i, node[0], node[1], node[4], node[3], layer,
                           None if slots is None else slots.slot(bank, i)) for i, node in enumerate(frontier)]
@@ -940,6 +976,7 @@ def _sweep_features(ram: Any) -> dict[str, Any]:
 
 _SWEEP_ROWS = tuple(chord(c) for c in _SWEEP_CHORDS)
 _SWEEP_MASKS = tuple(_row_mask(r) for r in _SWEEP_ROWS)
+_SWEEP_MASKS_ARR = tuple(np.array([m], dtype=np.uint16) for m in _SWEEP_MASKS)
 
 
 def _sweep_expand(job: tuple) -> tuple[int, bytes | None, list[tuple[int, int, dict[str, Any]]]]:
@@ -948,26 +985,38 @@ def _sweep_expand(job: tuple) -> tuple[int, bytes | None, list[tuple[int, int, d
     env = worker_env()
     em = env.em
     slots = None if where is None else StateSlots.attach(where)
-    restore = em.set_state if slots is None else (lambda state: slots.load(env, state))
+    restore = (lambda b: _restore_bytes(em, b)) if slots is None else (lambda state: slots.load(env, state))
     restore(src)
     if last is not None:
-        act, mask = _SWEEP_ROWS[last], _SWEEP_MASKS[last]
-        for _ in range(chunk):
-            _step_only(env, act, mask)
+        if _step is _ORIG_STEP and hasattr(em, "run_cycle"):
+            ma = _SWEEP_MASKS_ARR[last]
+            em.run_cycle(ma.ctypes.data, 1, chunk)
+        else:
+            act, mask = _SWEEP_ROWS[last], _SWEEP_MASKS[last]
+            for _ in range(chunk):
+                _step_only(env, act, mask)
     if slots is None:
         blob = node = src if last is None else em.get_state()
     else:
         blob, node = None, dst
-        slots.copy(src, dst) if last is None else slots.save(env, dst)
+        if last is None and src != StateSlots.SEED:
+            slots.copy(src, dst)
+        else:
+            slots.save(env, dst)
+    use_batched = _step is _ORIG_STEP and hasattr(em, "step_until_u16")
     children = []
-    for idx, (act, mask) in enumerate(zip(_SWEEP_ROWS, _SWEEP_MASKS)):
-        restore(node)
-        ram = _wram(env)
-        energy, hurt = _u16(ram, 0x09C2), 0
-        for _ in range(chunk):
-            _step_only(env, act, mask)
-            now = _u16(_wram(env), 0x09C2)
-            hurt, energy = hurt + max(0, energy - now), now
+    for idx, (act, mask, ma) in enumerate(zip(_SWEEP_ROWS, _SWEEP_MASKS, _SWEEP_MASKS_ARR)):
+        if idx > 0:
+            restore(node)
+        if use_batched:
+            _status, _ran, hurt = em.step_until_u16(ma.ctypes.data, 1, chunk, STEP_TRACK_HURT)
+        else:
+            ram = _wram(env)
+            energy, hurt = _u16(ram, 0x09C2), 0
+            for _ in range(chunk):
+                _step_only(env, act, mask)
+                now = _u16(_wram(env), 0x09C2)
+                hurt, energy = hurt + max(0, energy - now), now
         children.append((idx, hurt, _sweep_features(_wram(env))))
     return key, blob, children
 
@@ -994,7 +1043,7 @@ def sweep_drops(
         if scout:
             spawn = frame
             break
-    env.em.set_state(start)
+    _restore_bytes(env.em, start)
     if not spawn:
         return 0
     best: tuple | None = None
@@ -1002,14 +1051,17 @@ def sweep_drops(
     backend = state_backend(start)
     n_jobs = rollout_jobs(backend, jobs)
     skip_dsp = backend == "snes9x"
-    slots = StateSlots.create(len(start), max(1, width)) if backend == "snes9x" else None
     pool, owned = get_pool(
         (backend, skip_dsp, use_rom),
         n_jobs,
         _make_search_factory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
     )
+    slots = None
     try:
-        root = start if slots is None else slots.put(0, start)
+        if backend == "snes9x":
+            slots, root = make_state_slots(start, max(1, width), pool=pool)
+        else:
+            root = start
         frontier: list[tuple] = [(root, None, (), 0.0, 0, first_feature["have"])]
         for depth in range(1, max_frames // chunk + 1):
             bank = depth % 2
@@ -1158,7 +1210,8 @@ def _clear_features(ram: Any, spec: ClearSpec) -> dict[str, Any]:
 def _build_clear_ctx(spec: ClearSpec) -> dict[str, Any]:
     macros = _clear_table(spec)
     masks = [None if flown else tuple(_row_mask(r) for r in rows) for rows, flown in macros]
-    return {"spec": spec, "macros": macros, "masks": masks}
+    masks_arr = [None if m is None else np.array(m, dtype=np.uint16) for m in masks]
+    return {"spec": spec, "macros": macros, "masks": masks, "masks_arr": masks_arr}
 
 
 def _clear_table(spec: ClearSpec) -> list[tuple[np.ndarray, bool]]:
@@ -1178,16 +1231,20 @@ def _clear_expand(job: tuple) -> tuple[int, bytes | None, list]:
     key, src, last, ctx_id, ctx_path, where, dst = job
     env = worker_env()
     ctx = worker_ctx(ctx_id, ctx_path, _build_clear_ctx)
-    spec, macros, masks = ctx["spec"], ctx["macros"], ctx["masks"]
+    spec, macros, masks, masks_arr = ctx["spec"], ctx["macros"], ctx["masks"], ctx["masks_arr"]
     em = env.em
     slots = None if where is None else StateSlots.attach(where)
-    restore = em.set_state if slots is None else (lambda state: slots.load(env, state))
+    restore = (lambda b: _restore_bytes(em, b)) if slots is None else (lambda state: slots.load(env, state))
     restore(src)
     if last is not None:
         lm = masks[last]
         if lm is not None:
-            for row, mask in zip(macros[last][0], lm):
-                _step_only(env, row, mask)
+            if _step is _ORIG_STEP and hasattr(em, "run_cycle"):
+                lma = masks_arr[last]
+                em.run_cycle(lma.ctypes.data, len(lma), len(lma))
+            else:
+                for row, mask in zip(macros[last][0], lm):
+                    _step_only(env, row, mask)
         else:
             for action in _clear_buttons(env, spec, macros[last]):
                 _step_only(env, action, _row_mask(action))
@@ -1195,19 +1252,31 @@ def _clear_expand(job: tuple) -> tuple[int, bytes | None, list]:
         blob = node = src if last is None else em.get_state()
     else:
         blob, node = None, dst
-        slots.copy(src, dst) if last is None else slots.save(env, dst)
+        if last is None and src != StateSlots.SEED:
+            slots.copy(src, dst)
+        else:
+            slots.save(env, dst)
+    use_batched = _step is _ORIG_STEP and hasattr(em, "step_until_u16")
     children = []
-    for idx, (macro, mm) in enumerate(zip(macros, masks)):
-        restore(node)
+    for idx, (macro, mm, ma) in enumerate(zip(macros, masks, masks_arr)):
+        if idx > 0:
+            restore(node)
         hit = None
         if mm is not None:
-            for n, (row, mask) in enumerate(zip(macro[0], mm), start=1):
-                _step_only(env, row, mask)
-                ram = _wram(env)
-                gs, energy = _u16(ram, 0x0998), _u16(ram, 0x09C2)
-                if gs != 8 or energy <= 0:
-                    hit = n if gs in (9, 11) else -1
-                    break
+            if use_batched:
+                status, ran, _hurt = em.step_until_u16(ma.ctypes.data, len(ma), len(ma), STEP_STOP_GS | STEP_STOP_DEAD)
+                if status == 1:
+                    hit = ran
+                elif status != 0:
+                    hit = -1
+            else:
+                for n, (row, mask) in enumerate(zip(macro[0], mm), start=1):
+                    _step_only(env, row, mask)
+                    ram = _wram(env)
+                    gs, energy = _u16(ram, 0x0998), _u16(ram, 0x09C2)
+                    if gs != 8 or energy <= 0:
+                        hit = n if gs in (9, 11) else -1
+                        break
         else:
             for n, action in enumerate(_clear_buttons(env, spec, macro), start=1):
                 _step_only(env, action, _row_mask(action))
@@ -1289,14 +1358,17 @@ def clear_room(
     backend = state_backend(start)
     n_jobs = rollout_jobs(backend, spec.jobs)
     skip_dsp = backend == "snes9x"
-    slots = StateSlots.create(len(start), max(1, spec.width)) if backend == "snes9x" else None
     pool, owned = get_pool(
         (backend, skip_dsp, use_rom),
         n_jobs,
         _make_search_factory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
     )
+    slots = None
     try:
-        root = start if slots is None else slots.put(0, start)
+        if backend == "snes9x":
+            slots, root = make_state_slots(start, max(1, spec.width), pool=pool)
+        else:
+            root = start
         frontier: list[tuple[Any, int | None, tuple[int, ...]]] = [(root, None, ())]
         with SearchContext(spec) as (ctx_id, ctx_path):
             for depth in range(spec.max_frames // spec.chunk):

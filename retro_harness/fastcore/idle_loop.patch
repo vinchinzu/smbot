@@ -1,5 +1,5 @@
 diff --git i/cores/snes/apu/apu.cpp w/cores/snes/apu/apu.cpp
-index 7d934773..3628bce3 100644
+index 7d934773..57877771 100644
 --- i/cores/snes/apu/apu.cpp
 +++ w/cores/snes/apu/apu.cpp
 @@ -205,6 +205,8 @@
@@ -76,13 +76,12 @@ index 7d934773..3628bce3 100644
  }
  
  void S9xAPUTimingSetSpeedup (int ticks)
-@@ -753,6 +771,97 @@ void S9xAPULoadState (uint8 *block)
+@@ -753,6 +771,108 @@ void S9xAPULoadState (uint8 *block)
  	memcpy (SNES::cpu.registers, ptr, 4);
  }
  
-+struct FsApuFastState
++struct FsApuFastMeta
 +{
-+	uint8				apuram[64 * 1024];
 +	int					smp_clock;
 +	unsigned			opcode_number;
 +	unsigned			opcode_cycle;
@@ -102,83 +101,95 @@ index 7d934773..3628bce3 100644
 +
 +size_t S9xAPUFastStateSize (void)
 +{
-+	return sizeof(FsApuFastState);
++	return (64u * 1024u) + sizeof(FsApuFastMeta);
++}
++
++int S9xAPUFastHasDsp (const void *in)
++{
++	const uint8_t *src = static_cast<const uint8_t *>(in);
++	FsApuFastMeta s;
++	memcpy(&s, src + (64u * 1024u), sizeof(s));
++	return s.has_dsp ? 1 : 0;
 +}
 +
 +void S9xAPUFastSave (void *out, int skip_dsp)
 +{
-+	FsApuFastState *s = (FsApuFastState *) out;
++	uint8_t *dst = static_cast<uint8_t *>(out);
 +	SNES::smp.fs_flush_timers();
-+	memcpy(s->apuram, SNES::smp.apuram, 64 * 1024);
-+	s->smp_clock     = SNES::smp.clock;
-+	s->opcode_number = SNES::smp.opcode_number;
-+	s->opcode_cycle  = SNES::smp.opcode_cycle;
-+	s->rd            = SNES::smp.rd;
-+	s->wr            = SNES::smp.wr;
-+	s->dp            = SNES::smp.dp;
-+	s->sp            = SNES::smp.sp;
-+	s->ya            = SNES::smp.ya;
-+	s->bit           = SNES::smp.bit;
-+	s->regs          = SNES::smp.regs;
-+	s->status        = SNES::smp.status;
-+	s->timer0        = SNES::smp.timer0;
-+	s->timer1        = SNES::smp.timer1;
-+	s->timer2        = SNES::smp.timer2;
-+	s->reference_time = spc::reference_time;
-+	s->remainder     = spc::remainder;
-+	s->dsp_clock     = SNES::dsp.clock;
-+	memcpy(s->cpu_regs, SNES::cpu.registers, 4);
++	memcpy(dst, SNES::smp.apuram, 64 * 1024);
++	FsApuFastMeta s;
++	memset(&s, 0, sizeof(s));
++	s.smp_clock     = SNES::smp.clock;
++	s.opcode_number = SNES::smp.opcode_number;
++	s.opcode_cycle  = SNES::smp.opcode_cycle;
++	s.rd            = SNES::smp.rd;
++	s.wr            = SNES::smp.wr;
++	s.dp            = SNES::smp.dp;
++	s.sp            = SNES::smp.sp;
++	s.ya            = SNES::smp.ya;
++	s.bit           = SNES::smp.bit;
++	s.regs          = SNES::smp.regs;
++	s.status        = SNES::smp.status;
++	s.timer0        = SNES::smp.timer0;
++	s.timer1        = SNES::smp.timer1;
++	s.timer2        = SNES::smp.timer2;
++	s.reference_time = spc::reference_time;
++	s.remainder     = spc::remainder;
++	s.dsp_clock     = SNES::dsp.clock;
++	memcpy(s.cpu_regs, SNES::cpu.registers, 4);
 +	if (!skip_dsp)
 +	{
-+		s->has_dsp = 1;
-+		uint8 *p = s->dsp_state;
++		s.has_dsp = 1;
++		uint8 *p = s.dsp_state;
 +		SNES::dsp.save_state(&p);
 +	}
-+	else
-+	{
-+		s->has_dsp = 0;
-+	}
++	memcpy(dst + (64u * 1024u), &s, sizeof(s));
 +}
 +
-+void S9xAPUFastLoad (const void *in, int skip_dsp)
++int S9xAPUFastLoad (const void *in, int skip_dsp)
 +{
-+	const FsApuFastState *s = (const FsApuFastState *) in;
++	const uint8_t *src = static_cast<const uint8_t *>(in);
++	FsApuFastMeta s;
++	memcpy(&s, src + (64u * 1024u), sizeof(s));
++	if (!skip_dsp && !s.has_dsp)
++		return 0;
 +	SNES::smp.fs_timer_pending = 0;
-+	memcpy(SNES::smp.apuram, s->apuram, 64 * 1024);
-+	SNES::smp.clock         = s->smp_clock;
-+	SNES::smp.opcode_number = s->opcode_number;
-+	SNES::smp.opcode_cycle  = s->opcode_cycle;
-+	SNES::smp.rd            = s->rd;
-+	SNES::smp.wr            = s->wr;
-+	SNES::smp.dp            = s->dp;
-+	SNES::smp.sp            = s->sp;
-+	SNES::smp.ya            = s->ya;
-+	SNES::smp.bit           = s->bit;
-+	SNES::smp.regs          = s->regs;
-+	SNES::smp.status        = s->status;
-+	SNES::smp.timer0        = s->timer0;
-+	SNES::smp.timer1        = s->timer1;
-+	SNES::smp.timer2        = s->timer2;
-+	spc::reference_time     = s->reference_time;
-+	spc::remainder          = s->remainder;
-+	SNES::dsp.clock         = s->dsp_clock;
-+	memcpy(SNES::cpu.registers, s->cpu_regs, 4);
-+	if (!skip_dsp && s->has_dsp)
++	memcpy(SNES::smp.apuram, src, 64 * 1024);
++	SNES::smp.clock         = s.smp_clock;
++	SNES::smp.opcode_number = s.opcode_number;
++	SNES::smp.opcode_cycle  = s.opcode_cycle;
++	SNES::smp.rd            = s.rd;
++	SNES::smp.wr            = s.wr;
++	SNES::smp.dp            = s.dp;
++	SNES::smp.sp            = s.sp;
++	SNES::smp.ya            = s.ya;
++	SNES::smp.bit           = s.bit;
++	SNES::smp.regs          = s.regs;
++	SNES::smp.status        = s.status;
++	SNES::smp.timer0        = s.timer0;
++	SNES::smp.timer1        = s.timer1;
++	SNES::smp.timer2        = s.timer2;
++	spc::reference_time     = s.reference_time;
++	spc::remainder          = s.remainder;
++	SNES::dsp.clock         = s.dsp_clock;
++	memcpy(SNES::cpu.registers, s.cpu_regs, 4);
++	if (s.has_dsp)
 +	{
-+		uint8 *p = const_cast<uint8 *>(s->dsp_state);
++		uint8 *p = s.dsp_state;
 +		SNES::dsp.load_state(&p);
 +	}
 +	S9xAPUDropSamples();
++	return 1;
 +}
 +
  static void to_var_from_buf (uint8 **buf, void *var, size_t size)
  {
    memcpy(var, *buf, size);
 diff --git i/cores/snes/apu/apu.h w/cores/snes/apu/apu.h
-index ca0324b9..857c1827 100644
+index ca0324b9..e2928fa4 100644
 --- i/cores/snes/apu/apu.h
 +++ w/cores/snes/apu/apu.h
-@@ -204,11 +204,16 @@ void S9xAPUWritePort (int, uint8);
+@@ -204,11 +204,17 @@ void S9xAPUWritePort (int, uint8);
  void S9xAPUExecute (void);
  void S9xAPUEndScanline (void);
  void S9xAPUSetReferenceTime (int32);
@@ -190,8 +201,9 @@ index ca0324b9..857c1827 100644
  void S9xAPULoadBlarggState(uint8 *oldblock);
  void S9xAPUSaveState (uint8 *);
 +size_t S9xAPUFastStateSize (void);
++int S9xAPUFastHasDsp (const void *in);
 +void S9xAPUFastSave (void *out, int skip_dsp);
-+void S9xAPUFastLoad (const void *in, int skip_dsp);
++int S9xAPUFastLoad (const void *in, int skip_dsp);
  void S9xDumpSPCSnapshot (void);
  bool8 S9xSPCDump (const char *);
  

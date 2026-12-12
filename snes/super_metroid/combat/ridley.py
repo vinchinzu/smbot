@@ -18,7 +18,7 @@ import numpy as np
 
 from retro_harness.actions import snes_action
 from retro_harness.fastcore import StateSlots
-from retro_harness.fastcore.pool import get_pool, worker_env
+from retro_harness.fastcore.pool import get_pool, make_state_slots, worker_env
 from super_metroid.combat.features import (
     boss_defeated_in_state,
     features_from_state,
@@ -1071,6 +1071,7 @@ def play_ridley_autopilot_reactive(session: ControllerSession) -> SuperMetroidSt
 # Unified adaptive Ridley search solver (replaces siloed prkd_ridley.py).
 
 _SEARCH_ACT_CACHE: dict[tuple[str, ...], Any] = {}
+_SEARCH_MASK_CACHE: dict[tuple[str, ...], int] = {}
 
 
 def _sact(*btns: str) -> Any:
@@ -1079,12 +1080,34 @@ def _sact(*btns: str) -> Any:
     return _SEARCH_ACT_CACHE[btns]
 
 
+def _smask(*btns: str) -> int:
+    m = _SEARCH_MASK_CACHE.get(btns)
+    if m is None:
+        row = _sact(*btns)
+        bits = 0
+        for i, v in enumerate(row[:12]):
+            if v:
+                bits |= 1 << i
+        m = _SEARCH_MASK_CACHE[btns] = bits
+    return m
+
+
+def _live_ram(env: Any) -> Any:
+    wram = getattr(env, "wram", None)
+    return wram if wram is not None else env.get_ram()
+
+
+def _restore_state(env: Any, blob: bytes) -> None:
+    if env.em.set_state(blob) is False:
+        raise RuntimeError("ridley_search: restore failed")
+
+
 def _ru16(ram: Any, addr: int) -> int:
     return int(ram[addr]) | (int(ram[addr + 1]) << 8)
 
 
 def _read_ridley_obs(env: Any) -> tuple[int, ...]:
-    r = env.get_ram()
+    r = _live_ram(env)
     rx, ry = _ru16(r, 0x0F7A), _ru16(r, 0x0F7E)
     in_flight = 0
     if _ru16(r, 0x0CCE) > 0:
@@ -1150,8 +1173,10 @@ def _run_ridley_macro(
     seq: list[tuple[str, ...]] = []
     prev_x = False
     fired_chg = False
+    wram = getattr(env, "wram", None)
+    step_mask = getattr(env.em, "step_mask", None)
     for k in range(n_frames):
-        r = env.get_ram()
+        r = wram if wram is not None else env.get_ram()
         hp = _ru16(r, 0x09C2)
         if hp <= 0 or int(r[0x0998]) in (0x13, 0x14, 0x15, 0x16):
             return seq, False, False
@@ -1341,11 +1366,14 @@ def _run_ridley_macro(
             else:
                 btns = ("R", "X")
 
-        env.em.set_button_mask(_sact(*btns), 0)
-        env.em.step()
+        if step_mask is not None:
+            step_mask(_smask(*btns))
+        else:
+            env.em.set_button_mask(_sact(*btns), 0)
+            env.em.step()
         seq.append(btns)
 
-    r = env.get_ram()
+    r = wram if wram is not None else env.get_ram()
     hp = _ru16(r, 0x09C2)
     alive = hp > 0 and int(r[0x0998]) not in (0x13, 0x14, 0x15, 0x16)
     killed = alive and _ru16(r, 0x0FA8) in AI_DEATH
@@ -1386,24 +1414,34 @@ AI_STEER_PEN: dict[int, float] = {
 }
 
 def _ridley_slot_expand(
-    task: tuple[int, int, int | None, int, str, int, int, int, int, int],
-) -> tuple[int, list[tuple[int, tuple[int, ...], bool, int]]]:
-    node_idx, src_slot, last_mid, dst_slot, slots_path, chunk, super_floor, missile_floor, pb_floor, n_macros = task
+    task: tuple[int, Any, int | None, int | None, str | None, int, int, int, int, int],
+) -> tuple[int, bytes | None, list[tuple[int, tuple[int, ...], bool, int]]]:
+    node_idx, src, last_mid, dst_slot, slots_path, chunk, super_floor, missile_floor, pb_floor, n_macros = task
     env = worker_env()
-    slots = StateSlots.attach(slots_path)
-    if last_mid is None:
-        slots.copy(src_slot, dst_slot)
-    else:
-        slots.load(env, src_slot)
+    slots = None if slots_path is None else StateSlots.attach(slots_path)
+    restore = (lambda b: _restore_state(env, b)) if slots is None else (lambda s: slots.load(env, s))
+    restore(src)
+    if last_mid is not None:
         _run_ridley_macro(env, last_mid, chunk, super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor)
-        slots.save(env, dst_slot)
-    r0 = env.get_ram()
+    if slots is None:
+        blob: bytes | None = src if last_mid is None else env.em.get_state()
+        node: Any = blob
+    else:
+        blob, node = None, dst_slot
+        if last_mid is None and src != StateSlots.SEED:
+            slots.copy(src, dst_slot)
+        else:
+            slots.save(env, dst_slot)
+    r0 = _live_ram(env)
     has_ammo = _ru16(r0, 0x09CA) > super_floor or _ru16(r0, 0x09C6) > missile_floor
     out = []
+    first_macro = True
     for mid in range(n_macros):
         if not has_ammo and mid in (11, 12):
             continue
-        slots.load(env, dst_slot)
+        if not first_macro:
+            restore(node)
+        first_macro = False
         _, alive, killed = _run_ridley_macro(
             env, mid, chunk, super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor,
         )
@@ -1412,13 +1450,13 @@ def _ridley_slot_expand(
         obs = _read_ridley_obs(env)
         c538 = 0
         if killed:
-            r = env.get_ram()
+            r = _live_ram(env)
             c538 = sim_c538_duration(
                 _ru16(r, 0x0F7A), _ru16(r, 0x0F7C), _ru16(r, 0x0F7E), _ru16(r, 0x0F80),
                 _ru16(r, 0x0FAA), _ru16(r, 0x0FAC), half_x=_ru16(r, 0x0F82), half_y=_ru16(r, 0x0F84),
             )
         out.append((mid, obs, killed, c538))
-    return node_idx, out
+    return node_idx, blob, out
 
 
 def _plan_ridley_fight(
@@ -1438,17 +1476,16 @@ def _plan_ridley_fight(
     t0 = time.time()
     start_state = env.em.get_state()
     backend = common.state_backend(start_state)
+    skip_dsp = backend == "snes9x"
     n_jobs = max(1, min(jobs, common.rollout_jobs(backend, jobs)))
     n_macros = 14
-    from retro_harness.fastcore.pool import get_pool
-
-    resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
-    slots = StateSlots.create(len(start_state), max(2, width))
+    resolved_rom = str(Path(rom_path).resolve()) if rom_path else common.env_rom_path(env)
     pool, owned = get_pool(
-        (backend, True, resolved_rom),
+        (backend, skip_dsp, resolved_rom),
         n_jobs,
-        common.SearchEnvFactory(backend, skip_dsp=True, rom_path=resolved_rom),
+        common.SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=resolved_rom),
     )
+    slots = None
     best_win: tuple[tuple[int, int, int], tuple[int, ...], tuple[int, ...], int] | None = None
     first_kill_step: int | None = None
     last_obs: list[tuple[int, ...]] = [_read_ridley_obs(env)]
@@ -1460,19 +1497,23 @@ def _plan_ridley_fight(
         return obs[12] - obs[18] * 0.94 - (min(obs[10], 60) * 4.5 if obs[6] == 0 else 0.0) + pen
 
     try:
-        root_slot = slots.put(0, start_state)
-        frontier: list[tuple[int, int | None, tuple[int, ...]]] = [(root_slot, None, ())]
+        if backend == "snes9x":
+            slots, root_node = make_state_slots(start_state, max(2, width), pool=pool)
+        else:
+            root_node = start_state
+        frontier: list[tuple[Any, int | None, tuple[int, ...]]] = [(root_node, None, ())]
         for step_idx in range(1, max_chunks + 1):
             bank = step_idx % 2
+            where = None if slots is None else slots.path
             tasks = [
-                (idx, src_s, last_mid, slots.slot(bank, idx), slots.path, chunk, super_floor, missile_floor, pb_floor, n_macros)
+                (idx, src_s, last_mid, None if slots is None else slots.slot(bank, idx), where, chunk, super_floor, missile_floor, pb_floor, n_macros)
                 for idx, (src_s, last_mid, _) in enumerate(frontier)
             ]
             results = pool.map(_ridley_slot_expand, tasks, chunksize=1)
             cands = []
-            for node_idx, children in results:
+            for node_idx, blob, children in results:
                 path = frontier[node_idx][2]
-                cur_slot = slots.slot(bank, node_idx)
+                cur_node: Any = blob if slots is None else slots.slot(bank, node_idx)
                 for mid, obs, killed, c538 in children:
                     sc = _eval_ridley_obs(obs) - (AI_STEER_PEN.get(obs[13], 0.0) if steer else 0.0)
                     new_path = path + (mid,)
@@ -1483,17 +1524,17 @@ def _plan_ridley_fight(
                         if first_kill_step is None:
                             first_kill_step = step_idx
                     else:
-                        cands.append((sc, cur_slot, mid, new_path, obs))
+                        cands.append((sc, cur_node, mid, new_path, obs))
             if best_win is not None and (first_kill_step is not None and step_idx >= first_kill_step + 3 or not cands):
                 _, win_path, wobs, wc538 = best_win
-                env.em.set_state(start_state)
+                _restore_state(env, start_state)
                 flat: list[tuple[str, ...]] = []
                 for mid in win_path:
                     seq, _, _ = _run_ridley_macro(
                         env, mid, chunk, super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor,
                     )
                     flat.extend(seq)
-                env.em.set_state(start_state)
+                _restore_state(env, start_state)
                 print(
                     f"[ridley_search] KILL planned at chunk {step_idx} ({len(flat)}f, c538~{wc538}f, "
                     f"{time.time()-t0:.1f}s): E={wobs[2]} S={wobs[4]} M={wobs[3]} PB={wobs[5]}",
@@ -1503,7 +1544,7 @@ def _plan_ridley_fight(
             if not cands:
                 raise RuntimeError(f"ridley_search: all beam branches died at chunk {step_idx}")
             cands.sort(key=lambda x: x[0], reverse=True)
-            next_f: list[tuple[int, int | None, tuple[int, ...]]] = []
+            next_f: list[tuple[Any, int | None, tuple[int, ...]]] = []
             next_obs: list[tuple[int, ...]] = []
             seen: dict[tuple[int, int, int, int, int], int] = {}
             picked: set[int] = set()
@@ -1554,7 +1595,8 @@ def _plan_ridley_fight(
                     flush=True,
                 )
     finally:
-        slots.close()
+        if slots is not None:
+            slots.close()
         if owned and hasattr(pool, "close"):
             pool.close()
             pool.join()
@@ -1562,29 +1604,51 @@ def _plan_ridley_fight(
     raise TimeoutError(f"ridley_search: beam did not kill Ridley in {max_chunks*chunk}f (best rHP={b[12]}, E={b[2]})")
 
 
-_R_DROP_ACTS = tuple(snes_action(*b) for b in ((), ("LEFT",), ("RIGHT",), ("LEFT", "B"), ("RIGHT", "B"), ("A",), ("LEFT", "A"), ("RIGHT", "A"), ("LEFT", "B", "A"), ("RIGHT", "B", "A")))
+_R_DROP_BTNS = ((), ("LEFT",), ("RIGHT",), ("LEFT", "B"), ("RIGHT", "B"), ("A",), ("LEFT", "A"), ("RIGHT", "A"), ("LEFT", "B", "A"), ("RIGHT", "B", "A"))
+_R_DROP_ACTS = tuple(snes_action(*b) for b in _R_DROP_BTNS)
+_R_DROP_MASKS = tuple(_smask(*b) for b in _R_DROP_BTNS)
 
 
-def _ridley_drop_expand(task: tuple[int, int, int | None, int, str, int]) -> tuple[int, list[tuple[int, tuple[Any, ...]]]]:
-    idx, src_slot, last_ci, dst_slot, slots_path, chunk = task
+def _ridley_drop_expand(
+    task: tuple[int, Any, int | None, int | None, str | None, int],
+) -> tuple[int, bytes | None, list[tuple[int, tuple[Any, ...]]]]:
+    idx, src, last_ci, dst_slot, slots_path, chunk = task
     env = worker_env()
-    slots = StateSlots.attach(slots_path)
-    if last_ci is None:
-        slots.copy(src_slot, dst_slot)
+    slots = None if slots_path is None else StateSlots.attach(slots_path)
+    restore = (lambda b: _restore_state(env, b)) if slots is None else (lambda s: slots.load(env, s))
+    step_mask = getattr(env.em, "step_mask", None)
+    restore(src)
+    if last_ci is not None:
+        if step_mask is not None:
+            m = _R_DROP_MASKS[last_ci]
+            for _ in range(chunk):
+                step_mask(m)
+        else:
+            act = _R_DROP_ACTS[last_ci]
+            for _ in range(chunk):
+                env.em.set_button_mask(act, 0)
+                env.em.step()
+    if slots is None:
+        blob: bytes | None = src if last_ci is None else env.em.get_state()
+        node: Any = blob
     else:
-        slots.load(env, src_slot)
-        act = _R_DROP_ACTS[last_ci]
-        for _ in range(chunk):
-            env.em.set_button_mask(act, 0)
-            env.em.step()
-        slots.save(env, dst_slot)
+        blob, node = None, dst_slot
+        if last_ci is None and src != StateSlots.SEED:
+            slots.copy(src, dst_slot)
+        else:
+            slots.save(env, dst_slot)
     out = []
-    for ci, act in enumerate(_R_DROP_ACTS):
-        slots.load(env, dst_slot)
-        for _ in range(chunk):
-            env.em.set_button_mask(act, 0)
-            env.em.step()
-        r = env.get_ram()
+    for ci, (act, m) in enumerate(zip(_R_DROP_ACTS, _R_DROP_MASKS)):
+        if ci > 0:
+            restore(node)
+        if step_mask is not None:
+            for _ in range(chunk):
+                step_mask(m)
+        else:
+            for _ in range(chunk):
+                env.em.set_button_mask(act, 0)
+                env.em.step()
+        r = _live_ram(env)
         if _ru16(r, 0x0998) != 8 or _ru16(r, 0x09C2) <= 0:
             continue
         out.append((ci, (
@@ -1592,7 +1656,7 @@ def _ridley_drop_expand(task: tuple[int, int, int | None, int, str, int]) -> tup
             _ru16(r, 0x09CA), _ru16(r, 0x09CE), 1 if ridley_bit_set(env) else 0,
             int(r[0x0B36]), tuple(ridley_drops(env)),
         )))
-    return idx, out
+    return idx, blob, out
 
 
 def _sweep_ridley_drops_targeted(
@@ -1611,25 +1675,31 @@ def _sweep_ridley_drops_targeted(
     env = session.env
     start = env.em.get_state()
     backend = common.state_backend(start)
-    resolved_rom = str(getattr(env, "rom_path", "") or "") or None
+    skip_dsp = backend == "snes9x"
+    resolved_rom = common.env_rom_path(env)
     n_jobs = max(1, min(6, common.rollout_jobs(backend, 6)))
-    slots = StateSlots.create(len(start), max(2, width))
     pool, owned = get_pool(
-        (backend, True, resolved_rom),
+        (backend, skip_dsp, resolved_rom),
         n_jobs,
-        common.SearchEnvFactory(backend, skip_dsp=True, rom_path=resolved_rom),
+        common.SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=resolved_rom),
     )
+    slots = None
     best_win: tuple[tuple[int, int, int, int], tuple[int, ...]] | None = None
     try:
-        root = slots.put(0, start)
-        frontier: list[tuple[int, int | None, tuple[int, ...]]] = [(root, None, ())]
+        if backend == "snes9x":
+            slots, root = make_state_slots(start, max(2, width), pool=pool)
+        else:
+            root = start
+        frontier: list[tuple[Any, int | None, tuple[int, ...]]] = [(root, None, ())]
         for depth in range(1, max_frames // chunk + 1):
             bank = depth % 2
-            batch = [(i, n[0], n[1], slots.slot(bank, i), slots.path, chunk) for i, n in enumerate(frontier)]
+            where = None if slots is None else slots.path
+            batch = [(i, n[0], n[1], None if slots is None else slots.slot(bank, i), where, chunk) for i, n in enumerate(frontier)]
             results = pool.map(_ridley_drop_expand, batch, chunksize=1)
             cands = []
-            for i, children in results:
-                path, cur_slot = frontier[i][2], slots.slot(bank, i)
+            for i, blob, children in results:
+                path = frontier[i][2]
+                cur_node: Any = blob if slots is None else slots.slot(bank, i)
                 for ci, feat in children:
                     sx, sy, e, m, s, pb, bit, vd, drops = feat
                     new_path = path + (ci,)
@@ -1652,7 +1722,7 @@ def _sweep_ridley_drops_targeted(
                     want = [(dx, dy) for k, dx, dy in drops if k in need_k]
                     sc -= (min(abs(dx - sx) + abs(dy - sy) * 0.5 for dx, dy in want) * 1.2) if want else (abs(exit_x - sx) * 2.5)
                     key = (sx // 10, sy // 12, vd, min(pb, need_pb), min(s, need_s), min(m, need_m) // 2, min(e, need_e) // 20)
-                    cands.append((sc, key, (cur_slot, ci, new_path)))
+                    cands.append((sc, key, (cur_node, ci, new_path)))
             if best_win is not None and best_win[0][0] == 0:
                 break
             cands.sort(key=lambda c: -c[0])
@@ -1670,11 +1740,12 @@ def _sweep_ridley_drops_targeted(
             if not frontier:
                 break
     finally:
-        slots.close()
+        if slots is not None:
+            slots.close()
         if owned and hasattr(pool, "close"):
             pool.close()
             pool.join()
-    env.em.set_state(start)
+    _restore_state(env, start)
     if best_win is None:
         return False
     for ci in best_win[1]:
@@ -1883,15 +1954,19 @@ INTRO_LOW_Y = 360  # below this he has risen out of a standing shot's line
 def _shot_lands(env: Any, frames: int = 16) -> bool:
     """Save/restore lookahead: does pressing X now take Ridley's HP down within ``frames``?"""
     snap = env.em.get_state()
-    hp0 = _ru16(env.get_ram(), 0x0F8C)
+    hp0 = _ru16(_live_ram(env), 0x0F8C)
+    step_mask = getattr(env.em, "step_mask", None)
     hit = False
     for k in range(frames):
-        env.em.set_button_mask(_sact("X") if k == 0 else _sact(), 0)
-        env.em.step()
-        if _ru16(env.get_ram(), 0x0F8C) < hp0:
+        if step_mask is not None:
+            step_mask(_smask("X") if k == 0 else 0)
+        else:
+            env.em.set_button_mask(_sact("X") if k == 0 else _sact(), 0)
+            env.em.step()
+        if _ru16(_live_ram(env), 0x0F8C) < hp0:
             hit = True
             break
-    env.em.set_state(snap)
+    _restore_state(env, snap)
     return hit
 
 
@@ -1908,7 +1983,7 @@ def _intro_volley(session: ControllerSession, *, super_floor: int, missile_floor
     env = session.env
     prev_x = placed = False
     for _ in range(480):
-        r = env.get_ram()
+        r = _live_ram(env)
         rai, ry = _ru16(r, 0x0FA8), _ru16(r, 0x0F7E)
         if rai >= AI_INTRO_MAX and ry < INTRO_LOW_Y:
             return

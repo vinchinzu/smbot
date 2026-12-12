@@ -6,8 +6,9 @@
 # and rebuilds with the profile. Check the result with
 # `python -m retro_harness.fastcore verify` before trusting it.
 #
-#   retro_harness/fastcore/build.sh            # -O3 -march=native, LTO (incremental)
+#   retro_harness/fastcore/build.sh                     # -O3 -march=native, LTO (incremental, .d deps)
 #   retro_harness/fastcore/build.sh --pgo ROM STATE...  # plus profile-guided, trained on STATEs
+#   retro_harness/fastcore/build.sh --ubsan             # UBSan build at build/fastcore/snes9x_fast_ubsan.so
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -19,13 +20,16 @@ OUT=$HERE/snes9x_fast_libretro.so
 CXX=${CXX:-g++}
 JOBS=${JOBS:-$(nproc 2>/dev/null || echo 16)}
 
-PGO=0
+MODE=normal
 TRAIN=()
 if [ "${1:-}" = "--pgo" ]; then
-  PGO=1
+  MODE=pgo
   shift
   TRAIN=("$@")
   [ ${#TRAIN[@]} -gt 1 ] || { echo "--pgo needs the ROM and save states to train on" >&2; exit 2; }
+elif [ "${1:-}" = "--ubsan" ]; then
+  MODE=ubsan
+  OUT=$BUILD/snes9x_fast_ubsan.so
 fi
 
 if [ ! -d "$SRC/cores/snes" ]; then
@@ -76,64 +80,100 @@ else
   LD_FLAGS=()
 fi
 OPT=(-O3 -march=native "$LTO_FLAG" -fno-plt -fno-semantic-interposition -ffp-contract=off -fomit-frame-pointer)
+if [ "$MODE" = ubsan ]; then
+  OPT=(-O2 -g -march=native -fno-omit-frame-pointer -ffp-contract=off -fsanitize=undefined -fno-sanitize-recover=alignment)
+fi
 BASE=(-fPIC -fno-rtti -fno-exceptions -w)
 
-compile() { # $1 = object dir, $2 = incremental (0|1), rest = extra flags
-  local obj=$1 inc=$2
-  shift 2
+compile() { # $1 = object dir, $2 = incremental (0|1), $3 = target .so, rest = extra flags
+  local obj=$1 inc=$2 target=$3
+  shift 3
   mkdir -p "$obj"
   local fkey="$CXX|${DEFS[*]}|${OPT[*]}|${BASE[*]}|$*"
   if [ "$inc" = 0 ] || [ ! -f "$obj/.flags" ] || [ "$(cat "$obj/.flags")" != "$fkey" ]; then
-    rm -f "$obj"/*.o
+    rm -f "$obj"/*.o "$obj"/*.d
     printf '%s\n' "$fkey" > "$obj/.flags"
   fi
-  local newest_hdr=0
-  if [ "$inc" = 1 ]; then
-    newest_hdr=$(find "$CORE" -type f \( -name '*.h' -o -name '*.hpp' -o -path '*/core/*.cpp' \) -printf '%T@\n' | sort -nr | head -n1 | cut -d. -f1)
-  fi
   local to_build=()
-  for src in "${SOURCES[@]}" fastsnes; do
-    local in o
-    [ "$src" = fastsnes ] && in="$HERE/fastsnes.cpp" || in="$CORE/$src"
-    o="$obj/$(echo "$src" | tr / _).o"
-    if [ "$inc" = 0 ] || [ ! -f "$o" ] || [ "$in" -nt "$o" ]; then
-      to_build+=("$src")
-    else
-      local omt
-      omt=$(stat -c %Y "$o")
-      if [ "$omt" -lt "${newest_hdr:-0}" ]; then
-        to_build+=("$src")
-      fi
-    fi
-  done
+  if [ "$inc" = 0 ]; then
+    to_build=("${SOURCES[@]}" fastsnes)
+  else
+    mapfile -t to_build < <("${PYTHON:-python3}" - "$HERE" "$CORE" "$obj" "${SOURCES[@]}" fastsnes <<'PY'
+import os, sys
+
+here, core, obj_dir = sys.argv[1], sys.argv[2], sys.argv[3]
+sources = sys.argv[4:]
+
+def deps_from_d(d_path: str) -> list[str] | None:
+    try:
+        text = open(d_path, "r", encoding="utf-8").read()
+    except OSError:
+        return None
+    text = text.replace("\\\n", " ")
+    for line in text.splitlines():
+        if ":" in line:
+            _, rhs = line.split(":", 1)
+            return [tok for tok in rhs.split() if tok]
+    return None
+
+for src in sources:
+    src_path = os.path.join(here, "fastsnes.cpp") if src == "fastsnes" else os.path.join(core, src)
+    stem = src.replace("/", "_")
+    o_path = os.path.join(obj_dir, f"{stem}.o")
+    d_path = os.path.join(obj_dir, f"{stem}.d")
+    if not os.path.exists(o_path):
+        print(src)
+        continue
+    o_mtime = os.path.getmtime(o_path)
+    if os.path.getmtime(src_path) > o_mtime:
+        print(src)
+        continue
+    deps = deps_from_d(d_path)
+    if deps is None:
+        print(src)
+        continue
+    if any((not os.path.exists(p)) or os.path.getmtime(p) > o_mtime for p in deps):
+        print(src)
+PY
+    )
+  fi
   if [ ${#to_build[@]} -gt 0 ]; then
     printf '%s\n' "${to_build[@]}" | xargs -P "$JOBS" -I{} bash -c '
       src={}; [ "$src" = fastsnes ] && in='"$HERE"'/fastsnes.cpp || in='"$CORE"'/$src
-      o='"$obj"'/$(echo "$src" | tr / _).o
-      exec '"$CXX"' '"${INC[*]} ${DEFS[*]} ${OPT[*]} ${BASE[*]}"' '"$*"' -c "$in" -o "$o"'
+      stem=$(echo "$src" | tr / _)
+      o='"$obj"'/"$stem".o
+      d='"$obj"'/"$stem".d
+      exec '"$CXX"' '"${INC[*]} ${DEFS[*]} ${OPT[*]} ${BASE[*]}"' '"$*"' -MMD -MP -MF "$d" -c "$in" -o "$o"'
   fi
-  "$CXX" -shared -fPIC "${OPT[@]}" "${LD_FLAGS[@]}" "$@" -Wl,-Bsymbolic -Wl,--version-script="$HERE/link.T" -o "$OUT.tmp" "$obj"/*.o -lm
-  mv "$OUT.tmp" "$OUT"
+  local link_tmp="${target}.tmp.$$"
+  trap 'rm -f "$link_tmp"' ERR
+  "$CXX" -shared -fPIC "${OPT[@]}" "${LD_FLAGS[@]}" "$@" -Wl,-Bsymbolic -Wl,--version-script="$HERE/link.T" -o "$link_tmp" "$obj"/*.o -lm
+  mv "$link_tmp" "$target"
+  trap - ERR
 }
 
-if [ $PGO = 1 ]; then
+if [ "$MODE" = pgo ]; then
   PROF=$BUILD/pgo
-  rm -rf "$PROF" && mkdir -p "$PROF"
+  TRAIN_SO=$BUILD/snes9x_fast_train.so
+  rm -rf "$PROF" "$TRAIN_SO" && mkdir -p "$PROF"
   if [ $IS_CLANG = 1 ]; then
-    compile "$BUILD/obj-pgo" 0 -fprofile-instr-generate="$PROF/default_%p.profraw"
-    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" FASTCORE_LIB="$OUT" \
+    compile "$BUILD/obj-pgo" 0 "$TRAIN_SO" -fprofile-instr-generate="$PROF/default_%p.profraw"
+    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" FASTCORE_LIB="$TRAIN_SO" \
       "${PYTHON:-python}" -m retro_harness.fastcore train --rom "${TRAIN[0]}" --idle-loop "${IDLE_LOOP:-0}" "${TRAIN[@]:1}"
     llvm-profdata merge -output="$PROF/merged.profdata" "$PROF"/*.profraw
-    compile "$BUILD/obj-pgo" 0 -fprofile-instr-use="$PROF/merged.profdata"
+    compile "$BUILD/obj-pgo" 0 "$OUT" -fprofile-instr-use="$PROF/merged.profdata"
   else
     # One object dir for both passes: the profile files are named after the objects.
-    # Pass 1 skips LTO (-fno-lto) for ~2-3x faster PGO builds; Pass 2 builds with full LTO.
-    compile "$BUILD/obj-pgo" 0 -fno-lto -fprofile-generate -fprofile-dir="$PROF"
-    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" FASTCORE_LIB="$OUT" \
+    # Pass 1 compiles into a separate training binary without LTO so $OUT stays untouched until Pass 2 succeeds.
+    compile "$BUILD/obj-pgo" 0 "$TRAIN_SO" -fno-lto -fprofile-generate -fprofile-dir="$PROF"
+    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" FASTCORE_LIB="$TRAIN_SO" \
       "${PYTHON:-python}" -m retro_harness.fastcore train --rom "${TRAIN[0]}" --idle-loop "${IDLE_LOOP:-0}" "${TRAIN[@]:1}"
-    compile "$BUILD/obj-pgo" 0 -fprofile-use -fprofile-dir="$PROF" -fprofile-partial-training -Wno-missing-profile
+    compile "$BUILD/obj-pgo" 0 "$OUT" -fprofile-use -fprofile-dir="$PROF" -fprofile-partial-training -Wno-missing-profile
   fi
+  rm -f "$TRAIN_SO"
+elif [ "$MODE" = ubsan ]; then
+  compile "$BUILD/obj-ubsan" 1 "$OUT"
 else
-  compile "$BUILD/obj" 1
+  compile "$BUILD/obj" 1 "$OUT"
 fi
 echo "built $OUT"

@@ -8,9 +8,9 @@ skill, kept so V10 rebuilds; it only clears a few entry frames. The Super-spray
 
 from __future__ import annotations
 
-import multiprocessing
 from dataclasses import dataclass
 from itertools import product
+from pathlib import Path
 from typing import Any
 
 from retro_harness.actions import buttons
@@ -187,6 +187,56 @@ class KraidKill:
     rollouts: int
 
 
+def _btn_bit(name: str) -> int:
+    row = buttons(name)
+    for i, v in enumerate(row[:12]):
+        if v:
+            return 1 << i
+    raise ValueError(f"unknown SNES button {name!r}")
+
+
+_BIT_A = _btn_bit("A")
+_BIT_X = _btn_bit("X")
+_BIT_Y = _btn_bit("Y")
+_BIT_SELECT = _btn_bit("SELECT")
+
+
+def _restore_kraid_state(env: Any, blob: bytes) -> None:
+    if env.em.set_state(blob) is False:
+        raise RuntimeError("kraid: restore failed")
+
+
+def _volley_step_fast(env: Any, ram: Any, frame: int, volley: Volley) -> Any:
+    """Step one volley frame without allocating action arrays when ``step_mask`` is available."""
+    shot = volley.wait + volley.fire
+    jump_on = volley.wait <= frame < volley.wait + volley.jump
+    selected = int(ram[0x09D2])
+    switch_btn = None
+    if selected != volley.weapon and frame < shot and frame % 4 < 2:
+        switch_btn = "Y" if selected > volley.weapon else "SELECT"
+    fire_on = (frame < shot) if volley.weapon == 0 else (frame == shot)
+    step_mask = getattr(env.em, "step_mask", None)
+    if step_mask is not None:
+        mask = _BIT_A if jump_on else 0
+        if switch_btn == "Y":
+            mask |= _BIT_Y
+        elif switch_btn == "SELECT":
+            mask |= _BIT_SELECT
+        if fire_on:
+            mask |= _BIT_X
+        step_mask(mask)
+        return _restored_ram(env)
+    keys = ["A"] if jump_on else []
+    if switch_btn is not None:
+        keys.append(switch_btn)
+    if fire_on:
+        keys.append("X")
+    action = buttons(*keys)
+    env.em.set_button_mask(action, 0)
+    env.em.step()
+    return _restored_ram(env)
+
+
 def _volley_step(env: Any, ram: Any, frame: int, volley: Volley) -> tuple[Any, Any]:
     """Play frame ``frame`` of a volley; return ``(action, ram after it)``."""
     shot = volley.wait + volley.fire
@@ -204,27 +254,15 @@ def _volley_step(env: Any, ram: Any, frame: int, volley: Volley) -> tuple[Any, A
 
 
 def _restored_ram(env: Any) -> Any:
+    wram = getattr(env, "wram", None)
+    if wram is not None:
+        return wram
     env.data.update_ram()
     return env.get_ram()
 
 
 def _ram_u16(ram: Any, address: int) -> int:
     return int(ram[address]) | int(ram[address + 1]) << 8
-
-
-_VOLLEY_ENV: dict[str, Any] = {}
-_ORIG_GET_CONTEXT = multiprocessing.get_context
-
-
-def _volley_worker(backend: str, rom_path: str | None = None) -> None:
-    from super_metroid.dev.common import make_search_env
-
-    kwargs: dict[str, Any] = {"backend": backend, "skip_dsp": backend == "snes9x"}
-    if rom_path:
-        kwargs["rom_path"] = rom_path
-    env = make_search_env(**kwargs)
-    env.reset()
-    _VOLLEY_ENV["env"] = env
 
 
 def _try_volleys(
@@ -239,11 +277,11 @@ def _try_volleys(
     from retro_harness.fastcore.pool import worker_env
 
     blob, target_hp, groups = job
-    env = _VOLLEY_ENV["env"] if "env" in _VOLLEY_ENV else worker_env()
+    env = worker_env()
     get_fork = env.em.get_fast_state if hasattr(env.em, "get_fast_state") else env.em.get_state
     landed = []
     for (weapon, wait, jump), fires in groups:
-        env.em.set_state(blob)
+        _restore_kraid_state(env, blob)
         ram = _restored_ram(env)
         energy = _ram_u16(ram, 0x09C2)
         ammo_at = {1: 0x09C6, 2: 0x09CA}.get(weapon)
@@ -252,11 +290,11 @@ def _try_volleys(
         for fire in sorted(fires):
             volley, shot = Volley(weapon, wait, jump, fire), wait + fire
             while frame < shot:
-                _action, ram = _volley_step(env, ram, frame, trunk)
+                ram = _volley_step_fast(env, ram, frame, trunk)
                 frame += 1
             fork, after = get_fork(), ram
             for f in range(shot, shot + 45):
-                _action, after = _volley_step(env, after, f, volley)
+                after = _volley_step_fast(env, after, f, volley)
                 if _ram_u16(after, 0x09C2) == 0 or (
                     ammo_at and f == shot + 4 and _ram_u16(after, ammo_at) >= loaded
                 ):
@@ -273,7 +311,7 @@ def _try_volleys(
                     lost = energy - _ram_u16(after, 0x09C2)
                     landed.append((lost, not held, f + 1, shot, volley))
                     break
-            env.em.set_state(fork)
+            _restore_kraid_state(env, fork)
             ram = _restored_ram(env)
     return landed
 
@@ -293,7 +331,7 @@ def search_kraid_kill(
     emulator where it started.
     """
     from retro_harness.fastcore.pool import get_pool
-    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
+    from super_metroid.dev.common import SearchEnvFactory, env_rom_path, rollout_jobs, state_backend
 
     start = env.em.get_state()
     charge = buttons("X")
@@ -303,17 +341,17 @@ def search_kraid_kill(
             break
     else:
         raise RuntimeError("kraid: phase-one cue never came")
-    env.em.set_state(start)
+    _restore_kraid_state(env, start)
     lead = [charge] * max(0, cue - _EYE_LEAD)
     for action in lead:
         env.step(action)
     backend = state_backend(start)
-    rom_path = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
+    resolved_rom = str(Path(rom_path).resolve()) if rom_path else env_rom_path(env)
     jobs = rollout_jobs(backend, jobs)
     rollouts = 0
 
     def advance(blob: bytes, volley: Volley, frames: int) -> tuple[bytes, list[Any]]:
-        env.em.set_state(blob)
+        _restore_kraid_state(env, blob)
         ram, actions = _restored_ram(env), []
         for frame in range(frames):
             action, ram = _volley_step(env, ram, frame, volley)
@@ -321,7 +359,7 @@ def search_kraid_kill(
         return env.em.get_state(), actions
 
     def mouth_opens_in(blob: bytes) -> int:
-        env.em.set_state(blob)
+        _restore_kraid_state(env, blob)
         for frame in range(1, 151):
             env.step(buttons())
             if read_wram_u16(env, KRAID_FUNCTION) == KRAID_MOUTH_ATTACK:
@@ -332,16 +370,11 @@ def search_kraid_kill(
     root = (env.em.get_state(), lead, KRAID_BODY_HP, 0, ())
     best: tuple | None = None  # (energy lost, kill frame, actions, shots)
     skip_dsp = backend == "snes9x"
-    if multiprocessing.get_context is not _ORIG_GET_CONTEXT:
-        initargs = (backend, rom_path) if rom_path else (backend,)
-        pool = multiprocessing.get_context("spawn").Pool(jobs, initializer=_volley_worker, initargs=initargs)
-        owned = True
-    else:
-        pool, owned = get_pool(
-            (backend, skip_dsp, rom_path),
-            jobs,
-            SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=rom_path),
-        )
+    pool, owned = get_pool(
+        (backend, skip_dsp, resolved_rom),
+        jobs,
+        SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=resolved_rom),
+    )
     try:
 
         def run(blob: bytes, target: int, volleys: list[Volley]) -> list[tuple]:
@@ -434,7 +467,7 @@ def search_kraid_kill(
         if owned:
             pool.close()
             pool.join()
-    env.em.set_state(start)
+    _restore_kraid_state(env, start)
     if best is None:
         raise RuntimeError(f"kraid: no volley sequence kills him ({rollouts} rollouts)")
     return KraidKill(tuple(best[2]), cue, best[1], best[3], rollouts)
@@ -580,45 +613,57 @@ def _kraid_lag_reduced_rise(session: ControllerSession, label: str) -> None:
 
 def _search_kraid_eye_hit(env: Any, *, max_w: int = 38) -> tuple[int, int, int, int] | None:
     """Trunk-reused lookahead for the earliest 0-ammo uncharged beam eye hit."""
-    snap0 = env.em.get_state()
+    get_fork = env.em.get_fast_state if hasattr(env.em, "get_fast_state") else env.em.get_state
+    step_mask = getattr(env.em, "step_mask", None)
+    snap0 = get_fork()
     best: tuple[int, int, int, int] | None = None
     for w in range(0, max_w, 2):
         if best is not None and w >= best[0] - 10:
             break
         for j in (7, 10, 13):
-            env.em.set_state(snap0)
-            env.data.update_ram()
+            _restore_kraid_state(env, snap0)
             for _ in range(w):
-                env.em.set_button_mask(buttons(), 0)
-                env.em.step()
+                if step_mask is not None:
+                    step_mask(0)
+                else:
+                    env.em.set_button_mask(buttons(), 0)
+                    env.em.step()
             trunk_t = w
             for fire in range(4, j + 7, 2):
                 shot_t = w + fire
                 if best is not None and shot_t >= best[0] - 6:
                     break
                 while trunk_t < shot_t:
-                    act = buttons("A") if w <= trunk_t < w + j else buttons()
-                    env.em.set_button_mask(act, 0)
-                    env.em.step()
+                    if step_mask is not None:
+                        step_mask(_BIT_A if w <= trunk_t < w + j else 0)
+                    else:
+                        act = buttons("A") if w <= trunk_t < w + j else buttons()
+                        env.em.set_button_mask(act, 0)
+                        env.em.step()
                     trunk_t += 1
-                fork = env.em.get_state()
+                fork = get_fork()
                 limit = min(shot_t + 32, best[0] if best else 999)
                 for t in range(shot_t, limit):
-                    keys = []
-                    if w <= t < w + j:
-                        keys.append("A")
-                    if t == shot_t:
-                        keys.append("X")
-                    env.em.set_button_mask(buttons(*keys), 0)
-                    env.em.step()
-                    env.data.update_ram()
-                    if read_wram_u16(env, KRAID_FUNCTION) == KRAID_EYE_HIT:
+                    if step_mask is not None:
+                        m = (_BIT_A if w <= t < w + j else 0) | (_BIT_X if t == shot_t else 0)
+                        step_mask(m)
+                    else:
+                        keys = []
+                        if w <= t < w + j:
+                            keys.append("A")
+                        if t == shot_t:
+                            keys.append("X")
+                        env.em.set_button_mask(buttons(*keys), 0)
+                        env.em.step()
+                    ram = _restored_ram(env)
+                    if _ram_u16(ram, KRAID_FUNCTION) == KRAID_EYE_HIT:
                         if best is None or t + 1 < best[0]:
                             best = (t + 1, w, j, fire)
                         break
-                env.em.set_state(fork)
-    env.em.set_state(snap0)
-    env.data.update_ram()
+                _restore_kraid_state(env, fork)
+    _restore_kraid_state(env, snap0)
+    if not hasattr(env, "wram"):
+        env.data.update_ram()
     return best
 
 
@@ -633,6 +678,8 @@ def _search_kraid_volley_step(
     wide: bool = False,
 ) -> list[tuple[int, int, int, int, int]]:
     """Trunk-reused lookahead for one shot in Kraid's Phase-1 quick-kill volley."""
+    get_fork = env.em.get_fast_state if hasattr(env.em, "get_fast_state") else env.em.get_state
+    step_mask = getattr(env.em, "step_mask", None)
     hits: list[tuple[int, int, int, int, int]] = []
     if wide:
         jumps = (0, 3, 5, 7, 9, 11, 13)
@@ -644,43 +691,53 @@ def _search_kraid_volley_step(
             break
         for j in jumps:
             fires = [fi for fi in (0, 2, 4, 6, 8, 10) if j == 0 or fi <= j + 2] if j > 0 else [0]
-            env.em.set_state(blob)
-            env.data.update_ram()
-            ammo0 = read_wram_u16(env, ammo_addr)
+            _restore_kraid_state(env, blob)
+            ram = _restored_ram(env)
+            ammo0 = _ram_u16(ram, ammo_addr)
             trunk_t = 0
             for fire in fires:
                 shot_t = w + fire
                 while trunk_t < shot_t:
-                    st = parse_env_state(env)
-                    keys = []
-                    if st.selected_item != want_w and trunk_t % 2 == 0:
-                        keys.append("Y" if st.selected_item > want_w else "SELECT")
-                    if w <= trunk_t < w + j:
-                        keys.append("A")
-                    env.em.set_button_mask(buttons(*keys), 0)
-                    env.em.step()
-                    env.data.update_ram()
+                    sel = int(ram[0x09D2])
+                    if step_mask is not None:
+                        m = _BIT_A if w <= trunk_t < w + j else 0
+                        if sel != want_w and trunk_t % 2 == 0:
+                            m |= _BIT_Y if sel > want_w else _BIT_SELECT
+                        step_mask(m)
+                    else:
+                        keys = []
+                        if sel != want_w and trunk_t % 2 == 0:
+                            keys.append("Y" if sel > want_w else "SELECT")
+                        if w <= trunk_t < w + j:
+                            keys.append("A")
+                        env.em.set_button_mask(buttons(*keys), 0)
+                        env.em.step()
+                    ram = _restored_ram(env)
                     trunk_t += 1
-                fork = env.em.get_state()
+                fork = get_fork()
                 for t in range(shot_t, shot_t + 36):
-                    keys = []
-                    if w <= t < w + j:
-                        keys.append("A")
-                    if t == shot_t:
-                        keys.append("X")
-                    env.em.set_button_mask(buttons(*keys), 0)
-                    env.em.step()
-                    env.data.update_ram()
-                    if t == shot_t + 4 and read_wram_u16(env, ammo_addr) >= ammo0:
+                    if step_mask is not None:
+                        m = (_BIT_A if w <= t < w + j else 0) | (_BIT_X if t == shot_t else 0)
+                        step_mask(m)
+                    else:
+                        keys = []
+                        if w <= t < w + j:
+                            keys.append("A")
+                        if t == shot_t:
+                            keys.append("X")
+                        env.em.set_button_mask(buttons(*keys), 0)
+                        env.em.step()
+                    ram = _restored_ram(env)
+                    if t == shot_t + 4 and _ram_u16(ram, ammo_addr) >= ammo0:
                         break
-                    if read_wram_u16(env, 0x0F8C) <= target_hp:
-                        vb = read_wram_u16(env, KRAID_ANIMATION)
-                        vc = read_wram_u16(env, KRAID_ANIMATION_TIMER)
+                    if _ram_u16(ram, 0x0F8C) <= target_hp:
+                        vb = _ram_u16(ram, KRAID_ANIMATION)
+                        vc = _ram_u16(ram, KRAID_ANIMATION_TIMER)
                         if (not req_hold) or (vb == KRAID_HALF_OPEN_MOUTH and vc >= 55):
                             hits.append((t + 1, shot_t + 1, w, j, fire))
                         break
-                env.em.set_state(fork)
-                env.data.update_ram()
+                _restore_kraid_state(env, fork)
+                ram = _restored_ram(env)
     hits.sort(key=lambda h: (h[0], h[1]) if target_hp == 0 else (h[1], h[0]))
     out: list[tuple[int, int, int, int, int]] = []
     seen: set[tuple[int, int]] = set()
@@ -698,15 +755,15 @@ def _search_kraid_volley_step(
 def _play_volley_segment(
     env: Any, blob: bytes, want_w: int, w: int, j: int, fire: int, steps: int
 ) -> tuple[bytes, list[Any]]:
-    env.em.set_state(blob)
-    env.data.update_ram()
+    _restore_kraid_state(env, blob)
+    ram = _restored_ram(env)
     acts: list[Any] = []
     shot_t = w + fire
     for t in range(steps):
-        st = parse_env_state(env)
+        sel = int(ram[0x09D2])
         keys = []
-        if st.selected_item != want_w and t < shot_t and t % 2 == 0:
-            keys.append("Y" if st.selected_item > want_w else "SELECT")
+        if sel != want_w and t < shot_t and t % 2 == 0:
+            keys.append("Y" if sel > want_w else "SELECT")
         if w <= t < w + j:
             keys.append("A")
         if t == shot_t:
@@ -715,8 +772,9 @@ def _play_volley_segment(
         acts.append(act)
         env.em.set_button_mask(act, 0)
         env.em.step()
-        env.data.update_ram()
-    return env.em.get_state(), acts
+        ram = _restored_ram(env)
+    get_st = env.em.get_fast_state if hasattr(env.em, "get_fast_state") else env.em.get_state
+    return get_st(), acts
 
 
 def _search_kraid_quick_volley(

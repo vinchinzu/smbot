@@ -510,34 +510,31 @@ def test_beam_and_race_rom_path_plumbing(monkeypatch: pytest.MonkeyPatch) -> Non
     cspec = beam.ClearSpec(room=0x91F8, targets=(0xE4BF,), exit_x=100, rom_path="/tmp/rando_seed.sfc")
     assert cspec.rom_path == "/tmp/rando_seed.sfc"
 
-    # race_map inherits rom_path from session.env.rom_path
-    captured_initargs: list[tuple[Any, ...]] = []
+    # race_map inherits rom_path from session.env.rom_path through the production get_pool path
+    captured_race: list[tuple[Any, Any]] = []
 
     class _FakeRacePool:
-        def __init__(self, n: int, init: Any, initargs: tuple[Any, ...]) -> None:
-            captured_initargs.append(initargs)
+        def close(self) -> None:
+            pass
 
-        def __enter__(self) -> _FakeRacePool:
-            return self
-
-        def __exit__(self, *exc: Any) -> None:
+        def join(self) -> None:
             pass
 
         def map(self, fn: Any, tasks: list[Any], chunksize: int = 1) -> list[Any]:
             return [42 for _ in tasks]
 
-    monkeypatch.setattr(
-        race.multiprocessing,
-        "get_context",
-        lambda mode: SimpleNamespace(Pool=_FakeRacePool),
-    )
+    def _fake_race_get_pool(key: Any, jobs: int, factory: Any) -> tuple[_FakeRacePool, bool]:
+        captured_race.append((key, factory.rom_path))
+        return _FakeRacePool(), True
+
+    monkeypatch.setattr(race, "get_pool", _fake_race_get_pool)
     fake_session = SimpleNamespace(
         env=SimpleNamespace(em=SimpleNamespace(get_state=lambda: b"state"), rom_path="/tmp/rando_seed.sfc"),
         state=None,
     )
     res = race.race_map(fake_session, lambda env, job: job, [1, 2])
     assert res == [42, 42]
-    assert captured_initargs == [(b"state", "/tmp/rando_seed.sfc")]
+    assert captured_race == [(("snes9x", True, "/tmp/rando_seed.sfc"), "/tmp/rando_seed.sfc")]
 
 
 # ------------------------------------------------------------ door_exit tests
