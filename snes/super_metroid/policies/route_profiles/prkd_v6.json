@@ -1,6 +1,6 @@
 {
-  "policy_id": "prkd_v5_integrated",
-  "description": "PRKD v5 integrated candidate: all v5 boss/route wins + Phantoon R52/R53 + V5-24 Baby Skip + W7 Escape.",
+  "policy_id": "prkd_v6",
+  "description": "PRKD v6 speed optimization targeting sub-WR (<40:43.08 e2e / 146,585f) from audited v5 47:30.90",
   "route_variant": "prkd",
   "leg_plan": {
     "plan": "docs/routes/prkd_route.json",

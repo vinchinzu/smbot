@@ -115,8 +115,8 @@ def open_right_green_door(
     """Open an east green Super door with 1 verified Super, cancel to beam, and settle."""
     if session.state.super_missiles < 1:
         raise RuntimeError(f"{label}: need >=1 Super for green door to 0x{target_room:04X}")
-    if session.state.vertical_direction == 0 and not session.state.facing_right:
-        hold(session, 1, "RIGHT", reason=f"{label}_face_r")
+    if session.state.vertical_direction == 0 and (not session.state.facing_right or session.state.pose not in (1, 9, 10, 11, 12)):
+        hold(session, 2, "RIGHT", reason=f"{label}_face_r")
     fast_select_weapon(session, 2, label=f"{label}_sel_s")
     s_before = session.state.super_missiles
     for _ in range(4):

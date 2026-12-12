@@ -913,21 +913,11 @@ def play_eye_to_kraid_reactive(session: ControllerSession) -> SuperMetroidState:
 
 
 def _open_eye_and_enter(session: ControllerSession, label: str) -> SuperMetroidState:
-    """From the right ledge: one Super in the open eye, then through the door."""
+    """From the right ledge: one Super in the open eye, cancel to beam, open door as eye dies."""
     from super_metroid.ram import read_wram_u16
     from super_metroid.routes.controller_common import fast_select_weapon, moonwalk_steer
 
     env = session.env
-    for _ in range(30):
-        st = session.state
-        if 442 <= st.samus_x <= 458 and st.samus_y <= 400 and st.vertical_direction == 0:
-            break
-        if st.samus_y > 400 and st.vertical_direction == 0:
-            hold(session, 16, "RIGHT", "B", "A", reason=f"{label}_reledge")
-            continue
-        hold(session, 1, *moonwalk_steer(st, 450, tol=4, dash=False), reason=f"{label}_seat")
-
-    fast_select_weapon(session, 2, label=f"{label}_s")
     eye_slot = next(
         (slot for slot in range(40) if read_wram_u16(env, 0x1C37 + slot * 2) == 0xDB56),
         None,
@@ -935,11 +925,20 @@ def _open_eye_and_enter(session: ControllerSession, label: str) -> SuperMetroidS
     s0 = session.state.super_missiles
     for f in range(260):
         st = session.state
+        if st.selected_item != 2:
+            keys = ["RIGHT"] if st.samus_x < 448 else (["LEFT"] if st.samus_x > 456 else [])
+            if f % 2 == 0:
+                keys.append("SELECT" if st.selected_item < 2 else "Y")
+            hold(session, 1, *keys, reason=f"{label}_sel_s")
+            continue
         if st.samus_y > 400:
             hold(session, 1, "RIGHT", "B", *(("A",) if st.vertical_direction == 0 or f % 18 < 12 else ()), reason=f"{label}_reup")
             continue
-        if st.samus_x < 442:
+        if st.samus_x < 440:
             hold(session, 1, "RIGHT", reason=f"{label}_step")
+            continue
+        if st.samus_x > 458:
+            hold(session, 1, "LEFT", reason=f"{label}_back")
             continue
         if not st.facing_right and st.vertical_direction == 0:
             hold(session, 1, "RIGHT", reason=f"{label}_face")
@@ -948,25 +947,30 @@ def _open_eye_and_enter(session: ControllerSession, label: str) -> SuperMetroidS
             hold(session, 2, "RIGHT", "X", reason=f"{label}_super")
             if session.state.super_missiles < s0:
                 break
-        hold(session, 1, reason=f"{label}_wait")
-    for _ in range(70):
-        if eye_slot is None:
-            break
-        pid = read_wram_u16(env, 0x1C37 + eye_slot * 2)
-        instr = read_wram_u16(env, 0x1D27 + eye_slot * 2)
-        if pid != 0xDB56 or instr >= 0xD870:
-            break
-        hold(session, 1, reason=f"{label}_die")
-
-    fast_select_weapon(session, 0, label=f"{label}_b")
+        else:
+            hold(session, 1, reason=f"{label}_wait")
+    if session.state.selected_item != 0:
+        fast_select_weapon(session, 0, label=f"{label}_b")
     for f in range(360):
         st = session.state
         if st.room_id == ROOM_KRAID and st.game_state == 8 and not st.door_transition:
             return st
         if st.room_id == ROOM_KRAID or st.door_transition:
             hold(session, 1, reason=f"{label}_settle")
-        elif st.samus_y > 400:
+            continue
+        pid = read_wram_u16(env, 0x1C37 + eye_slot * 2) if eye_slot is not None else 0
+        if st.samus_y > 400:
             hold(session, 1, "RIGHT", "B", *(("A",) if f % 20 < 14 else ()), reason=f"{label}_up")
+        elif pid == 0xDB56:
+            # Stay at x=448..458 (avoiding lip-pin pose 137) and pulse beam as eye finishes dying.
+            keys = []
+            if st.samus_x > 458:
+                keys.append("LEFT")
+            elif st.samus_x < 448 or not st.facing_right:
+                keys.append("RIGHT")
+            if f >= 50 and f % 3 == 0:
+                keys.append("X")
+            hold(session, 1, *keys, reason=f"{label}_die")
         else:
-            hold(session, 1, "RIGHT", "B", *(("X",) if f % 7 == 0 else ()), reason=f"{label}_enter")
+            hold(session, 1, "RIGHT", "B", *(("X",) if f % 3 == 0 else ()), reason=f"{label}_enter")
     raise TimeoutError(f"{label}: Kraid room did not settle: {session.state}")

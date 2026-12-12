@@ -79,11 +79,9 @@ def play_prkd_main_street_to_fish_tank(session: ControllerSession) -> SuperMetro
         room=ROOM_MAIN_STREET,
         guide=(
             (state.samus_x, state.samus_y),
-            (320, 1915),
-            (230, 1890),
-            (210, 1800),
-            (240, 1715),
-            (320, 1675),
+            (330, 1890),
+            (285, 1790),
+            (330, 1690),
             (480, 1664),
             (640, 1664),
             (750, 1664),
@@ -93,12 +91,12 @@ def play_prkd_main_street_to_fish_tank(session: ControllerSession) -> SuperMetro
         goal_x=(720, 768),
         goal_y=(1610, 1705),
         chunk=3,
-        width=280,
+        width=260,
         per_cell=35,
-        tube=110.0,
-        max_frames=650,
+        tube=120.0,
+        max_frames=360,
         max_drop=64,
-        miss_cost=40.0,
+        miss_cost=30.0,
         footing_quota=0.25,
         energy_weight=8.0,
         smooth=True,
@@ -107,157 +105,114 @@ def play_prkd_main_street_to_fish_tank(session: ControllerSession) -> SuperMetro
 
 
 def play_prkd_fish_tank_to_everest(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 153 (0xD017 -> 0xD0B9): wall-jump up the west chimney to c12 ledge, open ceiling hatch, enter."""
+    """PRKD Row 153 (0xD017 -> 0xD0B9): climb west chimney to c12, open west ceiling hatch (c6..9), enter."""
     from super_metroid.routes.controller_common import read_room_tile_type
+    from super_metroid.routes.skills.beam import play_beam
 
     label = "prkd_fish_tank_to_everest"
     require_room(session, ROOM_FISH_TANK, label)
-    state = session.state
-    if state.selected_item:
+    if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_item_cancel")
-    # Climb the west chimney to the c12 ledge as a damage-free beam leg first. The scripted
-    # wall jumps below take two 20 HP fish hits and can fall back from y~130 (PRKD v3 r153),
-    # and Mt. Everest's vertical spark next room needs E>=76 (a spark stops at 29 energy).
-    from super_metroid.routes.skills.beam import play_beam as _play_beam
 
-    st = session.state
-    move_chords = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B")
-    chimney = BeamSpec(
-        room=ROOM_FISH_TANK,
-        guide=((st.samus_x, st.samus_y), (160, 640), (110, 540), (140, 420), (120, 300),
-               (80, 200), (110, 135), (196, 135)),
-        chords=move_chords, goal_x=(188, 280), goal_y=(96, 146), goal_grounded=True,
-        chunk=3, width=240, per_cell=35, tube=120.0, no_damage=True,
-        max_frames=360, max_drop=120, miss_cost=20.0, footing_quota=0.28,
-    )
-    try:
-        _play_beam(session, chimney, label=f"{label}_chimney")
-        climbed = True
-    except TimeoutError:
-        climbed = False
-    if not climbed:
-        for _ in range(40):
-            if session.state.samus_x >= 105:
-                break
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_approach")
-        d = "RIGHT"
-        hold(session, 24, "RIGHT", "B", "A", reason=f"{label}_j0")
-        prev_x = -1
-        touch = 0
-        for _ in range(450):
-            st = session.state
-            if st.vertical_direction == 0 and st.samus_y <= 145 and st.samus_x >= 188:
-                break
-            if st.vertical_direction == 0 and st.velocity_y == 0:
-                d = "RIGHT" if st.samus_x < 110 else "LEFT"
-                hold(session, 22, d, "B", "A", reason=f"{label}_rejump")
-                touch = 0
-                prev_x = -1
-                continue
-            touch = touch + 1 if st.samus_x == prev_x else 0
-            prev_x = st.samus_x
-            if st.pose == 83 or (touch >= 2 and d == "RIGHT"):
-                if st.pose != 83:
-                    hold(session, 2, "LEFT", reason=f"{label}_lr")
-                hold(session, 2, "LEFT", "A", reason=f"{label}_kr")
-                if st.samus_y <= 360 and st.samus_x >= 170:
-                    hold(session, 16, "RIGHT", "B", "A", reason=f"{label}_swj_r")
-                    d = "RIGHT"
-                else:
-                    d = "LEFT"
-                    hold(session, 14, d, "B", "A", reason=f"{label}_fr")
-                touch = 0
-                prev_x = -1
-            elif st.pose == 84 or (touch >= 2 and d == "LEFT"):
-                if st.pose != 84:
-                    hold(session, 2, "RIGHT", reason=f"{label}_ll")
-                hold(session, 2, "RIGHT", "A", reason=f"{label}_kl")
-                d = "RIGHT"
-                hold(session, 14, d, "B", "A", reason=f"{label}_fl")
-                touch = 0
-                prev_x = -1
-            else:
-                hold(session, 1, d, "B", "A", reason=f"{label}_s")
-    # Cross east across the upper Fish Tank ledges to the c55..56 platform directly under the east ceiling hatch.
-    from super_metroid.routes.skills.beam import play_beam
-
-    st = session.state
-    high_cross = BeamSpec(
-        room=ROOM_FISH_TANK,
-        guide=(
-            (st.samus_x, st.samus_y),
-            (380, 145),
-            (575, 155),
-            (780, 107),
-            (896, 107),
-        ),
-        chords=move_chords,
-        goal_x=(875, 916),
-        goal_y=(96, 118),
-        goal_grounded=True,
-        chunk=3,
-        width=260,
-        per_cell=35,
-        tube=160.0,
-        max_frames=360,
-        max_drop=180,
-        miss_cost=20.0,
-        footing_quota=0.25,
-        energy_weight=6.0,
-        no_damage=True,
-        smooth=True,
-    )
-    cross_spec = BeamSpec(
-        room=ROOM_FISH_TANK,
-        guide=(
-            (st.samus_x, st.samus_y),
-            (330, 235),
-            (460, 267),
-            (570, 200),
-            (660, 155),
-            (790, 115),
-            (896, 107),
-        ),
-        chords=move_chords,
-        goal_x=(875, 916),
-        goal_y=(96, 118),
-        goal_grounded=True,
-        chunk=3,
-        width=260,
-        per_cell=35,
-        tube=160.0,
-        max_frames=500,
-        max_drop=160,
-        miss_cost=20.0,
-        footing_quota=0.25,
-        energy_weight=6.0,
-        smooth=True,
-    )
-    # Damage-free high crossing first: Mt. Everest's spark next room burns ~50 energy whatever the entry,
-    # so every HP kept here reaches Botwoon (PRKD v3 r158 died at E=32).
-    from dataclasses import replace as _replace
-
-    try:
-        play_beam(session, high_cross, label=f"{label}_cross_high")
-    except TimeoutError:
-        try:
-            play_beam(session, _replace(cross_spec, no_damage=True), label=f"{label}_cross_clean")
-        except TimeoutError:
-            play_beam(session, cross_spec, label=f"{label}_cross")
-    # Standing directly under r=0..2 c=54..57 (x=864..927): shoot straight up and Hi-Jump through!
-    hold(session, 2, "UP", reason=f"{label}_aim_up")
-    for f in range(40):
-        if read_room_tile_type(session.env, 2, 54) == 0:
-            break
-        hold(session, 1, "UP", *(("X",) if f % 6 == 0 else ()), reason=f"{label}_shoot_hatch")
-    for k in range(120):
+    # 1. Single-wall jump up the west chimney right wall (c10 -> c12) onto the c12 ledge (y=107).
+    for _ in range(60):
         st = session.state
-        if st.room_id == ROOM_EVEREST or st.door_transition:
+        if st.vertical_direction == 0 and st.velocity_y == 0 and st.samus_x >= 76:
             break
-        if st.vertical_direction == 0:
-            hold(session, 1, "UP", *(("A",) if k % 2 == 0 else ()), reason=f"{label}_jump_hatch")
+        hold(session, 1, "RIGHT", "B", reason=f"{label}_approach")
+    if session.state.samus_x > 122:
+        for _ in range(40):
+            if session.state.samus_x <= 108 and session.state.vertical_direction == 0:
+                break
+            hold(session, 1, "LEFT", "B", reason=f"{label}_align_chimney")
+    hold(session, 2, "RIGHT", "B", reason=f"{label}_run_right")
+    hold(session, 22, "RIGHT", "B", "A", reason=f"{label}_j0")
+    prev_x = -1
+    touch = 0
+    for _ in range(190):
+        st = session.state
+        if st.samus_y <= 115 and st.samus_x >= 188:
+            break
+        if st.vertical_direction == 0 and st.velocity_y == 0:
+            if st.samus_x > 132 and st.samus_y > 560:
+                for _ in range(30):
+                    if session.state.samus_x <= 102:
+                        break
+                    hold(session, 1, "LEFT", "B", reason=f"{label}_realign")
+            hold(session, 2, "RIGHT", "B", reason=f"{label}_r")
+            hold(session, 18, "RIGHT", "B", "A", reason=f"{label}_rejump")
+            touch = 0
+            prev_x = -1
+            continue
+        touch = touch + 1 if (st.samus_x == prev_x and st.samus_x >= 145) else 0
+        prev_x = st.samus_x
+        if (st.pose == 83 or touch >= 2) and st.samus_x >= 140:
+            if st.pose != 83:
+                hold(session, 2, "LEFT", reason=f"{label}_lr")
+            hold(session, 2, "LEFT", "A", reason=f"{label}_kr")
+            hold(session, 12, "RIGHT", "B", "A", reason=f"{label}_fr")
+            touch = 0
+            prev_x = -1
         else:
-            hold(session, 1, "UP", "A", reason=f"{label}_enter_hatch")
+            hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_s")
+    for _ in range(30):
+        if session.state.vertical_direction == 0 and session.state.velocity_y == 0:
+            break
+        hold(session, 1, reason=f"{label}_land_c12")
+    # 2. Stay solidly on the c12 ledge (x>=200), shoot up-left (R+X) to open west ceiling hatch r=2 c=6..9,
+    #    then freeze the fish below with L+X while the cap finishes opening (0 extra frames!).
+    fish_shot = False
+    for k in range(90):
+        st = session.state
+        cap = read_room_tile_type(session.env, 2, 6)
+        if st.samus_x <= 208 and cap == 0 and fish_shot:
+            break
+        if cap == 12:
+            btns = ["R"]
+            if st.samus_x > 208:
+                btns.extend(["LEFT", "B"])
+            elif st.samus_x < 200:
+                btns.append("RIGHT")
+            elif st.facing != 4:
+                btns.append("LEFT")
+            elif k % 5 == 2:
+                btns.append("X")
+            hold(session, 1, *btns, reason=f"{label}_shoot_west_hatch")
+        elif not fish_shot:
+            hold(session, 1, "LEFT", "L", reason=f"{label}_aim_fish")
+            hold(session, 1, "LEFT", "L", "X", reason=f"{label}_freeze_fish")
+            fish_shot = True
+        else:
+            btns = []
+            if st.samus_x > 208:
+                btns.extend(["LEFT", "B"])
+            elif st.samus_x < 200:
+                btns.append("RIGHT")
+            hold(session, 1, *btns, reason=f"{label}_wait_cap")
+    for _ in range(8):
+        if session.state.velocity_x == 0:
+            break
+        hold(session, 1, *(("RIGHT",) if session.state.samus_x < 199 else ()), reason=f"{label}_settle_c12")
+    st = session.state
+    west_enter = BeamSpec(
+        room=ROOM_FISH_TANK,
+        guide=((st.samus_x, st.samus_y), (186, 172), (140, 90), (128, 32)),
+        chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B"),
+        goal="door",
+        goal_x=(96, 160),
+        goal_y=(0, 64),
+        chunk=3,
+        width=200,
+        per_cell=35,
+        tube=180.0,
+        energy_weight=25.0,
+        max_frames=165,
+        max_drop=160,
+        miss_cost=10.0,
+        footing_quota=0.2,
+        smooth=True,
+    )
+    play_beam(session, west_enter, label=f"{label}_west_enter")
     return wait_ordinary_room(session, ROOM_EVEREST, settle_frames=300, label=label)
 
 

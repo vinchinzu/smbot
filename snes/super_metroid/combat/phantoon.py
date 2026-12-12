@@ -1,22 +1,7 @@
-"""Phantoon seat/window helpers.
+"""Phantoon seat/window helpers, reactive fight, and lookahead search.
 
-Product spine fight is ``phantoon_doppler.play_phantoon_doppler_fight``.
-This file is shared seat + open-eye geometry used by that recipe.
-
-Public policy (https://wiki.supermetroid.run/Phantoon): eye opens after
-1 / 6 / 11 s (fast/mid/slow), left or right. Round-1 has 6 positions;
-later rounds another 6.
-
-Traps:
-- Super Missile enrages Phantoon (flame-wave counter). Super-spray is a
-  scaffold, not a hit.
-- Ice is equipped (0x1007). Ice charge can change hide behavior. Measure.
-- Invisible / closed eye = no damage. Stock RAM may lack a dedicated eye
-  flag — log enemy0 x/y/hp/spritemap every distinct map.
-- Flame droplets: do not stand under the body.
-- Jump into a wall can climb out (Spore lesson).
-
-HP 2500. Missile 100; Super 600 but enrages.
+HP 2500 (Missile 100, Super 600 — enrages outside $D65C). Eye opens after
+1 / 6 / 11 s (60 / 360 / 720f). Product spine fight is in ``phantoon_doppler``.
 """
 
 from __future__ import annotations
@@ -31,14 +16,8 @@ import numpy as np
 
 from retro_harness.actions import snes_action
 from super_metroid.combat.primitives import (
-    ADDR_PROJ_ID,
-    ADDR_PROJ_ILIST,
-    ADDR_PROJ_X,
-    ADDR_PROJ_Y,
-    N_ENEMY_PROJECTILES,
-    PICKUP_PROJ_ID,
-    ensure_weapon,
-    settle_standing,
+    ADDR_PROJ_ID, ADDR_PROJ_ILIST, ADDR_PROJ_X, ADDR_PROJ_Y,
+    N_ENEMY_PROJECTILES, PICKUP_PROJ_ID, ensure_weapon, settle_standing,
 )
 from super_metroid.ram import GameplayPhase, SuperMetroidState, read_bank7e_wram
 from super_metroid.routes.controller_common import is_morph, unmorph
@@ -92,30 +71,17 @@ IL_BODY_EYE_HIT = (0xCC4D, 0xCC53)
 IL_EYE_OPEN = (0xCC53, 0xCC7B)
 IL_EYE_LOOK = (0xCC9D, 0xCCD7)
 
-# Body function ($0FB2) — figure-8 / flame-rain vulnerable windows.
-FUNC_FIG8_VULN = 0xD60D
-FUNC_FIG8_SWOOP_TRIG = 0xD65C
-FUNC_SWOOP_OPAQUE = 0xD678
-FUNC_RAIN_MAKE_VULN = 0xD767
-FUNC_RAIN_VULN = 0xD788
-VULNERABLE_FUNCS = frozenset(
-    {
-        FUNC_FIG8_VULN,
-        FUNC_FIG8_SWOOP_TRIG,
-        FUNC_SWOOP_OPAQUE,
-        FUNC_RAIN_MAKE_VULN,
-        FUNC_RAIN_VULN,
-    }
-)
+FUNC_FIG8_VULN, FUNC_FIG8_SWOOP_TRIG, FUNC_SWOOP_OPAQUE = 0xD60D, 0xD65C, 0xD678
+FUNC_RAIN_MAKE_VULN, FUNC_RAIN_VULN = 0xD767, 0xD788
+VULNERABLE_FUNCS = frozenset({
+    FUNC_FIG8_VULN, FUNC_FIG8_SWOOP_TRIG, FUNC_SWOOP_OPAQUE,
+    FUNC_RAIN_MAKE_VULN, FUNC_RAIN_VULN,
+})
 RAIN_VULN_FUNCS = frozenset({FUNC_RAIN_MAKE_VULN, FUNC_RAIN_VULN})
-# Flame-rain cycle after a fig-8 (skip-rain dump). Standing through D82A died.
-FUNC_RAIN_START = 0xD82A
-FUNC_RAIN_MOVE = 0xD73F
-FUNC_RAIN_HIDE = 0xD7D5
-FUNC_RAIN_NEXT = 0xD7F7
-RAIN_PHASE_FUNCS = RAIN_VULN_FUNCS | frozenset(
-    {FUNC_RAIN_START, FUNC_RAIN_MOVE, FUNC_RAIN_HIDE, FUNC_RAIN_NEXT}
-)
+FUNC_RAIN_START, FUNC_RAIN_MOVE, FUNC_RAIN_HIDE, FUNC_RAIN_NEXT = 0xD82A, 0xD73F, 0xD7D5, 0xD7F7
+RAIN_PHASE_FUNCS = RAIN_VULN_FUNCS | frozenset({
+    FUNC_RAIN_START, FUNC_RAIN_MOVE, FUNC_RAIN_HIDE, FUNC_RAIN_NEXT,
+})
 
 # Knockback / hit-stun only. Pose 81 is ordinary falling — keep jump held.
 HURT_POSES = frozenset({83, 84, 109, 143, 158, 159, 160})
@@ -177,53 +143,33 @@ def _in_il(value: int, span: tuple[int, int]) -> bool:
 def enemy_extra(env: Any) -> dict[str, object]:
     """Phantoon body + eye-slot words (instruction list / function / AI)."""
     ram = _ram(env)
-    func = _u16(ram, ADDR_ENEMY0_FUNC)
-    body_il = _u16(ram, ADDR_ENEMY0_ILIST)
-    eye_il = _u16(ram, ADDR_EYE_ILIST)
+    func, body_il, eye_il = _u16(ram, ADDR_ENEMY0_FUNC), _u16(ram, ADDR_ENEMY0_ILIST), _u16(ram, ADDR_EYE_ILIST)
     return {
-        "id": f"0x{_u16(ram, ADDR_ENEMY0_ID):04X}",
-        "ilist": f"0x{body_il:04X}",
-        "timer": _u16(ram, ADDR_ENEMY0_ITIMER),
-        "palette": f"0x{_u16(ram, ADDR_ENEMY0_PALETTE):04X}",
-        "ai0": f"0x{_u16(ram, ADDR_ENEMY0_AI0):04X}",
-        "ai1": f"0x{_u16(ram, ADDR_ENEMY0_AI1):04X}",
-        "ai2": f"0x{_u16(ram, ADDR_ENEMY0_AI2):04X}",
-        "func": f"0x{func:04X}",
-        "charge": _u16(ram, ADDR_BEAM_CHARGE),
-        "eye_id": f"0x{_u16(ram, ADDR_EYE_ID):04X}",
-        "eye_x": _u16(ram, ADDR_EYE_X),
-        "eye_y": _u16(ram, ADDR_EYE_Y),
-        "eye_hp": _u16(ram, ADDR_EYE_HP),
-        "eye_spritemap": f"0x{_u16(ram, ADDR_EYE_SPRITEMAP):04X}",
-        "eye_ilist": f"0x{eye_il:04X}",
-        "func_vuln": func in VULNERABLE_FUNCS,
+        "id": f"0x{_u16(ram, ADDR_ENEMY0_ID):04X}", "ilist": f"0x{body_il:04X}",
+        "timer": _u16(ram, ADDR_ENEMY0_ITIMER), "palette": f"0x{_u16(ram, ADDR_ENEMY0_PALETTE):04X}",
+        "ai0": f"0x{_u16(ram, ADDR_ENEMY0_AI0):04X}", "ai1": f"0x{_u16(ram, ADDR_ENEMY0_AI1):04X}",
+        "ai2": f"0x{_u16(ram, ADDR_ENEMY0_AI2):04X}", "func": f"0x{func:04X}",
+        "charge": _u16(ram, ADDR_BEAM_CHARGE), "eye_id": f"0x{_u16(ram, ADDR_EYE_ID):04X}",
+        "eye_x": _u16(ram, ADDR_EYE_X), "eye_y": _u16(ram, ADDR_EYE_Y),
+        "eye_hp": _u16(ram, ADDR_EYE_HP), "eye_spritemap": f"0x{_u16(ram, ADDR_EYE_SPRITEMAP):04X}",
+        "eye_ilist": f"0x{eye_il:04X}", "func_vuln": func in VULNERABLE_FUNCS,
         "eye_il_open": _in_il(eye_il, IL_EYE_OPEN) or _in_il(eye_il, IL_EYE_LOOK),
         "body_eye_hit": _in_il(body_il, IL_BODY_EYE_HIT),
     }
 
 
 def eye_open(state: SuperMetroidState, env: Any = None) -> bool:
-    """True during a measured open-eye damage window.
-
-    Stock enemy0 spritemap is the *body* (often 0xDEDD through intro). The
-    eye is slot 1; function $0FB2 and the eye instruction list are the
-    live flags. ``env`` is required for the live check; without it, fall
-    back to the measured body spritemap set.
-    """
+    """True during a measured open-eye damage window."""
     if env is not None:
         extra = enemy_extra(env)
-        if extra["func_vuln"] or extra["eye_il_open"] or extra["body_eye_hit"]:
-            return True
-        return False
+        return bool(extra["func_vuln"] or extra["eye_il_open"] or extra["body_eye_hit"])
     return int(state.enemy0_spritemap) in VULNERABLE_SPRITEMAPS
 
 
 def seated(state: SuperMetroidState, strategy: PhantoonStrategy | None = None) -> bool:
     """Standing/crouching in the left-corner floor seat (not morph, not air)."""
     strat = strategy or PhantoonStrategy()
-    if is_morph(int(state.pose)):
-        return False
-    if int(state.pose) in (81, 82, 164):
+    if is_morph(int(state.pose)) or int(state.pose) in (81, 82, 164):
         return False
     return (
         strat.seat_x_min <= int(state.samus_x) <= strat.seat_x_max
@@ -257,32 +203,17 @@ RAIN_FIRE_Y_MIN = 88
 RAIN_FIRE_Y_MAX = 104
 
 
-def rain_charge_ok(
-    enemy_x: int,
-    enemy_y: int = 96,
-    *,
-    max_x: int = RAIN_FIRE_X_MAX,
-) -> bool:
+def rain_charge_ok(enemy_x: int, enemy_y: int = 96, *, max_x: int = RAIN_FIRE_X_MAX) -> bool:
     """True only for rain park ≈(48, 96). Skip (56, 113) and (53, 82)."""
-    return (
-        0 < int(enemy_x) <= max_x
-        and RAIN_FIRE_Y_MIN <= int(enemy_y) <= RAIN_FIRE_Y_MAX
-    )
+    return 0 < int(enemy_x) <= max_x and RAIN_FIRE_Y_MIN <= int(enemy_y) <= RAIN_FIRE_Y_MAX
 
 
-def charge_window_ok(
-    func: int,
-    enemy_x: int,
-    enemy_y: int = 96,
-    *,
-    skip_x: int = 155,
-) -> bool:
+def charge_window_ok(func: int, enemy_x: int, enemy_y: int = 96, *, skip_x: int = 155) -> bool:
     """W1 left fig-8 (~120) or rain (48, 96). Skip (53, 82) and x=219."""
     if right_park(enemy_x, skip_x=skip_x):
         return False
     if rain_phase(func):
         return rain_vulnerable(func) and rain_charge_ok(enemy_x, enemy_y)
-    # W1 fig-8 only (~120). Skip (53, 82) and (83, 64) from the left seat.
     return 100 <= int(enemy_x) < skip_x
 
 
@@ -707,66 +638,34 @@ def clean_phantoon_step_action(
 
 
 def play_phantoon_clean_fight(
-    session: ControllerSession,
-    *,
-    config: CleanPhantoonConfig | None = None,
+    session: ControllerSession, *, config: CleanPhantoonConfig | None = None,
 ) -> PhantoonCleanResult:
-    """Clean reactive Phantoon fight (zero state loads, zero assist).
-
-    Holds the right wall with an ``UP+X`` flame curtain and low-flame horizontal
-    clearing, harvests safe nearby ``0xF337`` drops, safely dashes into short-
-    beam range (no Long Beam) for 300-dmg charged shots while checking flame
-    line-of-sight, mixes 100-dmg Missiles (with reserve) and <=600 HP Super
-    finishers, and keeps the curtain active through the death explosion until
-    Wrecked Ship boss bit ``$7E:D82B & 1`` is set.
-    """
+    """Clean reactive Phantoon fight (zero state loads, zero assist)."""
     cfg = config or CleanPhantoonConfig()
     env = getattr(session, "env", None)
     st0 = session.state
-    last_hp = int(st0.health)
-    last_ehp = int(st0.enemy0_hp)
-    hits = 0
-    dmgs = 0
-    heals = 0
-    last_shot_frame = -99
-    a_prev = False
-    kill_frame: int | None = None
-    death_frames = 0
+    last_hp, last_ehp = int(st0.health), int(st0.enemy0_hp)
+    hits = dmgs = heals = death_frames = 0
+    last_shot_frame, a_prev, kill_frame = -99, False, None
+
+    def _res(outcome: str, frames: int, st: SuperMetroidState, hp: int | None = None) -> PhantoonCleanResult:
+        return PhantoonCleanResult(
+            outcome=outcome, frames=frames, kill_frame=kill_frame,
+            health=int(st.health) if hp is None else hp, missiles=int(st.missiles),
+            super_missiles=int(st.super_missiles), power_bombs=int(st.power_bombs),
+            hits_landed=hits, damage_taken_events=dmgs, heal_events=heals,
+        )
 
     for fight_frame in range(cfg.max_fight_frames):
         st = session.state
         if int(st.room_id) != ROOM_PHANTOON:
-            return PhantoonCleanResult(
-                outcome="left_room",
-                frames=fight_frame,
-                kill_frame=kill_frame,
-                health=int(st.health),
-                missiles=int(st.missiles),
-                super_missiles=int(st.super_missiles),
-                power_bombs=int(st.power_bombs),
-                hits_landed=hits,
-                damage_taken_events=dmgs,
-                heal_events=heals,
-            )
+            return _res("left_room", fight_frame, st)
         if _dead(session):
-            return PhantoonCleanResult(
-                outcome="samus_died",
-                frames=fight_frame,
-                kill_frame=kill_frame,
-                health=0,
-                missiles=int(st.missiles),
-                super_missiles=int(st.super_missiles),
-                power_bombs=int(st.power_bombs),
-                hits_landed=hits,
-                damage_taken_events=dmgs,
-                heal_events=heals,
-            )
-
+            return _res("samus_died", fight_frame, st, hp=0)
         if int(st.door_transition) != 0 or int(st.game_state) != 8:
             a_prev = False
             hold(session, 1, reason="phan_clean_door_settle")
             continue
-
         if is_morph(int(st.pose)):
             a_prev = False
             try:
@@ -774,49 +673,21 @@ def play_phantoon_clean_fight(
             except Exception:
                 hold(session, 1, reason="phan_clean_unmorph_idle")
             continue
-
         if int(st.health) != last_hp:
-            if int(st.health) < last_hp:
-                dmgs += 1
-            else:
-                heals += 1
+            dmgs += int(st.health) < last_hp
+            heals += int(st.health) > last_hp
             last_hp = int(st.health)
         if int(st.enemy0_hp) != last_ehp:
-            if int(st.enemy0_hp) < last_ehp:
-                hits += 1
+            hits += int(st.enemy0_hp) < last_ehp
             last_ehp = int(st.enemy0_hp)
-
         if int(st.enemy0_hp) == 0:
             if kill_frame is None:
                 kill_frame = fight_frame
             if _boss_bit_set(session):
-                return PhantoonCleanResult(
-                    outcome="phantoon_defeated",
-                    frames=fight_frame,
-                    kill_frame=kill_frame,
-                    health=int(st.health),
-                    missiles=int(st.missiles),
-                    super_missiles=int(st.super_missiles),
-                    power_bombs=int(st.power_bombs),
-                    hits_landed=hits,
-                    damage_taken_events=dmgs,
-                    heal_events=heals,
-                )
+                return _res("phantoon_defeated", fight_frame, st)
             death_frames += 1
             if death_frames > cfg.boss_bit_grace_frames:
-                return PhantoonCleanResult(
-                    outcome="boss_bit_timeout",
-                    frames=fight_frame,
-                    kill_frame=kill_frame,
-                    health=int(st.health),
-                    missiles=int(st.missiles),
-                    super_missiles=int(st.super_missiles),
-                    power_bombs=int(st.power_bombs),
-                    hits_landed=hits,
-                    damage_taken_events=dmgs,
-                    heal_events=heals,
-                )
-
+                return _res("boss_bit_timeout", fight_frame, st)
         extra = enemy_extra(env) if env is not None else {}
         fn = int(str(extra.get("func", "0x0")), 16) if extra else 0
         fv = bool(extra.get("func_vuln", False)) if extra else eye_open(st)
@@ -824,39 +695,16 @@ def play_phantoon_clean_fight(
         ex_x = int(extra.get("eye_x", 0)) if extra else int(st.enemy0_x)
         ex_y = int(extra.get("eye_y", 0)) if extra else int(st.enemy0_y)
         flames, pickups = read_phantoon_projectiles(env)
-
         btns, reason, fired_ammo = clean_phantoon_step_action(
-            st,
-            func=fn,
-            func_vuln=fv,
-            charge=chg,
-            eye_x=ex_x,
-            eye_y=ex_y,
-            flames=flames,
-            pickups=pickups,
-            fight_frame=fight_frame,
-            last_shot_frame=last_shot_frame,
-            a_prev=a_prev,
-            config=cfg,
+            st, func=fn, func_vuln=fv, charge=chg, eye_x=ex_x, eye_y=ex_y,
+            flames=flames, pickups=pickups, fight_frame=fight_frame,
+            last_shot_frame=last_shot_frame, a_prev=a_prev, config=cfg,
         )
         if fired_ammo:
             last_shot_frame = fight_frame
         a_prev = "A" in btns
         hold(session, 1, *btns, reason=reason)
-
-    st = session.state
-    return PhantoonCleanResult(
-        outcome="timeout",
-        frames=cfg.max_fight_frames,
-        kill_frame=kill_frame,
-        health=int(st.health),
-        missiles=int(st.missiles),
-        super_missiles=int(st.super_missiles),
-        power_bombs=int(st.power_bombs),
-        hits_landed=hits,
-        damage_taken_events=dmgs,
-        heal_events=heals,
-    )
+    return _res("timeout", cfg.max_fight_frames, session.state)
 
 
 # ---------------------------------------------------------------------------
@@ -1687,7 +1535,8 @@ def _scout_death_drops(job: tuple) -> tuple[int, int, int, int, int]:
 
 
 def _search_doppler(
-    start: bytes, cfg: PhantoonSearchConfig, keep: int, log: Any, *, rom_path: str | None = None,
+    start: bytes, cfg: PhantoonSearchConfig, keep: int, log: Any, *,
+    rom_path: str | None = None, out_drops: list[tuple[int, int, int, int, int]] | None = None,
 ) -> list[PhantoonPlan]:
     from retro_harness.fastcore import StateSlots
     from retro_harness.fastcore.pool import get_pool
@@ -1746,7 +1595,7 @@ def _search_doppler(
                         if k_sig not in seen_k:
                             seen_k.add(k_sig)
                             pool_cands.append(c)
-                        if len(pool_cands) >= max(keep, 24):
+                        if len(pool_cands) >= max(keep, 36):
                             break
                     sjobs = [(slots.path, beam[i][0], beam[i][1], masks, cfg.min_exit_energy, cfg.min_exit_missiles)
                              for i, masks, _, _ in pool_cands]
@@ -1760,7 +1609,9 @@ def _search_doppler(
                     unbiased_frame = frame if unbiased_frame is None else unbiased_frame
                     if best_unbiased is None or ds[:4] > best_unbiased[0][:4]:
                         best_unbiased = (ds, plans, msg)
-                    if (ds[0] >= 4 and ds[1] >= 4 and ds[2] >= 125) or frame - unbiased_frame >= 15:
+                    if (ds[0] >= 4 and ds[1] >= 5 and ds[2] >= 115 and ds[3] >= 7) or frame - unbiased_frame >= 20:
+                        if out_drops is not None:
+                            out_drops.append(best_unbiased[0])
                         if log:
                             log(best_unbiased[2])
                         return best_unbiased[1]
@@ -1769,7 +1620,9 @@ def _search_doppler(
                     biased_fallback = [PhantoonPlan(_buttons(beam[i][2] + masks), cw.node, restores) for i, masks, cw, _ in kills[:keep]]
                     if log:
                         log(f"phantoon doppler biased kill f={frame} E={kills[0][2].node.health}, checking {cfg.unbiased_kill_grace}f grace")
-                if best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 15:
+                if best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 20:
+                    if out_drops is not None:
+                        out_drops.append(best_unbiased[0])
                     if log:
                         log(best_unbiased[2])
                     return best_unbiased[1]
@@ -1778,11 +1631,15 @@ def _search_doppler(
                 candidates = [c for c in candidates if c[2].node.boss_hp > 0]
                 if not candidates:
                     if best_unbiased is not None:
+                        if out_drops is not None:
+                            out_drops.append(best_unbiased[0])
                         if log:
                             log(best_unbiased[2])
                         return best_unbiased[1]
                     return biased_fallback
-            elif best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 15:
+            elif best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 20:
+                if out_drops is not None:
+                    out_drops.append(best_unbiased[0])
                 if log:
                     log(best_unbiased[2])
                 return best_unbiased[1]
@@ -1805,6 +1662,20 @@ def _search_doppler(
         if owned:
             pool.terminate()
             pool.join()
+
+
+def scout_phantoon_fast_entry(
+    start: bytes, *, max_frames: int = 1_550, rom_path: str | None = None,
+) -> tuple[int, tuple[int, int, int, int, int]] | None:
+    """Check whether a candidate Phantoon entry achieves an unbiased 2-round kill within ``max_frames``."""
+    drops: list[tuple[int, int, int, int, int]] = []
+    plans = _search_doppler(
+        start, PhantoonSearchConfig(max_frames=max_frames), 1, None,
+        rom_path=rom_path, out_drops=drops,
+    )
+    if not plans or not drops:
+        return None
+    return len(plans[0].actions), drops[0]
 
 
 def _wait_death_and_position(

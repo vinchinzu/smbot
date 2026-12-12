@@ -9,6 +9,29 @@ The V5–V9 working notes are archived in
 
 ## Start here next session
 
+### PRKD v5 integrated proof — 47:30.90 PASS (2026-12-11)
+
+**47:30.90 Ceres→Ship (`171,054f` for R1–R202; `193,013f` power-on→credits), `−8,822f` (`−2:27.03`) faster than audited PRKD v4 (`49:57.93`), clearing the 48:00 gate by 29.10s with ZERO detours.**
+- **Stem:** `recordings/speed_benchmarks/prkd_v5/prkd_v5_integrated_clean` (bank: `scratch/prkd_v5_int_rows/`; profile promoted to `policies/route_profiles/prkd_v5.json`).
+- **Verification:** Guarded power-on proof (`Stopped None; credits True; proof True`) and independent zero-harness vanilla-ROM audit (`audit_prkd_v5_integrated.log`, `vanilla=True`, `final credits screen verified in WRAM: True`, `RESULT PASS`) both match endpoint `936361d8311ac74928f76dd37e181cfabd6251dd14fb96bdde355024e6eaa8f5`, `0L/0W/0D`, `detour_rows=[]`, **45/202 rows ≤ WR #2** (up from 36/202), trail vs WR #2 `+24,469f` (down from `+33,291f`).
+- **Integration fixes landed cleanly in-tree:**
+  - `routes/skills/beam.py`: `clear_room` no longer advances `floor` or awards `+4000` to an unexitable `killed >= need` state below `exit_min_energy` / `reserve` (fixed R58 Attic deadlock).
+  - `routes/kpdr/wrecked_ship/gravity_run.py`: `ATTIC_CLEAR_PRKD` preserves `reserve=(5, 1, 1), keep=(5, 1, 1)` so R79 Business Center opens its 5-Missile door without farming.
+  - `routes/kpdr/spazer/approach.py` & `routes/kpdr/brinstar/early_brinstar.py`: removed aim-up chords from R72 sill and normalized facing before firing Super at green door.
+  - `routes/kpdr/wave/double_to_wave.py`: added zero-`speed_weight` fallback on `_DC_SILL` timeout (R103 cleared in `802f`, −129f vs WR #2).
+  - `combat/metal_pirates.py`: kept fastest clean 1st echo kill when direct 2nd kill misses, added 20/40/60f runway shift away from surviving pirate (R119 cleared in `919f`, WR #2 +4f, zero Supers spent), and trimmed `_FIRST_KILL_CANDIDATES` 56→28.
+  - `routes/kpdr/maridia/halfie_climb.py`: stopped holding `LEFT` during 3-Missile Gadora cooldown/wait (`58 <= x <= 74`; R162 cleared in `669f`, −354f vs v4).
+  - `routes/kpdr/maridia/prkd_return.py`: routed R173 Red Fish chimney climb strictly east of the `x <= 639` overhang (`r12..13`) + 2-stage fallback (`121f` climb, 0 wasted jumps).
+  - `routes/kpdr/tourian/searched.py`: `_runs_west` takes 1 turn frame of bare `LEFT` before `LEFT+B` so right-facing arrivals don't moonwalk into closing hatches.
+  - `docs/research/build_speed_notes.md`: build-speed & fastcore optimization notes captured for the fastcore agent.
+- **Biggest banked wins vs v4:** R53 Phantoon `−2,014f` (`3,744f`), R158 Botwoon `−943f` (`1,581f`), R191 Baby Skip `−867f` (`1,711f`), R192 Seaweed direct `−844f` (`314f`), R195 Mother Brain `−696f` (`15,402f`), R100 Bat Cave `−530f` (`831f`), R163 Draygon `−499f` (`3,485f`), R142 Kraid `−403f` (`1,451f`), R172 Everest `−397f` (`684f`), R162 Precious `−354f` (`669f`), R139 Kihunter `−213f` (`410f`), R198 Escape 3 `−177f` (`448f`), R117 `−170f`, R52 `−156f`, R103 `−132f`, R189 `−123f`, R202 Ship `−122f` (`822f`, −68f vs WR #2).
+- **Highest-ROI next reassess targets (~−3,000f+ easily available toward ~46:00–46:30):**
+  1. **R122 Ridley (`5,483f`, +340f vs v4) + R58 Attic (`1,391f`, +110f):** Land Ridley upgrades (`chunk=12`, moonwalk/X-drop fixes, `chg_bonus=14`, `sim_c538_duration`) + dedicated R58 combat (`S>=6` -> R100 auto-skip to ~366f + ~4,100f Ridley).
+  2. **R53 Phantoon (`3,744f` 3-round vs `2,962f` 2-round):** Re-align Fast-R1 blue-shell offset for 2-round kill (`~−780f`).
+  3. **R198–R202 Escape (`R199 1,574f` vs `1,196f` / `1,029f` TAS):** Add `door_y=5` rising-spin exit to R198 and enable `play_tourian_escape_four_any` / `play_escape_climb_any` / `play_escape_parlor_any` (`~−500..700f`).
+  4. **R163 Draygon → R173 Red Fish (`+247f`):** Leave Draygon with `S>=2` so R173 skips its `+325f` pipe top-up (`−325f`).
+  5. **Ready prototypes:** W4 R138/R141 (`−280f`), W6 R165 Colosseum (`−250f`) + R179 (`−90f`), shared `unmorph` poses 9/10 fix (`−118f`), and short-room factory wave (target ≥60 rows ≤ WR #2 and short-room gap ≤ +3,500f).
+
 ### PRKD v5 escape candidate (2026-12-11)
 
 **49:28.35 to Ship (178,101f), 503f faster than the audited 49:36.73 pass.**

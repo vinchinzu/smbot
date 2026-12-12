@@ -178,10 +178,10 @@ def play_prkd_below_spazer_to_spazer(
         session,
         BeamSpec(
             room=ROOM_BELOW_SPAZER,
-            guide=((232, 130), (320, 155), (405, 155), (455, 139)),
-            chords=("-", "R", "R+B", "R+B+A", "R+A", "A", "L", "U", "U+R"),
+            guide=((232, 130), (320, 155), (405, 155), (452, 139)),
+            chords=("-", "R", "R+B", "R+B+A", "R+A", "A", "L"),
             goal="region",
-            goal_x=(432, 472),
+            goal_x=(432, 464),
             goal_y=(130, 146),
             goal_grounded=True,
             chunk=3,

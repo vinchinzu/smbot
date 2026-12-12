@@ -1,6 +1,6 @@
 {
   "policy_id": "prkd_v5",
-  "description": "PRKD v5 builds on the audited 49:57.93 v4 run. R38 keeps the Big Pink Missile and Charge Beam with a faster descent. R39 carries the TAS spin exit into Noob Bridge. R134–R136 use the TAS Frog rooms and the live Business Center climb. R198 uses the TAS rising-spin exit.",
+  "description": "PRKD v5 (47:30.90 proven 2026-12-11, -8,822f vs v4, zero detours): R38/R39 Brinstar, R52/R53 Phantoon, R82/R100 Norfair, R134-R136 Frog TAS, R139/R142 Kraid, R158/R162/R163 Maridia bosses, R167-R173 return, R191/R192 V5-24 Baby Skip, R195 Mother Brain, R198-R202 Escape.",
   "route_variant": "prkd",
   "leg_plan": {
     "plan": "docs/routes/prkd_route.json",
@@ -92,11 +92,7 @@
         "max_missiles": 20
       }
     },
-    "allowed_detour_rooms": {
-      "192": [
-        "0xDD2E"
-      ]
-    }
+    "allowed_detour_rooms": {}
   },
   "rules": [
     {
@@ -2011,17 +2007,17 @@
     },
     {
       "rule_id": "prkd_big_boy",
-      "name": "Big Boy: searched Baby wake, pocket wait for the camera unlock, early exit after the drain",
+      "name": "Big Boy Room, dodge the Baby and morph into the hatch",
       "start_row": 191,
       "end_row": 191,
       "from_room": "0xDCB1",
       "to_room": "0xDCFF",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.searched:play_big_boy_fast_drain"
+      "target": "super_metroid.routes.kpdr.tourian.searched:play_big_boy_skip"
     },
     {
       "rule_id": "prkd_seaweed_to_eye",
-      "name": "Seaweed Room recharge dip (399E) and 1-Super red hatch to Eye Door Room (KPDR)",
+      "name": "Seaweed Room, direct to Eye Door with one Super",
       "start_row": 192,
       "end_row": 192,
       "from_room": "0xDCFF",

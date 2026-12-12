@@ -14,8 +14,14 @@ the Chozo statue ride, the suit message and sequence) are read from RAM.
 
 from __future__ import annotations
 
+import functools
+import time
 from dataclasses import replace
+from typing import Any
 
+from retro_harness.actions import snes_action
+from retro_harness.fastcore import StateSlots
+from retro_harness.fastcore.pool import get_pool, worker_env
 from super_metroid.ram import SuperMetroidState, read_wram_u16
 from super_metroid.routes.controller_common import (
     hold,
@@ -40,6 +46,7 @@ from super_metroid.routes.skills.beam import (
     BeamSpec,
     ClearSpec,
     clear_room,
+    live_drops,
     play_beam,
     play_climb,
 )
@@ -382,16 +389,538 @@ ATTIC_CLEAR = ClearSpec(
 
 
 # PRKD reaches the Bowling Alley spikes without a suit, where each hit costs 60 and the
-# grab takes two: lose no energy here. Its downstream rooms need one Power Bomb (the
-# Maridia Tube) and Supers, not five Missiles.
-ATTIC_CLEAR_PRKD = replace(ATTIC_CLEAR, reserve=(0, 1, 1), keep=(0, 1, 1))
+# grab takes two: lose no energy here. Its downstream rooms need 5 Missiles (Business
+# Center red door at R79), >= 8 Supers (auto-skips R100 Bat Cave farm + feeds R122 Ridley),
+# and >= 4 Power Bombs.
+ATTIC_CLEAR_PRKD = replace(ATTIC_CLEAR, reserve=(5, 1, 1), keep=(5, 1, 1))
+
+_ATTIC_TARGETS = (0xEB3F, 0xE9FF)
+_ATTIC_SLOTS = (0, 2, 4, 6, 7, 8, 9, 10)
+_ATTIC_N_MACROS = 15
+_ATTIC_ACT_CACHE: dict[tuple[str, ...], Any] = {}
+
+
+def _attic_act(*btns: str) -> Any:
+    a = _ATTIC_ACT_CACHE.get(btns)
+    if a is None:
+        a = snes_action(*btns)
+        _ATTIC_ACT_CACHE[btns] = a
+    return a
+
+
+def _attic_u16(r: Any, addr: int) -> int:
+    return int(r[addr]) | (int(r[addr + 1]) << 8)
+
+
+def _attic_obs(env: Any) -> dict[str, Any]:
+    r = env.get_ram()
+    foes = {}
+    for slot in _ATTIC_SLOTS:
+        b = 0x0F78 + 0x40 * slot
+        hp = _attic_u16(r, b + 0x14) if _attic_u16(r, b) in _ATTIC_TARGETS else 0
+        foes[slot] = (hp, _attic_u16(r, b + 2), _attic_u16(r, b + 6))
+    return {
+        "x": _attic_u16(r, 0x0AF6), "y": _attic_u16(r, 0x0AFA),
+        "vd": int(r[0x0B36]), "mv": int(r[0x0A1F]),
+        "gs": _attic_u16(r, 0x0998), "room": _attic_u16(r, 0x079B),
+        "E": _attic_u16(r, 0x09C2), "M": _attic_u16(r, 0x09C6),
+        "S": _attic_u16(r, 0x09CA), "PB": _attic_u16(r, 0x09CE),
+        "sel": int(r[0x09D2]), "chg": _attic_u16(r, 0x0CD0),
+        "killed": _attic_u16(r, 0x0E50), "need": _attic_u16(r, 0x0E52),
+        "foes": foes, "drops": tuple(live_drops(r, include_enemy_drops=True)),
+    }
+
+
+def _attic_pick_target(r: Any, sx: int, sy: int, slots: tuple[int, ...]) -> tuple[int, int, int, int] | None:
+    best = None
+    for slot in slots:
+        b = 0x0F78 + 0x40 * slot
+        if _attic_u16(r, b) not in _ATTIC_TARGETS:
+            continue
+        hp = _attic_u16(r, b + 0x14)
+        if hp <= 0:
+            continue
+        ex, ey = _attic_u16(r, b + 2), _attic_u16(r, b + 6)
+        d = abs(ex - sx) + abs(ey - sy)
+        if best is None or d < best[0]:
+            best = (d, ex, ey, hp)
+    return best
+
+
+def _attic_aim(sx: int, sy: int, ex: int, ey: int) -> tuple[str | None, str]:
+    dx, dy = ex - sx, (sy - 14) - ey
+    tdir = "LEFT" if dx < 0 else "RIGHT"
+    if abs(dy) <= 18:
+        return "H", tdir
+    if dy > 10 and abs(dx) <= 16:
+        return "UP", tdir
+    if dy > 14 and abs(abs(dx) - dy) <= 16:
+        return "DIAG", tdir
+    if dy < -18 and abs(abs(dx) - abs(dy)) <= 18:
+        return "DOWN_DIAG", tdir
+    cands = [ex] + ([ex - dy, ex + dy] if dy > 14 else [])
+    tx = max(48, min(1520, min(cands, key=lambda cx: abs(cx - sx))))
+    return None, ("LEFT" if tx < sx else "RIGHT")
+
+
+def _attic_run_macro(
+    env: Any,
+    mid: int,
+    n_frames: int,
+    *,
+    aim_slots: tuple[int, ...],
+    keep_m: int,
+    keep_s: int,
+    keep_pb: int,
+    exit_e: int,
+) -> tuple[list[tuple[str, ...]], int | None, dict[str, Any]]:
+    seq: list[tuple[str, ...]] = []
+    prev_x = False
+    hit: int | None = None
+    prev_hp = _attic_u16(env.get_ram(), 0x09C2)
+    for k in range(n_frames):
+        r = env.get_ram()
+        gs, hp = _attic_u16(r, 0x0998), _attic_u16(r, 0x09C2)
+        if gs != 8 or hp < prev_hp or hp <= 0:
+            hit = k if (gs in (9, 11) and hp >= prev_hp and hp > 0) else -1
+            break
+        prev_hp = hp
+        sx, sy = _attic_u16(r, 0x0AF6), _attic_u16(r, 0x0AFA)
+        face_l = (_attic_u16(r, 0x0A1E) & 0xFF) == 4
+        vd, mv = int(r[0x0B36]), int(r[0x0A1F])
+        sel, chg, cd = int(r[0x09D2]), _attic_u16(r, 0x0CD0), _attic_u16(r, 0x0CCC)
+        m_cnt, s_cnt, pb_cnt = _attic_u16(r, 0x09C6), _attic_u16(r, 0x09CA), _attic_u16(r, 0x09CE)
+        nf = _attic_pick_target(r, sx, sy, aim_slots)
+        btns: tuple[str, ...] = ()
+
+        if mid in (0, 1):  # Sprint LEFT/RIGHT + rapid Power Beam (opens & enters west door)
+            d = "LEFT" if mid == 0 else "RIGHT"
+            if sel != 0:
+                btns = (d, "B", "Y")
+            elif cd == 0 and not prev_x:
+                btns = (d, "B", "X")
+            else:
+                btns = (d, "B")
+        elif mid in (2, 3):  # Sprint LEFT/RIGHT + hold Charge
+            d = "LEFT" if mid == 2 else "RIGHT"
+            ok_f = ((d == "LEFT") == face_l) and mv != 16
+            if sel != 0:
+                btns = (d, "B", "Y")
+            elif not ok_f:
+                btns = (d, "B")
+            else:
+                btns = (d, "B", "X")
+        elif mid in (4, 5):  # Full-speed spin-jump LEFT/RIGHT (Pseudo-Screw)
+            d = "LEFT" if mid == 4 else "RIGHT"
+            ok_f = ((d == "LEFT") == face_l) and mv != 16
+            if sel != 0:
+                btns = (d, "B", "Y")
+            elif vd == 0:
+                btns = (d, "B") if not ok_f else ((d, "B", "A", "X") if mv == 1 else (d, "B", "X"))
+            elif vd == 1:
+                btns = (d, "B", "A", "X")
+            else:
+                btns = (d, "B", "X")
+        elif mid in (6, 7):  # Tight spin-jump LEFT/RIGHT (high arc for hovering Atomics)
+            d = "LEFT" if mid == 6 else "RIGHT"
+            ok_f = ((d == "LEFT") == face_l) and mv != 16
+            if sel != 0:
+                btns = (d, "Y")
+            elif vd == 0:
+                btns = (d,) if not ok_f else ((d, "A", "X") if mv == 1 else (d, "X"))
+            elif vd == 1:
+                btns = (d, "A", "X")
+            else:
+                btns = (d, "X")
+        elif mid == 8:  # Smart Pseudo-Screw intercept toward nearest target
+            if sel != 0:
+                btns = ("Y",)
+            elif nf is None:
+                btns = ("LEFT", "B", "X") if (face_l and mv != 16) else ("LEFT", "B")
+            else:
+                _, ex, _, _ = nf
+                tdir = "LEFT" if ex < sx else "RIGHT"
+                ok_f = ((tdir == "LEFT") == face_l) and mv != 16
+                adx = abs(ex - sx)
+                if chg >= 60 and (vd != 0 or (adx <= 108 and ok_f and mv == 1)):
+                    if vd == 0:
+                        btns = (tdir, "B", "A", "X") if adx > 48 else (tdir, "A", "X")
+                    elif vd == 1:
+                        btns = (tdir, "B", "A", "X") if adx > 40 else (tdir, "A", "X")
+                    else:
+                        btns = (tdir, "X")
+                else:
+                    btns = (tdir, "B", "X") if ok_f else (tdir, "B")
+        elif mid == 9:  # Auto-align + rapid Power Beam (preserves >42f charge vs >60 HP foes)
+            if sel != 0:
+                btns = ("Y",)
+            elif nf is None:
+                btns = ("LEFT", "B")
+            else:
+                _, ex, ey, fhp = nf
+                aim, tdir = _attic_aim(sx, sy, ex, ey)
+                if chg >= 42 and fhp > 60:
+                    ok_f = ((tdir == "LEFT") == face_l) and mv != 16
+                    btns = (tdir, "B", "X") if ok_f else (tdir, "B")
+                elif aim is None:
+                    btns = (tdir, "B")
+                elif aim != "UP" and ((tdir == "LEFT") != face_l):
+                    btns = (tdir,)
+                elif chg >= 60:
+                    btns = {"UP": ("UP",), "DIAG": ("R",), "DOWN_DIAG": ("L",), "H": ()}[aim]
+                elif cd == 0 and not prev_x:
+                    btns = {"UP": ("UP", "X"), "DIAG": ("R", "X"), "DOWN_DIAG": ("L", "X"), "H": ("X",)}[aim]
+                else:
+                    btns = {"UP": ("UP",), "DIAG": ("R",), "DOWN_DIAG": ("L",), "H": ()}[aim]
+        elif mid == 10:  # Jump + auto-align rapid Power Beam
+            if sel != 0:
+                btns = ("Y",)
+            elif nf is None:
+                btns = ("LEFT", "A")
+            else:
+                _, ex, ey, fhp = nf
+                aim, tdir = _attic_aim(sx, sy, ex, ey)
+                ja = ("A",) if vd != 2 else ()
+                if aim is None:
+                    btns = (tdir,) + ja
+                else:
+                    am = ("UP",) if aim == "UP" else (("R",) if aim == "DIAG" else (("L",) if aim == "DOWN_DIAG" else ()))
+                    if aim != "UP" and ((tdir == "LEFT") != face_l):
+                        btns = (tdir,) + ja
+                    elif chg >= 60 and fhp <= 60:
+                        btns = am + (("A",) if vd == 1 else ())
+                    elif cd == 0 and not prev_x:
+                        btns = am + ja + ("X",)
+                    else:
+                        btns = am + ja
+        elif mid in (11, 12):  # Auto-align + fire Super (11) or Missile (12)
+            want_w = 2 if mid == 11 else 1
+            has_ammo = (s_cnt > keep_s) if mid == 11 else (m_cnt > keep_m)
+            if not has_ammo or nf is None:
+                btns = ("Y",) if sel != 0 else ("LEFT", "B")
+            else:
+                aim, tdir = _attic_aim(sx, sy, nf[1], nf[2])
+                if sel != want_w:
+                    sb: tuple[str, ...] = (("Y",) if sel > want_w else ("SELECT",)) if k % 2 == 0 else ()
+                else:
+                    sb = ()
+                if aim is None:
+                    btns = (tdir, "B") + sb
+                elif aim != "UP" and ((tdir == "LEFT") != face_l):
+                    btns = (tdir,) + sb
+                elif sel != want_w:
+                    btns = sb
+                elif cd == 0 and not prev_x:
+                    btns = {"UP": ("UP", "X"), "DIAG": ("R", "X"), "DOWN_DIAG": ("L", "X"), "H": ("X",)}[aim]
+                else:
+                    btns = {"UP": ("UP",), "DIAG": ("R",), "DOWN_DIAG": ("L",), "H": ()}[aim]
+        elif mid == 13:  # Grab nearest needed drop (E/M/S/PB) while charging
+            drops = live_drops(r, include_enemy_drops=True)
+            need_k = set()
+            if hp < exit_e:
+                need_k.add(0)
+            if m_cnt < keep_m:
+                need_k.add(1)
+            if s_cnt < keep_s:
+                need_k.add(2)
+            if pb_cnt < keep_pb:
+                need_k.add(3)
+            want_d = [d for d in drops if d[0] in (need_k or {0, 1, 2, 3})]
+            if want_d:
+                _, dx, dy = min(want_d, key=lambda d: abs(d[1] - sx) + abs(d[2] - sy))
+                ddir = ("LEFT",) if dx < sx - 6 else (("RIGHT",) if dx > sx + 6 else ())
+                ok_f = (not ddir) or ((ddir[0] == "LEFT") == face_l and mv != 16)
+                hx = ("X",) if (sel == 0 and ok_f) else ()
+                ja = ("A",) if (dy < sy - 16 and vd != 2) else ()
+                btns = ddir + (("B",) if (ddir and vd == 0) else ()) + ja + hx
+            else:
+                btns = ("LEFT", "B", "X") if (sel == 0 and face_l and mv != 16) else (("LEFT", "B", "Y") if sel != 0 else ("LEFT", "B"))
+        else:  # mid == 14: Free PB blast (> keep_pb) or Jump + Super
+            if pb_cnt > keep_pb:
+                pose = _attic_u16(r, 0x0A1C)
+                if sel != 3:
+                    btns = ("SELECT",) if k % 2 == 0 else ()
+                elif pose not in (0x1D, 0x41, 0x79, 0x7A):
+                    btns = ("DOWN",) if k % 2 == 0 else ()
+                else:
+                    btns = ("X",) if k % 2 == 0 else ()
+            elif s_cnt > keep_s and nf is not None:
+                aim, tdir = _attic_aim(sx, sy, nf[1], nf[2])
+                sb = (("SELECT",) if k % 2 == 0 else ()) if sel != 2 else ()
+                am = ("UP",) if aim == "UP" else (("R",) if aim == "DIAG" else ())
+                ja = ("A",) if vd != 2 else ()
+                if aim is None or (aim != "UP" and ((tdir == "LEFT") != face_l)):
+                    btns = (tdir,) + ja + sb
+                elif sel != 2:
+                    btns = am + ja + sb
+                elif cd == 0 and not prev_x:
+                    btns = am + ja + ("X",)
+                else:
+                    btns = am + ja
+            else:
+                btns = ("LEFT", "B", "Y") if sel != 0 else ("LEFT", "B")
+
+        prev_x = "X" in btns
+        env.em.set_button_mask(_attic_act(*btns), 0)
+        env.em.step()
+        seq.append(btns)
+        r2 = env.get_ram()
+        gs2, hp2 = _attic_u16(r2, 0x0998), _attic_u16(r2, 0x09C2)
+        if gs2 != 8 or hp2 < prev_hp or hp2 <= 0:
+            hit = (k + 1) if (gs2 in (9, 11) and hp2 >= prev_hp and hp2 > 0) else -1
+            break
+        prev_hp = hp2
+    return seq, hit, _attic_obs(env)
+
+
+def _attic_expand_slot(
+    task: tuple[int, int, int | None, int, tuple[int, ...], int, int, int, int, str, int],
+) -> tuple[int, list[tuple[int, int | None, dict[str, Any]]]]:
+    i, src_slot, last_mid, chunk, kill_slots, keep_m, keep_s, keep_pb, exit_e, slots_path, dst_slot = task
+    env = worker_env()
+    slots = StateSlots.attach(slots_path)
+    if last_mid is None:
+        slots.copy(src_slot, dst_slot)
+    else:
+        slots.load(env, src_slot)
+        _attic_run_macro(env, last_mid, chunk, aim_slots=kill_slots, keep_m=keep_m, keep_s=keep_s, keep_pb=keep_pb, exit_e=exit_e)
+        slots.save(env, dst_slot)
+    children = []
+    for mid in range(_ATTIC_N_MACROS):
+        slots.load(env, dst_slot)
+        _, hit, obs = _attic_run_macro(env, mid, chunk, aim_slots=kill_slots, keep_m=keep_m, keep_s=keep_s, keep_pb=keep_pb, exit_e=exit_e)
+        if hit != -1:
+            children.append((mid, hit, obs))
+    return i, children
+
+
+def _attic_make_env(rom_path: str | None) -> Any:
+    from super_metroid.dev import common
+    return common.make_search_env(skip_dsp=True, **({"rom_path": rom_path} if rom_path else {}))
+
+
+def _attic_search_leg(
+    env: Any,
+    *,
+    kill_slots: tuple[int, ...],
+    exit_door: bool,
+    keep_m: int,
+    keep_s: int,
+    keep_pb: int,
+    min_e: int,
+    exit_e: int,
+    chunk: int = 5,
+    width: int = 84,
+    max_frames: int = 320,
+    prefer_west: bool = True,
+    label: str = "prkd_attic",
+) -> list[tuple[str, ...]]:
+    from super_metroid.dev.common import rollout_jobs, state_backend
+
+    start = env.em.get_state()
+    start_obs = _attic_obs(env)
+    if not exit_door and all(start_obs["foes"][s][0] == 0 for s in kill_slots) and start_obs["E"] >= min_e:
+        return []
+    backend = state_backend(start)
+    rom_path = str(getattr(env, "rom_path", "") or "") or None
+    n_jobs = max(1, min(6, rollout_jobs(backend, 6)))
+    slots = StateSlots.create(len(start), max(2, width))
+    pool, owned = get_pool((backend, True, rom_path), n_jobs, functools.partial(_attic_make_env, rom_path))
+    best_win: tuple[tuple[int, int, int], tuple[int, ...], dict[str, Any]] | None = None
+    first_win: int | None = None
+    try:
+        root = slots.put(0, start)
+        frontier: list[tuple[int, int | None, tuple[int, ...]]] = [(root, None, ())]
+        for step_idx in range(1, max_frames // chunk + 1):
+            bank = step_idx % 2
+            batch = [
+                (i, n[0], n[1], chunk, kill_slots, keep_m, keep_s, keep_pb, exit_e, slots.path, slots.slot(bank, i))
+                for i, n in enumerate(frontier)
+            ]
+            results = pool.map(_attic_expand_slot, batch, chunksize=1)
+            cands = []
+            for i, children in results:
+                path = frontier[i][2]
+                state_slot = slots.slot(bank, i)
+                for mid, hit, obs in children:
+                    new_path = path + (mid,)
+                    alive_k = {s: obs["foes"][s] for s in kill_slots if obs["foes"][s][0] > 0}
+                    if exit_door:
+                        if hit is not None and hit > 0:
+                            if (
+                                obs["room"] == ROOM_WS_ATTIC and obs["x"] <= 64
+                                and obs["killed"] >= obs["need"] and obs["E"] >= exit_e
+                                and obs["M"] >= keep_m and obs["S"] >= keep_s and obs["PB"] >= keep_pb
+                            ):
+                                rk = ((step_idx - 1) * chunk + hit, -obs["E"], -obs["S"])
+                                if best_win is None or rk < best_win[0]:
+                                    best_win = (rk, new_path, obs)
+                            continue
+                    else:
+                        if hit is not None or obs["room"] != ROOM_WS_ATTIC:
+                            continue
+                        if not alive_k and obs["E"] >= min_e:
+                            x_term = (obs["x"] // 4) if prefer_west else 0
+                            e_pen = int(max(0, exit_e - obs["E"]) * 0.7)
+                            rk = (step_idx * chunk + x_term + e_pen - min(obs["chg"], 60) // 6, -obs["S"], -obs["E"])
+                            if best_win is None or rk < best_win[0]:
+                                best_win = (rk, new_path, obs)
+                            if first_win is None:
+                                first_win = step_idx
+                    if obs["room"] != ROOM_WS_ATTIC:
+                        continue
+                    dealt = sum(start_obs["foes"][s][0] - obs["foes"][s][0] for s in kill_slots)
+                    other = sum(start_obs["foes"][s][0] - obs["foes"][s][0] for s in _ATTIC_SLOTS if s not in kill_slots)
+                    sx, sy = obs["x"], obs["y"]
+                    val = 3.2 * dealt + 1.4 * other + 1200.0 * obs["killed"]
+                    val += 18.0 * (min(obs["E"], exit_e) - min(start_obs["E"], exit_e))
+                    val += 80.0 * max(0, obs["S"] - keep_s) + 12.0 * max(0, obs["M"] - keep_m)
+                    if obs["sel"] == 0:
+                        val += (11.5 if any(hp > 60 for hp, _, _ in alive_k.values()) else 3.0) * min(obs["chg"], 60)
+                        if obs["chg"] >= 60 and obs["mv"] == 3 and alive_k:
+                            if any(abs(ex - sx) <= 125 and abs(ey - sy) <= 115 for _, ex, ey in alive_k.values()):
+                                val += 260.0
+                    stocked = obs["E"] >= exit_e and obs["PB"] >= keep_pb and obs["M"] >= keep_m and obs["S"] >= keep_s
+                    if exit_door and obs["killed"] >= obs["need"] and stocked:
+                        sc = val + 20000.0 - 15.0 * sx
+                    else:
+                        if obs["E"] < exit_e:
+                            wd = [abs(dx - sx) + abs(dy - sy) for k, dx, dy in obs["drops"] if k == 0]
+                            if wd:
+                                val += max(0.0, 180.0 - min(wd)) * 2.5
+                        if alive_k:
+                            val -= 1.8 * min(abs(ex - sx) for _, ex, _ in alive_k.values())
+                        else:
+                            val += (4500.0 if obs["E"] >= min_e else 1500.0) - (2.2 * sx if prefer_west else 0.0)
+                        sc = val
+                    cands.append((sc, state_slot, mid, new_path, obs))
+            if exit_door and best_win is not None:
+                break
+            if not exit_door and first_win is not None and step_idx >= first_win + 6:
+                break
+            if not cands:
+                break
+            cands.sort(key=lambda c: -c[0])
+            dps = sorted(cands, key=lambda c: (sum(c[4]["foes"][s][0] for s in kill_slots), -c[0]))
+            chg_q = sorted(cands, key=lambda c: (c[4]["sel"] == 0, min(c[4]["chg"], 60), -sum(c[4]["foes"][s][0] for s in kill_slots), c[0]), reverse=True)
+            e_q = sorted(cands, key=lambda c: (c[4]["killed"], min(c[4]["E"], exit_e), -sum(c[4]["foes"][s][0] for s in kill_slots), c[0]), reverse=True)
+            next_f, seen, buckets = [], set(), {}
+            for plist, limit in ((dps, width // 4), (chg_q, width // 2), (e_q, (3 * width) // 4), (cands, width)):
+                for sc, state_slot, mid, new_path, obs in plist:
+                    if len(next_f) >= limit:
+                        break
+                    hps = tuple(obs["foes"][s][0] // 50 for s in kill_slots)
+                    key = (obs["x"] // 12, obs["y"] // 20, obs["E"] // 15, obs["S"], obs["M"], obs["PB"], obs["chg"] // 15, hps)
+                    if key in seen:
+                        continue
+                    bkt = (obs["killed"], min(obs["E"], exit_e) // 20, obs["chg"] >= 50, obs["x"] // 160)
+                    if buckets.get(bkt, 0) >= max(5, width // 5):
+                        continue
+                    seen.add(key)
+                    buckets[bkt] = buckets.get(bkt, 0) + 1
+                    next_f.append((state_slot, mid, new_path))
+            frontier = next_f
+    finally:
+        if owned and hasattr(pool, "close"):
+            pool.close()
+            pool.join()
+        slots.close()
+    env.em.set_state(start)
+    if best_win is None:
+        raise TimeoutError(f"{label}: attic leg {kill_slots} no win within {max_frames}f")
+    flat: list[tuple[str, ...]] = []
+    for mid in best_win[1]:
+        seq, _, _ = _attic_run_macro(env, mid, chunk, aim_slots=kill_slots, keep_m=keep_m, keep_s=keep_s, keep_pb=keep_pb, exit_e=exit_e)
+        flat.extend(seq)
+    env.em.set_state(start)
+    return flat
+
+
+def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
+    """Fast 4-leg Pseudo-Screw + Super-preserving Attic clear: S>=8, M>=5, PB>=4, E>=135."""
+    start = env.em.get_state()
+    obs0 = _attic_obs(env)
+    e0, m0, s0, pb0 = obs0["E"], obs0["M"], obs0["S"], obs0["PB"]
+    res_m = min(5, m0)
+    res_pb = min(4, pb0)
+    # Preserve S>=8 when arriving stocked (spend at most 2 Supers); otherwise keep S>=max(1, s0-2).
+    res_s = min(8, s0) if s0 >= 8 else max(1, s0 - 2) if s0 > 1 else s0
+    save_s = min(s0, res_s + 1) if s0 >= res_s + 2 else res_s
+    exit_e = max(e0, 135)
+    e_step1 = min(exit_e, e0 + 20)
+    e_step2 = min(exit_e, e0 + 40)
+
+    def run_legs(
+        leg_defs: list[tuple[tuple[int, ...], bool, int, int, bool, int, int]],
+        leg_exit_e: int,
+    ) -> list[tuple[str, ...]]:
+        env.em.set_state(start)
+        full: list[tuple[str, ...]] = []
+        for kslots, is_door, ks, me, pw, w, mf in leg_defs:
+            seq = _attic_search_leg(
+                env, kill_slots=kslots, exit_door=is_door,
+                keep_m=res_m, keep_s=ks, keep_pb=res_pb, min_e=me, exit_e=leg_exit_e,
+                chunk=5, width=w, max_frames=mf, prefer_west=pw, label=label,
+            )
+            full.extend(seq)
+            for b in seq:
+                env.em.set_button_mask(_attic_act(*b), 0)
+                env.em.step()
+        env.em.set_state(start)
+        return full
+
+    t0 = time.monotonic()
+    exit_e_lo = max(e0, 130)
+    plans = [
+        (exit_e, [
+            ((0, 10), False, save_s, e0,      False, 64, 165),
+            ((6, 4),  False, save_s, e_step1, True,  84, 285),
+            ((7, 8),  False, save_s, e_step2, True,  84, 305),
+            ((2, 9),  True,  res_s,  exit_e,  True,  96, 360),
+        ]),
+        (exit_e_lo, [
+            ((0, 10), False, save_s, e0,                 False, 64, 180),
+            ((6, 4),  False, save_s, e_step1,            True,  84, 300),
+            ((7, 8),  False, save_s, e_step2,            True,  84, 320),
+            ((2,),    False, res_s,  min(exit_e_lo, e_step2), True, 76, 240),
+            ((9,),    True,  res_s,  exit_e_lo,          True,  88, 300),
+        ]),
+        (exit_e_lo, [
+            ((0, 10), False, res_s,  e0,      False, 68, 190),
+            ((6,),    False, res_s,  e0,      False, 72, 220),
+            ((4,),    False, res_s,  e_step1, True,  76, 260),
+            ((7,),    False, res_s,  e_step1, True,  76, 260),
+            ((8,),    False, res_s,  e_step2, True,  76, 260),
+            ((2,),    False, res_s,  e_step2, True,  76, 260),
+            ((9,),    True,  res_s,  exit_e_lo, True, 88, 320),
+        ]),
+    ]
+    last_err: Exception | None = None
+    for leg_exit_e, leg_defs in plans:
+        try:
+            seq = run_legs(leg_defs, leg_exit_e)
+            print(f"[{label}] fast Attic planned in {len(seq)}f ({time.monotonic()-t0:.1f}s)", flush=True)
+            return seq
+        except TimeoutError as exc:
+            last_err = exc
+            env.em.set_state(start)
+    raise last_err or TimeoutError(f"{label}: fast Attic planner failed")
 
 
 def play_prkd_attic_to_ocean(session: ControllerSession) -> SuperMetroidState:
-    """The Attic clear without losing energy; the gray door to West Ocean."""
+    """Fast zero-damage PRKD Attic clear preserving S>=8, M>=5, PB>=4, E>=135 to West Ocean."""
     label = "prkd_attic"
     _enter(session, ROOM_WS_ATTIC, label)
-    # Suitless Bowling Alley takes two 60-HP spike hits (120 HP); ensure at least 125 HP on exit.
+    env = getattr(session, "env", None)
+    if env is not None:
+        try:
+            seq = _plan_prkd_attic_fast(env, label)
+            for btns in seq:
+                hold(session, 1, *btns, reason=label)
+            return wait_ordinary_room(session, ROOM_WEST_OCEAN, settle_frames=_DOOR_SETTLE, label=label)
+        except TimeoutError as exc:
+            print(f"[{label}] fast planner fallback to clear_room: {exc}", flush=True)
+    # Fallback: suitless Bowling Alley takes two 60-HP spike hits (120 HP); ensure at least 125 HP.
     spec = replace(
         ATTIC_CLEAR_PRKD,
         min_energy=session.state.health,

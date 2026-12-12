@@ -513,7 +513,7 @@ _SPARK_GRID = tuple(
     (d, t, r, h, c)
     for d in (-1, 1) for t in (0, 4) for r in range(0, 72, 6) for h in (6, 12, 20, 30) for c in (0, 6, 12, 20)
 )
-_FIRST_KILL_CANDIDATES = 56  # two waves of workers; landing x alone does not tell them apart
+_FIRST_KILL_CANDIDATES = 28  # one full worker wave; landing x alone does not tell them apart
 _planning: dict[str, object] = {}
 
 
@@ -852,8 +852,34 @@ def _plan_echo_kill(session: ControllerSession, label: str, *, rom_path: str | N
     env = _planning_env(session, rom_path=resolved_rom)
     if len(_pirates(env)) == 1:
         last = _last_kill(env)
-        print(f"[{label}] last pirate: room done in {last and last[0]}f ({time.time() - t0:.0f}s)", flush=True)
-        return last[1] if last else None
+        prefix: list = []
+        if last is None:
+            # Step away from the surviving pirate for runway before charging.
+            px = _pirates(env)[0]["x"]
+            sx = _w(env, _ADDR_SAMUS_X)
+            away = "LEFT" if px >= sx else "RIGHT"
+            e0 = _w(env, _ADDR_ENERGY)
+            snap = env.em.get_state()  # type: ignore[attr-defined]
+            try:
+                for step_n in (20, 40, 60):
+                    env.em.set_state(snap)  # type: ignore[attr-defined]
+                    run = [_act(away, "B") for _ in range(step_n)]
+                    for a in run:
+                        env.step(a)  # type: ignore[attr-defined]
+                    if _w(env, _ADDR_ENERGY) < e0 or not _pirates(env):
+                        continue
+                    cand = _last_kill(env)
+                    if cand is not None:
+                        last, prefix = cand, run
+                        break
+            finally:
+                env.em.set_state(snap)  # type: ignore[attr-defined]
+        print(
+            f"[{label}] last pirate: room done in {last and (len(prefix) + last[0])}f "
+            f"(shift {len(prefix)}f, {time.time() - t0:.0f}s)",
+            flush=True,
+        )
+        return (prefix + last[1]) if last else None
     charges: list = []
     for d in (-1, 1):
         for walk_until, pre_walk in _CHARGE_VARIANTS:
@@ -879,7 +905,9 @@ def _plan_echo_kill(session: ControllerSession, label: str, *, rom_path: str | N
         flush=True,
     )
     if not done:
-        return None
+        kill, land_x, (charge, plan) = firsts[0]
+        print(f"[{label}] no direct 2nd kill; taking fastest 1st kill {kill}f, lands x{land_x}, plan {plan}", flush=True)
+        return list(charge) + _spark_actions(_face_after(env, charge), *plan)
     kill, land_x, (charge, plan) = firsts[done[0][1]]
     print(f"[{label}] first kill at {kill}f, lands x{land_x}, plan {plan}", flush=True)
     return list(charge) + _spark_actions(_face_after(env, charge), *plan)

@@ -113,84 +113,101 @@ def play_fast_pillars_direct(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidState:
-    """Drop from the middle entrance through the Power Bomb shaft, then short-charge a shinespark into Pillar Room."""
+    """Drop through the Power Bomb shaft (fast pre-morph + midair unmorph), then short-charge into Pillar Room."""
     from super_metroid.routes.skills.race import RolloutSession
     from super_metroid.routes.skills.shinespark import short_charge_plan
 
     label = "prkd_fast_pillars_setup"
     require_room(session, ROOM_FAST_PILLARS, label)
     ensure_beam_ready(session, label=label)
-    # Roll beneath the standing pirate's laser before lining up over the shaft.
-    hold_until(session, lambda s: s.samus_x >= 114, "RIGHT", "B", reason=f"{label}_approach")
-    ensure_morph(session)
-    for _ in range(180):
+    for f in range(90):
         st = check_alive_and_room(session, (ROOM_FAST_PILLARS,), label=label)
-        if 126 <= st.samus_x <= 130:
+        if is_morph(st.pose) and st.selected_item == 3 and 118 <= st.samus_x <= 125:
             break
-        hold(session, 1, "RIGHT" if st.samus_x < 126 else "LEFT", reason=f"{label}_center")
+        btns = ["RIGHT"]
+        if not is_morph(st.pose):
+            if st.samus_x < 68:
+                btns.append("B")
+            elif f % 2 == 0:
+                btns.append("DOWN")
+        if st.selected_item != 3 and f % 2 == 1:
+            btns.append("SELECT")
+        hold(session, 1, *btns, reason=f"{label}_prep")
+    if is_morph(session.state.pose) and session.state.selected_item == 3:
+        hold(session, 1, "X", reason=f"{label}_pb")
+        hold(session, 1, "Y", reason=f"{label}_beam")
     else:
-        raise TimeoutError(f"{label}: did not reach the shaft")
-    place_power_bomb(session, label=label)
-    for _ in range(420):
+        place_power_bomb(session, label=label)
+    for _ in range(380):
         st = check_alive_and_room(session, (ROOM_FAST_PILLARS,), label=label)
         y = st.samus_y
-        if y >= 585:
+        if y >= 648 and st.vertical_direction == 0 and not is_morph(st.pose):
             break
-        target_x = 120 if 462 <= y < 485 else 136 if y >= 535 else 128
+        if y >= 575:
+            hold(session, 1, "LEFT", "B", *(("UP",) if is_morph(st.pose) else ()), reason=f"{label}_fall_unm")
+            continue
+        target_x = 122 if y < 414 else (120 if y < 488 else 135)
         keys = ("RIGHT",) if st.samus_x < target_x - 2 else ("LEFT",) if st.samus_x > target_x + 2 else ()
         hold(session, 1, *keys, reason=f"{label}_sink")
     else:
         raise TimeoutError(f"{label}: did not reach the bottom corridor")
-    unmorph(session)
+    if is_morph(session.state.pose):
+        unmorph(session)
     ensure_beam_ready(session, label=label)
-    # If Samus has enough energy for the horizontal Pillar Room shinespark (>= 105 HP),
-    # short-charge right across the bottom floor and carry the stored spark through the east hatch.
     if session.state.health >= 105 and (session.state.equipped_items & 0x2000):
-        hold_until(session, lambda s: s.samus_x <= 40 and s.vertical_direction == 0, "LEFT", "B", timeout=140, reason=f"{label}_runway_left")
-        hold(session, 5, "RIGHT", reason=f"{label}_face_east")
-        hold(session, 2, "RIGHT", "X", reason=f"{label}_pre_shoot_door")
-        hold_until(session, lambda s: s.samus_x <= 38 and s.vertical_direction == 0, "LEFT", "B", timeout=40, reason=f"{label}_reset_left")
-        hold(session, 6, reason=f"{label}_brake")
         env = session.env
-        snap = env.em.get_state()
-        best: tuple[bool, int, int] | None = None
+        snap, best, best_f = env.em.get_state(), None, 999999
         try:
-            for stutter in (True, False):
-                for plant_f in range(0, 14):
-                    env.em.set_state(snap)
-                    p = RolloutSession(env)
-                    if plant_f:
-                        hold(p, plant_f, reason="plant")
-                    charged = False
-                    for names in short_charge_plan(stutter=stutter, direction="RIGHT"):
-                        hold(p, 1, *names, reason="sc")
-                        if p.state.room_id != ROOM_FAST_PILLARS or p.state.door_transition:
+            for run_l in (0, 8, 16, 24, 32):
+                for turn_f in (2, 4, 6):
+                    for plant_f in (0, 2, 4, 6, 8, 10):
+                        env.em.set_state(snap)
+                        p = RolloutSession(env)
+                        if run_l:
+                            hold(p, run_l, "LEFT", "B", reason="rl")
+                        hold(p, 5, reason="bk")
+                        hold(p, turn_f, "RIGHT", reason="tr")
+                        if plant_f:
+                            hold(p, plant_f, reason="pl")
+                        charged = False
+                        for idx, names in enumerate(short_charge_plan(stutter=True, direction="RIGHT")):
+                            hold(p, 1, *names, *(("X",) if idx == 14 else ()), reason="sc")
+                            if p.state.room_id != ROOM_FAST_PILLARS or p.state.door_transition:
+                                break
+                            if p.state.speed_boosting:
+                                hold(p, 1, "DOWN", reason="st")
+                                if p.state.shinesparking:
+                                    charged = True
+                                break
+                        if not charged:
+                            continue
+                        hold(p, 1, "RIGHT", "X", reason="ox")
+                        for _ in range(45):
+                            hold(p, 1, "RIGHT", "B", reason="in")
+                            if p.state.room_id == ROOM_PILLAR_ROOM or p.state.door_transition:
+                                if p.frame < best_f:
+                                    best_f, best = p.frame, (run_l, turn_f, plant_f)
+                                break
+                        if best is not None:
                             break
-                        if p.state.speed_boosting:
-                            hold(p, 1, "DOWN", reason="store")
-                            if p.state.shinesparking:
-                                charged = True
-                            break
-                    if charged:
-                        best = (stutter, plant_f, p.frame)
-                        break
-                if best is not None:
-                    break
         finally:
             env.em.set_state(snap)
         if best is not None:
-            stutter, plant_f, _ = best
+            run_l, turn_f, plant_f = best
+            if run_l:
+                hold(session, run_l, "LEFT", "B", reason=f"{label}_rl")
+            hold(session, 5, reason=f"{label}_bk")
+            hold(session, turn_f, "RIGHT", reason=f"{label}_tr")
             if plant_f:
-                hold(session, plant_f, reason=f"{label}_sc_plant")
-            for names in short_charge_plan(stutter=stutter, direction="RIGHT"):
-                hold(session, 1, *names, reason=f"{label}_sc")
+                hold(session, plant_f, reason=f"{label}_pl")
+            for idx, names in enumerate(short_charge_plan(stutter=True, direction="RIGHT")):
+                hold(session, 1, *names, *(("X",) if idx == 14 else ()), reason=f"{label}_sc")
                 if session.state.speed_boosting:
                     break
             hold(session, 1, "DOWN", reason=f"{label}_store_spark")
             hold(session, 1, "RIGHT", "X", reason=f"{label}_open_door")
-            for _ in range(110):
-                st = session.state
-                if st.room_id == ROOM_PILLAR_ROOM or st.door_transition:
+            for _ in range(55):
+                if session.state.room_id == ROOM_PILLAR_ROOM or session.state.door_transition:
                     break
                 hold(session, 1, "RIGHT", "B", reason=f"{label}_enter_pillars")
             return wait_ordinary_room(session, ROOM_PILLAR_ROOM, settle_frames=320, label=label)

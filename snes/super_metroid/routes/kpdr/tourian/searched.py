@@ -195,7 +195,8 @@ def _use_station(
 def _runs_west(session: ControllerSession) -> bool:
     """Whether Samus makes ground west from the settle: a hatch can close on her."""
     start = session.state.samus_x
-    for _ in range(24):
+    state = hold(session, 1, "LEFT", reason="door_leg_ready")
+    for _ in range(30):
         state = hold(session, 1, "LEFT", "B", reason="door_leg_ready")
     return state.samus_x <= start - 16
 

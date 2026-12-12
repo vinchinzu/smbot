@@ -186,21 +186,25 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
                 and read_wram_u16(session.env, _PLM_TIMERS + eye_slot) >= 10
             )
             s = session.state
-            if eye_open and s.samus_x <= 86 and s.samus_y >= 644 and s.facing == 4:
+            if eye_open and 54 <= s.samus_x <= 86 and s.samus_y >= 644 and s.facing == 4:
                 break
             if s.samus_x > 74:
                 hold(session, 1, "LEFT", "B", reason=f"{label}_to_eye")
+            elif s.samus_x < 58:
+                hold(session, 1, "RIGHT", reason=f"{label}_eye_space")
+            elif s.facing != 4:
+                hold(session, 1, "LEFT", reason=f"{label}_face_eye")
             else:
-                hold(session, 1, "LEFT", reason=f"{label}_eye_open")
+                hold(session, 1, reason=f"{label}_eye_open")
         else:
             raise TimeoutError(f"{label}: eye did not open for shot {shot_idx + 1}: {session.state}")
         if read_wram_u16(session.env, _PLM_HEADERS + eye_slot) != _DRAYGON_EYE_PLM:
             break
-        hold(session, 1, "LEFT", "X", reason=f"{label}_shoot_eye")
+        hold(session, 1, "X", reason=f"{label}_shoot_eye")
         if use_super:
             hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
             break
-        hold(session, 18, "LEFT", reason=f"{label}_missile_cooldown")
+        hold(session, 18, reason=f"{label}_missile_cooldown")
 
     if session.state.selected_item != 0:
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
@@ -501,57 +505,50 @@ def play_colosseum_spark_to_precious(session: ControllerSession) -> SuperMetroid
     if session.state.samus_x < 1740 or session.state.pose in SPARK_POSES:
         raise RuntimeError(f"{label}: spark failed to clear the corridor: {session.state}")
 
-    # Drop left of the y=336 overhang, then hop right onto the green door ledge.
-    for _ in range(220):
+    # Drop left of the y=336 overhang, clear any Sciser on the y=395 ledge, pre-select
+    # Super while falling, and fire at the green hatch before reaching it (0 extra dmg!).
+    sel_cool = 0
+    fired = False
+    for k in range(260):
         s = session.state
-        if s.samus_y == 395 and s.samus_x >= 1720 and s.velocity_y == 0:
-            break
-        if s.samus_y < 355:
-            if s.samus_x > 1705:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_shaft_left")
-            elif s.samus_x < 1690:
-                hold(session, 1, "RIGHT", "B", reason=f"{label}_shaft_right")
-            else:
-                hold(session, 1, reason=f"{label}_shaft_fall")
-        elif s.samus_y >= 402:
-            hold(session, 14, "RIGHT", "B", "A", reason=f"{label}_hop_out")
-        else:
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_land_door")
-    else:
-        raise TimeoutError(f"{label}: missed the green door ledge: {session.state}")
-
-    # Step up to the green door and clear any Sciser directly ahead with beam
-    # so it cannot intercept the Super Missile.
-    for _ in range(30):
-        if session.state.samus_x >= 1750:
-            break
-        hold(session, 1, "RIGHT", "B", reason=f"{label}_approach_door")
-    for frame in range(24):
-        s = session.state
+        if s.room_id == ROOM_PRECIOUS:
+            return wait_ordinary_room(session, ROOM_PRECIOUS, settle_frames=320, label=label)
+        if s.door_transition:
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_enter")
+            continue
         blocker = any(
-            int(s.samus_x) - 6 <= int(e.x) <= 1768
-            and abs(int(e.y) - int(s.samus_y)) <= 28
+            int(s.samus_x) - 10 <= int(e.x) <= 1775
+            and abs(int(e.y) - 395) <= 34
             for e in list_enemies(session)
         )
-        if not blocker:
-            break
-        if int(s.selected_item) != 0:
-            hold(session, 1, "Y", reason=f"{label}_beam_clear")
-        elif frame % 2 == 0:
-            hold(session, 1, "RIGHT", "X", reason=f"{label}_clear_sciser")
+        btns: list[str] = []
+        if s.samus_y < 332:
+            if s.samus_x > 1705:
+                btns.extend(("LEFT", "B"))
+            elif s.samus_x < 1690:
+                btns.extend(("RIGHT", "B"))
         else:
-            hold(session, 1, "RIGHT", reason=f"{label}_clear_sciser_wait")
-
-    select_weapon(session, 2)
-    if session.state.selected_item != 2:
-        raise RuntimeError(
-            f"{label}: expected a Super selected, got slot {session.state.selected_item}"
-        )
-    hold(session, 1, "RIGHT", "X", reason=f"{label}_shoot_green")
-    for _ in range(150):
-        if session.state.room_id == ROOM_PRECIOUS:
-            return wait_ordinary_room(session, ROOM_PRECIOUS, settle_frames=320, label=label)
-        hold(session, 1, "RIGHT", "B", reason=f"{label}_enter")
+            btns.extend(("RIGHT", "B"))
+            if s.samus_y >= 402 and s.vertical_direction == 0:
+                hold(session, 12, "RIGHT", "B", "A", reason=f"{label}_hop_out")
+                continue
+        if blocker and s.samus_y >= 340:
+            if int(s.selected_item) != 0:
+                btns.append("Y")
+            elif k % 3 == 0:
+                btns.append("X")
+        elif not fired:
+            if int(s.selected_item) != 2 and sel_cool == 0:
+                btns.append("SELECT")
+                sel_cool = 2
+            elif sel_cool > 0:
+                sel_cool -= 1
+            elif int(s.selected_item) == 2 and 372 <= s.samus_y <= 395 and s.samus_x >= 1705 and s.facing == 8:
+                btns.append("X")
+                fired = True
+        elif fired and int(s.selected_item) != 0:
+            btns.append("Y")
+        hold(session, 1, *btns, reason=f"{label}_drop_and_shoot")
     raise TimeoutError(f"{label}: failed to reach Precious Room 0xD78F: {session.state}")
 
 

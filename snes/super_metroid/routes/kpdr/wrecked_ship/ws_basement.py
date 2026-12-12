@@ -35,7 +35,9 @@ WEAPON_MISSILE = 1
 
 _GADORA = 0xDB56
 _GADORA_OPEN = 0xD846
+_GADORA_PRE = frozenset({0xD83C, 0xD8C0})
 _GADORA_DEFEATED = frozenset({0xD8D7, 0xD8DB, 0xC4B8})
+_WEAPON_PB = 3
 
 # Pin lands on the center platform ~(657,91) p165 after a few idle frames.
 # Floor standing ~y=187; morph ~y=201. Map door is far left.
@@ -348,15 +350,16 @@ def play_ws_basement_stocked_arrival(
 
 
 def _blue_shell_exit_masks(
-    env: object, start: bytes, door_off: int
-) -> tuple[bool, list[int], int]:
+    env: object, start: bytes, door_off: int, gslot: int = -1,
+) -> tuple[bool, list[int], int, bytes, int]:
     """Simulate blue-shell exit from ``start`` and check Phantoon Round-1 wait (60=fast)."""
     from super_metroid.routes.skills.beam import _wram
 
-    _CANCEL, _RIGHT, _JUMP, _FIRE = 2, 128, 256, 512
+    _RUN, _CANCEL, _RIGHT, _JUMP, _FIRE = 1, 2, 128, 256, 512
     env.em.set_state(start)
     seq: list[int] = []
     entered = False
+    shell_seen = -1
     for f in range(420):
         ram = _wram(env)
         rm = int(ram[0x79B]) | (int(ram[0x79C]) << 8)
@@ -370,17 +373,30 @@ def _blue_shell_exit_masks(
         else:
             sel = int(ram[0x9D2])
             x = int(ram[0xAF6]) | (int(ram[0xAF7]) << 8)
-            mask = _RIGHT
+            y = int(ram[0xAFA]) | (int(ram[0xAFB]) << 8)
+            if gslot >= 0 and shell_seen < 0:
+                inst = int(ram[ADDR_PLM_INST + 2 * gslot]) | (int(ram[ADDR_PLM_INST + 2 * gslot + 1]) << 8)
+                if inst == 0xC4B8:
+                    shell_seen = f
+            mask = _RIGHT | _RUN
             if sel != 0:
                 mask |= _CANCEL
-            if x < 1239 and f % 34 < 22:
+            if y > 142 and f % 26 < 16:
                 mask |= _JUMP
-            if f >= door_off and (f - door_off) % 6 == 0:
+            if shell_seen >= 0:
+                if f >= shell_seen + door_off and (f - shell_seen - door_off) % 6 == 0:
+                    mask |= _FIRE
+            elif x >= 1236 and f >= 68 + door_off and (f - 68 - door_off) % 6 == 0:
+                mask |= _FIRE
+            elif gslot < 0 and f >= door_off and (f - door_off) % 6 == 0:
                 mask |= _FIRE
         env.em.step_mask(mask)
         seq.append(mask)
     if not entered:
-        return False, seq, 720
+        return False, seq, 720, b"", 0
+    ram0 = _wram(env)
+    entry_rng = int(ram0[0x05E5]) | (int(ram0[0x05E6]) << 8)
+    entry_snap = env.em.get_state()
     # Peek Phantoon Round-1 figure-8 wait ($0FE8 on first $D5E7) in the worker core.
     wait = 720
     for _ in range(900):
@@ -389,34 +405,35 @@ def _blue_shell_exit_masks(
         if (int(ram[0xFB2]) | (int(ram[0xFB3]) << 8)) == 0xD5E7:
             wait = int(ram[0xFE8]) | (int(ram[0xFE9]) << 8)
             break
-    return True, seq, wait
+    return True, seq, wait, entry_snap, entry_rng
 
 
-def _blue_shell_worker(job: tuple[bytes, int]) -> tuple[int, bool, list[int], int]:
+def _blue_shell_worker(job: tuple[bytes, int, int]) -> tuple[int, bool, list[int], int, bytes, int]:
     from retro_harness.fastcore.pool import worker_env
 
-    start, door_off = job
-    ok, seq, wait = _blue_shell_exit_masks(worker_env(), start, door_off)
-    return door_off, ok, seq, wait
+    start, door_off, gslot = job
+    ok, seq, wait, entry_snap, entry_rng = _blue_shell_exit_masks(worker_env(), start, door_off, gslot)
+    return door_off, ok, seq, wait, entry_snap, entry_rng
 
 
 def play_ws_basement_fast_entry(
     session: ControllerSession, *, weapon: int | None = None
 ) -> SuperMetroidState:
-    """Fast searched Basement tunnel + Gadora + Fast-R1 Phantoon door alignment.
+    """Fast searched Basement PB-tunnel + point-blank Gadora + Fast-R1 door alignment.
 
-    Replaces the 1,024f scripted arrival with a ~292f searched bomb-tunnel leg,
-    1-frame-clean Gadora shot timing (keeping ``S=1`` for Phantoon unless
-    ``S >= 2``), and a read-only lookahead over legal blue-shell shot timings
-    (0..9f) to pick the fastest exit that lands Phantoon Round 1 on Fast (60f).
+    When ``power_bombs >= 2``, lays an early mid-air Power Bomb near ``x=815..875``
+    to open the tunnel bomb block ``(66, 12)`` on arrival (~234f vs 296f regular
+    bomb, keeping ``PB >= 1`` since Phantoon refills ``PB=5/5``). Falls back to
+    the regular-bomb tunnel when ``power_bombs < 2``. Fires 3 point-blank Missiles
+    from the top ``y=139`` ledge (keeping ``S=1`` for Phantoon's ``$D65C`` window)
+    and picks the fastest legal blue-shell shot timing (``0..13f``) that lands
+    Phantoon Round 1 on Fast (``60f``).
     """
-    from dataclasses import replace
-
     import numpy as np
 
-    from super_metroid.dev.common import make_search_env, state_backend
+    from super_metroid.dev.common import state_backend
     from super_metroid.routes.kpdr.wrecked_ship.gravity_run import _BOMB_WATCH, _blocks
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
 
     label = "ws_basement_fast_entry"
     require_room(session, ROOM_WS_BASEMENT, label)
@@ -431,44 +448,89 @@ def play_ws_basement_fast_entry(
         weapon == WEAPON_SUPER and state.super_missiles < 1
     ):
         raise RuntimeError(f"{label}: insufficient Gadora ammo")
-    if state.selected_item:
-        hold(session, 1, "Y", reason=f"{label}_select_regular_bombs")
 
-    tunnel_watch, tunnel_open = _blocks(80, ((66, 12),), 80.0)
-    here = (int(session.state.samus_x), int(session.state.samus_y))
-    spec = BeamSpec(
-        room=ROOM_WS_BASEMENT,
-        guide=(
-            here, (730, 120), (800, 187), (900, 187), (970, 201),
-            (1030, 201), (1080, 201), (1140, 201), (1192, 201),
-        ),
-        chords=("-", "R", "R+B", "R+A", "R+A+B", "D", "D+R", "X", "R+X", "A", "U", "L"),
-        goal_x=(1188, 1225),
-        goal_y=(170, 210),
-        chunk=3,
-        width=192,
-        per_cell=64,
-        tube=72.0,
-        max_frames=380,
-        max_damage=0,
-        watch=_BOMB_WATCH + tunnel_watch,
-        reward=tunnel_open + ((0x0B6E, 8, 131, 40.0),),
-        smooth=True,
-        max_drop=96,
-    )
-    play_beam(session, spec, label=f"{label}_tunnel")
+    tunnel_watch, tunnel_open = _blocks(80, ((66, 12),), 160.0)
+    pb0 = int(state.power_bombs)
+    if pb0 >= 2:
+        # Pre-select Power Bomb while moving right (0 extra frames), lay 1 early PB at x=815..875.
+        for i in range(8):
+            if int(session.state.selected_item) == _WEAPON_PB:
+                break
+            btns = ["RIGHT", "B"] + (["SELECT"] if i % 2 == 0 else [])
+            hold(session, 1, *btns, reason=f"{label}_sel_pb")
+        here = (int(session.state.samus_x), int(session.state.samus_y))
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_WS_BASEMENT,
+                guide=(here, (735, 115), (830, 165)),
+                chords=with_pumps(("-", "R", "R+B", "R+A", "R+A+B", "D", "D+A", "D+R", "X", "R+X")),
+                goal_x=(815, 875),
+                goal_y=(110, 205),
+                goal_words=((0x09CE, 1, pb0 - 1),),
+                chunk=3,
+                width=160,
+                per_cell=40,
+                tube=80.0,
+                max_frames=120,
+                no_damage=True,
+                watch=((0x09CE, 1),),
+                need=((0x09CE, 1, pb0), (0x09CE, 1, pb0 - 1)),
+            ),
+            label=f"{label}_to_pb",
+        )
+        if int(session.state.selected_item) != 0:
+            hold(session, 1, "Y", "RIGHT", reason=f"{label}_cancel_pb")
+        here = (int(session.state.samus_x), int(session.state.samus_y))
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_WS_BASEMENT,
+                guide=(here, (885, 155), (960, 187), (1035, 201), (1105, 201), (1152, 201)),
+                chords=with_pumps(("-", "R", "R+B", "R+A", "R+A+B", "D", "D+R", "U", "U+R")),
+                goal_x=(1144, 1185),
+                goal_y=(165, 210),
+                chunk=3,
+                width=144,
+                per_cell=36,
+                tube=72.0,
+                max_frames=220,
+                no_damage=True,
+                watch=((0x0CE6, 8), (0x0CEA, 16)) + tunnel_watch,
+                reward=tunnel_open,
+            ),
+            label=f"{label}_tunnel",
+        )
+    else:
+        if state.selected_item:
+            hold(session, 1, "Y", reason=f"{label}_select_regular_bombs")
+        here = (int(session.state.samus_x), int(session.state.samus_y))
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_WS_BASEMENT,
+                guide=(
+                    here, (730, 120), (800, 187), (900, 187), (970, 201),
+                    (1030, 201), (1080, 201), (1140, 201), (1192, 201),
+                ),
+                chords=("-", "R", "R+B", "R+A", "R+A+B", "D", "D+R", "X", "R+X", "A", "U", "L"),
+                goal_x=(1188, 1225),
+                goal_y=(170, 210),
+                chunk=3,
+                width=192,
+                per_cell=64,
+                tube=72.0,
+                max_frames=380,
+                max_damage=0,
+                watch=_BOMB_WATCH + tunnel_watch,
+                reward=tunnel_open + ((0x0B6E, 8, 131, 40.0),),
+                smooth=True,
+                max_drop=96,
+            ),
+            label=f"{label}_tunnel",
+        )
 
-    # Unmorph cleanly while pre-selecting the Gadora weapon.
-    for step_i in range(25):
-        st = session.state
-        if int(st.pose) in (1, 2, 9, 10, 137, 138):
-            break
-        keys: list[str] = ["UP"] if step_i % 2 == 0 else []
-        if int(st.selected_item) != weapon and step_i % 2 == 1:
-            keys.append("SELECT" if int(st.selected_item) < weapon else "Y")
-        hold(session, 1, *keys, reason=f"{label}_unmorph")
-
-    # Shoot Gadora eye cleanly (zero damage, minimum eye cycles).
+    # Unmorph while approaching top ledge (x~1231, y=139) and kill Gadora cleanly.
     env = session.env
     slot = next((p["i"] for p in snapshot_plms(env.get_ram()) if p["id"] == _GADORA), None)
     if slot is None:
@@ -485,21 +547,28 @@ def play_ws_basement_fast_entry(
         if hid != _GADORA or inst in _GADORA_DEFEATED:
             break
         x, y = int(st.samus_x), int(st.samus_y)
+        morphed = is_morph(int(st.pose))
         grounded = st.vertical_direction == 0 and st.velocity_y == 0
         sel = int(st.selected_item)
         cd = read_wram_u16(env, 0x0CCC) & 0xFF
-        keys = []
+        keys: list[str] = []
+        if morphed or int(st.pose) in (61, 62):
+            if frame % 2 == 0:
+                keys.append("UP")
         if sel != weapon and frame % 2 == 0:
             keys.append("SELECT" if sel < weapon else "Y")
-        if x < 1212:
+        if x < 1230:
             keys.extend(("RIGHT", "B"))
-        if grounded and (y > 155 or (inst == _GADORA_OPEN and y > 134)) and not prev_a:
+        elif x > 1235:
+            keys.append("LEFT")
+        if not morphed and grounded and y > 142 and not prev_a:
             jump_start = frame
-        if 0 <= frame - jump_start < 18:
+        if 0 <= frame - jump_start < 18 and y > 136:
             keys.append("A")
         if (
-            inst == _GADORA_OPEN
-            and 115 <= y <= 136
+            not morphed
+            and (inst == _GADORA_OPEN or (inst in _GADORA_PRE and x <= 1236))
+            and 115 <= y <= 142
             and x >= 1195
             and cd == 0
             and sel == weapon
@@ -512,32 +581,74 @@ def play_ws_basement_fast_entry(
     else:
         raise TimeoutError(f"{label}: Gadora did not open within budget")
 
-    # Pick the fastest legal blue-shell shot offset (0..9f) that aligns Phantoon R1 to Fast (60f).
-    # Run in worker processes (never instantiate a second fastcore env in the live process).
+    # Pick a legal blue-shell shot offset (0..23f) that lands Phantoon Fast-R1 (60f)
+    # and scores cleanly through a 2-round kill with S>=4, PB=5, E>=95, M>=7.
     live_snap = env.em.get_state()
     if state_backend(live_snap) == "snes9x":
         from retro_harness.fastcore.pool import get_pool
+        from super_metroid.combat.phantoon import scout_phantoon_fast_entry
         from super_metroid.dev.common import SearchEnvFactory, rollout_jobs
 
         n_jobs = rollout_jobs("snes9x", 0)
-        pool, owned = get_pool(("snes9x", True), n_jobs, SearchEnvFactory("snes9x", skip_dsp=True))
+        resolved_rom = str(getattr(env, "rom_path", "") or "") or None
+        pool_key = ("snes9x", True, resolved_rom) if resolved_rom else ("snes9x", True)
+        factory = SearchEnvFactory("snes9x", skip_dsp=True, **({"rom_path": resolved_rom} if resolved_rom else {}))
+        pool, owned = get_pool(pool_key, n_jobs, factory)
         best_choice: tuple[tuple[int, int], int, list[int]] | None = None
+        fast_cands: list[tuple[int, int, list[int], bytes, int]] = []
         try:
-            results = pool.map(_blue_shell_worker, [(live_snap, off) for off in range(10)], chunksize=1)
-            for off, ok, seq, r1_wait in results:
+            results = pool.map(
+                _blue_shell_worker,
+                [(live_snap, off, slot) for off in range(28)],
+                chunksize=2,
+            )
+            seen_rng: set[int] = set()
+            for off, ok, seq, r1_wait, entry_snap, entry_rng in sorted(results, key=lambda r: (r[3], len(r[2]), r[0])):
                 if not ok:
                     continue
                 rank = (r1_wait, len(seq))
                 if best_choice is None or rank < best_choice[0]:
                     best_choice = (rank, off, seq)
+                if r1_wait == 60 and entry_rng not in seen_rng:
+                    seen_rng.add(entry_rng)
+                    fast_cands.append((len(seq), off, seq, entry_snap, entry_rng))
         finally:
             if owned:
                 pool.terminate()
                 pool.join()
+        chosen_msg = ""
+        if fast_cands:
+            best_scout: tuple[tuple, int, list[int], str] | None = None
+            for n_f, off, seq, entry_snap, _erng in fast_cands[:8]:
+                hit = scout_phantoon_fast_entry(entry_snap, max_frames=1_550, rom_path=resolved_rom)
+                if hit is None:
+                    continue
+                kf, ds = hit
+                meets = ds[0] >= 4 and ds[1] >= 5 and ds[2] >= 95 and ds[3] >= 7
+                s_rank = (
+                    int(meets),
+                    int(ds[0] >= 4),
+                    int(ds[1] >= 5),
+                    int(ds[2] >= 95),
+                    -(n_f + kf),
+                    ds[0],
+                    ds[2],
+                )
+                msg = (
+                    f"[{label}] blue-shell off={off} ({n_f}f) -> Phantoon R1 wait=60f, "
+                    f"2R kill@{kf}f drops(S={ds[0]} PB={ds[1]} E~={ds[2]} M~={ds[3]})"
+                )
+                if best_scout is None or s_rank > best_scout[0]:
+                    best_scout = (s_rank, off, seq, msg)
+                if meets:
+                    break
+            if best_scout is not None:
+                _, off, seq, chosen_msg = best_scout
+                best_choice = ((60, len(seq)), off, seq)
         if best_choice is not None:
             (r1_wait, n_f), off, seq = best_choice
             print(
-                f"[{label}] blue-shell off={off} ({n_f}f) -> Phantoon R1 wait={r1_wait}f",
+                chosen_msg or f"[{label}] blue-shell off={off} ({n_f}f) -> Phantoon R1 wait={r1_wait}f",
                 flush=True,
             )
             arr = ((np.asarray(seq)[:, None] >> np.arange(12)) & 1).astype(np.int8)

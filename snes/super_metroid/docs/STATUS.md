@@ -23,7 +23,7 @@ Glossary: [`CONTEXT.md`](../CONTEXT.md). Working board: [plan.md](plan.md).
 | Shared ROM SHA-256 | `12b77c4bc9c1832cee8881244659065ee1d84c70c3d29e6eaf92e6798cc2ca72` |
 | Milestone board | [routes/MILESTONES.md](routes/MILESTONES.md) |
 | Ready work | [Speed optimization toward the 198,000-frame budget and tape-to-policy conversion](plan.md#start-here-next-session) |
-| Clean track | **PRKD v4 (`49:57.93`)** independently audited power-on completion through final credits (`speed_benchmarks/prkd_v4/prkd_v4_opus_sub50_clean`): **`49:57.93`** Ceres→Ship (`179,876f`; `201,835f` power-on→credits; **`-3:21.22` / `-12,073f` vs PRKD v3**; snapshot `d166334e9ede…`; guarded power-on proof plus zero-harness vanilla ROM audit PASS 2026-12-10; `0L/0W/0D`; `detour_rows=[192]`, the declared Seaweed / Tourian Recharge dip). Supersedes **PRKD v3** (`53:19.15`, `prkd_v3_credits_clean`, audit PASS 2026-12-08) and the earlier v4 proofs (`51:23.97`, `51:22.57`, `50:46.52`, in `prkd_v4/proven_*`). Next: [PRKD v5 board](plan.md#prkd-v5-board-planned-2026-12-10), gate 48:00 · [Clean track](#clean-track) |
+| Clean track | **PRKD v5 (`47:30.90`)** independently audited power-on completion through final credits (`speed_benchmarks/prkd_v5/prkd_v5_integrated_clean`): **`47:30.90`** Ceres→Ship (`171,054f`; `193,013f` power-on→credits; **`-2:27.03` / `-8,822f` vs PRKD v4**; **48:00 gate cleared by 29.10s**; snapshot `936361d8311a…`; guarded power-on proof plus zero-harness vanilla ROM audit PASS 2026-12-11; `0L/0W/0D`; **`detour_rows=[]`**, V5-24 Baby Skip active, 45/202 rows ≤ WR #2). Supersedes **PRKD v4** (`49:57.93`, `prkd_v4_opus_sub50_clean`, audit PASS 2026-12-10) and **PRKD v3** (`53:19.15`, `prkd_v3_credits_clean`). Next: [PRKD v5 board](plan.md#start-here-next-session) · [Clean track](#clean-track) |
 
 ## Current verified tip: Phantoon (K6)
 
@@ -104,8 +104,18 @@ is folded into the Speed dual at **130,388f**.
 The default Clean replay and benchmark use Grapple Skip. The program gate
 above tracks the assisted route separately.
 
+**PRKD v5 integrated credits** (2026-12-11, `speed_benchmarks/prkd_v5/prkd_v5_integrated_clean`)
+is the fastest verified Clean run: **47:30.90** Ceres control → Ship (`171,054f` for
+rows 1–202), **193,013 frames** power-on → final credits screen. That is **8,822f
+(2:27.03) faster** than PRKD v4 (`49:57.93`) and clears the **48:00** gate by 29.10s.
+The guarded power-on proof and the independent vanilla-ROM audit (`audit_prkd_v5_integrated.log`)
+both PASS with the same endpoint snapshot (`936361d8311ac74928f76dd37e181cfabd6251dd14fb96bdde355024e6eaa8f5`),
+credits verified in WRAM, 0 state loads, 0 RAM writes, 0 deaths, **zero detours**
+(`allowed_detour_rooms={}`, V5-24 Baby Skip integrated), and **45/202 rows ≤ WR #2**
+(up from 36/202). Trail vs WR #2 (`146,585f`): `+24,469f`. Bank: `scratch/prkd_v5_int_rows/`.
+
 **PRKD v4 sub-50 credits** (2026-12-10, `speed_benchmarks/prkd_v4/prkd_v4_opus_sub50_clean`)
-is the fastest verified Clean run: **49:57.93** Ceres control → Ship (179,876f for
+was the prior Clean best: **49:57.93** Ceres control → Ship (179,876f for
 rows 1–202), **201,835 frames** power-on → final credits screen. That is 12,073f
 (3:21.22) faster than PRKD v3. The guarded power-on proof and the independent
 vanilla-ROM audit both PASS with the same endpoint snapshot (`d166334e9ede…`),

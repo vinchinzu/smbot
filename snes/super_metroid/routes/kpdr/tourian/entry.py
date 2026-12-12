@@ -862,9 +862,9 @@ def _landing_site_short_charge_left(session: ControllerSession, label: str) -> b
 def _play_prkd_landing_site_fast_skip(session: ControllerSession, label: str) -> SuperMetroidState:
     """Direct blue-speed sprint straight underneath the Gunship (r74..76 open air) to Parlor."""
     f0 = session.frame
-    # When entry momentum was lost (e.g. idle offset >= 7), search a leftward stutter short-charge
+    # When entry momentum was lost (e.g. idle offset >= 3), search a leftward stutter short-charge
     # before reaching the c106..116 (x=1696..1871) speed-booster tunnel.
-    if session.state.samus_x < 2245:
+    if session.state.samus_x < 2245 or session.state.velocity_x < 2:
         _landing_site_short_charge_left(session, label)
 
     wall_stall = 0
@@ -874,7 +874,7 @@ def _play_prkd_landing_site_fast_skip(session: ControllerSession, label: str) ->
             out = wait_ordinary_room(session, ROOM_PARLOR, settle_frames=320, label=label)
             print(
                 f"[{label}] fast-skip Gunship {session.frame - f0}f -> 0x{out.room_id:04X} "
-                f"E={out.health} M={out.missiles} S={out.super_missiles}",
+                f"E={out.health} M={out.missiles} S={out.super_missiles} sb={out.speed_boosting}",
                 flush=True,
             )
             return out
@@ -894,8 +894,9 @@ def _play_prkd_landing_site_fast_skip(session: ControllerSession, label: str) ->
                 continue
         else:
             wall_stall = 0
-        # Fire beam early at x<=260 so the Parlor hatch opens as blue speed arrives.
-        shoot = st.samus_x <= 260 and (f % 4 == 0)
+        # Fire Wave Beam early at x<=580 so the Parlor hatch is already open when blue speed arrives,
+        # carrying full speed boost (vx=7, sc=4) through the door into R179 Parlor (461f e2e = WR #2)!
+        shoot = st.samus_x <= 580 and (f % 4 == 0)
         hold(session, 1, "LEFT", "B", *(("X",) if shoot else ()), reason=f"{label}_skip_run")
     raise TimeoutError(f"{label}: fast-skip timed out at ({session.state.samus_x},{session.state.samus_y})")
 
@@ -1013,55 +1014,117 @@ def play_prkd_landing_site_gunship_refill(session: ControllerSession) -> SuperMe
     )
 
 
+_PRKD_PARLOR_CROSS_CHORDS = (
+    "-", "L", "R", "A", "L+A", "L+B", "L+A+B", "R+A+B", "D", "L+D", "D+A", "L+D+A",
+)
+_PRKD_PARLOR_EXIT_CHORDS = (
+    "-", "L", "A", "L+A", "L+B", "L+A+B", "U", "L+U", "L+X", "L+B+X", "L+A+B+X", "X",
+)
+
+
 def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 179: Parlor (0x92FD -> 0x990D) no-SJ upper crossing + bomb c15 if needed -> Terminator."""
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    """PRKD Row 179: Parlor (0x92FD -> 0x990D) fast blue-aware crossing + no-bounce 1-bomb c15 + door beam."""
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
 
     label = "prkd_parlor_to_terminator"
     require_room(session, ROOM_PARLOR, label)
     ensure_beam_ready(session, label=label)
     env = session.env
     st0 = session.state
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_PARLOR,
-            guide=((st0.samus_x, st0.samus_y), (1120, 139), (960, 86), (820, 139), (560, 139), (285, 139)),
-            chords=_PRKD_CRATERIA_CHORDS,
-            goal="region",
-            goal_x=(265, 315),
-            goal_y=(125, 150),
-            goal_grounded=True,
-            chunk=3,
-            width=220,
-            per_cell=35,
-            tube=110.0,
-            max_frames=300,
-            energy_weight=8.0,
-            smooth=True,
-        ),
-        label=f"{label}_cross",
-    )
+    # 1. Cross upper Parlor directly onto c17..18 ledge (x=268..286, y=147..158), morphing in motion.
+    # Exploits carried blue speed from R178 (~163f -> 475f total) and handles vx=0 entries (~226f -> 539f).
+    try:
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_PARLOR,
+                guide=((st0.samus_x, st0.samus_y), (1120, 110), (960, 86), (760, 118), (540, 118), (360, 125), (277, 153)),
+                chords=_PRKD_PARLOR_CROSS_CHORDS,
+                goal="region",
+                goal_x=(268, 286),
+                goal_y=(147, 158),
+                goal_grounded=True,
+                chunk=3,
+                width=220,
+                per_cell=35,
+                tube=115.0,
+                max_frames=260,
+                no_damage=True,
+                smooth=True,
+            ),
+            label=f"{label}_cross",
+        )
+    except (RuntimeError, TimeoutError):
+        st_fb = session.state
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_PARLOR,
+                guide=((st_fb.samus_x, st_fb.samus_y), (1120, 139), (960, 86), (820, 139), (560, 139), (285, 139)),
+                chords=_PRKD_CRATERIA_CHORDS,
+                goal="region",
+                goal_x=(265, 315),
+                goal_y=(125, 150),
+                goal_grounded=True,
+                chunk=3,
+                width=220,
+                per_cell=35,
+                tube=110.0,
+                max_frames=300,
+                energy_weight=8.0,
+                smooth=True,
+            ),
+            label=f"{label}_cross_fb",
+        )
+    # 2. If r09 c15 bomb wall is intact: lay 1 bomb at x<=279, dodge right onto c18 (x=290, no bounce /
+    # stays clear of c19 shaft), and roll straight through at age>=51 on the exact frame r09 c15 clears!
     if read_room_tile_type(env, 9, 15) != 0 or read_room_tile_type(env, 7, 15) != 0:
-        morph_pose_confirmed(session, label=f"{label}_morph")
-        bomb_cd = 0
-        for _ in range(200):
-            st = check_alive_and_room(session, (ROOM_PARLOR,), label=label)
-            if st.samus_x <= 220:
+        if not is_morph(session.state.pose):
+            hold(session, 1, reason=f"{label}_brake")
+            morph_pose_confirmed(session, label=f"{label}_morph")
+        for _ in range(25):
+            if session.state.samus_x <= 279:
                 break
-            if read_room_tile_type(env, 9, 15) == 0:
+            hold(session, 1, "LEFT", reason=f"{label}_app_c15")
+        hold(session, 1, "X", reason=f"{label}_bomb_c15")
+        f_bomb = session.frame
+        for _ in range(130):
+            st = check_alive_and_room(session, (ROOM_PARLOR,), label=label)
+            if st.samus_x <= 232:
+                break
+            age = session.frame - f_bomb
+            if read_room_tile_type(env, 9, 15) == 0 or age >= 51:
                 hold(session, 1, "LEFT", reason=f"{label}_roll_c15")
-            elif st.samus_x > 282:
-                hold(session, 1, "LEFT", reason=f"{label}_app_c15")
-            elif bomb_cd <= 0:
-                hold(session, 2, "X", reason=f"{label}_bomb_c15")
-                bomb_cd = 46
+            elif age > 72 and st.samus_x <= 281:
+                hold(session, 1, "X", reason=f"{label}_rebomb_c15")
+                f_bomb = session.frame
+            elif st.samus_x < 290:
+                hold(session, 1, "RIGHT", reason=f"{label}_dodge_c15")
             else:
                 hold(session, 1, reason=f"{label}_wait_c15")
-                bomb_cd -= 1
+    # 3. Fast unmorph-in-motion + door beam straight into Terminator (0x990D) (~64f vs 150f).
+    st1 = session.state
+    try:
+        door_spec = BeamSpec(
+            room=ROOM_PARLOR,
+            guide=((st1.samus_x, st1.samus_y), (160, 139), (80, 135), (12, 139)),
+            chords=_PRKD_PARLOR_EXIT_CHORDS,
+            goal="door",
+            goal_x=(-16, 36),
+            goal_y=(90, 175),
+            chunk=3,
+            width=180,
+            per_cell=30,
+            tube=110.0,
+            max_frames=140,
+            no_damage=True,
+            smooth=True,
+        )
+        return play_door_leg(session, (door_spec,), ROOM_TERMINATOR, label=f"{label}_door", settle_frames=320)
+    except (RuntimeError, TimeoutError):
         stand_fully(session, label=f"{label}_stand_c15")
-    return beam_door_exit(
-        session, ROOM_TERMINATOR, "LEFT", label=label, shoot_y=(96, 152), keep_y=136,
-        allowed_rooms=(ROOM_PARLOR, ROOM_TERMINATOR),
-    )
+        return beam_door_exit(
+            session, ROOM_TERMINATOR, "LEFT", label=label, shoot_y=(96, 152), keep_y=136,
+            allowed_rooms=(ROOM_PARLOR, ROOM_TERMINATOR),
+        )
 

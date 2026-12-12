@@ -477,15 +477,19 @@ def play_double_chamber_to_wave_skip_pack(session: ControllerSession) -> SuperMe
         label=f"{label}_pack_hop",
     )
     state = session.state
-    play_beam(
-        session,
-        replace(
-            _DC_SILL,
-            guide=((state.samus_x, state.samus_y),) + _DC_SILL.guide[2:],
-            need=capacity, goal_words=capacity,
-        ),
-        label=f"{label}_sill",
+    sill = replace(
+        _DC_SILL,
+        guide=((state.samus_x, state.samus_y),) + _DC_SILL.guide[2:],
+        need=capacity, goal_words=capacity,
     )
+    try:
+        play_beam(session, sill, label=f"{label}_sill")
+    except TimeoutError:
+        play_beam(
+            session,
+            replace(sill, width=500, per_cell=45, tube=145.0, speed_weight=0.0, max_frames=420),
+            label=f"{label}_sill_retry",
+        )
     state = _enter_wave_on_missiles(session, label)
     if state.max_missiles != entry.max_missiles or state.missiles != entry.missiles - 5:
         raise RuntimeError(f"{label}: expected unchanged capacity and five Missiles spent: {state}")
