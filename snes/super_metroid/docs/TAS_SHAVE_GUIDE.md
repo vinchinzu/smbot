@@ -1,6 +1,6 @@
 # Super Metroid TAS Frame-Shaving Guide (`bsnes_v085` / `.lsmv`)
 
-Lessons, working recipes, and dead ends from shaving **2 verified frames (`-2f`)** off Sniq's published Any% TAS (`sniq_any_3653M.lsmv`, TASVideos #3653M: `129,712` → `129,710` frames, ship boarding `f129711`, takeoff `f130351`, credits `f130367`) natively on the in-process `bsnes_v085` (`libsnes`) core.
+Lessons, working recipes, and dead ends from shaving **6 verified frames (`-6f`, `-99.836 ms`)** off Sniq's published Any% TAS (`sniq_any_3653M.lsmv`, TASVideos #3653M: `129,712` → `129,706` frames, `35:58.312` → `35:58.212`, ship boarding `f129707`, takeoff `f130347`, credits `f130363`) natively on the in-process `bsnes_v085` (`libsnes`) core.
 
 ---
 
@@ -35,9 +35,18 @@ Lessons, working recipes, and dead ends from shaving **2 verified frames (`-2f`)
   3. Filter fast inside the room on `door_exit_frame (gs == 0x09) < baseline_exit_frame`.
   4. Immediately verify hits all the way to ship boarding (`pose == 0x009B`) and credits (`gs == 0x27`).
   5. Repeat greedily in rounds across lag-heavy rooms.
-- **Verified `#3653M` results:**
-  - **Escape 1 (`0xDE4D`, 16 play lags):** 17 different 1-frame `Y` (`0x002`, item cancel) toggles eliminated 1 lag frame with **zero RNG shift** (`Parlor slot 5 = 27` exact match) and synced cleanly to credits at `-1f`. Accepted edit: `idx=126559` (`f126560`: `['B','LEFT']` → `['B','Y','LEFT']`), deleting lag `f126569`.
-  - **Climb (`0x96BA`, 3 play lags):** 1-frame `R` (`0x800`) toggle at `idx=128545` (orig `128546`, `f128547`: `['RIGHT']` → `['RIGHT','R']`) eliminated lag `f128548` (orig `f128549`) right before shinespark launch, stacking cleanly to **`-2f` (`129,710` frames)** with zero desync.
+- **Verified `#3653M` results (`-6f` total, `129,706` frames, `35:58.212`):**
+  - **Escape 1 (`0xDE4D`, 16 play lags → 11 remaining):** Stacked **5 zero-RNG-shift lag dodges (`-5f`)** using 1-frame `Y` (`0x002`, Item Cancel) toggles:
+    - Round 1 (`-1f`): `edit=f126560 Y`, `del=f126569` → synced cleanly to credits.
+    - Round 2 (`-3f` w/ Climb): `edit=f126549 Y`, `del=f126551` → stayed bit-exact for 2,000f, then popped 1 extra downstream lag at Climb `f128534`; **repaired** with 1-frame `Y` toggle at `f128531` → synced cleanly to credits (`129,709f`).
+    - Rounds 3+4 (`-5f` total): Round 3 (`-4f`) alone hit the Escape 3 → Escape 4 **mod-3 door fade-out boundary** (`gs=0x0B` at `f127317`, adding `+2` extra non-lag frames/RNG calls), but **stacking Round 4 right on top of Round 3 (`-2f` at once)** jumped cleanly across the mod-3 fade boundary, hitting exact Escape 4 entry (`fcnt=39309, rng=0x0297`) and syncing straight to credits (`129,707f`) with zero repairs.
+    - Round 5 (`-6f` total): Stacked one more `Y` dodge in Escape 1 (`e4_play` `-3f` exact, `fcnt=39309, rng=0x0297`), then auto-repaired 1 downstream Climb lag (`div@128531`, repaired with 1-frame `X` at `128528`) → **`129,706` frames (`-6f`, `35:58.212`)**, takeoff `f130347`, credits `f130363`.
+    - Deep 232-pattern scan confirmed Escape 1's remaining 11 lags yield `0` further single-lag dodges.
+  - **Climb (`0x96BA`, 3 play lags → 2 remaining):** 1-frame `R` (`0x800`) toggle (`orig f128547`: `['RIGHT']` → `['RIGHT','R']`) eliminated lag `orig f128549` right before shinespark launch (`-1f`, stacked cleanly with all 5 Escape 1 shaves to `-6f`).
+- **Key Lessons — Cascaded Downstream Lag Repair & Door-Fade / SPC700 Boundaries:**
+  1. **Always auto-repair single downstream lag frames:** A local zero-RNG lag dodge shifts real time by `-1f`, which can shift SNES NMI/DMA phase 2,000+ frames later and cause 1 harmless extra lag frame downstream (e.g., Climb `f128534`/`f128531`). Toggling a single `Y`/`X`/`L`/`R` frame 1–15 frames before that downstream lag snaps the run right back onto the exact rail.
+  2. **Step past mod-3 door-fade boundaries with multi-frame stacking:** If `-1f` hits a door fade-out boundary (`gs=0x0B` adding `+1`–`+2` frames/RNG calls), don't abandon it — stack a 2nd lag dodge in the same room (`-2f` at once) to jump across the fade cadence.
+  3. **SPC700 music-upload absorption upstream of Escape:** Full 199-room backwards sweep of all 524 real non-elevator gameplay lag frames (excluding `pose=0x9B` and `pose=0x00` elevators) found exact `+300f` 17/17 zero-RNG lag dodges in **Tourian Baby Metroid (`0xDCB1`, `edit=114981 L, del=114983`)** and **Ridley (`0xB32E`, `edit=66167 dur=2 Y, del=66171`)**. They stayed bit-exact for **2,167 frames** and **13,813 frames** respectively before hitting the **MB1→MB2 music upload (`f117115`)** and **Maridia area music upload (`f79984`, `room=0xCF80`)**, where the asynchronous SNES SPC700 audio handshake stretched by `+1f` and absorbed the single `-1f` save. Crossing an SPC700 music upload cleanly requires stacking `>= 2f` upstream within the same music-upload interval (or finding a multi-frame movement shave).
 
 ### B. Exact Subpixel Re-Convergence & Movement Shaves (Worked Locally, Blocked Only by Escape Fire-Jet RNG)
 - In **Escape 4 (`0xDEDE`)**, skipping Sniq's `y=443` walljump (`f127600..f127630`) eliminated 7–8 lag frames and saved **`-1f` to `-2f`** locally while re-converging to **bit-exact subpixel `(171.FFFF, 263)`** and staying bit-exact for 615 straight frames.
@@ -72,12 +81,10 @@ Lessons, working recipes, and dead ends from shaving **2 verified frames (`-2f`)
 
 ---
 
-## 4. Highest-Value Targets for Next Session (Going Beyond `-2f`)
+## 4. Highest-Value Targets for Next Session (Going Beyond `-6f`)
 
-The **Zero-RNG-Shift Lag-Dodge** sweep only tested 2 escape rooms (`Escape 1` and `Climb`, plus 1 pass on `Escape 4`). Sniq's full 129,710-frame run has **199 room segments** and hundreds of gameplay lag frames across Crateria, Brinstar, Norfair, Wrecked Ship, Maridia, and Tourian:
-1. **Scan `trace.npy` (`$05B6` stalls while `gs == 0x08`) across all 199 rooms** to rank rooms by play-lag count.
-2. **Run the zero-RNG-shift lag-dodge sweeper backwards from Tourian → Maridia → Norfair → Brinstar → Crateria:**
-   - Start near the end of the run first so full-run verification is fast (seconds instead of minutes) and downstream boss-AI sensitivity is minimized.
-   - Expand the button set beyond single-frame `Y`/`SELECT`/`L`/`R`/`X` to include 2-frame toggles and pairs (`Y+SELECT`, `L+R`, `B` release during air/idle, etc.).
-3. **Check `Escape 1` round 2 (`15` remaining play lags) & `Escape 4` (`10` play lags)** with 2-frame toggles / button pairs (`dur=2, 3` or `Y+L`, `Y+R`, `SELECT+Y`) — `stack_zero_rng_shaves.py` only tested 1-frame single buttons!
-4. **Revisit the Escape 4 walljump skip (`-1f` to `-2f`)** only if paired with a clean upstream RNG re-roll (or an Escape 4 variant whose net non-lag count matches a safe Parlor fire-jet phase where `slot 5`..`slot 15` are all off when Samus passes).
+All 524 real non-elevator gameplay lag frames across all 199 rooms have now been swept with the 1-frame/2-frame zero-RNG lag-dodge pass, and Escape 1 + Climb have yielded **`-6f` (`129,706` frames, `35:58.212`)**. To go even deeper:
+1. **Multi-lag simultaneous / 2–3 frame button-sequence dodges in Escape 1 (11 remaining lags), Escape 4 (10 lags), Climb (2 lags), and Landing Site (1 lag)** — no SPC700 music uploads exist after `f126220`, so every frame saved here goes straight to the finish line.
+2. **Stack `>= 2f` inside the same SPC700 music-upload interval** (e.g., Ridley `0xB32E` where we already found 2 independent clusters `65653` & `66167`, or Tourian `0xDCB1` + Metroid rooms `0xDAE1..0xDBCD` before `f117115`) to cross the SPC700 handshake boundary with net gain.
+3. **Revisit the Escape 4 walljump skip (`-1f` to `-2f`)** paired with a clean upstream RNG re-roll (or an Escape 4 variant whose net non-lag count lands on a safe Parlor fire-jet phase where `slot 5..15` are all off when Samus passes).
+4. **Targeted movement/room-route shaves** (beam search) in non-RNG-locked rooms before Tourian, paired with SPC700-aware verification.
