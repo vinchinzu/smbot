@@ -915,16 +915,49 @@ def play_eye_to_kraid_reactive(session: ControllerSession) -> SuperMetroidState:
 def _open_eye_and_enter(session: ControllerSession, label: str) -> SuperMetroidState:
     """From the right ledge: one Super in the open eye, cancel to beam, open door as eye dies."""
     from super_metroid.ram import read_wram_u16
-    from super_metroid.routes.controller_common import fast_select_weapon, moonwalk_steer
+    from super_metroid.routes.controller_common import fast_select_weapon
+    from super_metroid.routes.skills.race import RolloutSession
 
     env = session.env
     eye_slot = next(
         (slot for slot in range(40) if read_wram_u16(env, 0x1C37 + slot * 2) == 0xDB56),
         None,
     )
-    s0 = session.state.super_missiles
-    for f in range(260):
+
+    def _eye_alive() -> bool:
+        return eye_slot is not None and read_wram_u16(env, 0x1C37 + eye_slot * 2) == 0xDB56
+
+    def _super_kills_eye() -> bool:
+        """Save/restore lookahead: does firing Super right now kill the Gadora eye?"""
+        if not _eye_alive():
+            return False
+        snap = env.em.get_state()
+        try:
+            p = RolloutSession(env)
+            s_cur = p.state.super_missiles
+            hold(p, 2, "RIGHT", "X", reason="probe_eye_fire")
+            if p.state.super_missiles >= s_cur:
+                return False
+            # Kraid Gadora takes ~20f for the Super to hit and transition to its death/flashing PLM.
+            ip0 = read_wram_u16(env, 0x1D27 + eye_slot * 2)
+            for _ in range(36):
+                hold(p, 1, reason="probe_eye_hit")
+                pid = read_wram_u16(env, 0x1C37 + eye_slot * 2)
+                if pid != 0xDB56:
+                    return True
+                # Eye shot hurt/death instruction jumps into $D878+ (dying/closing after hit)
+                ip = read_wram_u16(env, 0x1D27 + eye_slot * 2)
+                if ip != ip0 and ip >= 0xD874:
+                    return True
+            return False
+        finally:
+            env.em.set_state(snap)
+            env.data.update_ram()
+
+    for f in range(360):
         st = session.state
+        if not _eye_alive():
+            break
         if st.selected_item != 2:
             keys = ["RIGHT"] if st.samus_x < 448 else (["LEFT"] if st.samus_x > 456 else [])
             if f % 2 == 0:
@@ -943,12 +976,25 @@ def _open_eye_and_enter(session: ControllerSession, label: str) -> SuperMetroidS
         if not st.facing_right and st.vertical_direction == 0:
             hold(session, 1, "RIGHT", reason=f"{label}_face")
             continue
-        if eye_slot is None or read_wram_u16(env, 0x1D27 + eye_slot * 2) == 0xD846:
-            hold(session, 2, "RIGHT", "X", reason=f"{label}_super")
-            if session.state.super_missiles < s0:
-                break
-        else:
-            hold(session, 1, reason=f"{label}_wait")
+        ip = read_wram_u16(env, 0x1D27 + eye_slot * 2)
+        if ip in (0xD846, 0xD84E, 0xD856, 0xD85E, 0xD866) or (f % 4 == 0 and _super_kills_eye()):
+            if _super_kills_eye() or ip == 0xD846:
+                s0 = session.state.super_missiles
+                hold(session, 2, "RIGHT", "X", reason=f"{label}_super")
+                if session.state.super_missiles < s0:
+                    # Wait briefly to confirm the eye entered death or disappeared; if missed, loop retries.
+                    if session.state.selected_item != 0:
+                        hold(session, 1, "Y", reason=f"{label}_cancel")
+                    for _ in range(42):
+                        if not _eye_alive():
+                            break
+                        if read_wram_u16(env, 0x1D27 + eye_slot * 2) >= 0xD874:
+                            break
+                        hold(session, 1, reason=f"{label}_confirm")
+                    if not _eye_alive() or read_wram_u16(env, 0x1D27 + eye_slot * 2) >= 0xD874:
+                        break
+                    continue
+        hold(session, 1, reason=f"{label}_wait")
     if session.state.selected_item != 0:
         fast_select_weapon(session, 0, label=f"{label}_b")
     for f in range(360):
@@ -958,17 +1004,16 @@ def _open_eye_and_enter(session: ControllerSession, label: str) -> SuperMetroidS
         if st.room_id == ROOM_KRAID or st.door_transition:
             hold(session, 1, reason=f"{label}_settle")
             continue
-        pid = read_wram_u16(env, 0x1C37 + eye_slot * 2) if eye_slot is not None else 0
         if st.samus_y > 400:
             hold(session, 1, "RIGHT", "B", *(("A",) if f % 20 < 14 else ()), reason=f"{label}_up")
-        elif pid == 0xDB56:
+        elif _eye_alive():
             # Stay at x=448..458 (avoiding lip-pin pose 137) and pulse beam as eye finishes dying.
             keys = []
             if st.samus_x > 458:
                 keys.append("LEFT")
             elif st.samus_x < 448 or not st.facing_right:
                 keys.append("RIGHT")
-            if f >= 50 and f % 3 == 0:
+            if f >= 40 and f % 3 == 0:
                 keys.append("X")
             hold(session, 1, *keys, reason=f"{label}_die")
         else:

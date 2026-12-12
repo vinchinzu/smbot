@@ -30,7 +30,7 @@ from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
 from super_metroid.routes.skills.race import RolloutSession
 
 _WATCH_IFRAMES = ((0x18A8, 4), (0x18AA, 3))
-_EAST_CHORDS = ("-", "L", "R", "A", "X", "R+B", "R+A", "R+B+A", "R+X", "R+B+X", "R+A+X")
+_EAST_CHORDS = ("-", "L", "R", "A", "X", "R+B", "R+A", "R+B+A", "R+X", "R+B+X", "R+A+X", "R+B+A+X")
 _BASE_MOTION = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "U+X", "R+X", "L+X")
 
 
@@ -56,66 +56,82 @@ def play_prkd_ln_farming_return(session: ControllerSession) -> SuperMetroidState
             return play_door_leg(session, (crossing,), rr.ROOM_PLOWERHOUSE, label=f"{label}_stocked", keep=3)
         except TimeoutError:
             pass
-    play_beam(
-        session,
-        BeamSpec(
-            room=rr.ROOM_LN_FARMING,
-            guide=(
-                (st.samus_x, st.samus_y),
-                (130, 128), (240, 122), (350, 118), (460, 118), (556, 123),
-            ),
-            chords=_EAST_CHORDS,
-            goal_x=(542, 574),
-            goal_y=(112, 132),
-            goal_grounded=True,
-            chunk=4,
-            width=120,
-            jobs=24,
-            tube=85,
-            watch=_WATCH_IFRAMES,
-            no_damage=True,
-            max_frames=360,
+    pillar_spec = BeamSpec(
+        room=rr.ROOM_LN_FARMING,
+        guide=(
+            (st.samus_x, st.samus_y),
+            (130, 128), (240, 122), (350, 118), (460, 118), (556, 123),
         ),
-        label=f"{label}_pillar",
+        chords=_EAST_CHORDS,
+        goal_x=(542, 574),
+        goal_y=(112, 132),
+        goal_grounded=True,
+        chunk=4,
+        width=180,
+        jobs=24,
+        tube=85,
+        watch=_WATCH_IFRAMES,
+        no_damage=True,
+        max_frames=360,
     )
-
-    # 1b. If Ridley left <2 Power Bombs (e.g. kill under 30 HP rolled energy-only drops),
-    # kill nearby Violas/Multiviolas with Wave+Ice+Spazer to get PB>=2 before the PB-delay stock.
-    if session.state.power_bombs < 2:
-        st = session.state
+    snap_p = session.env.em.get_state()
+    try:
+        play_beam(session, pillar_spec, label=f"{label}_pillar")
+    except TimeoutError:
+        session.env.em.set_state(snap_p)
+        session.env.data.update_ram()
         play_beam(
             session,
-            BeamSpec(
-                room=rr.ROOM_LN_FARMING,
-                guide=((st.samus_x, st.samus_y), (556, 123), (520, 219), (600, 219), (556, 123)),
-                chords=(
-                    "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "D", "D+X", "U+X",
-                    "X", "L+X", "R+X", "R+l+X", "L+l+X", "R+r+X", "L+r+X", "R+A+X", "L+A+X",
-                ),
-                goal="region",
-                goal_x=(480, 640),
-                goal_y=(105, 232),
-                goal_words=((0x09CE, 1, 2),),
-                watch=((0x09CE, 1), (0x09CA, 1), (0x05B6, 8), (0x0F8C, 15), (0x0FCC, 15)),
-                reward=(
-                    (0x09CE, 1, 1, 300.0),
-                    (0x09CE, 1, 2, 600.0),
-                    (0x09CE, 1, 3, 900.0),
-                    (0x09CA, 1, 1, 250.0),
-                    (0x0F8C, 1, 0, 120.0),
-                    (0x0FCC, 1, 0, 120.0),
-                ),
-                chunk=4,
-                width=220,
-                per_cell=24,
-                jobs=20,
-                tube=160,
-                energy_weight=2.0,
-                max_damage=45,
-                max_frames=400,
-            ),
-            label=f"{label}_beam_pb",
+            replace(pillar_spec, no_damage=False, max_damage=35, energy_weight=12.0, width=200),
+            label=f"{label}_pillar_dmg",
         )
+
+    # 1b. If Ridley left <3 Power Bombs, kill nearby Violas/Multiviolas with Wave+Ice+Spazer
+    # to stock PB>=3 (fallback PB>=2) for Wasteland + Red Kihunter + Bubble return.
+    if session.state.power_bombs < 3:
+        st = session.state
+        pb_target = 3
+        pb_spec = BeamSpec(
+            room=rr.ROOM_LN_FARMING,
+            guide=((st.samus_x, st.samus_y), (556, 123), (520, 219), (600, 219), (556, 123)),
+            chords=(
+                "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "D", "D+X", "U+X",
+                "X", "L+X", "R+X", "R+l+X", "L+l+X", "R+r+X", "L+r+X", "R+A+X", "L+A+X",
+            ),
+            goal="region",
+            goal_x=(480, 640),
+            goal_y=(105, 232),
+            goal_words=((0x09CE, 1, pb_target),),
+            watch=((0x09CE, 1), (0x09CA, 1), (0x05B6, 8), (0x0F8C, 15), (0x0FCC, 15)),
+            reward=(
+                (0x09CE, 1, 1, 300.0),
+                (0x09CE, 1, 2, 600.0),
+                (0x09CE, 1, 3, 950.0),
+                (0x09CA, 1, 1, 250.0),
+                (0x0F8C, 1, 0, 120.0),
+                (0x0FCC, 1, 0, 120.0),
+            ),
+            chunk=4,
+            width=220,
+            per_cell=24,
+            jobs=20,
+            tube=160,
+            energy_weight=2.0,
+            max_damage=45,
+            max_frames=400,
+        )
+        snap_pb = session.env.em.get_state()
+        try:
+            play_beam(session, pb_spec, label=f"{label}_beam_pb")
+        except TimeoutError:
+            if session.state.power_bombs < 2:
+                session.env.em.set_state(snap_pb)
+                session.env.data.update_ram()
+                play_beam(
+                    session,
+                    replace(pb_spec, goal_words=((0x09CE, 1, 2),)),
+                    label=f"{label}_beam_pb2",
+                )
         st = session.state
         if st.samus_y > 140 or not (542 <= st.samus_x <= 574):
             play_beam(
@@ -726,14 +742,31 @@ def play_prkd_red_kihunter_return(session: ControllerSession) -> SuperMetroidSta
                 pass_x=540, label=f"{label}_b35",
             )
         morph_pose_confirmed(session, label=f"{label}_morph_r72")
+        # Lay the PB early while rolling west (around x<=340, within PB blast radius of r72 c12/c10
+        # and r71 c9 at x=144..192) so the fuse ticks during the 110px roll instead of waiting at the wall.
+        pb_laid_early = False
         for _ in range(300):
             st = check_alive_and_room(session, (rr.ROOM_RED_KIHUNTER,), label=label)
             if st.samus_x <= 232:
                 break
+            if (
+                not pb_laid_early
+                and st.samus_x <= 315
+                and st.power_bombs >= 2
+                and read_room_tile_type(env, 72, 12) != 0
+            ):
+                place_power_bomb(session, label=f"{label}_pb_r72_early")
+                pb_laid_early = True
             hold(session, 1, "LEFT", reason=f"{label}_roll_west")
         else:
             raise TimeoutError(f"{label}: stalled rolling west on r72 at ({session.state.samus_x},{session.state.samus_y})")
-        if session.state.power_bombs >= 2 and read_room_tile_type(env, 72, 12) != 0:
+        if pb_laid_early:
+            for _ in range(120):
+                check_alive_and_room(session, (rr.ROOM_RED_KIHUNTER,), label=label)
+                if read_room_tile_type(env, 71, 9) == 0 and read_room_tile_type(env, 72, 10) == 0:
+                    break
+                hold(session, 1, "LEFT", reason=f"{label}_pb_wait")
+        elif session.state.power_bombs >= 2 and read_room_tile_type(env, 72, 12) != 0:
             place_power_bomb(session, label=f"{label}_pb_r72")
             for _ in range(140):
                 check_alive_and_room(session, (rr.ROOM_RED_KIHUNTER,), label=label)
@@ -1066,7 +1099,7 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
     except TimeoutError:
         play_beam(
             session,
-            replace(cross, no_damage=False, max_damage=30, energy_weight=4.0),
+            replace(cross, no_damage=False, max_damage=60, energy_weight=6.0, width=300),
             label=f"{label}_east_wide",
         )
 
