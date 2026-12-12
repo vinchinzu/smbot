@@ -508,6 +508,190 @@ def play_speed_hall_to_bat_cave(session: ControllerSession) -> SuperMetroidState
     return _dash_speed_hall_return(session, "speed_hall_to_bat_cave")
 
 
+def _u16_ram(ram, addr: int) -> int:
+    return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+
+
+def _farm_upper_gamets_scout(
+    session: ControllerSession,
+    label: str,
+    *,
+    min_supers: int,
+    min_missiles: int,
+    min_pbs: int,
+    min_health: int,
+    stocked,
+    max_waves: int = 8,
+) -> bool:
+    """RNG-scouted Bat Cave Gamet swarm farm using 2-shot Ice+Spazer freeze/shatter.
+
+    Shot #1 freezes all 5 stacked 0xF213 Gamets at (96, 152) for 300 frames;
+    then save/restore lookahead picks the exact shatter frame d in 0..48 for
+    Shot #2 that rolls the needed Power Bombs / Supers / Missiles in 1-3 waves.
+    """
+    from retro_harness.actions import snes_action
+    from super_metroid.ram import parse_state as _parse_state
+
+    env = session.env
+
+    def _gamet_ready(ram) -> bool:
+        for sl in range(5):
+            b = 0x0F78 + sl * 0x40
+            if _u16_ram(ram, b) == 0xF213 and _u16_ram(ram, b + 12) > 0:
+                if 108 <= _u16_ram(ram, b + 6) <= 156:
+                    return True
+        return False
+
+    def _any_frozen(ram) -> bool:
+        for sl in range(5):
+            b = 0x0F78 + sl * 0x40
+            if _u16_ram(ram, b) == 0xF213 and _u16_ram(ram, b + 12) > 0 and _u16_ram(ram, b + 0x26) > 0:
+                return True
+        return False
+
+    def _position_face_left() -> None:
+        for _ in range(90):
+            st = session.state
+            if st.samus_y > 149:
+                hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_dip_rec")
+            elif st.samus_x < 116:
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_pos_r")
+            elif st.samus_x > 130:
+                hold(session, 1, "LEFT", "B", reason=f"{label}_pos_l")
+            elif st.pose != 2:
+                if st.facing_left and st.pose in (10, 12, 136, 137):
+                    hold(session, 1, reason=f"{label}_coast_l")
+                else:
+                    hold(session, 1, "LEFT", reason=f"{label}_turn_l")
+            else:
+                break
+
+    act_none = snes_action()
+    act_fire = snes_action("X")
+    act_l = snes_action("LEFT")
+    act_rb = snes_action("RIGHT", "B")
+
+    for _wave in range(max_waves):
+        if stocked(session.state):
+            return True
+        _position_face_left()
+        # Wait until a swarm rises into the firing band while standing facing left (pose == 2).
+        for _ in range(200):
+            st = session.state
+            if st.pose == 2 and _gamet_ready(env.get_ram()):
+                break
+            if st.samus_y > 149:
+                hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_wf_rec")
+            elif st.pose != 2:
+                if st.facing_left and st.pose in (10, 12, 136, 137):
+                    hold(session, 1, reason=f"{label}_wf_c")
+                else:
+                    hold(session, 1, "LEFT", reason=f"{label}_wf_l")
+            else:
+                hold(session, 1, reason=f"{label}_wf_w")
+        if not _gamet_ready(env.get_ram()):
+            break
+
+        # If Ice freezes them on shot #1, fire shot #1 now so all 5 stay locked at (96, 152).
+        if not _any_frozen(env.get_ram()):
+            snap_probe = env.em.get_state()
+            env.step(act_fire)
+            for _ in range(4):
+                env.step(act_none)
+            froze = _any_frozen(env.get_ram())
+            env.em.set_state(snap_probe)
+            env.data.update_ram()
+            if froze:
+                hold(session, 1, "X", reason=f"{label}_freeze")
+                hold(session, 9, reason=f"{label}_freeze_cd")
+
+        # Scout shatter delay d in 0..48 frames before firing X and collecting drops.
+        snap = env.em.get_state()
+        st0 = session.state
+        pb0, s0, m0, e0 = st0.power_bombs, st0.super_missiles, st0.missiles, st0.health
+        need_pb = max(0, min_pbs - pb0)
+        need_s = max(0, min_supers - s0)
+        need_m = max(0, min_missiles - m0)
+        need_e = max(0, min_health - e0)
+        best = (-10_000, 0, 38, (0, 0, 0, 0))
+        try:
+            for d in range(48):
+                env.em.set_state(snap)
+                for _ in range(d):
+                    env.step(act_none)
+                env.step(act_fire)
+                best_k_sc = -10_000
+                best_k = 38
+                best_delta = (0, 0, 0, 0)
+                for k in range(52):
+                    if k < 24:
+                        env.step(act_none)
+                    elif k < 40:
+                        st1 = _parse_state(env.get_ram())
+                        env.step(act_l if st1.samus_x > 108 else act_none)
+                    else:
+                        st1 = _parse_state(env.get_ram())
+                        env.step(act_rb if st1.samus_x < 122 else act_none)
+                    st1 = _parse_state(env.get_ram())
+                    if st1.health < e0 - 20:
+                        break
+                    dpb = st1.power_bombs - pb0
+                    ds = st1.super_missiles - s0
+                    dm = st1.missiles - m0
+                    de = st1.health - e0
+                    if dpb > 0 or ds > 0 or dm > 0 or de > 0:
+                        sc = (
+                            min(dpb, need_pb) * 2000
+                            + min(ds, need_s) * 420
+                            + min(dm, need_m) * 70
+                            + min(max(0, de), need_e) * 4
+                            + dpb * 120
+                            + ds * 60
+                            + dm * 6
+                            - (d + k) * 2
+                        )
+                        if sc > best_k_sc:
+                            best_k_sc = sc
+                            best_k = k + 1
+                            best_delta = (dpb, ds, dm, de)
+                if best_k_sc > best[0]:
+                    best = (best_k_sc, d, best_k, best_delta)
+                dpb, ds, dm, de = best[3]
+                if (
+                    dpb >= need_pb
+                    and ds >= need_s
+                    and dm >= need_m
+                    and (need_e == 0 or de >= need_e)
+                ):
+                    break
+                if need_pb >= 2 and dpb >= 2 and (need_s == 0 or ds >= 1) and (need_m == 0 or dm >= 2):
+                    break
+                if need_pb == 1 and dpb >= 1 and (need_s == 0 or ds >= 2):
+                    break
+                if need_pb == 0 and need_s > 0 and ds >= min(need_s, 3) and (need_m == 0 or dm >= min(need_m, 2)):
+                    break
+        finally:
+            env.em.set_state(snap)
+            env.data.update_ram()
+
+        sc, d, k_grab, _delta = best
+        if sc <= -9000:
+            break
+        if d:
+            hold(session, d, reason=f"{label}_scout_d")
+        hold(session, 1, "X", reason=f"{label}_shatter")
+        for k in range(k_grab):
+            if k < 24:
+                hold(session, 1, reason=f"{label}_grab_w")
+            elif k < 40:
+                st1 = session.state
+                hold(session, 1, *(("LEFT",) if st1.samus_x > 108 else ()), reason=f"{label}_grab_l")
+            else:
+                st1 = session.state
+                hold(session, 1, *(("RIGHT", "B") if st1.samus_x < 122 else ()), reason=f"{label}_grab_r")
+    return stocked(session.state)
+
+
 def _farm_upper_gamets_safe(
     session: ControllerSession,
     label: str,
@@ -610,7 +794,10 @@ def _play_prkd_bat_cave_return(
 
     label = "prkd_bat_cave_return"
     require_room(session, ROOM_BAT_CAVE, label)
-    select_weapon(session, 0)
+    if session.state.selected_item != 0:
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam_cancel")
+        if session.state.selected_item != 0:
+            select_weapon(session, 0)
 
     def _is_stocked(st: SuperMetroidState) -> bool:
         return (
@@ -620,6 +807,16 @@ def _play_prkd_bat_cave_return(
             and st.health >= min_health
         )
 
+    if not _is_stocked(session.state):
+        _farm_upper_gamets_scout(
+            session,
+            label,
+            min_supers=min_supers,
+            min_missiles=min_missiles,
+            min_pbs=min_pbs,
+            min_health=min_health,
+            stocked=_is_stocked,
+        )
     if not _is_stocked(session.state) and not _farm_upper_gamets_safe(
         session, label, stocked=_is_stocked, frames=farm_frames
     ):
@@ -702,9 +899,9 @@ def play_prkd_bat_cave_return(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_bat_cave_return_ridley_stock(session: ControllerSession) -> SuperMetroidState:
-    """Stock M>=5 + S>=3 + PB>=2 + E>=275 (skip farm when already stocked), then fast-descend."""
+    """Stock M>=6 + S>=6 + PB>=2 + E>=275 (skip farm when already stocked), then fast-descend."""
     return _play_prkd_bat_cave_return(
-        session, min_supers=3, min_missiles=5, min_pbs=2, min_health=275, farm_frames=2400
+        session, min_supers=6, min_missiles=6, min_pbs=2, min_health=275, farm_frames=2400
     )
 
 
