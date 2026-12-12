@@ -969,7 +969,15 @@ def play_ocean_to_pancakes(session: ControllerSession) -> SuperMetroidState:
     label = "gravity_ocean"
     _enter(session, ROOM_WEST_OCEAN, label)
     play_beam(session, OCEAN_HILL, label=f"{label}_hill")
-    return _through_door(session, OCEAN_TUNNEL, ROOM_PANCAKES, f"{label}_tunnel")
+    try:
+        return _through_door(session, OCEAN_TUNNEL, ROOM_PANCAKES, f"{label}_tunnel")
+    except TimeoutError:
+        return _through_door(
+            session,
+            replace(OCEAN_TUNNEL, width=320, max_frames=1000),
+            ROOM_PANCAKES,
+            f"{label}_tunnel_wide",
+        )
 
 
 # ------------------------------------------------------- Bowling approach

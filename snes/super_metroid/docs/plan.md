@@ -9,6 +9,21 @@ The V5–V9 working notes are archived in
 
 ## Start here next session
 
+### PRKD v6 pass-1 proof — 46:50.70 PASS (2026-12-12)
+
+**46:50.70 Ceres→Ship (`168,642f` for R1–R202; `190,601f` power-on→credits), `−2,412f` (`−40.20s`) faster than audited PRKD v5 (`47:30.90`), breaking 47:00 with ZERO detours.**
+- **Stem:** `recordings/speed_benchmarks/prkd_v6/prkd_v6_pass1_clean` (bank: `scratch/prkd_v6_rows/`; profile: `policies/route_profiles/prkd_v6.json`).
+- **Verification:** Guarded power-on proof (`assemble_v6_pass1.log`: `Stopped None; credits True; proof True; detours None`) and independent zero-harness vanilla-ROM audit (`audit_prkd_v6_pass1.log`: `vanilla=True`, `final credits screen verified in WRAM: True`, `frames 190601  RESULT PASS`) both match endpoint `5773b4d4f63e1d84d24c4d463d13fe41a871786723c02c3bcf2a6f19d483f549`, `0L/0W/0D`, `46/202` rows `<= WR #2`, trail vs WR #2 `+22,057f` (down from `+24,469f`).
+- **Integration fixes landed in-tree during pass 1:**
+  - `routes/kpdr/wrecked_ship/gravity_run.py`: added `width=320, max_frames=1000` `TimeoutError` fallback on `OCEAN_TUNNEL` in `play_ocean_to_pancakes` (R59 cleared in `1,168f`).
+  - `routes/kpdr/spazer/drop.py`: tightened morph alignment over the 1-tile column-8 shaft in `play_spazer_top_to_west_fast` from `132..140` to `135..136` so Samus no longer perches on the column-7 lip after bombing `r7 c8` (R74 cleared in `642f`).
+- **Biggest banked wins vs v5:** R178 Landing Site `−1,044f` (`475f`), R53 Phantoon `−1,004f` (`2,740f`, `WR #2 −1,112f`), R110 Lava Dive `−610f` (`628f`, ≤ WR #2), R199 Escape 4 `−501f` (`1,073f`, `WR #2 −76f`), R154 Mt. Everest `−451f` (`545f`), R195 Mother Brain `−342f` (`15,060f`), R51 WS Main `−325f` (`883f`), R138 Zeela `−261f` (`554f`), R137 Warehouse→Zeela `−235f` (`540f`, ≤ WR #2), R165 Colosseum return `−223f` (`1,082f`), R179 Parlor→Terminator `−210f` (`470f`, ≤ WR #2), R162 Precious `−198f` (`471f`), R151 `−167f`, R156 `−162f`, R155 `−153f`.
+- **Top remaining pass-2 targets (~−4,000f+ directly on the table):**
+  1. **R100 Bat Cave (`2,422f`, `+1,591f` vs v5 / `+2,056f` vs `366f` auto-skip):** Investigate why `play_prkd_bat_cave_return_ridley_stock` farmed instead of skipping even though R58 arrived with `S=8`.
+  2. **R158 Botwoon (`2,222f`, `+641f` vs v5 `1,581f`):** Recover the 1,581f or faster kill from the new v6 Maridia entry.
+  3. **R122 Ridley (`5,689f`, `+206f` vs v5 `5,483f`):** Check why v6 Ridley ran slow and target the ~4,100f range (`~−1,500f`).
+  4. **R115 Worst Room (`1,327f`, `+291f`), R96 (`953f`, `+198f`), R173 (`1,180f`, `+171f`).**
+
 ### PRKD v5 integrated proof — 47:30.90 PASS (2026-12-11)
 
 **47:30.90 Ceres→Ship (`171,054f` for R1–R202; `193,013f` power-on→credits), `−8,822f` (`−2:27.03`) faster than audited PRKD v4 (`49:57.93`), clearing the 48:00 gate by 29.10s with ZERO detours.**

@@ -165,9 +165,9 @@ def play_spazer_top_to_west_fast(session: ControllerSession) -> SuperMetroidStat
         if st.samus_y >= 340:
             break
         if st.samus_y < 140:
-            if st.samus_x > 140:
+            if st.samus_x > 136:
                 hold(session, 1, "LEFT", reason=f"{label}_align_l")
-            elif st.samus_x < 132:
+            elif st.samus_x < 135:
                 hold(session, 1, "RIGHT", reason=f"{label}_align_r")
             elif not bombed or f % 55 == 0:
                 hold(session, 1, "X", reason=f"{label}_bomb")
