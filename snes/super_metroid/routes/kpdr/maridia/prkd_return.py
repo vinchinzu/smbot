@@ -1310,6 +1310,141 @@ def _topup_red_fish_pipe(
         return sess.state.super_missiles >= target_s and sess.state.health >= need_e
 
     env = session.env
+    snap_scout = env.em.get_state()
+
+    def _u16(ram, addr: int) -> int:
+        return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+
+    def _pipe_bugs(ram) -> list[tuple[int, int, int, int]]:
+        out = []
+        for sl in range(1, 6):
+            b = 0x0F78 + sl * 0x40
+            if _u16(ram, b) == 0xF1D3 and _u16(ram, b + 12) > 0:
+                out.append((sl, _u16(ram, b + 2), _u16(ram, b + 6), _u16(ram, b + 0x26)))
+        return out
+
+    def _run_scout_pipe(sess: ControllerSession, target_s: int, max_steps: int = 12) -> bool:
+        from retro_harness.actions import snes_action
+        from super_metroid.ram import parse_state as _parse_state
+
+        act_aim = snes_action("L")
+        act_fire = snes_action("L", "X")
+        act_r = snes_action("RIGHT")
+        act_l = snes_action("LEFT")
+
+        for _ in range(max_steps):
+            st = sess.state
+            if st.super_missiles >= target_s and st.health >= need_e:
+                return True
+            if st.health <= 10:
+                return False
+            # Back off to x in [112, 118] facing right so the c=8 pipe keeps spawning waves.
+            for _ in range(30):
+                st = sess.state
+                if st.samus_y > 145:
+                    hold(sess, 8, "LEFT", "A", reason=f"{label}_sc_out")
+                elif st.samus_x > 118:
+                    hold(sess, 1, "LEFT", reason=f"{label}_sc_pl")
+                elif st.samus_x < 110:
+                    hold(sess, 1, "RIGHT", reason=f"{label}_sc_pr")
+                elif not st.facing_right:
+                    hold(sess, 1, "RIGHT", reason=f"{label}_sc_fr")
+                else:
+                    break
+            # Wait until a 0xF1D3 bug rises into firing band y <= 160 (or already frozen).
+            for _ in range(130):
+                bugs = [b for b in _pipe_bugs(env.get_ram()) if b[1] <= 150 and (b[2] <= 162 or b[3] > 0)]
+                if bugs:
+                    break
+                st = sess.state
+                if st.samus_x > 118:
+                    hold(sess, 1, "LEFT", reason=f"{label}_sc_wl")
+                elif not st.facing_right:
+                    hold(sess, 1, "RIGHT", reason=f"{label}_sc_wr")
+                else:
+                    hold(sess, 1, "L", reason=f"{label}_sc_w")
+            else:
+                return False
+
+            # If unfrozen, check if shot #1 freezes it; if so fire freeze shot first and wait 9f cooldown.
+            if not any(b[3] > 0 and b[1] <= 150 for b in _pipe_bugs(env.get_ram())):
+                sp = env.em.get_state()
+                env.step(act_fire)
+                for _ in range(4):
+                    env.step(act_aim)
+                froze = any(b[3] > 0 and b[1] <= 150 for b in _pipe_bugs(env.get_ram()))
+                env.em.set_state(sp)
+                env.data.update_ram()
+                if froze:
+                    hold(sess, 1, "L", "X", reason=f"{label}_sc_frz")
+                    hold(sess, 9, "L", reason=f"{label}_sc_cd")
+
+            # Scout shatter delay d in 0..24 before firing L+X and stepping to x=124 to scoop drops.
+            sp = env.em.get_state()
+            st0 = sess.state
+            s0, e0 = st0.super_missiles, st0.health
+            ns, ne = max(0, target_s - s0), max(0, need_e - e0)
+            best_shot = (-10_000, 0, 26, (0, 0))
+            try:
+                for d in range(24):
+                    env.em.set_state(sp)
+                    for _ in range(d):
+                        env.step(act_aim)
+                    env.step(act_fire)
+                    for k in range(34):
+                        st1 = _parse_state(env.get_ram())
+                        if k >= 10 and st1.samus_x < 124:
+                            env.step(act_r)
+                        else:
+                            env.step(act_aim)
+                        st1 = _parse_state(env.get_ram())
+                        if st1.health < e0 - 15:
+                            break
+                        ds = st1.super_missiles - s0
+                        de = st1.health - e0
+                        if ds > 0 or de > 0:
+                            sc = min(ds, ns) * 500 + min(max(0, de), ne) * 24 + ds * 60 + de * 2 - (d + k) * 3
+                            if sc > best_shot[0]:
+                                best_shot = (sc, d, k + 1, (ds, de))
+                            break
+                    if (ns > 0 and best_shot[3][0] >= 1) or (ns == 0 and ne > 0 and best_shot[3][1] >= ne):
+                        break
+            finally:
+                env.em.set_state(sp)
+                env.data.update_ram()
+            if best_shot[0] <= -9000:
+                hold(sess, 1, "L", "X", reason=f"{label}_sc_clr")
+                hold(sess, 10, "L", reason=f"{label}_sc_clrw")
+                continue
+            _, d, k_grab, _ = best_shot
+            if d:
+                hold(sess, d, "L", reason=f"{label}_sc_d")
+            hold(sess, 1, "L", "X", reason=f"{label}_sc_shat")
+            for k in range(k_grab):
+                st1 = sess.state
+                if k >= 10 and st1.samus_x < 124:
+                    hold(sess, 1, "RIGHT", reason=f"{label}_sc_gr")
+                else:
+                    hold(sess, 1, "L", reason=f"{label}_sc_gw")
+        return sess.state.super_missiles >= target_s and sess.state.health >= need_e
+
+    # Probe fast 2-shot freeze/shatter RNG scout for S>=4 (live R175 uses 0S so S>=4 skips R178 Gunship!).
+    f_start = session.frame
+    scout_target = _RED_FISH_PIPE_FALLBACK_SUPERS if need_s >= _RED_FISH_PIPE_FALLBACK_SUPERS else need_s
+    p_sc = RolloutSession(env)
+    sc_ok = _run_scout_pipe(p_sc, scout_target)
+    sc_frames = p_sc.frame
+    env.em.set_state(snap_scout)
+    env.data.update_ram()
+    if sc_ok and sc_frames <= 320:
+        _run_scout_pipe(session, scout_target)
+        print(
+            f"[{label}] scout pipe top-up +{session.frame - f_start}f (tgt_s={scout_target}) -> "
+            f"E={session.state.health} M={session.state.missiles} S={session.state.super_missiles}",
+            flush=True,
+        )
+        return
+
     snap = env.em.get_state()
     best: tuple[int, int, int, int] | None = None
     tiers = (need_s, _RED_FISH_PIPE_FALLBACK_SUPERS) if need_s > _RED_FISH_PIPE_FALLBACK_SUPERS else (need_s,)
@@ -1373,11 +1508,11 @@ def play_prkd_red_fish_to_caterpillar(session: ControllerSession) -> SuperMetroi
         goal_x=(545, 608),
         goal_y=(100, 130),
         goal_grounded=True,
-        chunk=3,
+        chunk=2,
         width=280,
         per_cell=35,
         tube=85.0,
-        max_frames=420,
+        max_frames=360,
         max_drop=96,
         miss_cost=20.0,
         footing_quota=0.25,

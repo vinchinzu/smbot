@@ -54,6 +54,22 @@ HOPPER_WEST = (
           _WEST, (-10, 30), max_damage=30),
     _door(ROOM_HOPPER, ((361, 95), (320, 80), (220, 70), (120, 80), (60, 120), (20, 139)),
           _WEST, (-10, 30), max_damage=30),
+    BeamSpec(
+        room=ROOM_HOPPER,
+        guide=((361, 95), (300, 145), (190, 110), (90, 139), (20, 139)),
+        chords=_WEST,
+        goal="door",
+        goal_x=(-10, 30),
+        goal_y=(100, 180),
+        chunk=2,
+        width=220,
+        per_cell=36,
+        tube=85.0,
+        max_frames=280,
+        max_damage=45,
+        energy_weight=6.0,
+        smooth=True,
+    ),
 )
 # Dust Torizo Room: a straight corridor with a dip around the statue.
 DUST_WEST = (
