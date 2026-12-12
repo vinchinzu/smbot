@@ -24,8 +24,11 @@ from super_metroid.direct_weights.circuit_compiler import (
     save_reactive_weights,
 )
 from super_metroid.direct_weights.vod_weight_compiler import (
+    RECURRENT_FEAT_DIM,
     VISUAL_FEAT_DIM,
+    RecurrentVodHopfieldNet,
     VodHopfieldVisualNet,
+    compress_hopfield_memories,
 )
 
 
@@ -39,10 +42,12 @@ def _assert_zero_python_control_flow(fn) -> None:
 
 
 def test_forward_methods_are_pure_tensor_graphs() -> None:
-    """Both direct-weight networks have ZERO Python branching inside forward()."""
+    """All direct-weight networks have ZERO Python branching inside forward()."""
     _assert_zero_python_control_flow(DirectWeightReactiveNet.forward)
     _assert_zero_python_control_flow(VodHopfieldVisualNet.forward)
     _assert_zero_python_control_flow(VodHopfieldVisualNet.encode_pixels)
+    _assert_zero_python_control_flow(RecurrentVodHopfieldNet.forward)
+    _assert_zero_python_control_flow(RecurrentVodHopfieldNet.encode_frame_and_coarse)
 
 
 def test_reactive_weights_save_and_reload_exact(tmp_path: Path) -> None:
@@ -183,6 +188,74 @@ def test_vod_hopfield_exact_associative_recall() -> None:
         pred = (probs > 0.5).float().numpy()
     assert np.array_equal(pred, btns)
     assert float(attn.diag().min()) > 0.95
+
+
+def test_recurrent_vod_hopfield_and_coreset_compression() -> None:
+    """RecurrentVodHopfieldNet runs pure tensor EMA and coreset compression preserves chords."""
+    rng = np.random.default_rng(11)
+    imgs = torch.from_numpy(rng.random((2, 3, 224, 256), dtype=np.float32))
+    net = RecurrentVodHopfieldNet(num_memories=2)
+    net.eval()
+    h = net.init_context(2)
+    with torch.no_grad():
+        probs, attn, h1 = net(imgs, imgs, h)
+    assert probs.shape == (2, 12)
+    assert attn.shape == (2, 2)
+    assert h1.shape == h.shape
+    assert float(h1.abs().sum()) > 0.0
+
+    # Coreset merges identical chords with high cosine sim, never merges distinct chords
+    z_base = torch.nn.functional.normalize(torch.randn(1, RECURRENT_FEAT_DIM), dim=-1)
+    Z = torch.cat([z_base, z_base, z_base], dim=0)
+    U = torch.tensor(
+        [
+            [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0],
+            [1, 0, 0, 0, 0, 0, 0, 1, 0, 1, 0, 0],  # +Shoot X -> must stay separate!
+        ],
+        dtype=torch.float32,
+    )
+    zc, uc, cnts = compress_hopfield_memories(Z, U, sim_threshold=0.985, max_btn_l1=0.0)
+    assert zc.shape[0] == 2
+    assert sorted(cnts.tolist()) == [1.0, 2.0]
+    assert int((uc[:, 9] > 0.5).sum()) == 1
+
+
+@pytest.mark.rom
+def test_reactive_net_kills_bomb_torizo_zero_missiles() -> None:
+    """ROM proof: zero-backprop DirectWeightReactiveNet kills Bomb Torizo (0x9804 -> 0x9879)."""
+    from retro_harness.env import read_state_bytes
+    from retro_harness.fastcore import make_fast_env
+    from super_metroid.direct_weights.env_bridge import (
+        BOMB_TORIZO_OBJECTIVE,
+        run_reactive_route,
+    )
+    from super_metroid.paths import GAME_DIR
+
+    state_path = (
+        GAME_DIR
+        / "custom_integrations"
+        / "SuperMetroid-Snes"
+        / "scratch"
+        / "prkd_v4_rows_chain_ridley_finish"
+        / "v4_row_027_entry.state"
+    )
+    rom = GAME_DIR / "custom_integrations" / "SuperMetroid-Snes" / "rom.sfc"
+    if not rom.exists() or not state_path.exists():
+        pytest.skip("ROM or Bomb Torizo entry state unavailable")
+
+    torch.set_num_threads(1)
+    net, _ = compile_reactive_weights()
+    env = make_fast_env(rom, idle_loop=0x808343)
+    try:
+        env.em.set_state(read_state_bytes(state_path))
+        res = run_reactive_route(env, net, (BOMB_TORIZO_OBJECTIVE,), max_frames_per_room=4500)[0]
+        assert res.cleared, res
+        assert res.end_room_id == 0x9879
+        assert res.items & 0x1000  # Bombs collected
+        assert res.health > 0
+    finally:
+        env.close()
 
 
 @pytest.mark.rom

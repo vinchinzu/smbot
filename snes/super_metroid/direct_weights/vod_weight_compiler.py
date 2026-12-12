@@ -51,6 +51,10 @@ PLAY_H = SNES_H - HUD_H  # 192
 GRID_H = PLAY_H // 8     # 24
 GRID_W = SNES_W // 8     # 32
 VISUAL_FEAT_DIM = 6 * GRID_H * GRID_W  # 4608
+CTX_GRID_H = GRID_H // 4  # 6
+CTX_GRID_W = GRID_W // 4  # 8
+CTX_FEAT_DIM = 6 * CTX_GRID_H * CTX_GRID_W  # 288
+RECURRENT_FEAT_DIM = VISUAL_FEAT_DIM + CTX_FEAT_DIM  # 4896
 
 
 def _write_analytical_visual_filters(
@@ -131,6 +135,70 @@ class VodHopfieldVisualNet(nn.Module):
         attn = F.softmax(self.key_proj(z), dim=-1)
         probs = torch.sigmoid(self.val_proj(attn))
         return probs, attn
+
+
+class RecurrentVodHopfieldNet(nn.Module):
+    """Pure pixel-input Recurrent Visual-Context Modern Hopfield network (zero backprop).
+
+    Extends ``VodHopfieldVisualNet`` with a pure-tensor exponential moving average
+    visual trajectory trace ``h_t ∈ R^288`` (6×8 coarse spatial+motion summary):
+      - ``h_next = (1 - alpha) * h_prev + alpha * coarse(frame_t, frame_{t-3})``
+      - ``q_t = normalize([z_t, ctx_weight * normalize(h_next)]) ∈ R^4896``
+    This allows ONE unified raw-pixel network to disambiguate backtracking and
+    bidirectional rooms (e.g. Ceres Outbound L→R AND Ceres Escape R→L, or Morph
+    Ball grab + return) and resist single-frame lightning/explosion flashes —
+    with ZERO Python control flow in ``forward()`` and ZERO RAM reads!
+    """
+
+    def __init__(
+        self,
+        num_memories: int,
+        *,
+        ctx_alpha: float = 0.06,
+        ctx_weight: float = 0.45,
+    ) -> None:
+        super().__init__()
+        self.num_memories = int(num_memories)
+        self.register_buffer("ctx_alpha", torch.tensor(float(ctx_alpha), dtype=torch.float32))
+        self.register_buffer("ctx_weight", torch.tensor(float(ctx_weight), dtype=torch.float32))
+        self.pool = nn.AvgPool2d(kernel_size=8, stride=8)
+        self.ctx_pool = nn.AvgPool2d(kernel_size=4, stride=4)
+        self.edge_conv = nn.Conv2d(3, 5, kernel_size=3, padding=1, bias=False)
+        self.motion_conv = nn.Conv2d(3, 1, kernel_size=1, padding=0, bias=False)
+        self.key_proj = nn.Linear(RECURRENT_FEAT_DIM, self.num_memories, bias=True)
+        self.val_proj = nn.Linear(self.num_memories, N_BUTTONS, bias=True)
+        _write_analytical_visual_filters(self.edge_conv, self.motion_conv)
+
+    def init_context(self, batch_size: int = 1, device: torch.device | None = None) -> torch.Tensor:
+        return torch.zeros((batch_size, CTX_FEAT_DIM), dtype=torch.float32, device=device)
+
+    def encode_frame_and_coarse(
+        self, frame_rgb: torch.Tensor, prev_rgb: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Pure Conv2d + AvgPool2d visual descriptor + coarse 288-dim context."""
+        cur = self.pool(frame_rgb[:, :, HUD_H:SNES_H, :])
+        prv = self.pool(prev_rgb[:, :, HUD_H:SNES_H, :])
+        spatial = self.edge_conv(cur)
+        motion = self.motion_conv(cur - prv)
+        fmap = torch.cat((spatial, motion), dim=1)
+        z_now = F.normalize(fmap.flatten(1), p=2.0, dim=-1)
+        c_now = F.normalize(self.ctx_pool(fmap).flatten(1), p=2.0, dim=-1)
+        return z_now, c_now
+
+    def forward(
+        self,
+        frame_rgb: torch.Tensor,
+        prev_rgb: torch.Tensor,
+        h_prev: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+        """Pure forward pass: ``(frame_rgb, prev_rgb, h_prev) -> (probs, attn, h_next)``."""
+        z_now, c_now = self.encode_frame_and_coarse(frame_rgb, prev_rgb)
+        h_next = (1.0 - self.ctx_alpha) * h_prev + self.ctx_alpha * c_now
+        c_unit = F.normalize(h_next, p=2.0, dim=-1)
+        q = F.normalize(torch.cat((z_now, self.ctx_weight * c_unit), dim=-1), p=2.0, dim=-1)
+        attn = F.softmax(self.key_proj(q), dim=-1)
+        probs = torch.sigmoid(self.val_proj(attn))
+        return probs, attn, h_next
 
 
 # ---------------------------------------------------------------------------
@@ -270,6 +338,7 @@ def compile_vod_hopfield_weights(
     gamma: float = 12.0,
     stride: int = 1,
     motion_gap: int = 3,
+    min_active_button_frac: float = 0.25,
     extra_emu_pairs: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
 ) -> tuple[VodHopfieldVisualNet, dict[str, Any]]:
     """Directly compile ShinyZeni VOD frames + schematic buttons into Hopfield weights.
@@ -310,6 +379,9 @@ def compile_vod_hopfield_weights(
             prv_t = torch.from_numpy(frames[idxs - motion_gap]).permute(0, 3, 1, 2).float() / 255.0
             z = encoder.encode_pixels(cur_t, prv_t)
             u = torch.from_numpy(btns[idxs].astype(np.float32))
+            active_frac = float((u.sum(dim=1) > 0).float().mean())
+            if active_frac < min_active_button_frac:
+                continue
             all_keys.append(z)
             all_vals.append(u)
             seg_stats.append(
@@ -320,7 +392,7 @@ def compile_vod_hopfield_weights(
                     "duration_s": seg.duration_s,
                     "button_lag_frames": seg.button_lag_frames,
                     "memories_compiled": int(len(idxs)),
-                    "active_button_frac": round(float((u.sum(dim=1) > 0).float().mean()), 3),
+                    "active_button_frac": round(active_frac, 3),
                 }
             )
 
@@ -366,17 +438,284 @@ def compile_vod_hopfield_weights(
     return net, meta
 
 
+def compress_hopfield_memories(
+    Z: torch.Tensor,
+    U: torch.Tensor,
+    *,
+    sim_threshold: float = 0.985,
+    max_btn_l1: float = 0.0,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Fast analytical coreset compression (zero backprop!).
+
+    Groups frames by exact discrete SNES-12 button chord (when ``max_btn_l1 == 0``)
+    so brief 1-2 frame Shoot/Jump taps are NEVER diluted below 0.5, then uses
+    batched matrix multiplication to merge near-duplicate visual descriptors
+    (cosine >= ``sim_threshold``) across VODs into denoised prototypes.
+    """
+    n = int(Z.shape[0])
+    if n == 0:
+        return Z, U, torch.zeros((0,), dtype=torch.float32)
+
+    Z_cpu = Z.detach().cpu().float()
+    U_cpu = U.detach().cpu().float()
+
+    # Exact-chord bucketed greedy coreset: O(N) vectorized within each chord!
+    if max_btn_l1 <= 0.0:
+        bits = (U_cpu > 0.5).to(torch.int32).numpy()
+        powers = (1 << np.arange(bits.shape[1], dtype=np.int32))
+        chord_ids = bits @ powers
+        out_z: list[torch.Tensor] = []
+        out_u: list[torch.Tensor] = []
+        out_c: list[torch.Tensor] = []
+
+        for cid in np.unique(chord_ids):
+            idxs = np.nonzero(chord_ids == cid)[0]
+            zc = Z_cpu[idxs]  # (K, D)
+            uc = U_cpu[idxs[0]]  # exact shared chord (12,)
+            K = int(zc.shape[0])
+            if K == 1:
+                out_z.append(zc)
+                out_u.append(uc.unsqueeze(0))
+                out_c.append(torch.ones((1,), dtype=torch.float32))
+                continue
+
+            # Greedy batched cover: process in chunks of 256 for fast BLAS SGEMM
+            proto_sums: list[torch.Tensor] = []
+            proto_unit = torch.empty((0, zc.shape[1]), dtype=torch.float32)
+            proto_cnts: list[float] = []
+            chunk = 256
+            for start in range(0, K, chunk):
+                blk = zc[start : start + chunk]
+                # Match against existing prototypes first (single SGEMM!)
+                if proto_unit.shape[0] > 0:
+                    sims = blk @ proto_unit.t()  # (B, M_c)
+                    max_s, best_j = sims.max(dim=1)
+                else:
+                    max_s = torch.full((blk.shape[0],), -2.0)
+                    best_j = torch.zeros((blk.shape[0],), dtype=torch.long)
+
+                unmatched: list[int] = []
+                for bi in range(blk.shape[0]):
+                    if float(max_s[bi]) >= sim_threshold:
+                        j = int(best_j[bi])
+                        proto_sums[j] = proto_sums[j] + blk[bi]
+                        proto_cnts[j] += 1.0
+                    else:
+                        unmatched.append(bi)
+
+                # Within unmatched items of this block, greedily open new prototypes
+                if unmatched:
+                    sub = blk[unmatched]  # (U, D)
+                    sim_sub = sub @ sub.t()  # (U, U)
+                    used = [False] * len(unmatched)
+                    new_units: list[torch.Tensor] = []
+                    for ui_idx in range(len(unmatched)):
+                        if used[ui_idx]:
+                            continue
+                        members = [
+                            uj for uj in range(ui_idx, len(unmatched))
+                            if (not used[uj]) and float(sim_sub[ui_idx, uj]) >= sim_threshold
+                        ]
+                        for uj in members:
+                            used[uj] = True
+                        svec = sub[members].sum(dim=0)
+                        proto_sums.append(svec)
+                        proto_cnts.append(float(len(members)))
+                        new_units.append(F.normalize(svec.unsqueeze(0), p=2.0, dim=-1))
+                    if new_units:
+                        proto_unit = torch.cat([proto_unit, *new_units], dim=0)
+
+                # Refresh normalized prototype table for matched updates
+                if proto_sums:
+                    proto_unit = F.normalize(torch.stack(proto_sums, dim=0), p=2.0, dim=-1)
+
+            m_c = len(proto_sums)
+            out_z.append(proto_unit)
+            out_u.append(uc.unsqueeze(0).expand(m_c, -1).clone())
+            out_c.append(torch.tensor(proto_cnts, dtype=torch.float32))
+
+        return torch.cat(out_z, dim=0), torch.cat(out_u, dim=0), torch.cat(out_c, dim=0)
+
+    # Fallback when max_btn_l1 > 0: simple greedy pass
+    z_np = Z_cpu.numpy()
+    u_np = U_cpu.numpy()
+    proto_z = np.empty_like(z_np)
+    proto_u = np.empty_like(u_np)
+    counts = np.zeros((n,), dtype=np.float32)
+    m = 0
+    for i in range(n):
+        zi, ui = z_np[i], u_np[i]
+        if m == 0:
+            proto_z[0], proto_u[0], counts[0], m = zi, ui, 1.0, 1
+            continue
+        sims = proto_z[:m] @ zi
+        best = int(np.argmax(sims))
+        if sims[best] >= sim_threshold and float(np.abs(proto_u[best] - ui).sum()) <= max_btn_l1:
+            c = counts[best]
+            new_z = proto_z[best] * c + zi
+            norm = float(np.linalg.norm(new_z))
+            if norm > 1e-8:
+                proto_z[best] = new_z / norm
+            proto_u[best] = (proto_u[best] * c + ui) / (c + 1.0)
+            counts[best] = c + 1.0
+        else:
+            proto_z[m], proto_u[m], counts[m] = zi, ui, 1.0
+            m += 1
+
+    return (
+        torch.from_numpy(proto_z[:m].copy()),
+        torch.from_numpy(proto_u[:m].copy()),
+        torch.from_numpy(counts[:m].copy()),
+    )
+
+
+def compile_recurrent_vod_hopfield_weights(
+    segments: Sequence[VodSegmentSpec],
+    *,
+    beta: float = 280.0,
+    gamma: float = 12.0,
+    stride: int = 1,
+    motion_gap: int = 3,
+    ctx_alpha: float = 0.12,
+    ctx_weight: float = 0.22,
+    compress_sim_threshold: float | None = 0.985,
+    compress_max_btn_l1: float = 0.0,
+    min_active_button_frac: float = 0.25,
+) -> tuple[RecurrentVodHopfieldNet, dict[str, Any]]:
+    """Compile ShinyZeni VODs directly into a Recurrent Visual-Context Hopfield network."""
+    encoder = RecurrentVodHopfieldNet(num_memories=1, ctx_alpha=ctx_alpha, ctx_weight=ctx_weight)
+    encoder.eval()
+
+    all_keys: list[torch.Tensor] = []
+    all_vals: list[torch.Tensor] = []
+    seg_stats: list[dict[str, Any]] = []
+
+    with torch.no_grad():
+        for seg in segments:
+            frames = decode_vod_game_clip(seg.vod_id, seg.start_s, seg.duration_s)
+            btns = extract_vod_schematic_buttons(seg.vod_id, seg.start_s, seg.duration_s)
+            n = min(len(frames), len(btns))
+            if n <= motion_gap + abs(seg.button_lag_frames):
+                continue
+            frames = frames[:n]
+            btns = btns[:n]
+
+            if seg.button_lag_frames != 0:
+                shifted = np.zeros_like(btns)
+                lag = int(seg.button_lag_frames)
+                if lag > 0:
+                    shifted[:-lag] = btns[lag:]
+                else:
+                    shifted[-lag:] = btns[:lag]
+                btns = shifted
+
+            # Compute frame-by-frame z_now and c_now in batch, then run causal EMA trace
+            t_cur = torch.from_numpy(frames[motion_gap:]).permute(0, 3, 1, 2).float() / 255.0
+            t_prv = torch.from_numpy(frames[:-motion_gap]).permute(0, 3, 1, 2).float() / 255.0
+            z_all, c_all = encoder.encode_frame_and_coarse(t_cur, t_prv)
+
+            T = int(z_all.shape[0])
+            h_trace = torch.empty((T, CTX_FEAT_DIM), dtype=torch.float32)
+            h_cur = torch.zeros((CTX_FEAT_DIM,), dtype=torch.float32)
+            one_m_a = 1.0 - float(ctx_alpha)
+            a = float(ctx_alpha)
+            for t in range(T):
+                h_cur = one_m_a * h_cur + a * c_all[t]
+                h_trace[t] = h_cur
+
+            c_unit = F.normalize(h_trace, p=2.0, dim=-1)
+            q_all = F.normalize(
+                torch.cat((z_all, float(ctx_weight) * c_unit), dim=-1), p=2.0, dim=-1
+            )
+            u_all = torch.from_numpy(btns[motion_gap:].astype(np.float32))
+
+            step = max(1, int(stride))
+            q_sub = q_all[::step]
+            u_sub = u_all[::step]
+            active_frac = float((u_sub.sum(dim=1) > 0).float().mean())
+            if active_frac < min_active_button_frac:
+                continue
+            all_keys.append(q_sub)
+            all_vals.append(u_sub)
+            seg_stats.append(
+                {
+                    "vod_id": seg.vod_id,
+                    "label": seg.label,
+                    "start_s": seg.start_s,
+                    "duration_s": seg.duration_s,
+                    "button_lag_frames": seg.button_lag_frames,
+                    "raw_frames": int(q_sub.shape[0]),
+                    "active_button_frac": round(active_frac, 3),
+                }
+            )
+
+    Z_raw = torch.cat(all_keys, dim=0)
+    U_raw = torch.cat(all_vals, dim=0)
+    raw_count = int(Z_raw.shape[0])
+
+    if compress_sim_threshold is not None:
+        Z, U, counts = compress_hopfield_memories(
+            Z_raw,
+            U_raw,
+            sim_threshold=float(compress_sim_threshold),
+            max_btn_l1=float(compress_max_btn_l1),
+        )
+        avg_merge = float(counts.mean().item()) if len(counts) else 1.0
+    else:
+        Z, U = Z_raw, U_raw
+        avg_merge = 1.0
+
+    M = int(Z.shape[0])
+    net = RecurrentVodHopfieldNet(num_memories=M, ctx_alpha=ctx_alpha, ctx_weight=ctx_weight)
+    with torch.no_grad():
+        net.key_proj.weight.copy_(beta * Z)
+        net.key_proj.bias.copy_(-0.5 * beta * (Z * Z).sum(dim=-1))
+        net.val_proj.weight.copy_(gamma * U.t())
+        net.val_proj.bias.fill_(-0.5 * gamma)
+
+    net.eval()
+    total_params = sum(p.numel() for p in net.parameters())
+    meta = {
+        "architecture": "RecurrentVodHopfieldNet",
+        "training_steps": 0,
+        "backprop_used": False,
+        "uses_ram_at_inference": False,
+        "input_modality": "raw_256x224_rgb_pixels_only",
+        "raw_frames_compiled": raw_count,
+        "num_memories": M,
+        "compression_ratio": round(raw_count / max(1, M), 2),
+        "avg_frames_per_prototype": round(avg_merge, 2),
+        "compress_sim_threshold": compress_sim_threshold,
+        "feature_dim": RECURRENT_FEAT_DIM,
+        "ctx_alpha": ctx_alpha,
+        "ctx_weight": ctx_weight,
+        "beta": beta,
+        "gamma": gamma,
+        "total_parameters": total_params,
+        "segments": seg_stats,
+        "buttons": list(SNES12_NAMES),
+    }
+    return net, meta
+
+
 def save_vod_hopfield_weights(
     path: Path | str,
     net: VodHopfieldVisualNet,
     metadata: dict[str, Any],
+    *,
+    half_precision: bool = False,
 ) -> None:
     out_path = Path(path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    sd = {
+        k: (v.half() if (half_precision and k == "key_proj.weight") else v)
+        for k, v in net.state_dict().items()
+    }
     torch.save(
         {
+            "architecture": "VodHopfieldVisualNet",
             "num_memories": net.num_memories,
-            "state_dict": net.state_dict(),
+            "state_dict": sd,
             "metadata": metadata,
         },
         out_path,
@@ -388,6 +727,48 @@ def load_vod_hopfield_weights(
 ) -> tuple[VodHopfieldVisualNet, dict[str, Any]]:
     payload = torch.load(Path(path), map_location="cpu", weights_only=False)
     net = VodHopfieldVisualNet(num_memories=int(payload["num_memories"]))
-    net.load_state_dict(payload["state_dict"])
+    sd = {k: v.float() for k, v in payload["state_dict"].items()}
+    net.load_state_dict(sd)
+    net.eval()
+    return net, payload["metadata"]
+
+
+def save_recurrent_vod_hopfield_weights(
+    path: Path | str,
+    net: RecurrentVodHopfieldNet,
+    metadata: dict[str, Any],
+    *,
+    half_precision: bool = True,
+) -> None:
+    out_path = Path(path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    sd = {
+        k: (v.half() if (half_precision and k == "key_proj.weight") else v)
+        for k, v in net.state_dict().items()
+    }
+    torch.save(
+        {
+            "architecture": "RecurrentVodHopfieldNet",
+            "num_memories": net.num_memories,
+            "ctx_alpha": float(net.ctx_alpha.item()),
+            "ctx_weight": float(net.ctx_weight.item()),
+            "state_dict": sd,
+            "metadata": metadata,
+        },
+        out_path,
+    )
+
+
+def load_recurrent_vod_hopfield_weights(
+    path: Path | str,
+) -> tuple[RecurrentVodHopfieldNet, dict[str, Any]]:
+    payload = torch.load(Path(path), map_location="cpu", weights_only=False)
+    net = RecurrentVodHopfieldNet(
+        num_memories=int(payload["num_memories"]),
+        ctx_alpha=float(payload.get("ctx_alpha", 0.06)),
+        ctx_weight=float(payload.get("ctx_weight", 0.45)),
+    )
+    sd = {k: v.float() for k, v in payload["state_dict"].items()}
+    net.load_state_dict(sd)
     net.eval()
     return net, payload["metadata"]

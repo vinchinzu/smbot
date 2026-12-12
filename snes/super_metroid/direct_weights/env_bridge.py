@@ -118,8 +118,8 @@ BOMB_TORIZO_OBJECTIVE = RoomObjective(
     next_room_id=0x9879,
     is_boss=True,
     item_mask=BOMBS_MASK,
-    item_x=187,
-    item_y=170,
+    item_x=196,
+    item_y=176,
 )
 
 
@@ -317,7 +317,6 @@ def build_reactive_observation(
     state = parse_env_state(env, frame=frame, mode="nav")
     ram = env.get_ram()
     enemies: list[Enemy] = [e for e in list_enemies(ram) if int(e.hp) > 0]
-
     room_id = int(state.room_id)
     sx = int(state.samus_x)
     sy = int(state.samus_y)
@@ -326,6 +325,12 @@ def build_reactive_observation(
         sy = 0
 
     target_x, target_y, is_elevator, is_item, is_boss = active_target_for_state(state, objective)
+    # Sleeping Bomb Torizo statue (0xEEFF while AI5 == 0xC95E) is not yet a combat threat
+    # once Bombs have been collected and Samus needs to step left to wake it up.
+    if is_boss and int(state.room_id) == 0x9804 and enemies:
+        bt_ai5 = int(ram[0x0FB2]) | (int(ram[0x0FB3]) << 8)
+        if bt_ai5 == 0xC95E:
+            enemies = [e for e in enemies if int(e.enemy_id) != 0xEEFF]
 
     # 1. Build 3-channel 13×13 local occupancy grid centered on Samus (vectorized O(1) slice)
     grid = np.zeros((1, GRID_CHANNELS, GRID_SIZE, GRID_SIZE), dtype=np.float32)

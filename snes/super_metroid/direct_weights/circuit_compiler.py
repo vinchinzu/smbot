@@ -144,8 +144,8 @@ HIDDEN_NAMES: tuple[str, ...] = (
     "h_boss_osc",       # 9: boss jump/dodge rhythm sawtooth
     "h_prev_a",         # 10: previous frame jump A output
     "h_gnd_jump_osc",   # 11: grounded jump re-tap oscillator (prevents A-lock on ledges)
-    "h_spare_12",       # 12
-    "h_spare_13",       # 13
+    "h_boss_cross_r",   # 12: boss cross-over leap right latch timer
+    "h_boss_cross_l",   # 13: boss cross-over leap left latch timer
     "h_spare_14",       # 14
     "h_spare_15",       # 15
 )
@@ -153,8 +153,8 @@ HIDDEN_STATE_DIM = len(HIDDEN_NAMES)
 HD: dict[str, int] = {name: i for i, name in enumerate(HIDDEN_NAMES)}
 
 # Layer widths
-L1_DIM = 96   # Predicates / threshold neurons (clamped to [0, 1] via 2-sided ReLU)
-L2_DIM = 96   # Rule conjunction / inhibition gates (clamped to [0, 1] via 2-sided ReLU)
+L1_DIM = 112  # Predicates / threshold neurons (clamped to [0, 1] via 2-sided ReLU)
+L2_DIM = 112  # Rule conjunction / inhibition gates (clamped to [0, 1] via 2-sided ReLU)
 
 
 def _clip01_relu(x: torch.Tensor) -> torch.Tensor:
@@ -476,9 +476,28 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
     # Enemy roughly at Samus's horizontal shot height (|enemy_dy| < 0.28)
     l1.step_lt("enemy_dy_lt_hi", "sc:enemy_dy", 0.28, gain=12.0)
     l1.step_gt("enemy_dy_gt_lo", "sc:enemy_dy", -0.28, gain=12.0)
-    # Boss safe-spacing distance (want ~80-140px from boss)
-    l1.step_lt("enemy_too_close_r", "sc:enemy_dx", 0.55, gain=10.0)
-    l1.step_gt("enemy_too_close_l", "sc:enemy_dx", -0.55, gain=10.0)
+    # Boss safe-spacing distance (hold ground & rapid-fire; cross-over leap when close!)
+    l1.step_lt("enemy_too_close_r", "sc:enemy_dx", 0.45, gain=12.0)
+    l1.step_gt("enemy_too_close_l", "sc:enemy_dx", -0.45, gain=12.0)
+    l1.step_gt("enemy_far_r", "sc:enemy_dx", 1.15, gain=12.0)
+    l1.step_lt("enemy_far_l", "sc:enemy_dx", -1.15, gain=12.0)
+    l1.step_gt("boss_cross_r_on", "hd:h_boss_cross_r", 0.12, gain=15.0)
+    l1.step_gt("boss_cross_l_on", "hd:h_boss_cross_l", 0.12, gain=15.0)
+    l1.add(
+        "boss_crossing",
+        {"hd:h_boss_cross_r": 12.0, "hd:h_boss_cross_l": 12.0},
+        bias=-1.4,
+    )
+    l1.add(
+        "near_left_edge",
+        {"cv:wall_l_near": 10.0, "cv:wall_l_far": 10.0, "cv:door_very_close_l": 10.0},
+        bias=-3.0,
+    )
+    l1.add(
+        "near_right_edge",
+        {"cv:wall_r_near": 10.0, "cv:wall_r_far": 10.0, "cv:door_very_close_r": 10.0},
+        bias=-3.0,
+    )
 
     # Spatial receptive field pass-through indicators
     l1.add("wall_r", {"cv:wall_r_near": 10.0, "cv:wall_r_far": 6.0}, bias=-3.0)
@@ -669,11 +688,16 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
         pos=("ordinary", "grounded", "want_up", "gnd_jump_pulse"),
         neg=("jump_cd_active", "morphed", "ceiling_close", "elevator_ready"),
     )
-    # 4. Hold A while rising during jump for full jump arc (unless ceiling overhead!)
+    # 4. Hold A while rising during jump for full jump arc (unless ceiling overhead or boss short-hop!)
     l2.logic_and(
         "jump_hold_rise",
         pos=("ordinary", "rising"),
-        neg=("ceiling_close", "morphed", "goal_is_elevator"),
+        neg=("ceiling_close", "morphed", "goal_is_elevator", "goal_is_boss"),
+    )
+    l2.logic_and(
+        "boss_cross_hold_rise",
+        pos=("ordinary", "rising", "goal_is_boss", "boss_crossing"),
+        neg=("ceiling_close", "morphed"),
     )
     # 5. Wall-kick when latched to a wall while wanting UP
     l2.logic_and(
@@ -716,17 +740,17 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
     l2.logic_and(
         "jump_for_floor_door",
         pos=("ordinary", "grounded", "want_down", "door_below", "gnd_jump_pulse"),
-        neg=("jump_cd_active", "morphed", "goal_is_item", "goal_is_elevator"),
+        neg=("jump_cd_active", "morphed", "goal_is_item", "goal_is_elevator", "goal_is_boss"),
     )
     l2.logic_and(
         "aim_down_floor_door",
         pos=("ordinary", "airborne", "want_down", "door_below"),
-        neg=("morphed", "goal_is_item", "goal_is_elevator"),
+        neg=("morphed", "goal_is_item", "goal_is_elevator", "goal_is_boss"),
     )
     l2.logic_and(
         "shoot_floor_door",
         pos=("ordinary", "airborne", "want_down", "door_below", "osc_shoot_on"),
-        neg=("morphed", "goal_is_item", "goal_is_elevator"),
+        neg=("morphed", "goal_is_item", "goal_is_elevator", "goal_is_boss"),
     )
     # Shoot enemies at horizontal level in front of Samus
     l2.logic_and(
@@ -780,44 +804,103 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
     )
 
     # --- Boss Combat Circuit (e.g. Bomb Torizo / Ceres Ridley) ---
-    # Face boss, keep safe spacing, jump rhythmically over lunges/orbs, rapid-fire!
+    # 1. Trigger a full-height cross-over leap AWAY from walls / OVER the boss!
+    #    - If near left edge and boss is close (on either side), ALWAYS leap RIGHT.
+    #    - If near right edge and boss is close (on either side), ALWAYS leap LEFT.
+    #    - In mid-arena, if boss closes in, leap AWAY from the boss into open space!
     l2.logic_and(
-        "boss_face_right",
+        "boss_trigger_cross_r",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "near_left_edge", "enemy_too_close_r"),
+        neg=("boss_crossing", "morphed", "near_right_edge"),
+    )
+    l2.logic_and(
+        "boss_trigger_cross_l",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "near_right_edge", "enemy_too_close_l"),
+        neg=("boss_crossing", "morphed", "near_left_edge"),
+    )
+    l2.logic_and(
+        "boss_trigger_close_r",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_left", "enemy_close"),
+        neg=("boss_crossing", "morphed", "near_right_edge"),
+    )
+    l2.logic_and(
+        "boss_trigger_close_l",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_right", "enemy_close"),
+        neg=("boss_crossing", "morphed", "near_left_edge"),
+    )
+    l2.logic_and(
+        "boss_escape_left_wall",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "near_left_edge", "enemy_close"),
+        neg=("boss_crossing", "morphed"),
+    )
+    l2.logic_and(
+        "boss_escape_right_wall",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "near_right_edge", "enemy_close"),
+        neg=("boss_crossing", "morphed"),
+    )
+    # Active cross-over execution: dash + move across boss + jump on takeoff!
+    l2.logic_and(
+        "boss_cross_move_r",
+        pos=("ordinary", "goal_is_boss", "boss_cross_r_on"),
+    )
+    l2.logic_and(
+        "boss_cross_move_l",
+        pos=("ordinary", "goal_is_boss", "boss_cross_l_on"),
+    )
+    l2.logic_and(
+        "boss_cross_jump",
+        pos=("ordinary", "goal_is_boss", "boss_crossing", "grounded"),
+        neg=("jump_cd_active", "morphed"),
+    )
+    # 2. Stand-and-fire facing boss at safe range (turn in 1f without turning back to boss!)
+    l2.logic_and(
+        "boss_turn_right",
         pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_right"),
-        neg=("enemy_too_close_r",),
+        neg=("facing_right", "boss_crossing"),
     )
     l2.logic_and(
-        "boss_face_left",
+        "boss_turn_left",
         pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_left"),
-        neg=("enemy_too_close_l",),
+        neg=("facing_left", "boss_crossing"),
+    )
+    # Close distance if boss is across the room (>145px) so shots land & orb drops get grabbed
+    l2.logic_and(
+        "boss_approach_r",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_far_r"),
+        neg=("boss_crossing",),
     )
     l2.logic_and(
-        "boss_backstep_l",
-        pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_right", "enemy_too_close_r"),
+        "boss_approach_l",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_far_l"),
+        neg=("boss_crossing",),
     )
+    # Rapid-fire whenever facing boss (and also while jumping/aiming down!)
     l2.logic_and(
-        "boss_backstep_r",
-        pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_left", "enemy_too_close_l"),
-    )
-    l2.logic_and(
-        "boss_shoot",
-        pos=("ordinary", "goal_is_boss", "enemy_present", "osc_shoot_on"),
+        "boss_shoot_r",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_right", "facing_right", "osc_shoot_on"),
         neg=("morphed",),
     )
     l2.logic_and(
-        "boss_aim_up",
+        "boss_shoot_l",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_left", "facing_left", "osc_shoot_on"),
+        neg=("morphed",),
+    )
+    # Diagonal aim up (R) when boss leaps above; diagonal aim down (L) when airborne above boss!
+    l2.logic_and(
+        "boss_aim_up_diag",
         pos=("ordinary", "goal_is_boss", "enemy_present", "enemy_above"),
         neg=("morphed",),
     )
     l2.logic_and(
+        "boss_aim_down_diag",
+        pos=("ordinary", "goal_is_boss", "enemy_present", "airborne", "enemy_below"),
+        neg=("morphed",),
+    )
+    # Short rhythmic hop over ground wave attacks (A released on next frame since jump_hold_rise is off!)
+    l2.logic_and(
         "boss_dodge_jump",
         pos=("ordinary", "goal_is_boss", "enemy_present", "grounded", "boss_jump_pulse"),
-        neg=("jump_cd_active", "morphed"),
-    )
-    l2.logic_and(
-        "boss_dodge_close",
-        pos=("ordinary", "goal_is_boss", "enemy_close", "grounded"),
-        neg=("jump_cd_active", "morphed"),
+        neg=("jump_cd_active", "morphed", "boss_crossing"),
     )
     # When boss is NOT present (before wake-up or after boss dies), navigate normally toward item/exit!
     l2.logic_and(
@@ -829,6 +912,16 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
         "boss_room_nav_l",
         pos=("ordinary", "goal_is_boss", "want_left"),
         neg=("enemy_present",),
+    )
+    l2.logic_and(
+        "boss_room_exit_jump",
+        pos=("ordinary", "goal_is_boss", "grounded", "want_up", "gnd_jump_pulse"),
+        neg=("enemy_present", "jump_cd_active", "morphed"),
+    )
+    l2.logic_and(
+        "boss_room_exit_hold",
+        pos=("ordinary", "goal_is_boss", "rising"),
+        neg=("enemy_present", "ceiling_close", "morphed"),
     )
 
     # --- Unstuck Recovery Circuit ---
@@ -878,8 +971,10 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
         "elevator_nudge_r": 6.0,
         "wall_kick_push_r": 12.0,
         "wall_kick_push_l": -12.0,
-        "boss_face_right": 6.0,
-        "boss_backstep_r": 6.0,
+        "boss_turn_right": 6.0,
+        "boss_approach_r": 6.0,
+        "boss_cross_move_r": 10.0,
+        "boss_cross_move_l": -10.0,
         "boss_room_nav_r": 6.0,
         "unstuck_step_r": 6.0,
         "unstuck_step_l": -6.0,
@@ -890,8 +985,10 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
         "elevator_nudge_l": 6.0,
         "wall_kick_push_l": 12.0,
         "wall_kick_push_r": -12.0,
-        "boss_face_left": 6.0,
-        "boss_backstep_l": 6.0,
+        "boss_turn_left": 6.0,
+        "boss_approach_l": 6.0,
+        "boss_cross_move_l": 10.0,
+        "boss_cross_move_r": -10.0,
         "boss_room_nav_l": 6.0,
         "unstuck_step_l": 6.0,
         "unstuck_step_r": -6.0,
@@ -900,6 +997,8 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
     wire_btn("B", {  # Dash
         "dash_right": 6.0,
         "dash_left": 6.0,
+        "boss_cross_move_r": 6.0,
+        "boss_cross_move_l": 6.0,
         "elevator_ready": -10.0,
     })
     wire_btn("A", {  # Jump
@@ -909,10 +1008,13 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
         "jump_pit_l": 6.0,
         "jump_up_climb": 6.0,
         "jump_hold_rise": 6.0,
+        "boss_cross_hold_rise": 6.0,
         "wall_kick_jump": 8.0,
         "jump_dodge_enemy": 6.0,
         "boss_dodge_jump": 6.0,
-        "boss_dodge_close": 6.0,
+        "boss_cross_jump": 8.0,
+        "boss_room_exit_jump": 6.0,
+        "boss_room_exit_hold": 6.0,
         "unstuck_jump": 6.0,
         "jump_for_floor_door": 6.0,
         "elevator_ready": -12.0,
@@ -928,14 +1030,14 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
         "shoot_enemy_grid_r": 6.0,
         "shoot_enemy_grid_l": 6.0,
         "shoot_enemy_up": 6.0,
-        "boss_shoot": 6.0,
+        "boss_shoot_r": 6.0,
+        "boss_shoot_l": 6.0,
         "unstuck_shoot": 6.0,
     })
     wire_btn("Up", {  # Aim Up / Unmorph / Stand up on elevator
         "unmorph_tap_up": 6.0,
         "unmorph_when_stuck": 6.0,
         "aim_up_enemy": 6.0,
-        "boss_aim_up": 6.0,
         "elevator_stand_up": 8.0,
     })
     wire_btn("Down", {  # Crouch / Morph / Elevator Down / Aim Down
@@ -944,6 +1046,12 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
         "morph_tap_down_grid_r": 6.0,
         "morph_tap_down_grid_l": 6.0,
         "aim_down_floor_door": 6.0,
+    })
+    wire_btn("L", {  # Aim Diagonal Down (shoot boss/orbs while airborne!)
+        "boss_aim_down_diag": 6.0,
+    })
+    wire_btn("R", {  # Aim Diagonal Up (shoot leaping boss!)
+        "boss_aim_up_diag": 6.0,
     })
     wire_btn("Select", {
         "select_missile_door": 6.0,
@@ -1045,6 +1153,31 @@ def compile_reactive_weights() -> tuple[DirectWeightReactiveNet, dict[str, Any]]
         "h_gnd_jump_osc",
         {"hd:h_gnd_jump_osc": 1.0, "l1:gnd_jump_reset": -1.2},
         bias=0.14,
+    )
+    # 12: h_boss_cross_r — Latches to 1.0 when cornered left or boss too close on right;
+    #     decays over ~32 frames (-0.031/f) so Samus leaps cleanly OVER the boss!
+    rnn.add(
+        "h_boss_cross_r",
+        {
+            "hd:h_boss_cross_r": 1.0,
+            "l2:boss_trigger_cross_r": 1.2,
+            "l2:boss_trigger_close_r": 1.2,
+            "l2:boss_escape_left_wall": 1.2,
+            "l1:door_trans": -1.0,
+        },
+        bias=-0.031,
+    )
+    # 13: h_boss_cross_l — Symmetric cross-over leap left latch (~32 frames)
+    rnn.add(
+        "h_boss_cross_l",
+        {
+            "hd:h_boss_cross_l": 1.0,
+            "l2:boss_trigger_cross_l": 1.2,
+            "l2:boss_trigger_close_l": 1.2,
+            "l2:boss_escape_right_wall": 1.2,
+            "l1:door_trans": -1.0,
+        },
+        bias=-0.031,
     )
 
     # Copy all compiled weights directly into PyTorch parameters (NO gradient descent!)
