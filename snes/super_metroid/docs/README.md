@@ -30,4 +30,5 @@ only ([ASSIST_CONTRACT.md](ASSIST_CONTRACT.md)). Language:
 | [ram_map.md](ram_map.md) | WRAM addresses |
 | [RNG.md](RNG.md) | `$05E5` roll timing, boot seed, skip-intro poke |
 | [ROOM_TIMER.md](ROOM_TIMER.md) | Stock room timing |
+| [TAS_SHAVE_GUIDE.md](TAS_SHAVE_GUIDE.md) | Native `bsnes_v085` `.lsmv` frame-shaving guide (what worked, dead ends, next targets) |
 | `bd ready -l super_metroid -l spine` | Ready / in-flight work |
