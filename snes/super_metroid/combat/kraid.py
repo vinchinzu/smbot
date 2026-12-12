@@ -880,9 +880,11 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
         (0x09C2, 20, 9, 290.0),
         (0x09C2, 20, 10, 390.0),
         (0x09C2, 20, 11, 460.0),
-        (0x09CE, 1, 3, 95.0),
-        (0x09CE, 1, 4, 190.0),
-        (0x09CE, 1, 5, 280.0),
+        (0x09CE, 1, 1, 220.0),
+        (0x09CE, 1, 2, 360.0),
+        (0x09CE, 1, 3, 440.0),
+        (0x09CE, 1, 4, 490.0),
+        (0x09CE, 1, 5, 530.0),
         (0x09CA, 1, 2, 100.0),
         (0x09CA, 1, 3, 180.0),
     )
@@ -905,7 +907,7 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
         watch=watch,
         reward=reward,
         no_damage=True,
-        max_frames=165,
+        max_frames=200,
     )
     try:
         return play_door_leg(
@@ -916,7 +918,8 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
             keep=24,
             exit_bonus=lambda s: (
                 1.6 * min(s.health, 225)
-                + 18.0 * min(s.power_bombs, 5)
+                + 140.0 * min(s.power_bombs, 2)
+                + 24.0 * min(s.power_bombs, 5)
                 + 10.0 * min(s.super_missiles, 3)
                 + 2.0 * min(s.missiles, 15)
             ),

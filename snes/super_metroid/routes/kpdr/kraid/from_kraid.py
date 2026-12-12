@@ -576,13 +576,66 @@ def play_baby_kraid_return_clean(session: ControllerSession) -> SuperMetroidStat
 
 
 def play_kihunter_return_clean(session: ControllerSession) -> SuperMetroidState:
-    """Warehouse Kihunter Return (0xA4DA -> 0xA471) via wall-jump + settled/retried IBJ."""
+    """Warehouse Kihunter Return (0xA4DA -> 0xA471) via searched Hi-Jump climb or wall-jump + IBJ."""
     from super_metroid.routes.controller_common import hold_until, morph_pose_confirmed
 
     label = "kihunter_return_clean"
     require_room(session, ROOM_WAREHOUSE_KIHUNTER, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
+    # With Hi-Jump (PRKD / post-Norfair), a fast 2-leg beam climb + floor-hatch bomb clears in ~330f.
+    if session.state.equipped_items & 0x0100:
+        from super_metroid.ram import read_wram_u16
+        from super_metroid.routes.skills.beam import BeamSpec, play_beam
+
+        st = session.state
+        w_tiles = max(16, read_wram_u16(session.env, 0x07A5))
+        shot_blk = 0x10002 + 2 * (12 * w_tiles + 23)
+        climb = BeamSpec(
+            room=ROOM_WAREHOUSE_KIHUNTER,
+            guide=(
+                (st.samus_x, st.samus_y), (400, 395), (362, 340), (384, 290),
+                (374, 240), (374, 180), (260, 185), (144, 185),
+            ),
+            chords=(
+                "-", "L", "R", "A", "L+B", "R+B", "L+A", "R+A", "L+B+A", "R+B+A",
+                "U+X", "U+A", "U+A+X", "A+X", "X", "D", "L+D", "D+A", "L+D+A",
+            ),
+            goal="region",
+            goal_x=(124, 172),
+            goal_y=(165, 200),
+            watch=((shot_blk, 0x1000), (0x0CCE, 1)),
+            reward=((shot_blk, 0x1000, 0, 280.0),),
+            chunk=3,
+            width=240,
+            per_cell=30,
+            tube=100.0,
+            max_drop=130,
+            miss_cost=18.0,
+            footing_quota=0.25,
+            energy_weight=6.0,
+            max_damage=40,
+            max_frames=260,
+            smooth=True,
+        )
+        try:
+            play_beam(session, climb, label=f"{label}_hj_climb")
+            morph_pose_confirmed(session, label=f"{label}_hj_morph")
+            for f in range(320):
+                st = session.state
+                if st.room_id == ROOM_ZEELA and st.game_state == 8 and not st.door_transition:
+                    return st
+                if st.room_id != ROOM_WAREHOUSE_KIHUNTER or st.door_transition:
+                    hold(session, 1, reason=f"{label}_settle")
+                elif st.samus_x > 148:
+                    hold(session, 1, "LEFT", reason=f"{label}_hl")
+                elif st.samus_x < 142:
+                    hold(session, 1, "RIGHT", reason=f"{label}_hr")
+                else:
+                    hold(session, 1, "X" if f % 40 < 2 else "DOWN", reason=f"{label}_hb")
+            raise TimeoutError(f"{label}: Zeela room did not settle after hj climb: {session.state}")
+        except TimeoutError:
+            pass
     hold_until(session, lambda s: s.samus_x <= 390 and s.samus_y >= 390, "LEFT", "B", timeout=90, reason=f"{label}_app")
     hold_until(session, lambda s: s.samus_x <= 359 and s.samus_y <= 345, "LEFT", "B", "A", timeout=50, reason=f"{label}_wj_in")
     hold(session, 2, "RIGHT", reason=f"{label}_latch")

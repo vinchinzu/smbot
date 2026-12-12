@@ -1443,6 +1443,13 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
         (234, 234, None, 200, 0, 0, 0),
         (234, 234, None, 200, 0, 0, 1),
         (218, 134, None, 110, 1, 0, 0),
+        (218, 134, None, 110, 3, 0, 0),
+        (218, 156, None, 132, 3, 0, 0),
+        (218, 168, None, 142, 3, 0, 0),
+        (218, 168, None, 142, 4, 0, 0),
+        (218, 134, None, 110, 4, 0, 0),
+        (218, 218, None, 190, 4, 0, 0),
+        (224, 168, None, 142, 4, 0, 0),
     ):
         fast_jobs.append(
             BotwoonFastConfig(
@@ -1465,16 +1472,17 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
         if out is None:
             continue
         frames, s_out, m_out, e_out, pb_out = out
-        # Tier 0: S>=5 (or S>=4 with minor preference for S>=5 so Precious+Draygon leave S>=2), PB>=4, E>=120.
-        if s_out >= 5 and pb_out >= 4 and e_out >= 120:
+        # R159 is Botwoon E-Tank (heals to full 399 HP), so e_out >= 45 is completely safe;
+        # after R156 Aqueduct only 1 PB is needed for R175 (PB>=2 gives full cushion).
+        if s_out >= 5 and pb_out >= 1 and e_out >= 45:
             rank = (0, frames)
-        elif s_out >= 4 and pb_out >= 4 and e_out >= 120:
+        elif s_out >= 4 and pb_out >= 1 and e_out >= 45:
             rank = (0, frames + 25)
-        elif s_out >= 3 and m_out >= 3 and pb_out >= 4 and e_out >= 100:
-            rank = (0, frames + 80)
-        elif s_out >= 3 and pb_out >= 2 and e_out >= 80:
+        elif s_out >= 3 and pb_out >= 1 and e_out >= 45:
+            rank = (0, frames + 65)
+        elif s_out >= 3 and e_out >= 35:
             rank = (1, frames)
-        elif s_out >= 2 and pb_out >= 2:
+        elif s_out >= 2 and e_out >= 30:
             rank = (2, frames)
         else:
             rank = (3, frames)
