@@ -228,7 +228,7 @@ def play_climb_return_tas(session: ControllerSession) -> SuperMetroidState:
         ),
     )
     try:
-        ref = TasRoom.load(ROOM_CLIMB, slice_dir)
+        ref = TasRoom.load(ROOM_CLIMB, slice_dir).sanitized()
     except FileNotFoundError as exc:
         print(f"[climb_return_tas] {exc}; falling back to play_climb_to_parlor", flush=True)
         play_climb_to_parlor(session)
@@ -462,6 +462,48 @@ def play_climb_descent_searched(session: ControllerSession) -> SuperMetroidState
     return play_door_leg(session, [spec], ROOM_PIT, label="climb_fall", keep=6, settle_frames=320)
 
 
+def play_climb_descent_tas(session: ControllerSession) -> SuperMetroidState:
+    """Climb first visit (0x96BA -> 0x975C) via sanitized Sniq 3653M TAS-follow.
+
+    Falls back to :func:`play_climb_descent_searched` if TAS-follow misses.
+    """
+    from super_metroid.paths import TAS_SLICE_DIR
+    from super_metroid.routes.skills.tas_follow import (
+        LEGAL_TRACK_CHORDS,
+        Follow,
+        Replay,
+        TasRoom,
+        play_tas_room,
+    )
+
+    st = session.state
+    if st.room_id != ROOM_CLIMB or st.samus_y > TOP_Y_MAX:
+        raise RuntimeError(f"Climb TAS descent needs the top floor: {st}")
+    ref = TasRoom.load(ROOM_CLIMB, TAS_SLICE_DIR / "opening_any_3653M").sanitized()
+    plans = (
+        (
+            Follow(goal=20, max_frames=45, width=96, per_cell=12, retries=((28.0, 160, 16),)),
+            Replay(goal=44, near=20.0),
+            Follow(goal=76, max_frames=55, width=140, per_cell=18, near=28.0, chords=LEGAL_TRACK_CHORDS),
+            Replay(goal=len(ref.states) - 25, near=36.0),
+            Follow(max_frames=70, width=120, per_cell=16, near=32.0, chords=LEGAL_TRACK_CHORDS),
+        ),
+        (
+            Follow(max_frames=270, width=140, per_cell=18, near=32.0, chords=LEGAL_TRACK_CHORDS),
+        ),
+    )
+    for idx, steps in enumerate(plans, start=1):
+        try:
+            play_tas_room(
+                session, ref, steps,
+                dest=ROOM_PIT, label="climb_descent_tas", gap_weight=2.0, door_limit=12,
+            )
+            return session.state
+        except TimeoutError as exc:
+            print(f"[climb_descent_tas] plan {idx} failed: {exc}", flush=True)
+    return play_climb_descent_searched(session)
+
+
 # Optional convenience: skill initiate used by the probe "setup" dump.
 def setup_then_fall(session: ControllerSession) -> None:
     """In-room initiate_moonfall then idle-steer (practice / dump)."""
@@ -484,6 +526,7 @@ __all__ = [
     "play_climb_to_parlor",
     "play_climb_to_parlor_short_hops",
     "play_climb_descent_searched",
+    "play_climb_descent_tas",
     "play_climb_to_pit_moonfall",
     "setup_then_fall",
 ]

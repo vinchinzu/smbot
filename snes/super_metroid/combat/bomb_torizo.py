@@ -153,6 +153,47 @@ class BombTorizoLeaveEvidence:
     final_missiles: int
 
 
+def play_flyway_to_bomb_torizo_tas(session: ControllerSession) -> SuperMetroidState:
+    """Flyway east (0x9879 -> 0x9804) via sanitized Sniq 3653M TAS-follow (~394f).
+
+    Falls back to :func:`play_flyway_to_bomb_torizo_fast` if TAS-follow misses.
+    """
+    from super_metroid.paths import TAS_SLICE_DIR
+    from super_metroid.routes.skills.tas_follow import (
+        LEGAL_TRACK_CHORDS,
+        Follow,
+        Replay,
+        TasRoom,
+        play_tas_room,
+    )
+
+    state = session.state
+    if state.room_id != ROOM_FLYWAY or state.missiles < 5:
+        raise RuntimeError(f"Flyway TAS requires five Missiles in 0x9879: {state}")
+    slice_path = TAS_SLICE_DIR / "prkd_v7/r026_9879_9804.json"
+    if not slice_path.exists():
+        return play_flyway_to_bomb_torizo_fast(session)
+    ref = TasRoom.load_file(slice_path, ROOM_FLYWAY).sanitized()
+    try:
+        play_tas_room(
+            session,
+            ref,
+            (
+                Follow(goal=20, max_frames=50, width=120, per_cell=16, near=32.0, chords=LEGAL_TRACK_CHORDS, retries=((48.0, 180, 20),)),
+                Replay(goal=len(ref.states) - 25, near=32.0),
+                Follow(max_frames=80, width=140, per_cell=18, near=36.0, chords=LEGAL_TRACK_CHORDS),
+            ),
+            dest=ROOM_BOMB_TORIZO,
+            label="flyway_to_bt_tas",
+            gap_weight=2.0,
+            door_limit=16,
+        )
+        return session.state
+    except TimeoutError as exc:
+        print(f"[flyway_to_bt_tas] fallback: {exc}", flush=True)
+    return play_flyway_to_bomb_torizo_fast(session)
+
+
 def play_flyway_to_bomb_torizo_fast(session: ControllerSession) -> SuperMetroidState:
     """Arm-pump east across Flyway (0x9879 -> 0x9804), air-select Missiles, and open the pink hatch."""
     state = session.state
@@ -639,7 +680,12 @@ def _harvest_death_drops_and_exit(
         names: list[str] = []
 
         if unlock_tick is None:
-            names = _stand_or_face(st, wait_x, -1, slack=4) or []
+            if st.missiles < need_m and m_drops:
+                tx, ty = min(m_drops, key=lambda d: abs(d[0] - st.samus_x) + abs(d[1] - st.samus_y))
+                names = _chase_drop_buttons(st, tx, ty)
+            else:
+                target_wait = 96 if st.missiles >= need_m and st.health >= 70 else max(100, min(132, wait_x))
+                names = _stand_or_face(st, target_wait, -1, slack=4) or []
         elif st.missiles < need_m and m_drops and (tick - unlock_tick) < 135:
             tx, ty = min(
                 m_drops,
@@ -657,17 +703,20 @@ def _harvest_death_drops_and_exit(
             names = ["Y"]
         else:
             names = ["LEFT"]
-            if st.samus_x > 55:
+            if st.samus_x > 46:
                 names.append("B")
-                if tick % 2 == 1 and st.samus_y >= 187:
-                    names.append("L")
-            if st.samus_x <= 92 and (
+            if st.samus_x <= 102 and (
                 st.vertical_direction == 0
                 or (st.vertical_direction == 1 and st.samus_y > 134)
             ):
                 names.append("A")
-            if st.samus_x <= 105 and tick % 2 == 0:
+            if 55 <= st.samus_x <= 125 and st.samus_y >= 165 and tick % 4 == 0:
+                # Angle-up shot (R = aim up) while running left pre-opens the raised west grey door!
+                names.extend(["R", "X"])
+            elif st.samus_x <= 105 and st.samus_y < 165 and tick % 2 == 0:
                 names.append("X")
+            elif st.samus_x > 125 and tick % 2 == 1 and st.samus_y >= 187:
+                names.append("L")
         hold(session, 1, *names, reason="bomb_torizo_fast_flyway_exit")
     raise RuntimeError(f"Bomb Torizo missed settled Flyway: {session.state}")
 

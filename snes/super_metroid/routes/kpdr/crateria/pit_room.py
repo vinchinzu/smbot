@@ -9,7 +9,12 @@ from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.beam import BeamSpec, beam_search
 
 # The low ceiling over each pillar forces the jump to start before the gap.
-# The first line clips the inside slopes, and the second follows Sniq's high hop.
+# The first line follows the clean top-pillar dash, then the inside slopes, then Sniq's high hop.
+_FAST_LINE = (
+    (113, 139), (171, 104), (221, 99), (270, 125), (294, 131), (325, 123),
+    (356, 123), (405, 123), (443, 123), (465, 113), (488, 123), (536, 114),
+    (573, 97), (609, 124), (645, 125), (674, 123), (697, 134), (749, 139),
+)
 _UPPER_LINE = (
     (135, 139), (192, 92), (260, 121), (300, 123), (354, 128),
     (442, 123), (469, 110), (520, 123), (563, 94), (618, 123),
@@ -38,9 +43,10 @@ def play_pit_to_elevator(session: ControllerSession) -> SuperMetroidState:
     snapshot = session.env.em.get_state()
     best = None
     for line, width, max_frames in (
-        (_UPPER_LINE, 160, _FAST_DOOR_FRAMES),
-        (_HIGH_HOP_LINE, 180, _FAST_DOOR_FRAMES),
-        (_UPPER_LINE, 240, 330),
+        (_FAST_LINE, 220, _FAST_DOOR_FRAMES),
+        (_UPPER_LINE, 220, _FAST_DOOR_FRAMES),
+        (_HIGH_HOP_LINE, 220, _FAST_DOOR_FRAMES),
+        (_UPPER_LINE, 260, 330),
     ):
         hit = beam_search(
             snapshot,
@@ -54,9 +60,10 @@ def play_pit_to_elevator(session: ControllerSession) -> SuperMetroidState:
                 chunk=2,
                 width=width,
                 per_cell=24,
-                tube=48.0,
+                tube=60.0,
+                speed_weight=6.0,
                 max_frames=max_frames,
-                extra_frames=0,
+                extra_frames=4,
                 no_damage=True,
                 watch=((_EAST_DOOR_CAP, 0x1000), (0x0CCE, 1)),
                 reward=((_EAST_DOOR_CAP, 0x1000, 8, 40.0), (_EAST_DOOR_CAP, 0x1000, 0, 50.0)),
@@ -76,3 +83,42 @@ def play_pit_to_elevator(session: ControllerSession) -> SuperMetroidState:
     return wait_ordinary_room(
         session, ROOM_BLUE_BRINSTAR_ELEVATOR, settle_frames=220, label=label,
     )
+
+
+def play_pit_to_elevator_tas(session: ControllerSession) -> SuperMetroidState:
+    """Pit Room east crossing (0x975C -> 0x97B5) via sanitized Sniq 3653M TAS-follow.
+
+    Falls back to :func:`play_pit_to_elevator` if TAS-follow misses.
+    """
+    from super_metroid.paths import TAS_SLICE_DIR
+    from super_metroid.routes.skills.tas_follow import (
+        LEGAL_TRACK_CHORDS,
+        Follow,
+        Replay,
+        TasRoom,
+        play_tas_room,
+    )
+
+    require_room(session, ROOM_PIT, "pit_to_elevator_tas")
+    ref = TasRoom.load(ROOM_PIT, TAS_SLICE_DIR / "opening_any_3653M").sanitized()
+    plans = (
+        (
+            Follow(goal=20, max_frames=45, width=96, per_cell=12, retries=((28.0, 160, 16),)),
+            Replay(goal=56, near=20.0),
+            Follow(max_frames=220, width=140, per_cell=18, near=36.0, chords=LEGAL_TRACK_CHORDS, retries=((48.0, 200, 24),)),
+        ),
+        (
+            Follow(max_frames=280, width=160, per_cell=20, near=40.0, chords=LEGAL_TRACK_CHORDS),
+        ),
+    )
+    for idx, steps in enumerate(plans, start=1):
+        try:
+            play_tas_room(
+                session, ref, steps,
+                dest=ROOM_BLUE_BRINSTAR_ELEVATOR, label="pit_to_elevator_tas",
+                gap_weight=2.0, door_limit=12,
+            )
+            return session.state
+        except TimeoutError as exc:
+            print(f"[pit_to_elevator_tas] plan {idx} failed: {exc}", flush=True)
+    return play_pit_to_elevator(session)

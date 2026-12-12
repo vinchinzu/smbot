@@ -138,6 +138,9 @@ def play_caterpillar_to_alpha_pb(session: ControllerSession) -> SuperMetroidStat
 
 # Follow the TAS's down-shots through the paired blocks. Below them, the
 # guide follows the openings around alternate sides of the shaft shelves.
+_ROOM_COLUMNS = 48
+_SHAFT_BLOCKS = tuple(0x10002 + 2 * (row * _ROOM_COLUMNS + 5) for row in (90, 92, 102))
+
 _CATERPILLAR_DESCENT = BeamSpec(
     room=ROOM_CATERPILLAR,
     guide=(
@@ -162,8 +165,6 @@ _CATERPILLAR_DESCENT = BeamSpec(
 
 # The lower shot block is the right edge of the last standing shelf. Keep
 # the moonwalk on that shelf, then steer right through the narrow opening.
-_ROOM_COLUMNS = 48
-_SHAFT_BLOCKS = tuple(0x10002 + 2 * (row * _ROOM_COLUMNS + 5) for row in (90, 92, 102))
 _UPPER_CHUTE = replace(
     _CATERPILLAR_DESCENT,
     guide=((39, 1419), (82, 1395), (92, 1410), (92, 1470), (88, 1505)),
@@ -215,6 +216,8 @@ def play_caterpillar_moonfall(session: ControllerSession) -> SuperMetroidState:
     play_beam(session, _MOONFALL_SHELF, label=f"{label}_shelf")
 
     if read_room_tile_type(session.env, 102, 5):
+        if not session.state.facing_right:
+            hold(session, 1, "RIGHT", reason=f"{label}_face_right")
         hold(session, 1, "L", reason=f"{label}_aim")
         hold(session, 1, "L", "X", reason=f"{label}_shot_block")
         hold_until(

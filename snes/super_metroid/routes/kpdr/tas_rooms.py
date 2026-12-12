@@ -112,7 +112,7 @@ def play_tas_leg(
 
     if session.state.room_id != leg.room:
         raise RuntimeError(f"{label} requires room 0x{leg.room:04X}, in 0x{session.state.room_id:04X}")
-    ref = TasRoom.load(leg.room, TAS_SLICE_DIR / leg.slices)
+    ref = TasRoom.load(leg.room, TAS_SLICE_DIR / leg.slices).sanitized()
     ref = beam_first(without_select(ref) if leg.keep_ammo else ref, session.state.selected_item)
     try:
         return play_tas_room(session, ref, leg_steps(ref, leg), dest=leg.dest, label=label, accept=accept)
@@ -223,7 +223,7 @@ def play_baby_kraid_return_tas(session: ControllerSession) -> object:
     label = "baby_kraid_return_tas"
     if session.state.room_id != BABY_RETURN.room:
         raise RuntimeError(f"{label} requires room 0x{BABY_RETURN.room:04X}, in 0x{session.state.room_id:04X}")
-    ref = TasRoom.load(BABY_RETURN.room, TAS_SLICE_DIR / BABY_RETURN.slices)
+    ref = TasRoom.load(BABY_RETURN.room, TAS_SLICE_DIR / BABY_RETURN.slices).sanitized()
     spend = min(BABY_RETURN_MISSILES, session.state.missiles)
     guard = Follow(
         width=BABY_RETURN.width, per_cell=BABY_RETURN.per_cell, max_frames=BABY_RETURN.max_frames,
@@ -247,7 +247,7 @@ def _play_kihunter_return_precise(session: ControllerSession) -> object:
 
     leg = KIHUNTER_RETURN
     label = "kihunter_return_precise"
-    ref = beam_first(TasRoom.load(leg.room, TAS_SLICE_DIR / leg.slices), session.state.selected_item)
+    ref = beam_first(TasRoom.load(leg.room, TAS_SLICE_DIR / leg.slices).sanitized(), session.state.selected_item)
     # After jumping into the shaft, the horizontal turn has to wait for the lip.
     # One-frame steps let the rising aim pose survive a different number of lag frames.
     steps = (

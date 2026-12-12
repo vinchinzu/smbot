@@ -447,10 +447,10 @@ def play_dachora_to_big_pink_fast(session: ControllerSession) -> SuperMetroidSta
 
     s1_spec = BeamSpec(
         room=ROOM_DACHORA,
-        guide=((39, 139), (120, 171), (360, 171), (560, 171), (600, 139), (740, 139), (780, 171), (930, 171)),
-        chords=("R+B", "R+B+l", "R+B+r", "R+B+A", "R+B+X", "R+A", "R", "R+D", "D"),
-        goal_x=(920, 938), goal_y=(166, 190), goal_grounded=True,
-        chunk=3, width=180, per_cell=16, tube=96.0, max_frames=260, no_damage=True,
+        guide=((39, 139), (120, 171), (360, 171), (560, 171), (600, 139), (740, 139), (780, 171), (936, 171)),
+        chords=("R+B", "R+B/R+B+l", "R+B+l/R+B", "R+B+A", "R+B+X", "R+A", "R", "R+D", "D"),
+        goal_x=(926, 944), goal_y=(166, 190), goal_grounded=True,
+        chunk=2, width=220, per_cell=20, tube=96.0, speed_weight=8.0, max_frames=240, no_damage=True,
     )
     play_beam(session, s1_spec, label=f"{label}_s1")
 
@@ -471,12 +471,12 @@ def play_dachora_to_big_pink_fast(session: ControllerSession) -> SuperMetroidSta
             hold(session, 1, "RIGHT", reason=f"{label}_push")
         bx = session.state.samus_x
         target_col = min(111, (bx + 9) // 16)
-        hold(session, 1, "LEFT", "X", reason=f"{label}_bomb")
+        hold(session, 1, "RIGHT", "X", reason=f"{label}_bomb")
         for t in range(1, 75):
             if read_room_tile_type(env, 11, target_col) != 0xF:
                 break
             if t < 44:
-                hold(session, 1, *(("LEFT",) if session.state.samus_x > bx - 26 else ()), reason=f"{label}_fuse")
+                hold(session, 1, *(("LEFT",) if session.state.samus_x > bx - 22 else ()), reason=f"{label}_fuse")
             else:
                 hold(session, 1, "RIGHT", reason=f"{label}_approach")
     for _ in range(40):
@@ -490,10 +490,10 @@ def play_dachora_to_big_pink_fast(session: ControllerSession) -> SuperMetroidSta
 
     s3_spec = BeamSpec(
         room=ROOM_DACHORA,
-        guide=((1020, 171), (1250, 171), (1500, 171), (1650, 171), (1695, 139), (1775, 139)),
-        chords=("R+B", "R+B+l", "R+B+r", "R+B+A", "R+B+X", "R+B+X+r", "R+A", "R", "U+R+B"),
+        guide=((session.state.samus_x, session.state.samus_y), (1250, 171), (1500, 171), (1650, 171), (1695, 139), (1775, 139)),
+        chords=("R+B", "R+B/R+B+l", "R+B+l/R+B", "R+B+A", "R+B+X", "R+B+X+r", "R+A", "R", "U+R+B"),
         goal="door", goal_x=(1745, 1790), goal_y=(120, 155),
-        chunk=3, width=180, per_cell=16, tube=96.0, max_frames=240, no_damage=True,
+        chunk=2, width=220, per_cell=20, tube=96.0, speed_weight=8.0, max_frames=220, no_damage=True,
         **cap_open(block_addr(1760, 128, 112)),
     )
     return play_door_leg(session, (s3_spec,), ROOM_BIG_PINK, label=f"{label}_s3", keep=6, settle_frames=320)
@@ -560,8 +560,105 @@ def _ghz_spin_exit(session: ControllerSession, label: str) -> SuperMetroidState:
     return state
 
 
+_GHZ_GATE_SWITCH = 0x137C8
+_GHZ_GATE_BODY = 0x139CA
+_GHZ_EAST_CAP = 0x136FE
+
+
 def play_ghz_to_noob_v5(session: ControllerSession) -> SuperMetroidState:
-    """Carry the TAS spin jump and horizontal speed into Noob Bridge."""
+    """Green Hill Zone (0x9E52 -> 0x9FBA): 3-hop TAS slope + 2-leg gate/door Finish.
+
+    Cancels selected item to Beam in 1 running frame so zero Supers are spent,
+    tracks the sanitized Sniq any% slope to the pillar, opens the blue gate, and
+    sprints into Noob Bridge. Falls back to :func:`play_ghz_to_noob_clean`.
+    """
+    from super_metroid.paths import TAS_SLICE_DIR
+    from super_metroid.routes.skills.beam import BeamSpec
+    from super_metroid.routes.skills.tas_follow import (
+        LEGAL_TRACK_CHORDS,
+        Finish,
+        Follow,
+        TasRoom,
+        play_tas_room,
+    )
+
+    label = "ghz_to_noob_v5"
+    require_room(session, ROOM_GHZ, label)
+    _require_early_gear(session.state, label=label, need_morph_bombs=True)
+    if int(session.state.selected_item) != 0:
+        hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_cancel_beam")
+
+    slice_path = TAS_SLICE_DIR / "prkd_auto" / "r039_9E52_9FBA.json"
+    if slice_path.exists():
+        ref = TasRoom.load_file(slice_path).sanitized()
+        leg_gate = BeamSpec(
+            room=ROOM_GHZ,
+            guide=((1405, 810), (1468, 868), (1545, 939), (1605, 939)),
+            chords=(
+                "R+B", "R+B+A", "R+B+X", "R+B+r+X", "R+r+X", "r+X", "R+B+l+X",
+                "R+X", "X", "R+A", "A", "R", "L", "-",
+            ),
+            goal="region",
+            goal_x=(1440, 1660),
+            goal_y=(850, 950),
+            goal_words=((_GHZ_GATE_BODY, 0x1000, 0),),
+            chunk=2,
+            width=280,
+            per_cell=24,
+            tube=120.0,
+            speed_weight=4.0,
+            energy_weight=2.0,
+            max_frames=160,
+            max_damage=20,
+            watch=((_GHZ_GATE_SWITCH, 0x1000), (_GHZ_GATE_BODY, 0x1000), (0x0B64, 8), (0x0B66, 8), (0x05B6, 6)),
+            reward=(
+                (_GHZ_GATE_SWITCH, 0x1000, 0, 120.0),
+                (_GHZ_GATE_BODY, 0x1000, 0, 350.0),
+            ),
+        )
+        leg_door = BeamSpec(
+            room=ROOM_GHZ,
+            guide=((1440, 880), (1545, 939), (1650, 939), (1815, 939), (1955, 896), (2032, 912)),
+            chords=(
+                "R+B", "R+B/R+B+l", "R+B+l/R+B", "R+B+A", "R+B+X", "R+B+A+X",
+                "R+X", "R+A", "A", "R", "-",
+            ),
+            goal="door",
+            goal_x=(2010, 2048),
+            goal_y=(880, 940),
+            chunk=2,
+            width=320,
+            per_cell=30,
+            tube=128.0,
+            speed_weight=10.0,
+            energy_weight=2.0,
+            max_frames=220,
+            extra_frames=8,
+            max_damage=20,
+            watch=((_GHZ_EAST_CAP, 0x1000), (0x0B64, 8), (0x18A8, 8)),
+            reward=(
+                (_GHZ_EAST_CAP, 0x1000, 8, 60.0),
+                (_GHZ_EAST_CAP, 0x1000, 0, 140.0),
+            ),
+        )
+        try:
+            play_tas_room(
+                session,
+                ref,
+                (
+                    Follow(goal=105, max_frames=165, width=140, per_cell=18, near=40.0, chords=LEGAL_TRACK_CHORDS, retries=((56.0, 220, 24),)),
+                    Follow(goal=220, max_frames=165, width=140, per_cell=18, near=44.0, chords=LEGAL_TRACK_CHORDS, retries=((64.0, 220, 24),)),
+                    Follow(goal=340, max_frames=165, width=140, per_cell=18, near=44.0, chords=LEGAL_TRACK_CHORDS, retries=((64.0, 220, 24),)),
+                    Finish((leg_gate, leg_door), seeds=3, kept=4),
+                ),
+                dest=ROOM_NOOB,
+                label=label,
+                gap_weight=2.0,
+                door_limit=16,
+            )
+            return session.state
+        except TimeoutError as exc:
+            print(f"[{label}] TAS+Finish failed: {exc}; falling back to play_ghz_to_noob_clean", flush=True)
     return play_ghz_to_noob_clean(session, tas_exit=True)
 
 

@@ -547,17 +547,16 @@ def play_ceres_falling_return(session: ControllerSession) -> SuperMetroidState:
     guide = _guide_from(
         session,
         (
-            (472, 139), (426, 168), (374, 187), (331, 171), (261, 171),
-            (236, 162), (220, 138), (177, 141), (134, 151), (91, 168),
-            (73, 157), (54, 139), (40, 139), (26, 120),
+            (472, 139), (414, 179), (360, 187), (329, 171), (260, 171),
+            (192, 171), (159, 148), (106, 153), (71, 156), (49, 139), (28, 128),
         ),
     )
     chords = (
-        "L+B/L+B+l", "L+B", "R+B", "L+B+A", "R+B+A",
-        "L+A", "R+A", "A", "L", "R", "B+A+X", "-",
+        "L+B/L+B+l", "L+B+l/L+B", "L+B", "L+B+A", "L+B+A/L+B",
+        "L+A", "A", "L", "R+B", "R", "D", "-",
     )
     watch = ((0x18A8, 4), (0x0A5A, 1)) + _door_watch(session, side="LEFT")
-    # Primary: require airborne door leave (y <= 136) so Samus arrives in 0xDF45
+    # Primary: require airborne door leave (y <= 138) so Samus arrives in 0xDF45
     # spinning near (216, 626..638) right on the right wall for the 6-WJ climb.
     spin_spec = BeamSpec(
         room=ROOM_CERES_FALLING,
@@ -565,15 +564,15 @@ def play_ceres_falling_return(session: ControllerSession) -> SuperMetroidState:
         chords=chords,
         goal="door",
         goal_x=(0, 44),
-        goal_y=(106, 136),
+        goal_y=(106, 138),
         chunk=2,
-        width=280,
-        per_cell=26,
-        tube=72.0,
-        speed_weight=6.0,
-        energy_weight=1.0,
-        max_frames=185,
-        extra_frames=14,
+        width=400,
+        per_cell=32,
+        tube=96.0,
+        speed_weight=10.0,
+        energy_weight=0.0,
+        max_frames=165,
+        extra_frames=8,
         watch=watch,
     )
     try:

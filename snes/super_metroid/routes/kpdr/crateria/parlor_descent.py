@@ -408,7 +408,7 @@ def play_parlor_climb_to_flyway_tas(session: ControllerSession) -> SuperMetroidS
         ),
     )
     try:
-        ref = TasRoom.load(ROOM_PARLOR, slice_dir)
+        ref = TasRoom.load(ROOM_PARLOR, slice_dir).sanitized()
     except FileNotFoundError as exc:
         print(f"[parlor_climb_to_flyway_tas] {exc}; falling back to beam", flush=True)
         play_parlor_climb_to_flyway(session)
@@ -429,6 +429,50 @@ def play_parlor_climb_to_flyway_tas(session: ControllerSession) -> SuperMetroidS
             print(f"[parlor_climb_to_flyway_tas] plan {idx} failed: {exc}", flush=True)
     play_parlor_climb_to_flyway(session)
     return session.state
+
+
+def play_parlor_descent_tas(session: ControllerSession) -> SuperMetroidState:
+    """Parlor first visit (0x92FD -> 0x96BA) via sanitized Sniq 3653M TAS-follow.
+
+    Falls back to :func:`play_parlor_descent_searched` if TAS-follow misses.
+    """
+    from super_metroid.paths import TAS_SLICE_DIR
+    from super_metroid.routes.skills.tas_follow import (
+        LEGAL_TRACK_CHORDS,
+        Follow,
+        Replay,
+        TasRoom,
+        play_tas_room,
+    )
+
+    st = session.state
+    if st.room_id != ROOM_PARLOR or st.samus_y > TOP_Y_MAX:
+        raise RuntimeError(f"Parlor TAS descent needs the top corridor: {st}")
+    ref = TasRoom.load(ROOM_PARLOR, TAS_SLICE_DIR / "opening_any_3653M").sanitized()
+    plans = (
+        (
+            Follow(goal=20, max_frames=45, width=96, per_cell=12, retries=((28.0, 160, 16),)),
+            Replay(goal=202, near=20.0),
+            Follow(goal=232, max_frames=50, width=120, per_cell=16, near=28.0, chords=LEGAL_TRACK_CHORDS),
+            Replay(goal=len(ref.states) - 25, near=36.0),
+            Follow(max_frames=70, width=120, per_cell=16, near=32.0, chords=LEGAL_TRACK_CHORDS),
+        ),
+        (
+            Follow(goal=20, max_frames=50, width=120, per_cell=16, retries=((32.0, 180, 20),)),
+            Replay(goal=202, near=24.0),
+            Follow(max_frames=280, width=140, per_cell=18, near=32.0, chords=LEGAL_TRACK_CHORDS),
+        ),
+    )
+    for idx, steps in enumerate(plans, start=1):
+        try:
+            play_tas_room(
+                session, ref, steps,
+                dest=ROOM_CLIMB, label="parlor_descent_tas", gap_weight=2.0, door_limit=12,
+            )
+            return session.state
+        except TimeoutError as exc:
+            print(f"[parlor_descent_tas] plan {idx} failed: {exc}", flush=True)
+    return play_parlor_descent_searched(session)
 
 
 def setup_then_fall(session: ControllerSession) -> None:
@@ -454,6 +498,7 @@ __all__ = [
     "play_parlor_climb_to_flyway",
     "play_parlor_climb_to_flyway_tas",
     "play_parlor_descent_searched",
+    "play_parlor_descent_tas",
     "play_parlor_to_climb_moonfall",
     "setup_then_fall",
 ]

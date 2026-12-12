@@ -54,6 +54,10 @@ TRACK_CHORDS = (
     "-", "B+L", "L", "B", "R", "D", "X", "B+L+l", "B+R", "B+R+r", "B+R+l", "B+A", "B+R+A",
     "B+L+A", "A", "U", "B+D", "Y", "Y+R+r", "L+R+r", "R+r", "L+R+B+r",
 )
+# Hardware-legal subset of TRACK_CHORDS (no simultaneous opposing D-pad directions).
+LEGAL_TRACK_CHORDS = tuple(
+    c for c in TRACK_CHORDS if not (("L" in c.split("+") and "R" in c.split("+")) or ("U" in c.split("+") and "D" in c.split("+")))
+) + ("L+B+X", "R+B+X", "L+A", "R+A", "D+A", "D+X", "U+X", "L+X", "R+X")
 
 
 class Motion(NamedTuple):
@@ -132,6 +136,29 @@ class TasRoom:
         data = json.loads((ref_dir / f"{room:04X}.json").read_text(encoding="utf-8"))
         rows = [dict(zip(data["fields"], row)) for row in data["frames"]]
         return cls.from_rows(room, rows)
+
+    @classmethod
+    def load_file(cls, path: Path, room: int | None = None) -> "TasRoom":
+        data = json.loads(path.read_text(encoding="utf-8"))
+        room_id = int(data["room"], 16) if room is None else room
+        rows = [dict(zip(data["fields"], row)) for row in data["frames"]]
+        return cls.from_rows(room_id, rows)
+
+    def sanitized(self) -> "TasRoom":
+        """Strip simultaneous opposing D-pad bits (L+R / U+D) from every pad word."""
+        def _clean(word: int) -> int:
+            if (word & ((1 << 9) | (1 << 8))) == ((1 << 9) | (1 << 8)):
+                word &= ~((1 << 9) | (1 << 8))
+            if (word & ((1 << 11) | (1 << 10))) == ((1 << 11) | (1 << 10)):
+                word &= ~((1 << 11) | (1 << 10))
+            return word
+
+        return replace(
+            self,
+            raw_pads=tuple(_clean(p) for p in self.raw_pads),
+            pads=tuple(_clean(p) for p in self.pads),
+            tail=tuple(_clean(p) for p in self.tail),
+        )
 
 
 @dataclass(frozen=True)

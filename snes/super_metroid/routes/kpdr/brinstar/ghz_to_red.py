@@ -38,7 +38,7 @@ from super_metroid.routes.kpdr.rooms import (
     ROOM_ZEELA,
 )
 from super_metroid.routes.runtime import ControllerSession
-from super_metroid.routes.skills.beam import BeamSpec, play_beam
+from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
 
 def play_ghz_to_noob(session: ControllerSession) -> SuperMetroidState:
     """Green Hill Zone ``0x9E52`` → Noob Bridge ``0x9FBA``.
@@ -266,6 +266,7 @@ def play_noob_to_red_tower(session: ControllerSession) -> SuperMetroidState:
 _CACATAC = 0xCFFF
 _LOW_DROP_FLAG = 0x0E1A
 _ENERGY, _SUPERS, _CHARGE, _FRAME = 0x09C2, 0x09CA, 0x0CD0, 0x05B6
+_NOOB_GREEN_CAP = 0x1053E
 # Samus's shots: a node with a shot in flight is not a pause.
 _SHOTS = ((0x0B64, 8), (0x0B66, 8), (0x0B68, 8))
 
@@ -348,55 +349,89 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
     elif energy >= 50 or read_wram_u16(session.env, _LOW_DROP_FLAG) == 0:
         # At >= 50 energy, or 30..49 with the low-energy flag clear, Cacatacs
         # roll the normal drop table (254/255 Super).
+        from super_metroid.routes.kpdr.brinstar.early_brinstar import fast_select_weapon
+
         want1 = min(max_supers, supers + 1)
         want2 = min(max_supers, supers + 2)
         if want1 > supers:
             play_beam(session, replace(
                 _NOOB_ENTRY,
                 guide=((43, 144), (160, 171), (200, 171)),
+                chords=("R+B", "R", "R+B+X", "R+X", "X", "D", "D+X", "l+X", "L", "L+X", "A", "R+A", "R+B+A", "-"),
                 goal="region", goal_x=(80, 260), goal_y=(120, 200),
                 goal_words=((0x0F78 + 0x40 * first, 1, 0),),
+                chunk=2, width=260, per_cell=26, speed_weight=4.0,
                 watch=((_CHARGE, 8), (_hp_word(first), 10), *_SHOTS),
                 reward=_shot_rewards(first, 200.0),
-                max_frames=180,
+                max_frames=160,
             ), label=f"{label}_entry_kill")
-            play_beam(session, replace(
-                _NOOB_ENTRY,
-                guide=((155, 171), (195, 171)),
-                goal="region", goal_x=(120, 235), goal_y=(140, 185),
-                goal_grounded=False,
-                goal_words=((_SUPERS, 1, want1),),
-                watch=((_FRAME, 6), (_SUPERS, 1)),
-                reward=((_SUPERS, 1, want1, 600.0),),
-                max_frames=120,
-            ), label=f"{label}_entry_pickup")
-            play_beam(session, replace(
-                _NOOB_ENTRY,
-                guide=((189, 171), (226, 171), (240, 100), (290, 75)),
-                max_frames=180,
-            ), label=f"{label}_entry_mount")
+            try:
+                play_beam(session, replace(
+                    _NOOB_ENTRY,
+                    guide=((165, 171), (210, 171), (240, 100), (290, 75)),
+                    chords=("R+B", "R", "L+B", "L", "A", "R+A", "R+B+A", "L+A", "-"),
+                    goal_words=((_SUPERS, 1, want1),),
+                    chunk=2, width=320, per_cell=28, speed_weight=0.0,
+                    watch=((_SUPERS, 1), (_FRAME, 4)),
+                    reward=((_SUPERS, 1, want1, 900.0),),
+                    max_frames=160,
+                ), label=f"{label}_entry_pick_mount")
+            except TimeoutError:
+                play_beam(session, replace(
+                    _NOOB_ENTRY,
+                    guide=((155, 171), (195, 171)),
+                    goal="region", goal_x=(120, 235), goal_y=(140, 185),
+                    goal_grounded=False,
+                    goal_words=((_SUPERS, 1, want1),),
+                    watch=((_FRAME, 6), (_SUPERS, 1)),
+                    reward=((_SUPERS, 1, want1, 600.0),),
+                    max_frames=120,
+                ), label=f"{label}_entry_pickup")
+                play_beam(session, replace(
+                    _NOOB_ENTRY,
+                    guide=((189, 171), (226, 171), (240, 100), (290, 75)),
+                    max_frames=180,
+                ), label=f"{label}_entry_mount")
         else:
             play_beam(session, _NOOB_ENTRY, label=f"{label}_entry")
         if want2 > int(session.state.super_missiles):
             kill = ((_hp_word(last), 10),)
             play_beam(session, replace(
-                _NOOB_EXIT_KILL, goal_words=((0x0F78 + 0x40 * last, 1, 0),),
+                _NOOB_EXIT_KILL,
+                chords=(
+                    "R+B", "R+B/R+B+l", "R+B+l/R+B", "R", "R+B+X", "R+X", "X",
+                    "D", "D+X", "R+B+A", "R+A", "A", "L", "L+X", "-",
+                ),
+                goal_words=((0x0F78 + 0x40 * last, 1, 0),),
+                chunk=2, width=320, per_cell=28, speed_weight=6.0, max_frames=400,
                 watch=((_CHARGE, 8), *kill, *_SHOTS), reward=_shot_rewards(last, 200.0),
             ), label=f"{label}_kill")
-            play_beam(session, replace(
-                _NOOB_EXIT_SILL,
-                guide=((1300, 171), (1401, 171)),
-                goal_x=(1300, 1455), goal_y=(140, 185), goal_grounded=False,
-                goal_words=((_SUPERS, 1, want2),),
-                watch=((_FRAME, 6), (_SUPERS, 1)),
-                reward=((_SUPERS, 1, want2, 600.0),),
-                max_frames=120,
-            ), label=f"{label}_exit_pickup")
-            play_beam(session, replace(
-                _NOOB_EXIT_SILL,
-                guide=((1390, 171), (1462, 139)),
-                max_frames=120,
-            ), label=f"{label}_sill")
+            try:
+                play_beam(session, replace(
+                    _NOOB_EXIT_SILL,
+                    guide=((1375, 171), (1410, 171), (1468, 139)),
+                    chords=("R+B", "R+B+A", "R+A", "R", "L+B", "L", "A", "-"),
+                    goal_x=(1455, 1505), goal_y=(130, 145), goal_grounded=True,
+                    goal_words=((_SUPERS, 1, want2),),
+                    chunk=2, width=320, per_cell=30, speed_weight=0.0, max_frames=140,
+                    watch=((_FRAME, 4), (_SUPERS, 1)),
+                    reward=((_SUPERS, 1, want2, 900.0),),
+                ), label=f"{label}_pick2_sill")
+            except TimeoutError:
+                play_beam(session, replace(
+                    _NOOB_EXIT_SILL,
+                    guide=((1300, 171), (1401, 171)),
+                    goal_x=(1300, 1455), goal_y=(140, 185), goal_grounded=False,
+                    goal_words=((_SUPERS, 1, want2),),
+                    watch=((_FRAME, 6), (_SUPERS, 1)),
+                    reward=((_SUPERS, 1, want2, 600.0),),
+                    max_frames=120,
+                ), label=f"{label}_exit_pickup")
+                play_beam(session, replace(
+                    _NOOB_EXIT_SILL,
+                    guide=((1390, 171), (1462, 139)),
+                    max_frames=120,
+                ), label=f"{label}_sill")
         else:
             play_beam(session, replace(
                 _NOOB_EXIT_KILL, goal_x=(1455, 1505), goal_y=(130, 145), goal_grounded=True,
@@ -407,4 +442,23 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
             f"{label}: {energy} energy with the low-energy drop flag set: the first drop is energy, "
             f"the second a Super; no plan for that mix"
         )
+    # Fast point-blank green door open on the sill: 1 verified Super, 1f Beam cancel, push through!
+    from super_metroid.routes.kpdr.brinstar.early_brinstar import fast_select_weapon
+
+    if session.state.samus_x >= 1450 and 125 <= session.state.samus_y <= 148 and session.state.super_missiles >= 1:
+        if not session.state.facing_right:
+            hold(session, 2, "RIGHT", reason=f"{label}_face_r")
+        fast_select_weapon(session, 2, label=f"{label}_sel_s")
+        s_before = int(session.state.super_missiles)
+        for _ in range(6):
+            hold(session, 2, "RIGHT", "X", reason=f"{label}_fire_s")
+            if int(session.state.super_missiles) < s_before:
+                break
+            hold(session, 1, "RIGHT", reason=f"{label}_fire_wait")
+        if int(session.state.super_missiles) < s_before:
+            hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_cancel_s")
+            for _ in range(50):
+                st = hold(session, 1, "RIGHT", "B", reason=f"{label}_push_green")
+                if st.room_id == ROOM_RED_TOWER or st.game_state != 8 or st.door_transition:
+                    return wait_ordinary_room(session, ROOM_RED_TOWER, settle_frames=260, label=label)
     return open_right_green_door(session, ROOM_NOOB, ROOM_RED_TOWER, label=label, shoot_y=(100, 154))

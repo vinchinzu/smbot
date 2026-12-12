@@ -33,7 +33,7 @@ def _load_beam_only(room: int):
     from super_metroid.paths import TAS_SLICE_DIR
     from super_metroid.routes.skills.tas_follow import TasRoom
 
-    ref = TasRoom.load(room, TAS_SLICE_DIR / _SLICES)
+    ref = TasRoom.load(room, TAS_SLICE_DIR / _SLICES).sanitized()
     return replace(
         ref,
         raw_pads=tuple(pad & ~_SELECT for pad in ref.raw_pads),

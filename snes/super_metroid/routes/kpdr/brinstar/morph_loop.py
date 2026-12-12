@@ -60,10 +60,60 @@ def play_prkd_elevator_to_morph(session: ControllerSession) -> SuperMetroidState
     return session.state
 
 
+def _try_morph_loop_tas(
+    session: ControllerSession,
+    slice_rel: str,
+    room: int,
+    dest: int,
+    steps: tuple[object, ...],
+    *,
+    label: str,
+    gap_weight: float = 2.0,
+    door_limit: int = 24,
+    accept: object = None,
+) -> bool:
+    """Try sanitized TAS-follow for a Blue Brinstar Morph loop room; return True on success."""
+    from super_metroid.paths import TAS_SLICE_DIR
+    from super_metroid.routes.skills.tas_follow import TasRoom, play_tas_room
+
+    path = TAS_SLICE_DIR / slice_rel
+    if not path.exists() or getattr(session, "env", None) is None:
+        return False
+    ref = TasRoom.load_file(path, room).sanitized()
+    try:
+        play_tas_room(
+            session, ref, steps,
+            dest=dest, label=label, gap_weight=gap_weight, door_limit=door_limit, accept=accept,
+        )
+        return True
+    except TimeoutError as exc:
+        print(f"[{label}] TAS fallback: {exc}", flush=True)
+        return False
+
+
 def play_prkd_morph_pickup(session: ControllerSession) -> SuperMetroidState:
-    """R17: Morph Ball Room (0x9E9F -> 0x9F11): ride down, take Morph, roll out under the tunnel, east door."""
+    """R17: Morph Ball Room (0x9E9F -> 0x9F11): TAS-follow with beam-search fallback."""
+    from super_metroid.ram import parse_env_state
+    from super_metroid.routes.skills.tas_follow import LEGAL_TRACK_CHORDS, Follow, Replay
+
     label = "prkd_morph"
     require_room(session, ROOM_MORPH, label)
+    if _try_morph_loop_tas(
+        session,
+        "prkd_auto/r017_9E9F_9F11.json",
+        ROOM_MORPH,
+        ROOM_CONSTRUCTION,
+        (
+            Follow(goal=25, max_frames=60, width=96, per_cell=12, retries=((28.0, 160, 16),)),
+            Replay(goal=816, near=30.0),
+            Follow(max_frames=90, width=140, per_cell=18, near=32.0, chords=LEGAL_TRACK_CHORDS),
+        ),
+        label=f"{label}_tas",
+        gap_weight=4.0,
+        door_limit=32,
+        accept=lambda e: bool(parse_env_state(e, mode="full").collected_items & MORPH_BALL_MASK),
+    ):
+        return session.state
     # The elevator is still descending: pre-load the run once it nears the floor.
     for _ in range(600):
         st = session.state
@@ -141,9 +191,25 @@ def play_prkd_morph_pickup(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_cz_to_first_missile(session: ControllerSession) -> SuperMetroidState:
-    """R18: Construction Zone (0x9F11 -> 0xA107): break row 10 under the first block, drop the shaft, west door."""
+    """R18: Construction Zone (0x9F11 -> 0xA107): TAS-follow with beam-search fallback."""
+    from super_metroid.routes.skills.tas_follow import LEGAL_TRACK_CHORDS, Follow
+
     label = "prkd_cz_out"
     require_room(session, ROOM_CONSTRUCTION, label)
+    if _try_morph_loop_tas(
+        session,
+        "prkd_v7/r018_9F11_A107.json",
+        ROOM_CONSTRUCTION,
+        ROOM_FIRST_MISSILE,
+        (
+            Follow(goal=20, max_frames=55, width=140, per_cell=18, near=36.0, chords=LEGAL_TRACK_CHORDS, retries=((52.0, 220, 24),)),
+            Follow(max_frames=165, width=140, per_cell=18, near=36.0, chords=LEGAL_TRACK_CHORDS, retries=((52.0, 220, 24),)),
+        ),
+        label=f"{label}_tas",
+        gap_weight=3.0,
+        door_limit=24,
+    ):
+        return session.state
     st = session.state
     play_beam(session, BeamSpec(
         room=ROOM_CONSTRUCTION,
@@ -200,10 +266,30 @@ def play_prkd_cz_to_first_missile(session: ControllerSession) -> SuperMetroidSta
 
 
 def play_prkd_first_missile(session: ControllerSession) -> SuperMetroidState:
-    """R19: First Missile Room (0xA107 -> 0x9F11): shoot the orb, take the Missiles, back east."""
+    """R19: First Missile Room (0xA107 -> 0x9F11): TAS-follow with beam-search fallback."""
+    from super_metroid.ram import parse_env_state
+    from super_metroid.routes.skills.tas_follow import LEGAL_TRACK_CHORDS, Follow, Replay
+
     label = "prkd_first_msl"
     require_room(session, ROOM_FIRST_MISSILE, label)
     st = session.state
+    target_max_m = st.max_missiles + 5
+    if _try_morph_loop_tas(
+        session,
+        "prkd_v7/r019_A107_9F11.json",
+        ROOM_FIRST_MISSILE,
+        ROOM_CONSTRUCTION,
+        (
+            Follow(goal=15, max_frames=45, width=120, per_cell=16, near=32.0, chords=LEGAL_TRACK_CHORDS, retries=((48.0, 180, 20),)),
+            Replay(goal=54, near=32.0),
+            Follow(max_frames=70, width=120, per_cell=16, near=32.0, chords=LEGAL_TRACK_CHORDS),
+        ),
+        label=f"{label}_tas",
+        gap_weight=3.0,
+        door_limit=24,
+        accept=lambda e: parse_env_state(e, mode="full").max_missiles >= target_max_m,
+    ):
+        return session.state
     play_beam(session, BeamSpec(
         room=ROOM_FIRST_MISSILE,
         guide=((st.samus_x, st.samus_y), (160, 140), (92, 140)),
@@ -244,10 +330,26 @@ def play_prkd_first_missile(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_cz_return(session: ControllerSession) -> SuperMetroidState:
-    """R20: Construction Zone (0x9F11 -> 0x9E9F): roll the floor tunnel, climb the col-8 shaft,
-    break row 10 under the first block and leave by the upper-left door."""
+    """R20: Construction Zone (0x9F11 -> 0x9E9F): TAS-follow with beam-search fallback."""
+    from super_metroid.routes.skills.tas_follow import LEGAL_TRACK_CHORDS, Follow, Replay
+
     label = "prkd_cz_ret"
     require_room(session, ROOM_CONSTRUCTION, label)
+    if _try_morph_loop_tas(
+        session,
+        "prkd_auto/r020_9F11_9E9F.json",
+        ROOM_CONSTRUCTION,
+        ROOM_MORPH,
+        (
+            Follow(goal=25, max_frames=55, width=140, per_cell=18, near=32.0, chords=LEGAL_TRACK_CHORDS, retries=((48.0, 220, 24),)),
+            Replay(goal=107, near=32.0),
+            Follow(max_frames=70, width=120, per_cell=16, near=32.0, chords=LEGAL_TRACK_CHORDS),
+        ),
+        label=f"{label}_tas",
+        gap_weight=2.0,
+        door_limit=24,
+    ):
+        return session.state
     for _ in range(90):
         st = session.state
         if st.samus_x >= 127:
