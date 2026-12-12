@@ -1049,7 +1049,80 @@ def play_red_tower_hellway_to_skree_maridia(
     return beam_door_exit(session, ROOM_BAT, "RIGHT", label=f"{label}_skree", shoot_y=(2400, 2460), allowed_rooms=(ROOM_RED_TOWER, ROOM_BAT))
 
 
+_R70_TOP_SHOT = 0x10002 + 2 * (10 * 16 + 7)
+_R70_MID_SHOT_1 = 0x10002 + 2 * (102 * 16 + 9)
+_R70_MID_SHOT_2 = 0x10002 + 2 * (104 * 16 + 9)
+_R70_BOT_DOOR_CAP = 0x10002 + 2 * (150 * 16 + 14)
+
+
 def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidState:
-    """PRKD row 70: KPDR's Hellway descent of Red Tower with no Geega farm and no refill."""
-    return play_red_tower_hellway_to_skree_maridia(
-        session, min_power_bombs=0, min_supers=0, min_exit_hp=0, farm=False)
+    """PRKD row 70: fast 2-leg searched drop down Red Tower to Skree Boost Room.
+
+    Falls back to :func:`play_red_tower_hellway_to_skree_maridia` if the beam misses.
+    """
+    from super_metroid.routes.controller_common import is_morph
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+
+    label = "prkd_red_tower_to_skree"
+    require_room(session, ROOM_RED_TOWER, label)
+    if is_morph(session.state.pose):
+        unmorph(session)
+    if int(session.state.selected_item) != 0:
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_cancel_beam")
+        if int(session.state.selected_item) != 0:
+            select_weapon(session, 0)
+
+    leg1 = BeamSpec(
+        room=ROOM_RED_TOWER,
+        guide=(
+            (216, 130), (128, 139), (128, 300), (144, 608), (144, 1056),
+            (204, 1184), (160, 1312), (96, 1440), (128, 1568), (152, 1612), (152, 1712),
+        ),
+        chords=(
+            "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A",
+            "D", "D+X", "L+D+X", "R+D+X", "L+l+X", "R+l+X", "L+X", "R+X", "X",
+        ),
+        goal="region",
+        goal_x=(120, 176),
+        goal_y=(1685, 1760),
+        chunk=2,
+        width=360,
+        per_cell=36,
+        tube=96.0,
+        speed_weight=4.0,
+        energy_weight=20.0,
+        max_damage=15,
+        max_frames=540,
+        watch=((_R70_TOP_SHOT, 0x1000), (_R70_MID_SHOT_1, 0x1000), (_R70_MID_SHOT_2, 0x1000), (0x0B64, 8)),
+        reward=(
+            (_R70_TOP_SHOT, 0x1000, 0, 200.0),
+            (_R70_MID_SHOT_1, 0x1000, 0, 250.0),
+            (_R70_MID_SHOT_2, 0x1000, 0, 250.0),
+        ),
+    )
+    leg2 = BeamSpec(
+        room=ROOM_RED_TOWER,
+        guide=((152, 1712), (120, 1952), (144, 2208), (176, 2410), (240, 2425)),
+        chords=("-", "L", "R", "L+B", "R+B", "A", "R+A", "R+B+A", "R+X", "R+B+X", "R+B+A+X", "X"),
+        goal="door",
+        goal_x=(215, 256),
+        goal_y=(2390, 2460),
+        chunk=2,
+        width=280,
+        per_cell=32,
+        tube=112.0,
+        speed_weight=6.0,
+        energy_weight=20.0,
+        max_damage=15,
+        max_frames=300,
+        extra_frames=8,
+        watch=((_R70_BOT_DOOR_CAP, 0x1000), (0x0B64, 8)),
+        reward=((_R70_BOT_DOOR_CAP, 0x1000, 8, 60.0), (_R70_BOT_DOOR_CAP, 0x1000, 0, 150.0)),
+    )
+    try:
+        play_beam(session, leg1, label=f"{label}_top")
+        return play_door_leg(session, (leg2,), dest=ROOM_BAT, label=f"{label}_bot")
+    except TimeoutError as exc:
+        print(f"[{label}] fast drop failed ({exc}); falling back", flush=True)
+        return play_red_tower_hellway_to_skree_maridia(
+            session, min_power_bombs=0, min_supers=0, min_exit_hp=0, farm=False)

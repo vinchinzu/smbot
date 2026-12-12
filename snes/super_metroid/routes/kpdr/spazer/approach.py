@@ -124,15 +124,22 @@ def play_prkd_below_spazer_to_spazer(
     2. Morph-bomb ``r06 c6`` and ``r06 c9`` and roll east out of the tunnel.
     3. Hop onto the ``c26`` door sill and open the green door with 1 Super.
     """
-    from super_metroid.routes.kpdr.brinstar.early_brinstar import open_right_green_door
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.controller_common import is_morph, wait_ordinary_room
+    from super_metroid.routes.kpdr.brinstar.early_brinstar import (
+        fast_select_weapon,
+        open_right_green_door,
+    )
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
     from super_metroid.routes.skills.morph_bomb import bomb_block_and_roll
 
     label = "prkd_below_spazer_to_spazer"
     require_room(session, ROOM_BELOW_SPAZER, label)
-    unmorph(session)
+    if is_morph(session.state.pose):
+        unmorph(session)
     if int(session.state.selected_item) != 0:
-        select_weapon(session, 0)
+        hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_cancel_beam")
+        if int(session.state.selected_item) != 0:
+            select_weapon(session, 0)
 
     def _tile(row: int, col: int) -> int:
         return 0x10002 + 2 * (row * 32 + col)
@@ -155,10 +162,11 @@ def play_prkd_below_spazer_to_spazer(
             goal_grounded=True,
             watch=((shot_block, 0x1000),),
             reward=((shot_block, 0x1000, 0, 160.0),),
-            chunk=3,
+            chunk=2,
             width=300,
             per_cell=26,
             tube=80.0,
+            speed_weight=2.0,
             max_drop=80,
             miss_cost=15.0,
             footing_quota=0.25,
@@ -173,26 +181,42 @@ def play_prkd_below_spazer_to_spazer(
     bomb_block_and_roll(
         session, direction="RIGHT", tile_addr=_tile(6, 9), exit_x=232, label=f"{label}_b2",
     )
-    unmorph(session)
     play_beam(
         session,
         BeamSpec(
             room=ROOM_BELOW_SPAZER,
             guide=((232, 130), (320, 155), (405, 155), (452, 139)),
-            chords=("-", "R", "R+B", "R+B+A", "R+A", "A", "L"),
+            chords=with_pumps(("-", "R", "R+B", "R+B+A", "R+A", "A", "U", "U+R", "L")),
             goal="region",
             goal_x=(432, 464),
             goal_y=(130, 146),
             goal_grounded=True,
-            chunk=3,
-            width=160,
-            per_cell=16,
+            chunk=2,
+            width=200,
+            per_cell=20,
             tube=72.0,
+            speed_weight=8.0,
             max_frames=160,
             energy_weight=15.0,
         ),
         label=f"{label}_sill",
     )
+    if session.state.samus_x >= 425 and 125 <= session.state.samus_y <= 148 and session.state.super_missiles >= 1:
+        if not session.state.facing_right:
+            hold(session, 2, "RIGHT", reason=f"{label}_face_r")
+        fast_select_weapon(session, 2, label=f"{label}_sel_s")
+        s_before = int(session.state.super_missiles)
+        for _ in range(6):
+            hold(session, 2, "RIGHT", "X", reason=f"{label}_fire_s")
+            if int(session.state.super_missiles) < s_before:
+                break
+            hold(session, 1, "RIGHT", reason=f"{label}_fire_wait")
+        if int(session.state.super_missiles) < s_before:
+            hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_cancel_s")
+            for _ in range(50):
+                st = hold(session, 1, "RIGHT", "B", reason=f"{label}_push_green")
+                if st.room_id == ROOM_SPAZER or st.game_state != 8 or st.door_transition:
+                    return wait_ordinary_room(session, ROOM_SPAZER, settle_frames=260, label=label)
     return open_right_green_door(
         session, ROOM_BELOW_SPAZER, ROOM_SPAZER, label=label, shoot_y=(100, 154),
     )

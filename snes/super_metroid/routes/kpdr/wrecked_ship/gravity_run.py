@@ -215,11 +215,49 @@ def play_main_to_attic(session: ControllerSession) -> SuperMetroidState:
     return wait_ordinary_room(session, ROOM_WS_ATTIC, settle_frames=_DOOR_SETTLE, label=label)
 
 
+_SHAFT_LOWER_MID_FAST = BeamSpec(
+    room=ROOM_WS_MAIN,
+    guide=(
+        (1055, 1675), (1096, 1650), (1120, 1590), (1200, 1520), (1228, 1450),
+        (1140, 1380), (1065, 1300), (1130, 1230), (1185, 1140), (1070, 1040),
+        (1160, 950), (1220, 840), (1110, 740), (1070, 650), (1120, 635),
+    ),
+    chords=_CLIMB_CHORDS,
+    goal_x=(1055, 1235),
+    goal_y=(600, 670),
+    goal_grounded=False,
+    chunk=2,
+    width=360,
+    per_cell=36,
+    tube=96.0,
+    speed_weight=2.0,
+    max_frames=600,
+    extra_frames=10,
+    smooth=False,
+    max_drop=56,
+    miss_cost=45.0,
+    footing_quota=0.25,
+)
+_SHAFT_CLIMB_PRKD_FAST = (
+    _SHAFT_LOWER_MID_FAST,
+    replace(SHAFT_BARRIER_IN, guide=((1075, 660), (1140, 625), (1224, 590), (1224, 540), (1215, 505))),
+    SHAFT_BARRIER_OUT,
+    SHAFT_TOP,
+)
+
+
 def play_prkd_west_super_to_attic(session: ControllerSession) -> SuperMetroidState:
-    """West Super Room door to the Attic hatch: the same climb, from its first leg."""
+    """West Super Room door to the Attic hatch: continuous lower/mid climb + barrier/top."""
     label = "prkd_shaft_up"
     _enter(session, ROOM_WS_MAIN, label)
-    play_climb(session, _SHAFT_CLIMB, label=label)
+    try:
+        play_climb(session, _SHAFT_CLIMB_PRKD_FAST, label=label)
+    except TimeoutError as exc:
+        print(f"[{label}] fast shaft failed ({exc}); falling back to 5-leg climb", flush=True)
+        # Resume from current height using the remaining legs of _SHAFT_CLIMB.
+        y = int(session.state.samus_y)
+        start_idx = 0 if y > 1270 else (1 if y > 670 else (2 if y > 535 else (3 if y > 295 else 4)))
+        play_climb(session, _SHAFT_CLIMB[start_idx:], label=f"{label}_fb")
     return wait_ordinary_room(session, ROOM_WS_ATTIC, settle_frames=_DOOR_SETTLE, label=label)
 
 
@@ -774,6 +812,7 @@ def _attic_search_leg(
                     sx, sy = obs["x"], obs["y"]
                     val = 3.2 * dealt + 1.4 * other + 1200.0 * obs["killed"]
                     val += 18.0 * (min(obs["E"], exit_e) - min(start_obs["E"], exit_e))
+                    val += 450.0 * (min(obs["PB"], keep_pb) - min(start_obs["PB"], keep_pb))
                     val += 80.0 * max(0, obs["S"] - keep_s) + 12.0 * max(0, obs["M"] - keep_m)
                     if obs["sel"] == 0:
                         val += (11.5 if any(hp > 60 for hp, _, _ in alive_k.values()) else 3.0) * min(obs["chg"], 60)
@@ -788,6 +827,10 @@ def _attic_search_leg(
                             wd = [abs(dx - sx) + abs(dy - sy) for k, dx, dy in obs["drops"] if k == 0]
                             if wd:
                                 val += max(0.0, 180.0 - min(wd)) * 2.5
+                        if obs["PB"] < keep_pb:
+                            pbd = [abs(dx - sx) + abs(dy - sy) for k, dx, dy in obs["drops"] if k == 3]
+                            if pbd:
+                                val += max(0.0, 220.0 - min(pbd)) * 3.5
                         if alive_k:
                             val -= 1.8 * min(abs(ex - sx) for _, ex, _ in alive_k.values())
                         else:
@@ -803,7 +846,7 @@ def _attic_search_leg(
             cands.sort(key=lambda c: -c[0])
             dps = sorted(cands, key=lambda c: (sum(c[4]["foes"][s][0] for s in kill_slots), -c[0]))
             chg_q = sorted(cands, key=lambda c: (c[4]["sel"] == 0, min(c[4]["chg"], 60), -sum(c[4]["foes"][s][0] for s in kill_slots), c[0]), reverse=True)
-            e_q = sorted(cands, key=lambda c: (c[4]["killed"], min(c[4]["E"], exit_e), -sum(c[4]["foes"][s][0] for s in kill_slots), c[0]), reverse=True)
+            e_q = sorted(cands, key=lambda c: (c[4]["killed"], min(c[4]["PB"], keep_pb), min(c[4]["E"], exit_e), -sum(c[4]["foes"][s][0] for s in kill_slots), c[0]), reverse=True)
             next_f, seen, buckets = [], set(), {}
             for plist, limit in ((dps, width // 4), (chg_q, width // 2), (e_q, (3 * width) // 4), (cands, width)):
                 for sc, state_slot, mid, new_path, obs in plist:
@@ -853,14 +896,18 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
     def run_legs(
         leg_defs: list[tuple[tuple[int, ...], bool, int, int, bool, int, int]],
         leg_exit_e: int,
+        *,
+        chunk: int = 5,
+        keep_m: int = res_m,
+        keep_pb: int = res_pb,
     ) -> list[tuple[str, ...]]:
         env.em.set_state(start)
         full: list[tuple[str, ...]] = []
         for kslots, is_door, ks, me, pw, w, mf in leg_defs:
             seq = _attic_search_leg(
                 env, kill_slots=kslots, exit_door=is_door,
-                keep_m=res_m, keep_s=ks, keep_pb=res_pb, min_e=me, exit_e=leg_exit_e,
-                chunk=5, width=w, max_frames=mf, prefer_west=pw, label=label,
+                keep_m=keep_m, keep_s=ks, keep_pb=keep_pb, min_e=me, exit_e=leg_exit_e,
+                chunk=chunk, width=w, max_frames=mf, prefer_west=pw, label=label,
             )
             full.extend(seq)
             for b in seq:
@@ -871,6 +918,31 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
 
     t0 = time.monotonic()
     exit_e_lo = max(e0, 130)
+    east_plans: list[tuple[int, int, int, int, list[tuple[tuple[int, ...], bool, int, int, bool, int, int]]]] = []
+    if s0 >= 8 and e0 >= 135:
+        s_hi = min(s0 - 2, 7)
+        s_mid = min(s0 - 3, 6)
+        s_lo = min(s0 - 4, 5)
+        east_legs = [
+            ((10, 6, 4), False, s_hi,  135, False, 96, 280),
+            ((0, 7),     False, s_mid, 135, True,  88, 240),
+            ((8,),       False, s_lo,  135, True,  88, 200),
+            ((2,),       False, s_lo,  135, True,  96, 240),
+            ((9,),       True,  max(4, s_lo - 1), 135, True, 96, 220),
+        ]
+        # Prefer leaving with PB>=3 when entering with PB==2 (covers R66+R68+R76); fall back to pb0.
+        if pb0 < 3:
+            east_plans.append((135, 4, 0, 3, east_legs))
+        east_plans.append((135, 4, 0, res_pb, east_legs))
+    last_err: Exception | None = None
+    for leg_exit_e, ch, km, kpb, leg_defs in east_plans:
+        try:
+            seq = run_legs(leg_defs, leg_exit_e, chunk=ch, keep_m=km, keep_pb=kpb)
+            print(f"[{label}] fast east-first Attic planned in {len(seq)}f (keep_pb={kpb}, {time.monotonic()-t0:.1f}s)", flush=True)
+            return seq
+        except TimeoutError as exc:
+            last_err = exc
+            env.em.set_state(start)
     plans = [
         (exit_e, [
             ((0, 10), False, save_s, e0,      False, 64, 165),
@@ -964,20 +1036,79 @@ OCEAN_TUNNEL = BeamSpec(
 )
 
 
+_OCEAN_DIP = BeamSpec(
+    room=ROOM_WEST_OCEAN,
+    guide=((344, 590), (344, 645), (368, 660), (452, 662)),
+    chords=("-", "L", "R", "R+B", "A", "D", "D+A", "X", "L+X", "R+X", "l+X", "D+X"),
+    goal="region",
+    goal_x=(446, 464),
+    goal_y=(654, 670),
+    chunk=2,
+    width=220,
+    per_cell=32,
+    tube=64.0,
+    max_frames=220,
+    watch=_OCEAN_WATCH + _BOMB_WATCH,
+    reward=_OCEAN_OPEN,
+    max_drop=400,
+)
+
+
 def play_ocean_to_pancakes(session: ControllerSession) -> SuperMetroidState:
     """West Ocean from the Attic door, under the hill, to Pancakes and Wavers."""
+    from super_metroid.routes.skills.beam import play_door_leg, with_pumps
+
     label = "gravity_ocean"
     _enter(session, ROOM_WEST_OCEAN, label)
-    play_beam(session, OCEAN_HILL, label=f"{label}_hill")
     try:
-        return _through_door(session, OCEAN_TUNNEL, ROOM_PANCAKES, f"{label}_tunnel")
-    except TimeoutError:
-        return _through_door(
+        play_beam(
             session,
-            replace(OCEAN_TUNNEL, width=320, max_frames=1000),
-            ROOM_PANCAKES,
-            f"{label}_tunnel_wide",
+            replace(
+                OCEAN_HILL,
+                chords=with_pumps(OCEAN_HILL.chords),
+                chunk=2,
+                width=260,
+                per_cell=32,
+                tube=110.0,
+                speed_weight=4.0,
+                smooth=False,
+                max_frames=680,
+            ),
+            label=f"{label}_hill",
         )
+    except TimeoutError:
+        play_beam(session, OCEAN_HILL, label=f"{label}_hill_fb")
+    try:
+        play_beam(session, _OCEAN_DIP, label=f"{label}_dip")
+        hold(session, 2, "X", reason=f"{label}_dip_bomb")
+        out_and_door = BeamSpec(
+            room=ROOM_WEST_OCEAN,
+            guide=((454, 662), (456, 646), (480, 646), (560, 646), (660, 662), (725, 650), (772, 648)),
+            chords=with_pumps(("-", "R", "R+B", "R+A", "R+B+A", "L", "U", "A", "X", "R+X", "R+B+X")),
+            goal="door",
+            goal_x=(720, 800),
+            goal_y=(590, 690),
+            chunk=2,
+            width=320,
+            per_cell=48,
+            tube=72.0,
+            speed_weight=4.0,
+            max_frames=320,
+            extra_frames=8,
+            watch=_BOMB_WATCH + ((0x05B6, 6),),
+            max_drop=120,
+        )
+        return play_door_leg(session, (out_and_door,), dest=ROOM_PANCAKES, label=f"{label}_exit")
+    except TimeoutError:
+        try:
+            return _through_door(session, OCEAN_TUNNEL, ROOM_PANCAKES, f"{label}_tunnel")
+        except TimeoutError:
+            return _through_door(
+                session,
+                replace(OCEAN_TUNNEL, width=320, max_frames=1000),
+                ROOM_PANCAKES,
+                f"{label}_tunnel_wide",
+            )
 
 
 # ------------------------------------------------------- Bowling approach

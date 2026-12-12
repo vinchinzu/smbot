@@ -176,11 +176,16 @@ ICE_GATE_TO_ACID_NO_SPEED = BeamSpec(
 
 def play_prkd_ice_gate_to_acid(session: ControllerSession) -> SuperMetroidState:
     """PRKD row 84: Ice Gate east entry to the Acid room without Speed Booster."""
+    from super_metroid.routes.controller_common import is_morph
+
     label = "prkd_ice_gate_to_acid"
     require_room(session, ROOM_ICE_GATE, label)
-    unmorph(session)
+    if is_morph(session.state.pose):
+        unmorph(session)
     if int(session.state.selected_item) != 0:
-        select_weapon(session, 0)
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_cancel_beam")
+        if int(session.state.selected_item) != 0:
+            select_weapon(session, 0)
     play_beam(session, ICE_GATE_TO_ACID_NO_SPEED, label=label)
     return wait_ordinary_room(session, ROOM_ICE_ACID, settle_frames=_ACID_SETTLE, label=label)
 

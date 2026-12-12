@@ -169,7 +169,9 @@ def play_ice_acid_to_snake_fast(session: ControllerSession) -> SuperMetroidState
     if is_morph(session.state.pose):
         unmorph(session)
     if int(session.state.selected_item) != 0:
-        select_weapon(session, 0)
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_cancel_beam")
+        if int(session.state.selected_item) != 0:
+            select_weapon(session, 0)
     st = session.state
     chords = (
         "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",

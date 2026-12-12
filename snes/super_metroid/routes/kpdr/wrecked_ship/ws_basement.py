@@ -468,10 +468,11 @@ def play_ws_basement_fast_entry(
                 goal_x=(815, 875),
                 goal_y=(110, 205),
                 goal_words=((0x09CE, 1, pb0 - 1),),
-                chunk=3,
-                width=160,
-                per_cell=40,
+                chunk=2,
+                width=200,
+                per_cell=32,
                 tube=80.0,
+                speed_weight=8.0,
                 max_frames=120,
                 no_damage=True,
                 watch=((0x09CE, 1),),
@@ -490,10 +491,11 @@ def play_ws_basement_fast_entry(
                 chords=with_pumps(("-", "R", "R+B", "R+A", "R+A+B", "D", "D+R", "U", "U+R")),
                 goal_x=(1144, 1185),
                 goal_y=(165, 210),
-                chunk=3,
-                width=144,
-                per_cell=36,
+                chunk=2,
+                width=180,
+                per_cell=32,
                 tube=72.0,
+                speed_weight=8.0,
                 max_frames=220,
                 no_damage=True,
                 watch=((0x0CE6, 8), (0x0CEA, 16)) + tunnel_watch,
@@ -599,7 +601,7 @@ def play_ws_basement_fast_entry(
         try:
             results = pool.map(
                 _blue_shell_worker,
-                [(live_snap, off, slot) for off in range(28)],
+                [(live_snap, off, slot) for off in range(48)],
                 chunksize=2,
             )
             seen_rng: set[int] = set()
@@ -619,16 +621,17 @@ def play_ws_basement_fast_entry(
         chosen_msg = ""
         if fast_cands:
             best_scout: tuple[tuple, int, list[int], str] | None = None
-            for n_f, off, seq, entry_snap, _erng in fast_cands[:8]:
-                hit = scout_phantoon_fast_entry(entry_snap, max_frames=1_550, rom_path=resolved_rom)
+            for n_f, off, seq, entry_snap, _erng in fast_cands[:12]:
+                hit = scout_phantoon_fast_entry(entry_snap, max_frames=1_680, rom_path=resolved_rom)
                 if hit is None:
                     continue
                 kf, ds = hit
-                meets = ds[0] >= 4 and ds[1] >= 5 and ds[2] >= 95 and ds[3] >= 7
+                meets = ds[0] >= 4 and ds[1] >= 4 and ds[2] >= 95 and ds[3] >= 5
                 s_rank = (
                     int(meets),
                     int(ds[0] >= 4),
                     int(ds[1] >= 5),
+                    int(ds[1] >= 4),
                     int(ds[2] >= 95),
                     -(n_f + kf),
                     ds[0],
