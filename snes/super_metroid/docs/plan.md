@@ -9,6 +9,18 @@ The V5–V9 working notes are archived in
 
 ## Start here next session
 
+### PRKD v7 pass-1 proof — 44:54.75 PASS (2026-12-12)
+
+**44:54.75 Ceres→Ship (`161,685f` for R1–R202; `183,645f` power-on→credits), `−6,957f` (`−1:55.95`) faster than audited PRKD v6 (`46:50.70`), smashing the sub-45:00 gate with ZERO detours and ZERO illegal D-pad inputs.**
+- **Stem:** `recordings/speed_benchmarks/prkd_v7/prkd_v7_pass1_clean` (bank: `scratch/prkd_v7_rows/`; profile: `policies/route_profiles/prkd_v7.json`; preserved `prkd_v6` untouched).
+- **Verification:** Guarded power-on proof (`prkd_v7_pass1_clean.json`: `stopped=None`, `proof.success=True`, `credits_complete=True`, `state_loads=0`, `ram_writes=0`, `deaths=0`, `detour_rows=[]`, `rooms_cleared=201`) and independent zero-harness vanilla-ROM audit (`audit_prkd_v7_pass1.log`: `vanilla=True`, `final credits screen verified in WRAM: True`, `frames 183645  RESULT PASS`) both match endpoint `fe94e0e097683250640c2f724f80c0565d23c1403536fe80fb27393c5b0ca6e4`. **58/202 rows ≤ WR #2** (up from 46/202 in v6); peaked at **`−531f` (−8.9s)** ahead of WR #2 at R32 and held **`−98f` (−1.6s) lead through R53 Phantoon**; final trail vs WR #2 `+15,100f` (down from `+22,057f`).
+- **Top banked wins vs v6:** R100 Bat Cave `−1,793f` (`629f`, 2-shot Ice+Spazer freeze/shatter Gamet swarm RNG scout), R122 Ridley `−496f` (`5,193f`, 6-Super intro volley), R158 Botwoon `−492f` (`1,730f`, `sr=3,4` fast grid + `e_out>=45`), R163 Draygon `−423f` (`3,184f`), R035 Early Supers `−360f` (`1,214f`), R096 Bat Cave `−352f` (`601f`), R173 Red Fish `−290f` (`890f`, `chunk=2` climb + 2-shot pipe RNG scout), R058 Attic `−275f` (`1,169f`), R115 Worst Room `−239f` (`1,088f`), R070 Red Tower `−210f` (`954f`), R103 Double Chamber `−201f` (`764f`, `WR −167f`), R130 Three Musketeers `−193f` (`1,145f`), R062 Bowling Alley `−167f`, R039 GHZ `−162f` (`788f`), R083 Business Center `−145f`, R059 West Ocean `−138f`, R040 Noob Bridge `−114f`, R200 Climb `−112f`, R127 Red Kihunter Return `−98f`, R197 Escape 2 `−91f`.
+- **Top remaining PRKD v7 pass-2 targets (~−4,500f toward sub-44:00):**
+  1. **R122 Ridley (`5,193f`, `+1,329f` vs WR `3,864f`):** Enter with `S=9..10` or widen Ridley fight search (`width=48, chunk=8`) + trim `438f` exit climb.
+  2. **R082 Hi-Jump E-Tank (`1,458f`, `+970f` vs WR `488f`):** Evaluate skipping the Hi-Jump Missile pack (`+400f` fanfare) once Ridley/MB ammo margin is verified.
+  3. **R158 Botwoon (`1,730f`, `+650f` vs WR `1,080f`), R131 Single Chamber Return (`1,470f`, `+601f`), R165 Colosseum Return (`1,082f`, `+575f`), R126 Wasteland Return (`1,539f`, `+559f`), R118 Wasteland (`1,496f`, `+458f`), R127 Red Kihunter Return (`1,499f`, `+415f`), R195 Mother Brain (`15,041f`, `+374f`).**
+  4. **R147 Warehouse Kihunter Return (`520f`, `+193f` vs v6 `327f`):** Fix `kihunter_return_tas` `sel=1`/`SELECT` divergence or lay the floor-hatch bomb immediately at `f=0` inside `play_kihunter_return_clean`.
+
 ### PRKD v6 pass-1 proof — 46:50.70 PASS (2026-12-12)
 
 **46:50.70 Ceres→Ship (`168,642f` for R1–R202; `190,601f` power-on→credits), `−2,412f` (`−40.20s`) faster than audited PRKD v5 (`47:30.90`), breaking 47:00 with ZERO detours.**
