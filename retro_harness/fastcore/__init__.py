@@ -48,7 +48,9 @@ class FastEmulator:
     def __init__(self, lib: ctypes.CDLL) -> None:
         self._lib = lib
         self.state_size = int(lib.fs_state_size())
+        self.fast_state_size = int(lib.fs_fast_state_size()) if hasattr(lib, "fs_fast_state_size") else self.state_size
         self._out = ctypes.create_string_buffer(self.state_size)
+        self._fast_out = ctypes.create_string_buffer(self.fast_state_size)
         self._masks: dict[bytes, int] = {}
 
     def set_state(self, blob: bytes) -> bool:
@@ -58,9 +60,19 @@ class FastEmulator:
         self._lib.fs_save(self._out, self.state_size)
         return self._out.raw
 
+    def get_fast_state(self) -> bytes:
+        """Raw binary snapshot (~10x faster save/restore; accepted by ``set_state``)."""
+        if hasattr(self._lib, "fs_save_fast"):
+            self._lib.fs_save_fast(self._fast_out, self.fast_state_size)
+            return self._fast_out.raw
+        return self.get_state()
+
     def save_into(self, address: int) -> None:
         """Serialize straight into ``state_size`` bytes at ``address`` (shared memory)."""
-        self._lib.fs_save(ctypes.c_void_p(address), self.state_size)
+        if hasattr(self._lib, "fs_save_fast"):
+            self._lib.fs_save_fast(ctypes.c_void_p(address), self.state_size)
+        else:
+            self._lib.fs_save(ctypes.c_void_p(address), self.state_size)
 
     def restore_from(self, address: int) -> None:
         if not self._lib.fs_restore(ctypes.c_void_p(address), self.state_size):
@@ -165,6 +177,9 @@ class FastEnv:
         self.em = FastEmulator(lib)
         self.wram = memoryview((ctypes.c_uint8 * WRAM_SIZE).from_address(lib.fs_wram())).cast("B")
         sram = memoryview((ctypes.c_uint8 * SRAM_SIZE).from_address(lib.fs_sram())).cast("B")
+        self._wram_arr = np.frombuffer(self.wram, dtype=np.uint8)
+        self._sram_arr = np.frombuffer(sram, dtype=np.uint8)
+        self._step_masks: dict[bytes, int] = {}
         self.data = _Data(_Memory(_Blocks({0x0: self.wram[:0x2000], 0x700000: sram, 0x7E0000: self.wram})))
         self.backend = "snes9x"
         self.players, self.num_buttons, self.movie = 1, 12, None
@@ -181,15 +196,28 @@ class FastEnv:
 
     def step(self, action: Any) -> tuple:
         """RetroEnv.step: same buttons and frame; no screen, reward or scenario info."""
-        for player, row in enumerate(self.action_to_array(action)):
-            self.em.set_button_mask(row, player)
-        self.em.step()
+        if isinstance(action, np.ndarray):
+            key = action.tobytes()
+            bits = self._step_masks.get(key)
+            if bits is None:
+                n = min(len(action), self.num_buttons)
+                bits = int(_BITS[:n][action[:n] != 0].sum())
+                self._step_masks[key] = bits
+        else:
+            bits = 0
+            for i, pressed in enumerate(action[: self.num_buttons]):
+                if pressed:
+                    bits |= 1 << i
+        self.em._lib.fs_step_mask(bits)
         return _STEP_RESULT
 
     def get_ram(self) -> np.ndarray:
         """stable-retro's layout: blocks by address, concatenated (a copy)."""
-        blocks = self.data.memory.blocks
-        return np.concatenate([np.frombuffer(blocks[k], dtype=np.uint8) for k in sorted(blocks)])
+        out = np.empty(0x2000 + SRAM_SIZE + WRAM_SIZE, dtype=np.uint8)
+        out[:0x2000] = self._wram_arr[:0x2000]
+        out[0x2000 : 0x2000 + SRAM_SIZE] = self._sram_arr
+        out[0x2000 + SRAM_SIZE :] = self._wram_arr
+        return out
 
     def close(self) -> None:
         """The core lives as long as the process."""
@@ -232,7 +260,11 @@ def make_fast_env(
         ]
         lib.fs_rollout_u16.restype = ctypes.c_int
         lib.fs_state_size.restype = ctypes.c_size_t
+        if hasattr(lib, "fs_fast_state_size"):
+            lib.fs_fast_state_size.restype = ctypes.c_size_t
         lib.fs_save.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+        if hasattr(lib, "fs_save_fast"):
+            lib.fs_save_fast.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         lib.fs_restore.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
         lib.fs_wram.restype = ctypes.c_void_p
         lib.fs_sram.restype = ctypes.c_void_p

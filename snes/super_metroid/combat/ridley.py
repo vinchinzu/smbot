@@ -1385,11 +1385,6 @@ AI_STEER_PEN: dict[int, float] = {
     **dict.fromkeys((0xB3EC, 0xB3F8), 2000.0),
 }
 
-
-def _ridley_make_env(rom_path: str | None) -> Any:
-    return common.make_search_env(skip_dsp=True, **({"rom_path": rom_path} if rom_path else {}))
-
-
 def _ridley_slot_expand(
     task: tuple[int, int, int | None, int, str, int, int, int, int, int],
 ) -> tuple[int, list[tuple[int, tuple[int, ...], bool, int]]]:
@@ -1445,9 +1440,15 @@ def _plan_ridley_fight(
     backend = common.state_backend(start_state)
     n_jobs = max(1, min(jobs, common.rollout_jobs(backend, jobs)))
     n_macros = 14
+    from retro_harness.fastcore.pool import get_pool
+
     resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
     slots = StateSlots.create(len(start_state), max(2, width))
-    pool, owned = get_pool((backend, True, resolved_rom), n_jobs, functools.partial(_ridley_make_env, resolved_rom))
+    pool, owned = get_pool(
+        (backend, True, resolved_rom),
+        n_jobs,
+        common.SearchEnvFactory(backend, skip_dsp=True, rom_path=resolved_rom),
+    )
     best_win: tuple[tuple[int, int, int], tuple[int, ...], tuple[int, ...], int] | None = None
     first_kill_step: int | None = None
     last_obs: list[tuple[int, ...]] = [_read_ridley_obs(env)]
@@ -1613,7 +1614,11 @@ def _sweep_ridley_drops_targeted(
     resolved_rom = str(getattr(env, "rom_path", "") or "") or None
     n_jobs = max(1, min(6, common.rollout_jobs(backend, 6)))
     slots = StateSlots.create(len(start), max(2, width))
-    pool, owned = get_pool((backend, True, resolved_rom), n_jobs, functools.partial(_ridley_make_env, resolved_rom))
+    pool, owned = get_pool(
+        (backend, True, resolved_rom),
+        n_jobs,
+        common.SearchEnvFactory(backend, skip_dsp=True, rom_path=resolved_rom),
+    )
     best_win: tuple[tuple[int, int, int, int], tuple[int, ...]] | None = None
     try:
         root = slots.put(0, start)

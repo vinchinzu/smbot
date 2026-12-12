@@ -129,18 +129,47 @@ def bench(rom: str, states: list[str], frames: int, idle_loop: int, skip_dsp: bo
               f"restore {restore * 1e6:.0f} us", flush=True)
 
 
-def train(rom: str, states: list[str], frames: int, idle_loop: int, skip_dsp: bool = False) -> None:
-    em = make_fast_env(rom, idle_loop=idle_loop, skip_dsp=skip_dsp).em
-    for i, path in enumerate(states):
-        start = _read_state(path)
-        for seed in range(4):
-            em.set_state(start)
-            for mask in _masks(frames, 100 * i + seed):
-                em.set_button_mask(_row(int(mask)), 0)
-                em.step()
-            for _ in range(20):
-                em.set_state(start)
-                em.get_state()
+def train(
+    rom: str,
+    states: list[str],
+    frames: int,
+    idle_loop: int,
+    skip_dsp: bool = False,
+    max_states: int = 8,
+) -> None:
+    from retro_harness.fastcore import StateSlots
+
+    if max_states > 0 and len(states) > max_states:
+        step = len(states) / max_states
+        states = [states[int(i * step)] for i in range(max_states)]
+    env = make_fast_env(rom, idle_loop=idle_loop, skip_dsp=skip_dsp)
+    em = env.em
+    addrs = np.array([0x0AF6, 0x0AFA, 0x0998, 0x079B, 0x09C2, 0x0A1C], dtype=np.uint32)
+    out = np.zeros(len(addrs), dtype=np.uint16)
+    slots = StateSlots.create(em.state_size, 2)
+    try:
+        modes = (True,) if skip_dsp else (False, True)
+        for use_skip in modes:
+            em.set_skip_dsp(use_skip)
+            for i, path in enumerate(states):
+                start = _read_state(path)
+                for seed in range(2):
+                    em.set_state(start)
+                    slots.save(env, 0)
+                    masks = _masks(frames, 100 * i + seed)
+                    for idx, mask in enumerate(masks):
+                        if idx & 3 == 0:
+                            em.step_read_u16(int(mask), addrs.ctypes.data, len(addrs), out.ctypes.data)
+                        else:
+                            em.step_mask(int(mask))
+                    for _ in range(10):
+                        slots.load(env, 0)
+                        slots.save(env, 1)
+                    for _ in range(4):
+                        em.set_state(start)
+                        em.get_state()
+    finally:
+        slots.close()
 
 
 def main() -> None:
@@ -154,13 +183,15 @@ def main() -> None:
                         help="wait-for-NMI loop address in hex, e.g. 808343 for Super Metroid")
     parser.add_argument("--skip-dsp", action="store_true",
                         help="skip SPC_DSP synthesis (compares all non-SND blocks in verify)")
+    parser.add_argument("--max-states", type=int, default=8,
+                        help="max states sampled during PGO train (0 = all)")
     args = parser.parse_args()
     if args.command == "verify":
         sys.exit(1 if verify(args.rom, args.states, args.frames or 3000, args.seed, args.idle_loop, args.skip_dsp) else 0)
     if args.command == "bench":
         bench(args.rom, args.states, args.frames or 600, args.idle_loop, args.skip_dsp)
     else:
-        train(args.rom, args.states, args.frames or 1200, args.idle_loop, args.skip_dsp)
+        train(args.rom, args.states, args.frames or 300, args.idle_loop, args.skip_dsp, args.max_states)
 
 
 if __name__ == "__main__":

@@ -13,8 +13,9 @@ from typing import Any, Callable
 
 import numpy as np
 
+from retro_harness.fastcore.pool import SearchContext, get_pool, worker_ctx, worker_env
 from super_metroid.ram import SuperMetroidState, parse_env_state
-from super_metroid.dev.common import make_search_env, rollout_jobs, state_backend
+from super_metroid.dev.common import SearchEnvFactory, make_search_env, rollout_jobs, state_backend
 from super_metroid.routes.runtime import ControllerSession
 
 
@@ -33,6 +34,7 @@ class RolloutSession:
 
 
 _WORKER: dict[str, Any] = {}
+_ORIG_GET_CONTEXT = multiprocessing.get_context
 
 
 def _env_rom_path(env: Any) -> str | None:
@@ -47,18 +49,25 @@ def _env_rom_path(env: Any) -> str | None:
 def _init(start: bytes, rom_path: str | None = None) -> None:
     backend = state_backend(start)
     env = (
-        make_search_env(backend=backend)
+        make_search_env(backend=backend, skip_dsp=(backend == "snes9x"))
         if rom_path is None
-        else make_search_env(backend=backend, rom_path=rom_path)
+        else make_search_env(backend=backend, skip_dsp=(backend == "snes9x"), rom_path=rom_path)
     )
     env.reset()
     _WORKER.update(env=env, start=start)
 
 
-def _trial(task: tuple[Callable[[Any, Any], None], Any]) -> int | None:
-    play, job = task
-    env = _WORKER["env"]
-    env.em.set_state(_WORKER["start"])
+def _resolve_worker(ctx_info: tuple[int, str] | None) -> tuple[Any, bytes]:
+    if ctx_info is None:
+        return _WORKER["env"], _WORKER["start"]
+    return worker_env(), worker_ctx(ctx_info[0], ctx_info[1])
+
+
+def _trial(task: tuple) -> int | None:
+    play, job = task[0], task[1]
+    ctx_info = task[2] if len(task) > 2 else None
+    env, start = _resolve_worker(ctx_info)
+    env.em.set_state(start)
     env.data.update_ram()
     session = RolloutSession(env)
     try:
@@ -84,9 +93,26 @@ def race(
     """
     start = session.env.em.get_state()
     use_rom = rom_path if rom_path is not None else _env_rom_path(session.env)
-    context = multiprocessing.get_context("spawn")
-    with context.Pool(rollout_jobs(state_backend(start)), _init, (start, use_rom)) as pool:
-        frames = pool.map(_trial, [(play, job) for job in jobs])
+    backend = state_backend(start)
+    n_jobs = rollout_jobs(backend)
+    if multiprocessing.get_context is not _ORIG_GET_CONTEXT:
+        context = multiprocessing.get_context("spawn")
+        with context.Pool(n_jobs, _init, (start, use_rom)) as pool:
+            frames = pool.map(_trial, [(play, job) for job in jobs])
+    else:
+        skip_dsp = backend == "snes9x"
+        pool, owned = get_pool(
+            (backend, skip_dsp, use_rom),
+            n_jobs,
+            SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
+        )
+        try:
+            with SearchContext(start) as ctx_info:
+                frames = pool.map(_trial, [(play, job, ctx_info) for job in jobs])
+        finally:
+            if owned:
+                pool.close()
+                pool.join()
     clears = [(n, index) for index, n in enumerate(frames) if n is not None]
     if not clears:
         raise TimeoutError(f"{label}: none of {len(jobs)} trials finished from {session.state}")
@@ -95,10 +121,11 @@ def race(
 
 
 
-def _apply(task: tuple[Callable[[Any, Any], Any], Any]) -> Any:
-    fn, job = task
-    env = _WORKER["env"]
-    env.em.set_state(_WORKER["start"])
+def _apply(task: tuple) -> Any:
+    fn, job = task[0], task[1]
+    ctx_info = task[2] if len(task) > 2 else None
+    env, start = _resolve_worker(ctx_info)
+    env.em.set_state(start)
     env.data.update_ram()
     try:
         return fn(env, job)
@@ -121,6 +148,22 @@ def race_map(
     """
     start = session.env.em.get_state()
     use_rom = rom_path if rom_path is not None else _env_rom_path(session.env)
-    context = multiprocessing.get_context("spawn")
-    with context.Pool(rollout_jobs(state_backend(start)), _init, (start, use_rom)) as pool:
-        return pool.map(_apply, [(fn, job) for job in jobs], chunksize=1)
+    backend = state_backend(start)
+    n_jobs = rollout_jobs(backend)
+    if multiprocessing.get_context is not _ORIG_GET_CONTEXT:
+        context = multiprocessing.get_context("spawn")
+        with context.Pool(n_jobs, _init, (start, use_rom)) as pool:
+            return pool.map(_apply, [(fn, job) for job in jobs], chunksize=1)
+    skip_dsp = backend == "snes9x"
+    pool, owned = get_pool(
+        (backend, skip_dsp, use_rom),
+        n_jobs,
+        SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=use_rom),
+    )
+    try:
+        with SearchContext(start) as ctx_info:
+            return pool.map(_apply, [(fn, job, ctx_info) for job in jobs], chunksize=1)
+    finally:
+        if owned:
+            pool.close()
+            pool.join()

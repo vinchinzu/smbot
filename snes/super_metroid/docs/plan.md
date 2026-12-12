@@ -995,11 +995,10 @@ rows replay V9's buttons (the source stem) with `--max-delay 24` retime.
 
 - **Executor fallback per leg** in `build_policy_chain`: skill, then beam,
   then retimed tape, instead of STOP at the first failure.
-- **Beam throughput** (merged to main 2026-12-08, 1f35cf6): rollout workers use
-  `make_search_env` (fast core, `retro_harness/fastcore`, bit-identical to
-  stable-retro), and beam frontiers live in shared slots (`StateSlots`), not
-  pickles, and workers score their own children. On five captured beam legs:
-  337.7 s → 139.8 s at 28 jobs (2.4×), with identical hits. Still open:
+- **Beam throughput** (merged to main 2026-12-08, 1f35cf6; v3 speedups on branch `fastcore-speed`, 2026-12-11):
+  - **v3 fastcore (`fastcore-speed` branch):** deferred SMP timers + backward-branch-only idle skip + `oppseudo_mov` `clock<0` fallthrough, lazy scanline APU sync in `skip_dsp=1`, zero-resampler sample drop, inlined `S9xCheckInterrupts` / `getset.h` fast paths, headless VRAM/WRAM bulk DMA + skipped `IPPU.TileCached` invalidation, zero-alloc libretro unfreeze/freeze, raw binary `FSRAW001` snapshots for `StateSlots`, fast `FastEnv.step`/`get_ram` & zero-copy `ram.py` views, incremental `build.sh` + fast 8-state PGO training, and persistent `get_pool` + `skip_dsp` + `StateSlots`/fast-state wiring in `race.py`, `kraid.py`, `ridley.py`, `metroid_search.py`, and `beam.py`.
+  - Verified bit-exact: `test_search_env.py -m rom` 6/6 PASS (all 5 pins + `FSRAW001` round-trip), `fastcore verify --frames 3000` 5/5 OK on both `skip_dsp=0` and `skip_dsp=1`, `retro_harness/tests` 391 passed. A/B vs baseline PGO: `skip_dsp=0` 1.48–1.61× (`5,137 fps`), `skip_dsp=1` 1.67–2.29× (`7,562 fps`, ~5.3× stock), libretro restore ~4.7× (`12 us`), `StateSlots` `FSRAW001` restore ~6–8× (`~10 us`), real `beam_search` 2.33× faster (`19.16s → 8.22s`).
+  - Remaining: merge `fastcore-speed` into `main` once active `build_v4.py`/`maprando` runs finish, rebuild `snes9x_fast_libretro.so` with `--pgo` in `main`, and switch `spore_spawn.py` after masking `render_flag_offset`.
   - Spore Spawn and Big Pink pools stay on stock. Spore checks its replay with
     `get_state() !=` (`combat/spore_spawn.py`), and that fails on the fast core's
     renderer flag byte (`fastcore.__main__.render_flag_offset`). Mask that byte,

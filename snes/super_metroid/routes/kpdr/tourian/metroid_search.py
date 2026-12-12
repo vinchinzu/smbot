@@ -170,14 +170,29 @@ def score(spec: MetroidRoom, f: dict[str, Any], start: dict[str, Any]) -> float:
 
 # ---------------------------------------------------------------- worker side
 _WORKER: dict[str, Any] = {}
+_ORIG_GET_CONTEXT = multiprocessing.get_context
+
+
+def _row_mask(row: np.ndarray) -> int:
+    bits = 0
+    for i, v in enumerate(row[:12]):
+        if v:
+            bits |= 1 << i
+    return bits
+
+
+def _build_ctx(spec: MetroidRoom) -> dict[str, Any]:
+    table = macros(spec.chunk)
+    masks = [tuple(_row_mask(r) for r in m) for m in table]
+    return {"spec": spec, "macros": table, "masks": masks}
 
 
 def _init(spec: MetroidRoom, backend: str) -> None:
     from super_metroid.dev.common import make_search_env
 
-    env = make_search_env(backend=backend)
+    env = make_search_env(backend=backend, skip_dsp=(backend == "snes9x"))
     env.reset()
-    _WORKER.update(env=env, spec=spec, macros=macros(spec.chunk))
+    _WORKER.update(env=env, **_build_ctx(spec))
 
 
 def _is_exit(spec: MetroidRoom, f: dict[str, Any]) -> bool:
@@ -188,30 +203,55 @@ def _is_exit(spec: MetroidRoom, f: dict[str, Any]) -> bool:
     )
 
 
-def _expand(job: tuple[int, bytes, int | None]) -> tuple[int, bytes, list]:
-    key, blob, last = job
-    env, spec, table = _WORKER["env"], _WORKER["spec"], _WORKER["macros"]
+def _expand(job: tuple) -> tuple[int, bytes | None, list]:
+    from retro_harness.fastcore import StateSlots
+    from retro_harness.fastcore.pool import worker_ctx, worker_env
+
+    if len(job) == 3:
+        key, src, last = job
+        env, spec, table, masks = _WORKER["env"], _WORKER["spec"], _WORKER["macros"], _WORKER["masks"]
+        where, dst = None, 0
+    else:
+        key, src, last, dst, where, ctx_id, ctx_path = job
+        env = worker_env()
+        ctx = worker_ctx(ctx_id, ctx_path, _build_ctx)
+        spec, table, masks = ctx["spec"], ctx["macros"], ctx["masks"]
     em = env.em
-    em.set_state(blob)
+    slots = None if where is None else StateSlots.attach(where)
+    restore = em.set_state if slots is None else (lambda s: slots.load(env, s))
+    step_mask = getattr(em, "step_mask", None)
+    restore(src)
     if last is not None:
-        for action in table[last]:
-            em.set_button_mask(action, 0)
-            em.step()
-        blob = em.get_state()
+        if step_mask is not None:
+            for m in masks[last]:
+                step_mask(m)
+        else:
+            for action in table[last]:
+                em.set_button_mask(action, 0)
+                em.step()
+    if slots is None:
+        blob = node = src if last is None else em.get_state()
+    else:
+        blob, node = None, dst
+        slots.copy(src, dst) if last is None else slots.save(env, dst)
+    wram = getattr(env, "wram", None)
     children = []
-    for idx, macro in enumerate(table):
-        em.set_state(blob)
+    for idx, (macro, mm) in enumerate(zip(table, masks)):
+        if idx > 0:
+            restore(node)
         hit = None
-        for n, action in enumerate(macro, start=1):
-            em.set_button_mask(action, 0)
-            em.step()
-            # Each read of the block is a fresh copy of bank $7E.
-            ram = env.data.memory.blocks[0x7E0000]
+        for n, (action, m) in enumerate(zip(macro, mm), start=1):
+            if step_mask is not None:
+                step_mask(m)
+            else:
+                em.set_button_mask(action, 0)
+                em.step()
+            ram = env.data.memory.blocks[0x7E0000] if wram is None else wram
             gs = _u16(ram, 0x0998)
             if gs != 8 or not _u16(ram, 0x09C2):
                 hit = n if gs in (9, 11) else -1
                 break
-        full = features(env.data.memory.blocks[0x7E0000], spec)
+        full = features(env.data.memory.blocks[0x7E0000] if wram is None else wram, spec)
         if hit is not None and hit > 0 and not _is_exit(spec, full):
             hit = -1
         children.append((idx, hit, full))
@@ -221,64 +261,97 @@ def _expand(job: tuple[int, bytes, int | None]) -> tuple[int, bytes, list]:
 # ---------------------------------------------------------------- parent side
 def search_room(start: bytes, spec: MetroidRoom, first: dict[str, Any], *, label: str) -> tuple[np.ndarray, dict[str, Any]]:
     """Fastest macro path from ``start`` through the room's exit hatch."""
-    from super_metroid.dev.common import rollout_jobs, state_backend
+    from retro_harness.fastcore import StateSlots
+    from retro_harness.fastcore.pool import SearchContext, get_pool
+    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
 
     backend = state_backend(start)
     table = macros(spec.chunk)
-    frontier: list[tuple[bytes, int | None, tuple[int, ...]]] = [(start, None, ())]
     best: tuple | None = None
     clock = time.monotonic()
     floor, newest, since = first["killed"], first["killed"], 0
     jobs = rollout_jobs(backend, spec.jobs)
-    with multiprocessing.get_context("spawn").Pool(jobs, initializer=_init, initargs=(spec, backend)) as pool:
-        for depth in range(spec.max_frames // spec.chunk):
-            results = pool.map(_expand, [(i, n[0], n[1]) for i, n in enumerate(frontier)])
-            cands = []
-            for i, blob, children in results:
-                path = frontier[i][2]
-                for idx, hit, f in children:
-                    if hit is not None:
-                        if hit > 0:
-                            frames = depth * spec.chunk + hit
-                            rank = (frames, -score(spec, f, first))
-                            if best is None or rank < best[0]:
-                                best = (rank, path + (idx,), f)
-                        continue
-                    if f["room"] != spec.room:
-                        continue
-                    # With the room clear a shot at the hatch pays off later: keep it distinct.
-                    after = (f["shots"], f["cap"]) if f["killed"] >= f["need"] else ()
-                    key = (f["x"] // 10, f["y"] // 14, f["pose"], f["vdir"], f["selected"], f["killed"], after,
-                           f["S"], tuple((m[0], m[1] // 100, min(m[4], 1), m[2] // 24, m[3] // 24)
-                                         for m in f["foes"]))
-                    cands.append((score(spec, f, first), key, f["killed"], (blob, idx, path + (idx,)), f))
-            if best is not None:
-                break
-            top_kills = max((c[2] for c in cands), default=newest)
-            if top_kills > newest:
-                newest, since = top_kills, depth
-            if newest > floor and depth - since >= spec.settle:
-                floor = newest
-            cands = [c for c in cands if c[2] >= floor] or cands
-            cands.sort(key=lambda c: (c[2] < newest, -c[0]))
-            frontier, seen, share = [], set(), {}
-            for _score, key, killed, node, f in cands:
-                cell = (f["x"] // 40, f["y"] // 40, killed, f["cap"], f["shots"] > 0)
-                if key in seen or share.get(cell, 0) >= spec.width // 8:
-                    continue
-                seen.add(key)
-                share[cell] = share.get(cell, 0) + 1
-                frontier.append(node)
-                if len(frontier) >= spec.width:
+    custom_pool = multiprocessing.get_context is not _ORIG_GET_CONTEXT
+    slots = StateSlots.create(len(start), max(1, spec.width)) if backend == "snes9x" and not custom_pool else None
+    frontier: list[tuple[Any, int | None, tuple[int, ...]]] = [
+        (slots.put(slots.slot(0, 0), start) if slots is not None else start, None, ())
+    ]
+    if custom_pool:
+        pool = multiprocessing.get_context("spawn").Pool(jobs, initializer=_init, initargs=(spec, backend))
+        owned = True
+    else:
+        skip_dsp = backend == "snes9x"
+        pool, owned = get_pool((backend, skip_dsp, None), jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
+    try:
+        ctx_cm = SearchContext(spec) if not custom_pool else None
+        ctx_info = ctx_cm.__enter__() if ctx_cm is not None else None
+        try:
+            for depth in range(spec.max_frames // spec.chunk):
+                bank = (depth + 1) & 1
+                if slots is not None and ctx_info is not None:
+                    tasks = [
+                        (i, n[0], n[1], slots.slot(bank, i), slots.path, ctx_info[0], ctx_info[1])
+                        for i, n in enumerate(frontier)
+                    ]
+                else:
+                    tasks = [(i, n[0], n[1]) for i, n in enumerate(frontier)]
+                results = pool.map(_expand, tasks)
+                cands = []
+                for i, blob, children in results:
+                    path = frontier[i][2]
+                    parent = slots.slot(bank, i) if slots is not None else blob
+                    for idx, hit, f in children:
+                        if hit is not None:
+                            if hit > 0:
+                                frames = depth * spec.chunk + hit
+                                rank = (frames, -score(spec, f, first))
+                                if best is None or rank < best[0]:
+                                    best = (rank, path + (idx,), f)
+                            continue
+                        if f["room"] != spec.room:
+                            continue
+                        # With the room clear a shot at the hatch pays off later: keep it distinct.
+                        after = (f["shots"], f["cap"]) if f["killed"] >= f["need"] else ()
+                        key = (f["x"] // 10, f["y"] // 14, f["pose"], f["vdir"], f["selected"], f["killed"], after,
+                               f["S"], tuple((m[0], m[1] // 100, min(m[4], 1), m[2] // 24, m[3] // 24)
+                                             for m in f["foes"]))
+                        cands.append((score(spec, f, first), key, f["killed"], (parent, idx, path + (idx,)), f))
+                if best is not None:
                     break
-            if not frontier:
-                break
-            if depth % 10 == 0:
-                top = cands[0][4]
-                left = " ".join(f"{hp}@{mx},{my}{'*' if frz else ''}" for _s, hp, mx, my, frz in top["foes"])
-                print(f"[{label}] f={(depth + 1) * spec.chunk} t={time.monotonic() - clock:.0f}s "
-                      f"killed={top['killed']}/{top['need']} xy={top['x']},{top['y']} "
-                      f"E,M,S={top['E']},{top['M']},{top['S']} left: {left}", flush=True)
+                top_kills = max((c[2] for c in cands), default=newest)
+                if top_kills > newest:
+                    newest, since = top_kills, depth
+                if newest > floor and depth - since >= spec.settle:
+                    floor = newest
+                cands = [c for c in cands if c[2] >= floor] or cands
+                cands.sort(key=lambda c: (c[2] < newest, -c[0]))
+                frontier, seen, share = [], set(), {}
+                for _score, key, killed, node, f in cands:
+                    cell = (f["x"] // 40, f["y"] // 40, killed, f["cap"], f["shots"] > 0)
+                    if key in seen or share.get(cell, 0) >= spec.width // 8:
+                        continue
+                    seen.add(key)
+                    share[cell] = share.get(cell, 0) + 1
+                    frontier.append(node)
+                    if len(frontier) >= spec.width:
+                        break
+                if not frontier:
+                    break
+                if depth % 10 == 0:
+                    top = cands[0][4]
+                    left = " ".join(f"{hp}@{mx},{my}{'*' if frz else ''}" for _s, hp, mx, my, frz in top["foes"])
+                    print(f"[{label}] f={(depth + 1) * spec.chunk} t={time.monotonic() - clock:.0f}s "
+                          f"killed={top['killed']}/{top['need']} xy={top['x']},{top['y']} "
+                          f"E,M,S={top['E']},{top['M']},{top['S']} left: {left}", flush=True)
+        finally:
+            if ctx_cm is not None:
+                ctx_cm.__exit__(None, None, None)
+    finally:
+        if owned:
+            pool.close()
+            pool.join()
+        if slots is not None:
+            slots.close()
     if best is None:
         raise TimeoutError(f"{label}: no clear within {spec.max_frames}f")
     actions = np.concatenate([table[i] for i in best[1]])[: best[0][0]]
