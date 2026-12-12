@@ -151,6 +151,47 @@ def find_smedit_core() -> Path | None:
     return None
 
 
+def find_libsnes_core(*, env_var: str | None = "RETRO_CORE_BSNES_V085") -> Path | None:
+    """Locate patched ``bsnes v085`` ``libsnes.{so,dylib}`` (env → cores → SMEDIT → lsnes source tree)."""
+    ext = core_extension()
+    for key in (env_var, "RETRO_LIBSNES_CORE"):
+        if not key:
+            continue
+        raw = os.environ.get(key)
+        if raw:
+            p = Path(raw).expanduser()
+            if p.is_file():
+                return p.resolve()
+
+    home = Path.home()
+    repo_root = Path(__file__).resolve().parents[1]
+    candidates: list[Path] = []
+    for env_key in ("RETRO_CORES_DIR", "SMEDIT_CORES_DIR"):
+        raw = os.environ.get(env_key)
+        if raw:
+            for item in raw.split(os.pathsep):
+                if item.strip():
+                    d = Path(item.strip()).expanduser()
+                    candidates.extend([d / f"bsnes_v085_libretro{ext}", d / f"libsnes{ext}"])
+
+    for base in (repo_root / "cores", repo_root / "retro_harness" / "cores", home / ".smedit" / "cores"):
+        candidates.extend([base / f"bsnes_v085_libretro{ext}", base / f"libsnes{ext}"])
+
+    smedit = find_smedit_root()
+    if smedit is not None:
+        candidates.append(smedit / "tools" / "lsnes" / "bsnes" / "out" / f"libsnes{ext}")
+
+    src_root = home / ".local" / "src"
+    if src_root.is_dir():
+        for entry in sorted(src_root.glob("lsnes-rr2-*"), reverse=True):
+            candidates.append(entry / "bsnes" / "out" / f"libsnes{ext}")
+
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return None
+
+
 def find_libretro_core(
     core_names: Sequence[str] = ("bsnes", "snes9x", "mesen-s"),
     *,
@@ -298,6 +339,7 @@ def _load_host_cdll() -> ctypes.CDLL:
     lib.lh_base_height.restype = ctypes.c_uint
     lib.lh_set_capture.argtypes = [ctypes.c_int, ctypes.c_int]
     lib.lh_set_buttons.argtypes = [ctypes.c_uint, ctypes.c_uint]
+    lib.lh_power.argtypes = []
     lib.lh_reset.argtypes = []
     lib.lh_step.argtypes = []
     lib.lh_step_mask.argtypes = [ctypes.c_uint16]
@@ -464,6 +506,11 @@ class LibretroEmulator:
         if bits is None:
             bits = self._masks[key] = int(_BITS[: len(row)][row[:16] != 0].sum())
         self._lib.lh_set_buttons(player, bits)
+
+    def power(self) -> None:
+        self._lib.lh_power()
+        if self._on_mutate is not None:
+            self._on_mutate()
 
     def reset(self) -> None:
         self._lib.lh_reset()
@@ -716,7 +763,7 @@ class LibretroEnv:
         return rgb
 
     def reset(self) -> tuple[np.ndarray | None, dict[str, Any]]:
-        self.em.reset()
+        self.em.power()
         for _ in range(self._boot_idle_frames):
             self.em.step()
         return self._current_rgb(), {}
@@ -769,6 +816,8 @@ def make_libretro_env(
     resolved_core: Path | None
     if core_path is not None:
         resolved_core = find_libretro_core(explicit_path=core_path)
+    elif spec is not None and spec.prefer_libsnes:
+        resolved_core = find_libsnes_core(env_var=spec.env_var)
     elif spec is not None and spec.prefer_smedit:
         resolved_core = find_smedit_core()
     elif spec is not None:
@@ -784,7 +833,11 @@ def make_libretro_env(
         hint = (
             "set SMEDIT_LIBRETRO_CORE or build super_metroid_editor's tools/snes9x/libretro"
             if spec and spec.prefer_smedit
-            else f"install a libretro core for {backend!r} or set {spec.env_var if spec else 'RETRO_LIBRETRO_CORE'}"
+            else (
+                "set RETRO_CORE_BSNES_V085 or build libsnes.so in super_metroid_editor/tools/lsnes/bsnes/out/"
+                if spec and spec.prefer_libsnes
+                else f"install a libretro core for {backend!r} or set {spec.env_var if spec else 'RETRO_LIBRETRO_CORE'}"
+            )
         )
         raise FileNotFoundError(f"could not locate libretro core for backend {backend!r}: {hint}")
 
@@ -820,6 +873,7 @@ __all__ = [
     "core_search_dirs",
     "ensure_host_library",
     "find_libretro_core",
+    "find_libsnes_core",
     "find_smedit_core",
     "find_smedit_root",
     "list_libretro_cores",

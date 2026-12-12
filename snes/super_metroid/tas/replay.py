@@ -160,6 +160,11 @@ def main(argv: list[str] | None = None) -> int:
             if not args.movie:
                 raise ValueError("--backend auto requires --movie")
             backend = resolve_movie_backend(args.movie)
+            if backend == "bsnes_v085":
+                from retro_harness.libretro import find_libsnes_core
+
+                if find_libsnes_core() is None:
+                    backend = "lsnes"
         else:
             backend = args.backend or emulator_backend()
         native_movie = None

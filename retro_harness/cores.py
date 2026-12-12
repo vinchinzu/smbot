@@ -65,6 +65,7 @@ class CoreSpec:
     movie_core_aliases: tuple[str, ...] = ()
     tag_states: bool = True
     prefer_smedit: bool = False
+    prefer_libsnes: bool = False
 
     @property
     def fps_float(self) -> float:
@@ -148,7 +149,7 @@ def detect_state_backend(blob: bytes, *, default: str = "snes9x") -> str:
     return default
 
 
-def resolve_movie_backend(movie_path: Path | str) -> str:
+def resolve_movie_backend(movie_path: Path | str, *, prefer_in_process: bool = True) -> str:
     """Infer the authoring backend ID from a TAS movie header (``.lsmv`` / ``.bk2`` / ``.smv``)."""
     path = Path(movie_path)
     suffix = path.suffix.lower()
@@ -164,17 +165,26 @@ def resolve_movie_backend(movie_path: Path | str) -> str:
                     core_ver = ""
             else:
                 core_ver = zf.read("coreversion").decode(errors="replace").strip()
-        return _match_movie_core(core_ver, fallback="lsnes")
+        fallback = "bsnes_v085" if (prefer_in_process and "bsnes_v085" in _REGISTRY) else "lsnes"
+        return _match_movie_core(core_ver, fallback=fallback, prefer_in_process=prefer_in_process)
 
     if suffix == ".bk2":
         with zipfile.ZipFile(path) as zf:
+            names = set(zf.namelist())
             header_core = ""
-            if "Header.txt" in zf.namelist():
+            if "Header.txt" in names:
                 for line in zf.read("Header.txt").decode(errors="replace").splitlines():
                     if line.startswith("Core "):
                         header_core = line[5:].strip()
                         break
-            return _match_movie_core(header_core, fallback="bsnes")
+            sync_hint = ""
+            if "SyncSettings.json" in names:
+                sync_text = zf.read("SyncSettings.json").decode(errors="replace")
+                if "LibsnesCore" in sync_text:
+                    sync_hint = "libsnes"
+            if header_core.lower() == "bsnes" and sync_hint:
+                return _match_movie_core(sync_hint, fallback="bsnes", prefer_in_process=prefer_in_process)
+            return _match_movie_core(header_core, fallback="bsnes", prefer_in_process=prefer_in_process)
 
     if suffix == ".smv":
         return "snes9x"
@@ -182,10 +192,15 @@ def resolve_movie_backend(movie_path: Path | str) -> str:
     raise ValueError(f"cannot infer backend for movie format {suffix!r}: {path}")
 
 
-def _match_movie_core(core_str: str, *, fallback: str) -> str:
+def _match_movie_core(core_str: str, *, fallback: str, prefer_in_process: bool = True) -> str:
     norm = core_str.strip().lower()
     if norm:
-        for spec in _REGISTRY.values():
+        specs = list(_REGISTRY.values())
+        if prefer_in_process:
+            specs.sort(key=lambda s: 1 if s.kind == "lsnes" else 0)
+        else:
+            specs.sort(key=lambda s: 0 if s.kind == "lsnes" else 1)
+        for spec in specs:
             for alias in spec.movie_core_aliases:
                 if alias.lower() in norm:
                     return spec.id
@@ -232,6 +247,27 @@ def _register_defaults() -> None:
             state_magic=(b"PK\x03\x04",),
             movie_core_aliases=("bsnes v085", "libsnes"),
             tag_states=False,  # Native LSMV zip checkpoints.
+        )
+    )
+    register_core(
+        CoreSpec(
+            id="bsnes_v085",
+            display_name="bsnes v085 Compatibility (in-process libsnes)",
+            kind="libretro",
+            core_names=("bsnes_v085", "libsnes"),
+            boot_idle_frames=0,
+            input_lag_offset=1,
+            native_fps=NTSC_SNES_FPS,
+            supports_video=True,
+            supports_audio=True,
+            supports_state_slots=True,
+            supports_skip_dsp=False,
+            supports_fork=False,
+            supports_wram_write=True,
+            allow_opposing_dpad=True,
+            movie_core_aliases=("bsnes v085", "libsnes"),
+            tag_states=True,
+            prefer_libsnes=True,
         )
     )
     register_core(
@@ -343,7 +379,7 @@ _register_defaults()
 def inspect_cores() -> list[dict[str, Any]]:
     """Return discovery and availability status for every registered core."""
     import shutil
-    from retro_harness.libretro import find_libretro_core, find_smedit_core
+    from retro_harness.libretro import find_libretro_core, find_libsnes_core, find_smedit_core
 
     rows: list[dict[str, Any]] = []
     for spec in _REGISTRY.values():
@@ -362,11 +398,12 @@ def inspect_cores() -> list[dict[str, Any]]:
             available = bool(exe and xvfb)
             path = exe
         elif spec.kind == "libretro":
-            found = (
-                find_smedit_core()
-                if spec.prefer_smedit
-                else find_libretro_core(spec.core_names, env_var=spec.env_var, include_smedit=False)
-            )
+            if spec.prefer_libsnes:
+                found = find_libsnes_core(env_var=spec.env_var)
+            elif spec.prefer_smedit:
+                found = find_smedit_core()
+            else:
+                found = find_libretro_core(spec.core_names, env_var=spec.env_var, include_smedit=False)
             available = found is not None
             path = str(found) if found else None
         rows.append(

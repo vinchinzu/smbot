@@ -67,6 +67,13 @@ def main() -> int:
         action="store_true",
         help="encode MP4 at the core's native screen rate with unmodified audio (no 60↔60.1 Hz rescaling)",
     )
+    ap.add_argument(
+        "--export-movie",
+        type=Path,
+        default=None,
+        help="after PASS, export the verified tape as a TASVideos movie (.bk2, .lsmv, or .smv)",
+    )
+    ap.add_argument("--export-author", default="retro_harness", help="Author header for --export-movie")
     args = ap.parse_args()
 
     from os import environ
@@ -199,6 +206,29 @@ def audit(env, args, report: dict, tape: np.ndarray, sha1: str) -> int:
         print(f"frames {frames}  PARTIAL RUN: nothing compared (full tape is {len(tape)} frames)")
         return 0
     print(f"frames {frames}  RESULT {'PASS' if ok else 'MISMATCH'}")
+    if args.export_movie is not None:
+        if not ok:
+            print("skipping --export-movie because audit did not PASS")
+        else:
+            from retro_harness.tas_export import MovieExportMetadata, export_movie
+
+            backend = tape_backend(report)
+            meta = MovieExportMetadata(
+                author=args.export_author,
+                rom_sha1=sha1,
+                rom_sha256=report.get("rom_sha256"),
+                rerecord_count=int(report.get("rollout_restores") or 0),
+                backend=backend,
+                comments=[
+                    f"AuditedStem: {args.stem}",
+                    f"AuthoringBackend: {backend}",
+                    f"TapeSHA256: {report.get('tape_sha256', '')}",
+                    f"EndpointSHA256: {report.get('endpoint_sha256', '')}",
+                    "AuditResult: PASS",
+                ],
+            )
+            out = export_movie(tape.tolist(), args.export_movie, meta=meta)
+            print(f"exported TASVideos movie: {out} ({frames} frames, {out.stat().st_size} B)")
     return 0 if ok else 1
 
 

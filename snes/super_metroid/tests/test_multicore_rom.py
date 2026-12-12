@@ -27,7 +27,7 @@ def _available_libretro_ids() -> list[str]:
 
 
 @pytest.mark.rom
-@pytest.mark.parametrize("backend", ["bsnes", "mesen_s", "snes9x_libretro", "smedit_snes9x"])
+@pytest.mark.parametrize("backend", ["bsnes_v085", "bsnes", "mesen_s", "snes9x_libretro", "smedit_snes9x"])
 def test_libretro_core_boot_determinism_and_trace(backend: str, tmp_path: Path) -> None:
     if not SHARED_ROM.is_file():
         pytest.skip("vanilla ROM required")
@@ -164,3 +164,76 @@ finally:
 """
     res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=_sub_env())
     assert res.returncode == 0, f"native fps video failed:\n{res.stdout}\n{res.stderr}"
+
+
+@pytest.mark.rom
+def test_bsnes_v085_state_slots_and_exported_lsmv_matches_lsnes(tmp_path: Path) -> None:
+    ref_lsmv = REPO_ROOT / "snes" / "super_metroid" / "tas" / "ref" / "sniq_any_3653M.lsmv"
+    if not SHARED_ROM.is_file() or not ref_lsmv.is_file() or "bsnes_v085" not in _available_libretro_ids():
+        pytest.skip("vanilla ROM, sniq_any_3653M.lsmv, and bsnes_v085 libsnes.so required")
+
+    exported = tmp_path / "exported_300.lsmv"
+    code = f"""
+import numpy as np
+from pathlib import Path
+from retro_harness.cores import inspect_cores, raw_state_size
+from retro_harness.fastcore import StateSlots
+from super_metroid.dev.common import make_dev_env, make_search_env
+from super_metroid.tas.export import main as export_main
+from super_metroid.tas.lsmv import parse_lsmv
+
+assert export_main([
+    "--movie", {str(ref_lsmv)!r},
+    "--start", "0", "--end", "300",
+    "--author", "pytest_tas_export",
+    "--out", {str(exported)!r},
+    "--verify",
+]) == 0
+
+parsed = parse_lsmv({str(exported)!r})
+assert parsed.num_frames == 300
+
+# 1) Replay in bsnes_v085 + verify StateSlots & rollout_u16
+env = make_search_env(backend="bsnes_v085", rom_path={str(SHARED_ROM)!r})
+try:
+    env.reset()
+    for fr in parsed.frames:
+        env.step(np.asarray(fr, dtype=np.int8))
+    wram_v085 = bytes(env.wram)
+
+    snap = env.em.get_state()
+    slots = StateSlots.create(raw_state_size(snap), 2)
+    try:
+        slots.put(0, snap)
+        slots.load(env, 0)
+        for _ in range(8):
+            env.em.step_mask(0)
+        wram_a = bytes(env.wram)
+        slots.load(env, 0)
+        addrs = np.array([0x05B6, 0x05E5, 0x0998], dtype=np.uint32)
+        masks = np.array([0], dtype=np.uint16)
+        out = np.zeros((8, 3), dtype=np.uint16)
+        assert env.em.rollout_u16(
+            slots.base, masks.ctypes.data, 1, 8, addrs.ctypes.data, 3, out.ctypes.data
+        )
+        assert bytes(env.wram) == wram_a
+    finally:
+        slots.close()
+finally:
+    env.close()
+
+# 2) If standalone lsnes is installed, boot OUR exported .lsmv in real lsnes and compare all 128 KiB WRAM.
+has_lsnes = any(r["id"] == "lsnes" and r["available"] for r in inspect_cores())
+if has_lsnes:
+    env_lsnes = make_dev_env(backend="lsnes", movie=Path({str(exported)!r}))
+    try:
+        env_lsnes.reset()
+        idle = np.zeros(12, dtype=np.int8)
+        for _ in range(300):
+            env_lsnes.step(idle)
+        assert env_lsnes.data.memory.blocks[0x7E0000] == wram_v085
+    finally:
+        env_lsnes.close()
+"""
+    res = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=_sub_env())
+    assert res.returncode == 0, f"bsnes_v085/lsmv check failed:\n{res.stdout}\n{res.stderr}"

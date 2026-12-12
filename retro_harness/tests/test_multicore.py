@@ -21,7 +21,7 @@ from retro_harness.cores import (
     tag_state,
     unwrap_state,
 )
-from retro_harness.libretro import core_extension, find_libretro_core
+from retro_harness.libretro import core_extension, find_libretro_core, find_libsnes_core
 from retro_harness.video import VideoCaptureConfig, parse_fps
 
 
@@ -90,12 +90,19 @@ def test_resolve_movie_backend_headers(tmp_path: Path) -> None:
     with zipfile.ZipFile(lsmv, "w") as zf:
         zf.writestr("coreversion", "bsnes v085 (Compatibility core)\n")
         zf.writestr("input", "F.|............\n")
-    assert resolve_movie_backend(lsmv) == "lsnes"
+    assert resolve_movie_backend(lsmv) == "bsnes_v085"
+    assert resolve_movie_backend(lsmv, prefer_in_process=False) == "lsnes"
 
     bk2_v115 = tmp_path / "v115.bk2"
     with zipfile.ZipFile(bk2_v115, "w") as zf:
         zf.writestr("Header.txt", "Platform SNES\nCore BSNESv115+\n")
     assert resolve_movie_backend(bk2_v115) == "bsnes"
+
+    bk2_compat = tmp_path / "compat.bk2"
+    with zipfile.ZipFile(bk2_compat, "w") as zf:
+        zf.writestr("Header.txt", "Platform SNES\nCore BSNES\n")
+        zf.writestr("SyncSettings.json", '{"o":{"$type":"BizHawk.Emulation.Cores.Nintendo.SNES.LibsnesCore+SnesSyncSettings"}}\n')
+    assert resolve_movie_backend(bk2_compat) == "bsnes_v085"
 
     bk2_s9x = tmp_path / "s9x.bk2"
     with zipfile.ZipFile(bk2_s9x, "w") as zf:
@@ -105,6 +112,13 @@ def test_resolve_movie_backend_headers(tmp_path: Path) -> None:
     smv = tmp_path / "old.smv"
     smv.write_bytes(b"SMV\x1a")
     assert resolve_movie_backend(smv) == "snes9x"
+
+
+def test_find_libsnes_core_env_priority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = tmp_path / f"libsnes{core_extension()}"
+    fake.write_bytes(b"stub")
+    monkeypatch.setenv("RETRO_CORE_BSNES_V085", str(fake))
+    assert find_libsnes_core() == fake.resolve()
 
 
 def test_find_libretro_core_env_and_dir_priority(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

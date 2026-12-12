@@ -1,7 +1,8 @@
-/* Generic in-process libretro host shim for retro_harness.
+/* Generic in-process libretro + libsnes host shim for retro_harness.
  *
- * Loads any standard *_libretro.{so,dylib} core via dlopen(..., RTLD_LOCAL),
- * handles all libretro callbacks in C (zero per-frame Python callback overhead),
+ * Loads any standard *_libretro.{so,dylib} core OR legacy libsnes v1.3 core
+ * (e.g. patched bsnes v085 used by lsnes) via dlopen(..., RTLD_LOCAL),
+ * handles all callbacks in C (zero per-frame Python callback overhead),
  * exposes live WRAM/SRAM pointers, fixed-size save/restore, optional RGB888
  * video + stereo s16le audio capture, fast rollout primitives matching
  * retro_harness.fastcore, and optional super_metroid_editor (SMEDIT) CPU debug
@@ -171,6 +172,36 @@ typedef size_t (*retro_audio_sample_batch_t)(const int16_t *data, size_t frames)
 typedef void (*retro_input_poll_t)(void);
 typedef int16_t (*retro_input_state_t)(unsigned port, unsigned device, unsigned index, unsigned id);
 
+/* ---- Minimal libsnes v1.3 ABI definitions (bsnes v085 / lsnes) ---- */
+#define SNES_DEVICE_JOYPAD        1
+#define SNES_MEMORY_CARTRIDGE_RAM 0
+#define SNES_MEMORY_WRAM          100
+
+typedef void (*snes_video_refresh_t)(const uint16_t *data, unsigned width, unsigned height);
+typedef void (*snes_audio_sample_t)(uint16_t left, uint16_t right);
+typedef void (*snes_input_poll_t)(void);
+typedef int16_t (*snes_input_state_t)(bool port, unsigned device, unsigned index, unsigned id);
+
+/* Layout of SNES::Configuration in patched bsnes v085 (symbol _ZN4SNES6configE).
+ * Mutated only after validating the four frequency/init sentinel fields. */
+struct bsnes_v085_config {
+    uint32_t controller_port1;
+    uint32_t controller_port2;
+    uint32_t expansion_port;
+    uint32_t region;
+    uint8_t  random;
+    uint8_t  mouse_speed_fix;
+    uint8_t  _pad0[2];
+    uint32_t cpu_version;
+    uint32_t cpu_ntsc_freq;
+    uint32_t cpu_pal_freq;
+    uint32_t cpu_wram_init;
+    uint8_t  cpu_alt_poll;
+    uint8_t  _pad1[3];
+    uint32_t smp_ntsc_freq;
+    uint32_t smp_pal_freq;
+};
+
 /* ---- Host singleton state (one active core per process) ---- */
 #define LH_MAX_OPTIONS 128
 
@@ -183,7 +214,9 @@ static struct {
     void *dl;
     bool loaded;
     bool initialized;
+    bool is_libsnes;
 
+    /* libretro v1 symbols */
     void (*retro_init)(void);
     void (*retro_deinit)(void);
     unsigned (*retro_api_version)(void);
@@ -205,6 +238,30 @@ static struct {
     void (*retro_unload_game)(void);
     void *(*retro_get_memory_data)(unsigned);
     size_t (*retro_get_memory_size)(unsigned);
+
+    /* libsnes v1.3 symbols (bsnes v085) */
+    const char *(*snes_library_id)(void);
+    unsigned (*snes_library_revision_major)(void);
+    unsigned (*snes_library_revision_minor)(void);
+    void (*snes_set_video_refresh)(snes_video_refresh_t);
+    void (*snes_set_audio_sample)(snes_audio_sample_t);
+    void (*snes_set_input_poll)(snes_input_poll_t);
+    void (*snes_set_input_state)(snes_input_state_t);
+    void (*snes_set_controller_port_device)(bool, unsigned);
+    void (*snes_init)(void);
+    void (*snes_term)(void);
+    void (*snes_power)(void);
+    void (*snes_reset)(void);
+    void (*snes_run)(void);
+    unsigned (*snes_serialize_size)(void);
+    bool (*snes_serialize)(uint8_t *, unsigned);
+    bool (*snes_unserialize)(const uint8_t *, unsigned);
+    bool (*snes_load_cartridge_normal)(const char *, const uint8_t *, unsigned);
+    void (*snes_unload_cartridge)(void);
+    bool (*snes_get_region)(void);
+    uint8_t *(*snes_get_memory_data)(unsigned);
+    unsigned (*snes_get_memory_size)(unsigned);
+    char libsnes_ver_buf[64];
 
     /* Optional SMEDIT debug symbols */
     int (*smedit_debug_api_version)(void);
@@ -472,6 +529,128 @@ static int16_t cb_input_state(unsigned port, unsigned device, unsigned index, un
     return id < 16 ? (int16_t)((G.buttons[port] >> id) & 1) : 0;
 }
 
+/* libsnes v1.3 callbacks forwarding into the shared host buffers */
+static void cb_snes_video_refresh(const uint16_t *data, unsigned width, unsigned height) {
+    if (!G.capture_video || !data || width == 0 || height == 0) return;
+    /* libsnes buffer stride is 1024 uint16_t (non-interlaced) or 512 uint16_t (interlaced). */
+    size_t pitch = (height > 239) ? (512 * sizeof(uint16_t)) : (1024 * sizeof(uint16_t));
+    G.pixel_format = RETRO_PIXEL_FORMAT_0RGB1555;
+    cb_video_refresh(data, width, height, pitch);
+}
+
+static void cb_snes_audio_sample(uint16_t left, uint16_t right) {
+    cb_audio_sample((int16_t)left, (int16_t)right);
+}
+
+static int16_t cb_snes_input_state(bool port, unsigned device, unsigned index, unsigned id) {
+    return cb_input_state(port ? 1U : 0U, device, index, id);
+}
+
+/* Direct SNES::Interface C++ vtable shim for lsnes-patched bsnes v085 libsnes.so
+ * (lsnes patch 0001 leaves SNES::interface == NULL for the frontend to bind). */
+static void cb_bsnes_iface_video_refresh(
+    void *self, const uint32_t *data, bool hires, bool interlace, bool overscan
+) {
+    (void)self;
+    if (!G.capture_video || !data) return;
+    unsigned width = hires ? 512U : 256U;
+    unsigned height = overscan ? 239U : 224U;
+    unsigned pitch = 1024U >> (interlace ? 1U : 0U);
+    if (interlace) height <<= 1;
+    data += 9U * 1024U; /* skip front porch, matching libsnes.cpp */
+
+    size_t needed = (size_t)width * (size_t)height * 3;
+    if (needed > G.rgb_cap) {
+        uint8_t *next = (uint8_t *)realloc(G.rgb_buf, needed);
+        if (!next) return;
+        G.rgb_buf = next;
+        G.rgb_cap = needed;
+    }
+    G.video_w = width;
+    G.video_h = height;
+
+    uint8_t *dst = G.rgb_buf;
+    for (unsigned y = 0; y < height; y++) {
+        const uint32_t *sp = data + (size_t)y * (size_t)pitch;
+        for (unsigned x = 0; x < width; x++) {
+            uint32_t p = sp[x];
+            /* SNES native PPU word: {llll bbbbb ggggg rrrrr} */
+            unsigned l = (p >> 15) & 0x0FU;
+            unsigned b5 = ((p >> 10) & 0x1FU) * l;
+            unsigned g5 = ((p >> 5) & 0x1FU) * l;
+            unsigned r5 = (p & 0x1FU) * l;
+            unsigned ar = (r5 + 7U) / 15U;
+            unsigned ag = (g5 + 7U) / 15U;
+            unsigned ab = (b5 + 7U) / 15U;
+            *dst++ = (uint8_t)((ar << 3) | (ar >> 2));
+            *dst++ = (uint8_t)((ag << 3) | (ag >> 2));
+            *dst++ = (uint8_t)((ab << 3) | (ab >> 2));
+        }
+    }
+}
+
+static void cb_bsnes_iface_audio_sample(void *self, int16_t left, int16_t right) {
+    (void)self;
+    cb_audio_sample(left, right);
+}
+
+static int16_t cb_bsnes_iface_input_poll(
+    void *self, bool port, unsigned device, unsigned index, unsigned id
+) {
+    (void)self;
+    return cb_input_state(port ? 1U : 0U, device, index, id);
+}
+
+static void cb_bsnes_iface_message(void *self, const void *text) {
+    (void)self;
+    (void)text;
+}
+
+static long cb_bsnes_iface_current_time(void *self) {
+    (void)self;
+    return 1000000000L; /* matches lsnes default starttime.second */
+}
+
+static long cb_bsnes_iface_random_seed(void *self) {
+    (void)self;
+    return 0L;
+}
+
+static void cb_bsnes_iface_notify_latched(void *self) {
+    (void)self;
+}
+
+static void *G_bsnes_iface_vtable[8] = {
+    (void *)cb_bsnes_iface_video_refresh,
+    (void *)cb_bsnes_iface_audio_sample,
+    (void *)cb_bsnes_iface_input_poll,
+    NULL, /* path(): populated from _ZN9Interface4path... if present */
+    (void *)cb_bsnes_iface_message,
+    (void *)cb_bsnes_iface_current_time,
+    (void *)cb_bsnes_iface_random_seed,
+    (void *)cb_bsnes_iface_notify_latched,
+};
+
+struct bsnes_iface_obj {
+    void **vptr;
+};
+
+static struct bsnes_iface_obj G_bsnes_iface = { G_bsnes_iface_vtable };
+
+static bool lh_option_truthy(const char *key, bool fallback) {
+    const char *v = lh_find_option(key);
+    if (!v) return fallback;
+    if (strcmp(v, "1") == 0 || strcmp(v, "true") == 0 || strcmp(v, "TRUE") == 0 ||
+        strcmp(v, "on") == 0 || strcmp(v, "ON") == 0 || strcmp(v, "enabled") == 0) {
+        return true;
+    }
+    if (strcmp(v, "0") == 0 || strcmp(v, "false") == 0 || strcmp(v, "FALSE") == 0 ||
+        strcmp(v, "off") == 0 || strcmp(v, "OFF") == 0 || strcmp(v, "disabled") == 0) {
+        return false;
+    }
+    return fallback;
+}
+
 /* ---- Public C API ---- */
 
 LH_API void lh_clear_options(void) {
@@ -504,18 +683,30 @@ LH_API void lh_set_dirs(const char *sys_dir, const char *save_dir) {
 }
 
 LH_API void lh_close(void) {
-    if (G.loaded && G.retro_unload_game) {
-        G.retro_unload_game();
+    if (G.is_libsnes) {
+        if (G.loaded && G.snes_unload_cartridge) {
+            G.snes_unload_cartridge();
+        }
+        G.loaded = false;
+        if (G.initialized && G.snes_term) {
+            G.snes_term();
+        }
+        G.initialized = false;
+    } else {
+        if (G.loaded && G.retro_unload_game) {
+            G.retro_unload_game();
+        }
+        G.loaded = false;
+        if (G.initialized && G.retro_deinit) {
+            G.retro_deinit();
+        }
+        G.initialized = false;
     }
-    G.loaded = false;
-    if (G.initialized && G.retro_deinit) {
-        G.retro_deinit();
-    }
-    G.initialized = false;
     if (G.dl) {
         dlclose(G.dl);
         G.dl = NULL;
     }
+    G.is_libsnes = false;
     free(G.rgb_buf);
     G.rgb_buf = NULL;
     G.rgb_cap = 0;
@@ -535,16 +726,123 @@ LH_API void lh_close(void) {
     G.retro_deinit = NULL;
     G.retro_run = NULL;
     G.retro_unload_game = NULL;
+    G.snes_init = NULL;
+    G.snes_term = NULL;
+    G.snes_run = NULL;
+    G.snes_unload_cartridge = NULL;
 }
 
 #define LOAD_SYM(name) do { \
     *(void **)(&G.name) = dlsym(G.dl, #name); \
     if (!G.name) { \
-        lh_set_error("missing libretro symbol: " #name); \
+        lh_set_error("missing symbol: " #name); \
         lh_close(); \
         return 0; \
     } \
 } while (0)
+
+static int lh_open_libsnes(const void *rom_data, size_t rom_size, int boot_idle_frames) {
+    G.is_libsnes = true;
+    LOAD_SYM(snes_library_id);
+    LOAD_SYM(snes_library_revision_major);
+    LOAD_SYM(snes_library_revision_minor);
+    LOAD_SYM(snes_set_video_refresh);
+    LOAD_SYM(snes_set_audio_sample);
+    LOAD_SYM(snes_set_input_poll);
+    LOAD_SYM(snes_set_input_state);
+    LOAD_SYM(snes_set_controller_port_device);
+    LOAD_SYM(snes_init);
+    LOAD_SYM(snes_term);
+    LOAD_SYM(snes_power);
+    LOAD_SYM(snes_reset);
+    LOAD_SYM(snes_run);
+    LOAD_SYM(snes_serialize_size);
+    LOAD_SYM(snes_serialize);
+    LOAD_SYM(snes_unserialize);
+    LOAD_SYM(snes_load_cartridge_normal);
+    LOAD_SYM(snes_unload_cartridge);
+    LOAD_SYM(snes_get_region);
+    LOAD_SYM(snes_get_memory_data);
+    LOAD_SYM(snes_get_memory_size);
+
+    G.snes_set_video_refresh(cb_snes_video_refresh);
+    G.snes_set_audio_sample(cb_snes_audio_sample);
+    G.snes_set_input_poll(cb_input_poll);
+    G.snes_set_input_state(cb_snes_input_state);
+
+    /* Bind SNES::interface when lsnes-patched bsnes v085 leaves it NULL. */
+    void **snes_iface_ptr = (void **)dlsym(G.dl, "_ZN4SNES9interfaceE");
+    if (snes_iface_ptr && *snes_iface_ptr == NULL) {
+        G_bsnes_iface_vtable[3] = dlsym(
+            G.dl, "_ZN9Interface4pathEN4SNES9Cartridge4SlotERKN4nall6stringE"
+        );
+        *snes_iface_ptr = &G_bsnes_iface;
+    }
+
+    /* Match lsnes deterministic defaults on patched bsnes v085 when SNES::config is exported. */
+    struct bsnes_v085_config *cfg = (struct bsnes_v085_config *)dlsym(G.dl, "_ZN4SNES6configE");
+    if (cfg &&
+        cfg->cpu_ntsc_freq == 21477272U &&
+        cfg->cpu_pal_freq == 21281370U &&
+        cfg->cpu_wram_init == 0x55U &&
+        cfg->smp_ntsc_freq == 24607104U) {
+        cfg->random = lh_option_truthy("bsnes_v085_random", false) ? 1 : 0;
+        cfg->expansion_port = 0; /* ExpansionPortDevice::None (matches lsnes) */
+        cfg->cpu_alt_poll = lh_option_truthy("bsnes_v085_alt_poll_timings", false) ? 1 : 0;
+    }
+
+    G.snes_init();
+    G.initialized = true;
+
+    if (!rom_data || rom_size == 0) {
+        lh_set_error("libsnes requires ROM bytes");
+        lh_close();
+        return 0;
+    }
+    if (!G.snes_load_cartridge_normal(NULL, (const uint8_t *)rom_data, (unsigned)rom_size)) {
+        lh_set_error("snes_load_cartridge_normal returned false");
+        lh_close();
+        return 0;
+    }
+    G.loaded = true;
+
+    /* Fill cartridge SRAM with 0xFF (bsnes Cartridge::load default) for clean power-on movie sync. */
+    uint8_t *sram = G.snes_get_memory_data(SNES_MEMORY_CARTRIDGE_RAM);
+    unsigned sram_sz = G.snes_get_memory_size(SNES_MEMORY_CARTRIDGE_RAM);
+    if (sram && sram_sz > 0) {
+        memset(sram, 0xFF, sram_sz);
+    }
+    G.snes_set_controller_port_device(false, SNES_DEVICE_JOYPAD);
+    G.snes_set_controller_port_device(true, SNES_DEVICE_JOYPAD);
+
+    memset(&G.sys_info, 0, sizeof(G.sys_info));
+    G.sys_info.library_name = G.snes_library_id();
+    snprintf(
+        G.libsnes_ver_buf,
+        sizeof(G.libsnes_ver_buf),
+        "%u.%u",
+        G.snes_library_revision_major(),
+        G.snes_library_revision_minor()
+    );
+    G.sys_info.library_version = G.libsnes_ver_buf;
+
+    memset(&G.av_info, 0, sizeof(G.av_info));
+    G.av_info.geometry.base_width = 256;
+    G.av_info.geometry.base_height = 224;
+    G.av_info.geometry.max_width = 512;
+    G.av_info.geometry.max_height = 480;
+    G.av_info.timing.fps = G.snes_get_region()
+        ? (21281370.0 / 425568.0)
+        : (21477272.0 / 357366.0);
+    G.av_info.timing.sample_rate = 32040.5;
+
+    memset(G.buttons, 0, sizeof(G.buttons));
+    for (int i = 0; i < boot_idle_frames; i++) {
+        G.audio_frames = 0;
+        G.snes_run();
+    }
+    return 1;
+}
 
 LH_API int lh_open(
     const char *core_path,
@@ -566,6 +864,10 @@ LH_API int lh_open(
     if (!G.dl) {
         lh_set_error(dlerror());
         return 0;
+    }
+
+    if (!dlsym(G.dl, "retro_init") && dlsym(G.dl, "snes_init")) {
+        return lh_open_libsnes(rom_data, rom_size, boot_idle_frames);
     }
 
     LOAD_SYM(retro_init);
@@ -659,44 +961,82 @@ LH_API void lh_set_buttons(unsigned port, unsigned mask) {
     if (port < 4) G.buttons[port] = (uint16_t)mask;
 }
 
-LH_API void lh_reset(void) {
-    if (G.loaded && G.retro_reset) {
-        memset(G.buttons, 0, sizeof(G.buttons));
-        G.audio_frames = 0;
+LH_API void lh_power(void) {
+    if (!G.loaded) return;
+    memset(G.buttons, 0, sizeof(G.buttons));
+    G.audio_frames = 0;
+    if (G.is_libsnes) {
+        if (G.snes_get_memory_data && G.snes_get_memory_size) {
+            uint8_t *sram = G.snes_get_memory_data(SNES_MEMORY_CARTRIDGE_RAM);
+            unsigned sram_sz = G.snes_get_memory_size(SNES_MEMORY_CARTRIDGE_RAM);
+            if (sram && sram_sz > 0) memset(sram, 0xFF, sram_sz);
+        }
+        if (G.snes_power) G.snes_power();
+    } else if (G.retro_reset) {
         G.retro_reset();
     }
 }
 
-LH_API void lh_step(void) {
+LH_API void lh_reset(void) {
+    if (!G.loaded) return;
+    memset(G.buttons, 0, sizeof(G.buttons));
     G.audio_frames = 0;
-    G.retro_run();
+    if (G.is_libsnes) {
+        if (G.snes_reset) G.snes_reset();
+    } else if (G.retro_reset) {
+        G.retro_reset();
+    }
+}
+
+static inline void lh_run_frame(void) {
+    G.audio_frames = 0;
+    if (G.is_libsnes) {
+        G.snes_run();
+    } else {
+        G.retro_run();
+    }
+}
+
+LH_API void lh_step(void) {
+    lh_run_frame();
 }
 
 LH_API void lh_step_mask(uint16_t mask) {
     G.buttons[0] = mask;
-    G.audio_frames = 0;
-    G.retro_run();
+    lh_run_frame();
 }
 
 LH_API uint8_t *lh_wram(void) {
+    if (G.is_libsnes) {
+        return G.snes_get_memory_data ? G.snes_get_memory_data(SNES_MEMORY_WRAM) : NULL;
+    }
     void *p = G.retro_get_memory_data ? G.retro_get_memory_data(RETRO_MEMORY_SYSTEM_RAM) : NULL;
     if (p) return (uint8_t *)p;
     return G.map_wram;
 }
 
 LH_API size_t lh_wram_size(void) {
+    if (G.is_libsnes) {
+        return G.snes_get_memory_size ? (size_t)G.snes_get_memory_size(SNES_MEMORY_WRAM) : 0;
+    }
     size_t sz = G.retro_get_memory_size ? G.retro_get_memory_size(RETRO_MEMORY_SYSTEM_RAM) : 0;
     if (sz > 0) return sz;
     return G.map_wram_size;
 }
 
 LH_API uint8_t *lh_sram(void) {
+    if (G.is_libsnes) {
+        return G.snes_get_memory_data ? G.snes_get_memory_data(SNES_MEMORY_CARTRIDGE_RAM) : NULL;
+    }
     void *p = G.retro_get_memory_data ? G.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM) : NULL;
     if (p) return (uint8_t *)p;
     return G.map_sram;
 }
 
 LH_API size_t lh_sram_size(void) {
+    if (G.is_libsnes) {
+        return G.snes_get_memory_size ? (size_t)G.snes_get_memory_size(SNES_MEMORY_CARTRIDGE_RAM) : 0;
+    }
     size_t sz = G.retro_get_memory_size ? G.retro_get_memory_size(RETRO_MEMORY_SAVE_RAM) : 0;
     if (sz > 0) return sz;
     return G.map_sram_size;
@@ -704,8 +1044,7 @@ LH_API size_t lh_sram_size(void) {
 
 LH_API void lh_step_read_u16(uint16_t mask, const uint32_t *addrs, int n_addrs, uint16_t *out) {
     G.buttons[0] = mask;
-    G.audio_frames = 0;
-    G.retro_run();
+    lh_run_frame();
     const uint8_t *ram = lh_wram();
     if (!ram) return;
     for (int i = 0; i < n_addrs; i++) {
@@ -715,16 +1054,28 @@ LH_API void lh_step_read_u16(uint16_t mask, const uint32_t *addrs, int n_addrs, 
 }
 
 LH_API size_t lh_state_size(void) {
-    return G.loaded && G.retro_serialize_size ? G.retro_serialize_size() : 0;
+    if (!G.loaded) return 0;
+    if (G.is_libsnes) {
+        return G.snes_serialize_size ? (size_t)G.snes_serialize_size() : 0;
+    }
+    return G.retro_serialize_size ? G.retro_serialize_size() : 0;
 }
 
 LH_API int lh_save(void *out, size_t size) {
-    if (!G.loaded || !G.retro_serialize) return 0;
+    if (!G.loaded) return 0;
+    if (G.is_libsnes) {
+        return (G.snes_serialize && G.snes_serialize((uint8_t *)out, (unsigned)size)) ? 1 : 0;
+    }
+    if (!G.retro_serialize) return 0;
     return G.retro_serialize(out, size) ? 1 : 0;
 }
 
 LH_API int lh_restore(const void *data, size_t size) {
-    if (!G.loaded || !G.retro_unserialize) return 0;
+    if (!G.loaded) return 0;
+    if (G.is_libsnes) {
+        return (G.snes_unserialize && G.snes_unserialize((const uint8_t *)data, (unsigned)size)) ? 1 : 0;
+    }
+    if (!G.retro_unserialize) return 0;
     return G.retro_unserialize(data, size) ? 1 : 0;
 }
 
@@ -738,8 +1089,7 @@ LH_API int lh_rollout_u16(
     if (!ram) return 0;
     for (int f = 0; f < frames; f++) {
         G.buttons[0] = masks[f % cycle_len];
-        G.audio_frames = 0;
-        G.retro_run();
+        lh_run_frame();
         uint16_t *row = out + (size_t)f * (size_t)n_addrs;
         for (int i = 0; i < n_addrs; i++) {
             uint32_t a = addrs[i];
