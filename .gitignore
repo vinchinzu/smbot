@@ -1,0 +1,263 @@
+# Public-repository safety policy
+#
+# Keep source, tests, docs, and emulator integration metadata. Keep local ROMs,
+# save states, recordings, ROM-derived media/data, trained models, caches, and
+# third-party working clones out of Git at every directory depth.
+
+# Python caches, build output, and test/tool state
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+*.egg-info/
+build/
+dist/
+wheels/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.coverage
+.coverage.*
+htmlcov/
+
+# Virtual environments and local environment/secrets
+**/.venv/
+**/venv/
+.env
+.env.*
+!.env.example
+!.env.sample
+retro_env/
+*.pem
+*.key
+*.p12
+credentials*.json
+secrets*.json
+
+# OS and editor state
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# ROM directories and cartridge/disc images
+roms/
+**/roms/
+*.rom
+*.sfc
+*.smc
+*.swc
+*.fig
+*.nes
+*.fds
+*.gba
+*.gb
+*.gbc
+*.gen
+*.sms
+*.gg
+*.n64
+*.z64
+*.v64
+*.iso
+*.cue
+*.chd
+*.wad
+*.bin
+*.undo
+
+# Emulator saves, save states, and state deltas
+**/saves/
+*.state
+*.state.*
+*.sav
+*.save
+*.srm
+*.rtc
+*.frm
+*.delta
+
+# Recordings, replays, TAS input, and captured media
+**/recording/
+**/recordings/
+**/replays/
+**/demos/
+**/tas/
+# Super Metroid TAS import (Sniq any%/100%); keep movies/slices ignored (re-fetch)
+!snes/super_metroid/tas/
+!snes/super_metroid/tas/**/*.py
+!snes/super_metroid/tas/**/__init__.py
+!snes/super_metroid/tas/**/*.lua
+!snes/super_metroid/tas/**/*.sh
+!snes/super_metroid/tas/README.md
+# run_verify_100.sh (BizHawk) drops these sidecars next to verify_movie_sync.lua
+snes/super_metroid/tas/oracle/oracle_flags.txt
+snes/super_metroid/tas/oracle/oracle_out_dir.txt
+*.bk2
+*.fm2
+*.lsmv
+*.smv
+*.replay.jsonl
+*.jsonl
+.beads/
+*.mp4
+*.mkv
+*.avi
+*.webm
+*.mov
+*.ogv
+*.mpeg
+*.mpg
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.aac
+*.m4a
+*.spc
+*.nsf
+*.gbs
+*.vgm
+*.brr
+
+# ROM-derived or otherwise non-redistributable visual/game assets
+**/screenshots/
+**/state_screenshots/
+**/montages/
+**/debug_screens/
+**/debug_frames/
+*.png
+*.gif
+*.jpg
+*.jpeg
+*.bmp
+*.webp
+*.tif
+*.tiff
+*.ico
+*.svg
+*.pal
+*.chr
+*.ttf
+*.otf
+*.pdf
+*.ips
+*.bps
+*.xdelta
+
+# Trained models, numeric dumps, archives, and generated datasets
+**/models/
+**/checkpoints/
+*.pt
+*.pth
+*.ckpt
+*.onnx
+*.pkl
+*.pickle
+*.npy
+*.npz
+*.zip
+*.7z
+*.rar
+*.tar
+*.tar.gz
+*.tgz
+*.db
+*.sqlite
+*.sqlite3
+
+# Logs, training runs, optimizer output, and debugging artifacts
+**/logs/
+**/wandb/
+**/tensorboard/
+**/optimizer/runs/
+**/debug_*/
+# Consolidated per-game debug trees (screenshots, probe dumps)
+**/debug/
+!**/debug/README.md
+*.log
+*.monitor.csv
+**/events.out.tfevents.*
+best_times.json
+split_runs.jsonl
+**/experiments/results.*
+
+# Stale experiments and session-specific material
+**/archive/
+onotes.md
+TRAINING_IN_PROGRESS.md
+monitor_all_training.sh
+*.bak
+**/.*_last_*
+
+# Super Metroid — recorded policies, maps, vendor refs, local demos.
+# Paths use **/super_metroid/ (game lives at snes/super_metroid/). Curated room clears and route profiles stay tracked.
+**/super_metroid/policies/*
+!**/super_metroid/policies/room_clears/
+!**/super_metroid/policies/room_clears/*.json
+!**/super_metroid/policies/route_profiles/
+!**/super_metroid/policies/route_profiles/*.json
+**/super_metroid/custom_integrations/*/*.provenance.json
+**/super_metroid/maps/*
+!**/super_metroid/maps/README.md
+# Human frame dumps / end states under package tasks/ (not docs/tasks cards)
+**/super_metroid/tasks/**
+# Private human free-records / takes (pads, anchors, segment archives).
+# The human_tape *library* (Python) stays trackable — only recording dumps are private.
+**/recordings/human_tasks/
+**/*_human_anchors/
+**/*_human_seeds/
+**/*_human_segments/
+**/*_segments/
+**/routes/**/*human*.json
+**/routes/**/data/*human*
+# Keep the Super Metroid human_tape package (code only)
+!**/super_metroid/human_tape/
+!**/super_metroid/human_tape/**/*.py
+**/super_metroid/refs/sm-json-data/
+# YouTube reference VODs + frame/button extracts (local only; large media)
+**/super_metroid/refs/yt_reference/
+**/super_metroid/docs/tasks/logs/
+# Tracked template: **/super_metroid/opencode.example.json — copy to opencode.json locally.
+**/super_metroid/opencode.json
+
+# Agent/session configuration and local task databases
+.agents/
+.aws/
+.claude/
+.codex/
+**/CLAUDE.md
+**/.agents.md
+**/.bv/
+.dolt/
+.beads-credential-key
+.beads/
+
+# Third-party/reference source trees are cloned separately.
+super_metroid_rl/
+**/seeds/*/
+!**/seeds/.gitkeep
+
+# Other generated build/runtime trees
+**/.gradle/
+**/boss_data/
+
+# Probe / debug frame spam and scratch trees (never commit scratch)
+**/scratch/
+**/probe*.png
+**/debug_frames/
+**/super_metroid/debug/**
+snes/super_metroid/docs/tasks/logs/
+
+# Local OpenCode overrides / agent auth (never commit)
+**/opencode.local.json
+**/.opencode/
+**/auth.json
+
+# Tracked pure button-array TAS bodies the code loads by name (no ROM/RAM data).
+!snes/super_metroid/tas/bodies/v7_fast_climb_parlor_rejoin.npz
+!snes/super_metroid/tas/bodies/v7_fast_climb_return.npz

@@ -1,0 +1,203 @@
+seq,room,s54,f54,s92,f92,delta_f(92-54),best_s
+1,Ceres Elevator Room,5.01,301,4.79,287,-14,4.79
+2,Falling Tile Room,2.31,139,2.28,137,-2,2.28
+3,Magnet Stairs Room,3.41,205,3.48,209,4,3.41
+4,Dead Scientist Room,1.96,118,1.96,118,0,1.96
+5,58 Escape,1.8,108,1.85,111,3,1.8
+6,Ceres Ridley Room,26.84,1610,26.82,1609,-1,26.82
+7,58 Escape,1.76,106,1.75,105,-1,1.75
+8,Dead Scientist Room,1.95,117,1.93,116,-1,1.93
+9,Magnet Stairs Room,3.46,208,4.41,265,57,3.46
+10,Falling Tile Room,2.3,138,2.66,160,22,2.3
+11,Ceres Elevator Room,4.56,274,4.86,292,18,4.56
+12,Landing Site,15.24,914,15.27,916,2,15.24
+13,Parlor,7.97,478,7.9,474,-4,7.9
+14,Climb,3.81,229,3.89,233,4,3.81
+15,Pit Room,4.38,263,4.98,299,36,4.38
+16,Elevator To Morph Ball,1.3,78,1.3,78,0,1.3
+17,Morph Ball Room,21.61,1297,21.7,1302,5,21.61
+18,Construction Zone,2.83,170,2.88,173,3,2.83
+19,First Missile Room,8.1,486,8.05,483,-3,8.05
+20,Construction Zone,2.81,169,2.78,167,-2,2.78
+21,Morph Ball Room,10.12,607,10.18,611,4,10.12
+22,Elevator To Morph Ball,2.51,151,2.51,151,0,2.51
+23,Pit Room,4.43,266,4.53,272,6,4.43
+24,Climb,12.25,735,12.03,722,-13,12.03
+25,Parlor,10.5,630,10.47,628,-2,10.47
+26,Flyway,3.33,200,3.28,197,-3,3.28
+27,Bomb Torizo Room,31.68,1901,31.7,1902,1,31.68
+28,Flyway,2.93,176,2.95,177,1,2.93
+29,Parlor,7.85,471,7.95,477,6,7.85
+30,Terminator Room,12.11,727,12.13,728,1,12.11
+31,Green Pirates Shaft,7.19,431,7.12,427,-4,7.12
+32,Lower Mushrooms,4.18,251,4.18,251,0,4.18
+33,Green Brinstar Elevator Room,1.28,77,1.26,76,-1,1.26
+34,Green Brinstar Main Shaft,11.26,676,11.3,678,2,11.26
+35,Early Supers Room,15.13,908,15.14,908,0,15.13
+36,Green Brinstar Main Shaft,2.98,179,2.95,177,-2,2.95
+37,Dachora Room,11.78,707,11.8,708,1,11.78
+38,Big Pink,29.72,1783,29.72,1783,0,29.72
+39,Green Hill Zone,10.3,618,10.25,615,-3,10.25
+40,Noob Bridge,6.33,380,6.39,383,3,6.33
+41,Red Tower,7.85,471,8.49,509,38,7.85
+42,Hellway,2.86,172,3.36,202,30,2.86
+43,Caterpillar Room,3.84,230,3.0,180,-50,3.0
+44,Alpha PB Room,10.7,642,10.67,640,-2,10.67
+45,Caterpillar Room,16.42,985,16.46,988,3,16.42
+46,Red Brinstar Elevator Room,4.08,245,3.99,239,-6,3.99
+47,Crateria Kihunter Room,7.34,440,7.29,437,-3,7.29
+48,The Moat,9.52,571,9.55,573,2,9.52
+49,West Ocean,9.6,576,9.67,580,4,9.6
+50,Wrecked Ship Entrance,3.01,181,3.0,180,-1,3.0
+51,Wrecked Ship Main Shaft,11.26,676,11.26,676,0,11.26
+52,Basement,5.81,349,5.84,350,1,5.81
+53,Phantoon Room,43.83,2630,55.97,3358,728,43.83
+54,Basement,5.06,304,5.06,304,0,5.06
+55,Wrecked Ship Main Shaft,4.33,260,4.83,290,30,4.33
+56,Wrecked Ship West Super Room,8.7,522,8.65,519,-3,8.65
+57,Wrecked Ship Main Shaft,13.1,786,13.0,780,-6,13.0
+58,Attic,9.27,556,9.25,555,-1,9.25
+59,West Ocean,12.0,720,11.86,712,-8,11.86
+60,Bowling Alley Path,2.83,170,2.6,156,-14,2.6
+61,West Ocean Between Bowling,0.7,42,0.7,42,0,0.7
+62,Bowling Alley,38.94,2336,38.94,2336,0,38.94
+63,Gravity Suit Room,10.62,637,10.62,637,0,10.62
+64,West Ocean,6.76,406,6.87,412,6,6.76
+65,The Moat,3.54,212,2.7,162,-50,2.7
+66,Crateria Kihunter Room,5.56,334,5.42,325,-9,5.42
+67,Red Brinstar Elevator Room,1.4,84,1.55,93,9,1.4
+68,Caterpillar Room,12.95,777,12.03,722,-55,12.03
+69,Hellway,2.93,176,2.98,179,3,2.93
+70,Red Tower,10.02,601,10.07,604,3,10.02
+71,Bat Room,2.43,146,2.58,155,9,2.43
+72,Below Spazer,5.84,350,5.86,352,2,5.84
+73,Spazer Room,8.7,522,8.67,520,-2,8.67
+74,Below Spazer,6.85,411,6.46,388,-23,6.46
+75,West Tunnel,0.82,49,0.77,46,-3,0.77
+76,Glass Tunnel,4.03,242,3.99,239,-3,3.99
+77,East Tunnel,0.68,41,0.68,41,0,0.68
+78,Warehouse Entrance,1.28,77,1.28,77,0,1.28
+79,Business Center,11.58,695,11.58,695,0,11.58
+80,Hi Jump E-Tank Room,11.36,682,11.65,699,17,11.36
+81,Hi Jump Boots room,9.75,585,9.65,579,-6,9.65
+82,Hi Jump E-Tank Room,4.73,284,5.31,319,35,4.73
+83,Business Center,3.46,208,3.38,203,-5,3.38
+84,Ice Beam Gate Room,3.61,217,3.59,215,-2,3.59
+85,Ice Beam Acid Room,2.93,176,2.96,178,2,2.93
+86,Ice Beam Snake Room,3.36,202,5.22,313,111,3.36
+87,Ice Beam Room,8.27,496,8.17,490,-6,8.17
+88,Ice Beam Snake Room,3.88,233,3.86,232,-1,3.86
+89,Ice Beam Acid Room,2.6,156,2.55,153,-3,2.55
+90,Ice Beam Gate Room,3.54,212,3.46,208,-4,3.46
+91,Business Center,1.01,61,1.0,60,-1,1.0
+92,Cathedral Entrance,4.86,292,4.88,293,1,4.86
+93,Cathedral,5.46,328,5.44,326,-2,5.44
+94,Rising Tide,7.35,441,7.29,437,-4,7.29
+95,Bubble Mountain,7.75,465,4.53,272,-193,4.53
+96,Bat Cave,3.06,184,3.21,193,9,3.06
+97,Speed Booster Hall,9.5,570,9.82,589,19,9.5
+98,Speed Booster Room,8.55,513,8.6,516,3,8.55
+99,Speed Booster Hall,5.61,337,5.61,337,0,5.61
+100,Bat Cave,4.71,283,4.68,281,-2,4.68
+101,Bubble Mountain,1.9,114,1.9,114,0,1.9
+102,Single Chamber,2.98,179,2.9,174,-5,2.9
+103,Double Chamber,12.65,759,12.73,764,5,12.65
+104,Wave Beam Room,8.47,508,8.45,507,-1,8.45
+105,Double Chamber,4.46,268,4.54,272,4,4.46
+106,Single Chamber,2.58,155,2.58,155,0,2.58
+107,Spiky Platforms Tunnel,9.15,549,8.69,521,-28,8.69
+108,Volcano Room,7.5,450,7.72,463,13,7.5
+109,Kronic Boost Room,4.84,290,4.89,293,3,4.84
+110,Lava Dive Room,6.84,410,6.79,407,-3,6.79
+111,Lower Norfair Elevator,1.35,81,1.38,83,2,1.35
+112,Main Hall,11.83,710,11.85,711,1,11.83
+113,Fast Pillars Setup Room,6.14,368,6.12,367,-1,6.12
+114,Pillar Room,3.61,217,3.59,215,-2,3.59
+115,Worst Room In The Game,10.97,658,10.78,647,-11,10.78
+116,Amphitheatre,12.21,733,12.08,725,-8,12.08
+117,Red Kihunter Shaft,16.04,962,15.96,958,-4,15.96
+118,Wasteland,14.49,869,17.17,1030,161,14.49
+119,Metal Pirates Room,12.3,738,12.3,738,0,12.3
+120,Plowerhouse Room,3.48,209,3.48,209,0,3.48
+121,Lower Norfair Farming Room,7.44,446,9.62,577,131,7.44
+122,Ridley Room,84.99,5099,77.14,4628,-471,77.14
+123,Lower Norfair Farming Room,6.82,409,6.82,409,0,6.82
+124,Plowerhouse Room,3.38,203,3.29,197,-6,3.29
+125,Metal Pirates Room,2.26,136,2.3,138,2,2.26
+126,Wasteland,12.13,728,12.65,759,31,12.13
+127,Red Kihunter Shaft,15.79,947,15.11,907,-40,15.11
+128,Lower Norfair Fireflea Room,6.56,394,6.71,403,9,6.56
+129,Lower Norfair Spring Ball Maze,2.9,174,3.11,187,13,2.9
+130,Three Musketeers Room,9.3,558,11.35,681,123,9.3
+131,Single Chamber,12.75,765,12.48,749,-16,12.48
+132,Bubble Mountain,7.15,429,6.82,409,-20,6.82
+133,Upper Norfair Farming Room,1.68,101,1.65,99,-2,1.65
+134,Frog Speedway,3.61,217,3.64,218,1,3.61
+135,Frog Savestation,0.77,46,0.73,44,-2,0.73
+136,Business Center,11.76,706,11.65,699,-7,11.65
+137,Warehouse Entrance,5.82,349,7.2,432,83,5.82
+138,Warehouse Zeela Room,5.09,305,4.88,293,-12,4.88
+139,Warehouse Kihunter Room,3.46,208,3.46,208,0,3.46
+140,Baby Kraid Room,3.55,213,3.56,214,1,3.55
+141,Kraid Eye Door Room,2.91,175,2.88,173,-2,2.88
+142,Kraid Room,21.46,1288,20.7,1242,-46,20.7
+143,Varia Suit Room,10.93,656,10.95,657,1,10.93
+144,Kraid Room,2.08,125,2.08,125,0,2.08
+145,Kraid Eye Door Room,2.25,135,2.3,138,3,2.25
+146,Baby Kraid Room,4.16,250,4.49,269,19,4.16
+147,Warehouse Kihunter Room,6.72,403,3.64,218,-185,3.64
+148,Warehouse Zeela Room,5.39,323,4.66,280,-43,4.66
+149,Warehouse Entrance,2.88,173,2.96,178,5,2.88
+150,East Tunnel,0.72,43,0.7,42,-1,0.7
+151,Glass Tunnel,1.5,90,1.51,91,1,1.5
+152,Main Street,2.78,167,2.8,168,1,2.78
+153,Fish Tank,2.25,135,2.28,137,2,2.25
+154,Mt Everest,4.76,286,4.76,286,0,4.76
+155,Crab Shaft,3.03,182,3.06,184,2,3.03
+156,Aqueduct,6.96,418,6.97,418,0,6.96
+157,Botwoon Hallway,5.32,319,5.19,311,-8,5.19
+158,Botwoon Room,13.34,800,13.64,818,18,13.34
+159,Botwoon E-Tank Room,16.22,973,15.81,949,-24,15.81
+160,Halfie Climb Room,2.73,164,2.73,164,0,2.73
+161,Colosseum,6.39,383,5.86,352,-31,5.86
+162,Pre Draygon Room,3.73,224,3.69,221,-3,3.69
+163,Draygon Room,47.52,2851,48.74,2924,73,47.52
+164,Pre Draygon Room,2.3,138,2.66,160,22,2.3
+165,Colosseum,5.59,335,5.57,334,-1,5.57
+166,Halfie Climb Room,2.68,161,2.71,163,2,2.68
+167,Botwoon E-Tank Room,3.31,199,3.39,203,4,3.31
+168,Botwoon Room,1.38,83,2.01,121,38,1.38
+169,Botwoon Hallway,4.44,266,4.51,271,5,4.44
+170,Aqueduct,4.44,266,3.71,223,-43,3.71
+171,Crab Shaft,2.91,175,2.88,173,-2,2.88
+172,Mt Everest,5.01,301,5.11,307,6,5.01
+173,Red Fish Room,5.79,347,6.71,403,56,5.79
+174,Caterpillar Room,11.65,699,11.63,698,-1,11.63
+175,Red Brinstar Elevator Room,2.5,150,2.56,154,4,2.5
+176,Crateria Kihunter Room,4.08,245,4.04,242,-3,4.04
+177,Crateria Tube,0.4,24,0.4,24,0,0.4
+178,Landing Site,3.86,232,3.86,232,0,3.86
+179,Parlor,4.79,287,3.23,194,-93,3.23
+180,Terminator Room,3.76,226,3.23,194,-32,3.23
+181,Green Pirates Shaft,7.15,429,7.14,428,-1,7.14
+182,Statues Hallway,3.14,188,3.18,191,3,3.14
+183,Statues Room,51.17,3070,51.07,3064,-6,51.07
+184,Tourian First Room,9.93,596,9.98,599,3,9.93
+185,Flatroids,7.67,460,10.33,620,160,7.67
+186,Walkie-Talkie,3.41,205,4.36,262,57,3.41
+187,Laser Gun,6.56,394,8.07,484,90,6.56
+188,Judgment,6.9,414,6.27,376,-38,6.27
+189,Blue Hopper Room,1.81,109,1.86,112,3,1.81
+190,Dust Torizo Room,1.71,103,1.71,103,0,1.71
+191,Big Boy Room,21.93,1316,23.1,1386,70,21.93
+192,Seaweed Room,1.95,117,1.91,115,-2,1.91
+193,Tourian Eye Door Room,7.07,424,7.1,426,2,7.07
+194,Rinka Shaft,16.91,1015,17.34,1040,25,16.91
+195,Mother Brain Room,241.39,14483,246.21,14773,290,241.39
+196,Door Stuck,2.05,123,1.95,117,-6,1.95
+197,Plinko Room,1.1,66,1.65,99,33,1.1
+198,Tourian Runway,6.04,362,6.14,368,6,6.04
+199,Leodox Room,15.94,956,16.69,1001,45,15.94
+200,Climb,5.31,319,5.31,319,0,5.31
+201,Parlor,8.99,539,8.67,520,-19,8.67
+202,Landing Site,14.36,862,13.56,814,-48,13.56

@@ -1,0 +1,16 @@
+{
+  "policy_id": "sniq_100_v1",
+  "description": "Sniq's TASVideos #6381S 100% route (Kraid, Ridley, Phantoon, Draygon). The pinned V11 Tourian G opening reaches Early Supers; the reference plan continues through all 100 pickups and the ship.",
+  "route_variant": "sniq_100",
+  "leg_plan": {
+    "plan": "docs/routes/sniq_100_route.json",
+    "source_stem": "recordings/speed_benchmarks/v11_wip/v11_tourian_g_clean",
+    "source_sha256": "0f2c2ce568b4a03390ded5d8889ec212220177decc437c334ffa0e4c67f4602d",
+    "prefix_end_frames": [
+      8542, 8954, 9255, 9632, 9911, 10251, 12090, 12382, 12663, 13130, 13467, 16053,
+      17122, 17990, 18439, 18913, 19200, 20857, 21217, 21874, 22620, 23420, 23792,
+      24334, 25106, 26147, 26652, 29598, 29960, 30652, 31712, 32382, 32839, 33250, 34279
+    ]
+  },
+  "rules": []
+}

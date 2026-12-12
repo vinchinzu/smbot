@@ -1,0 +1,22 @@
+{
+  "first-kick-no-release": [{"button":"A","start":22232,"stop":22233,"press":true}],
+  "first-kick-delay-1": [{"button":"A","start":22233,"stop":22246,"shift":1}],
+  "first-kick-delay-2": [{"button":"A","start":22233,"stop":22246,"shift":2}],
+  "first-kick-no-press": [{"button":"A","start":22233,"stop":22246}],
+  "entry-no-first-right": [{"button":"RIGHT","start":22224,"stop":22225}],
+  "entry-no-first-left": [{"button":"LEFT","start":22225,"stop":22228}],
+  "shelf-2067-hold-a": [{"button":"A","start":22246,"stop":22248,"press":true}],
+  "shelf-1939-no-repress": [{"button":"A","start":22286,"stop":22287}],
+  "shelf-1899-no-run": [{"button":"B","start":22293,"stop":22301}],
+  "shelf-1803-no-shot": [{"button":"X","start":22322,"stop":22323}],
+  "shelf-1547-no-run": [{"button":"B","start":22391,"stop":22399}],
+  "shelf-1387-no-dual-left": [{"button":"LEFT","start":22430,"stop":22435}],
+  "last-kick-no-press": [{"button":"A","start":22814,"stop":22815}],
+  "last-kick-no-right": [{"button":"RIGHT","start":22815,"stop":22816}],
+  "hatch-no-diagonal-shot": [{"button":"X","start":22758,"stop":22760}],
+  "shelf-2067-no-relaunch": [{"button":"A","start":22249,"stop":22265}],
+  "hatch-no-final-aim": [{"button":"LEFT","start":22812,"stop":22815}],
+  "shelf-2067-no-shot": [{"button":"X","start":22244,"stop":22245}],
+  "shelf-2067-no-down": [{"button":"DOWN","start":22245,"stop":22246}],
+  "shelf-2067-release-1-early": [{"button":"A","start":22245,"stop":22246}]
+}

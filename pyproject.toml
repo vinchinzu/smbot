@@ -1,0 +1,47 @@
+[project]
+name = "super_metroid_rl"
+version = "0.1.0"
+description = "Super Metroid Clean speedrun automation on stable-retro, with the shared retro_harness"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.4.1",
+    "pygame>=2.6.1",
+    "pyside6>=6.10.2",
+    "stable-retro>=0.9.8",
+    "tensorboard>=2.20.0",
+]
+
+[project.optional-dependencies]
+ml = [
+    "torch>=2.0.0",
+    "stable-baselines3>=2.0.0",
+    "gymnasium>=1.0.0",
+    "opencv-python>=4.0.0",
+]
+cursor = [
+    "cursor-sdk>=0.1.5",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.1.1",
+    "pyyaml>=6.0.3",
+    "xdis>=6.3.0",
+]
+
+[tool.pytest.ini_options]
+# The game keeps its package name (super_metroid) under snes/, so snes/ is on
+# the path. The disk layout matches the retro monorepo it came from, which keeps
+# the hardcoded snes/super_metroid/... paths in code, profiles and recordings valid.
+pythonpath = [".", "snes"]
+# Bare `pytest` is the harness core gate. The game suite is its own tier
+# (see docs/TEST_TIERS.md) because many tests read local recordings and pins.
+testpaths = ["retro_harness/tests", "retro_harness/platformer/tests", "retro_harness/adventure/tests"]
+addopts = ["--import-mode=importlib", "-m", "not ml and not rom"]
+markers = [
+    "ml: requires the optional ml dependency group",
+    "game: game-owned unit or offline test",
+    "rom: requires a legally supplied ROM or real emulator integration",
+    "rom_smoke: selected bounded real-ROM smoke acceptance",
+]

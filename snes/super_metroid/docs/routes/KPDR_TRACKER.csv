@@ -1,0 +1,93 @@
+seg_id,order,segment,room_id_hex,room_name,door_id_hex,status,layer,predecessor,item_or_boss,anchor_state,probe_command,notes,updated
+K0.0,0,Ceres start,0xDF45,Ceres Elevator,,continuous,continuous,,ceres,,start_to_supers,Power-on continuous prefix,2026-07-28
+K0.1,1,Landing Site early,0x91F8,Landing Site,,continuous,continuous,K0.0,,,start_to_supers,,2026-07-28
+K0.2,2,Morph Ball,0x9E9F,Morph Ball Room,,continuous,continuous,K0.1,morph,,start_to_morph,,2026-07-28
+K0.3,3,First Missiles,0xA107,First Missile Room,,continuous,continuous,K0.2,missiles,,, ,2026-07-28
+K0.4,4,Bomb Torizo,0x9804,Bomb Torizo Room,,continuous,continuous,K0.3,bombs+torizo,,,,2026-07-28
+K0.5,5,Spore Spawn,0x9DC7,Spore Spawn Room,,continuous,continuous,K0.4,spore_boss,,,,2026-07-28
+K0.6,6,Spore Super collect,0x9B5B,Spore Spawn Super Room,,continuous,continuous,K0.5,supers_5,natural_post_spore_spawn,start_to_supers,capacity 0->5,2026-07-28
+K1.0,10,Super -> Farming,0xA0A4,Spore Spawn Farming Room,0x8D1E,continuous,continuous,K0.6,,dev_b1_farming_entry,continuous --to red_tower / post_spore_pb.py --to farming,on start_to_red_tower continuous chain,2026-07-30
+K1.1,11,Farming -> Big Pink,0x9D19,Big Pink,0x8F82,continuous,continuous,K1.0,,dev_b1_bigpink_entry,continuous --to red_tower,on start_to_red_tower continuous chain,2026-07-30
+K1.2,12,Big Pink crest+main,0x9D19,Big Pink,,continuous,continuous,K1.1,,dev_b1_bigpink_main_controller,continuous --to red_tower,direct main shaft (no Charge return); continuous K1,2026-07-30
+K1.3,13,Charge Beam (Big Pink),0x9D19,Big Pink (Charge Chozo),,open,optional,K1.2,charge_beam,,kpdr.py charge,natural collect achieved; conventional return not route-ready; not on continuous K1,2026-07-29
+K1.4,14,Big Pink -> GHZ,0x9E52,Green Hill Zone,0x8DEA,continuous,continuous,K1.2,,dev_b1_bigpink_main_controller,continuous --to red_tower,direct line skips unfinished Charge return,2026-07-30
+K1.5,15,GHZ -> Noob Bridge,0x9FBA,Noob Bridge,0x8E92,continuous,continuous,K1.4,,dev_kpdr_noob,continuous --to red_tower,on start_to_red_tower continuous chain,2026-07-30
+K1.6,16,Noob -> Red Tower,0xA253,Red Tower,0x8F0A,continuous,continuous,K1.5,,dev_kpdr_red_tower,start_to_red_tower / continuous --to red_tower,80445f continuous K1 tip,2026-07-30
+K2.0,20,Red Tower -> Bat Room,0xA3DD,Bat Room,0x9042,continuous,continuous,K1.6,,,start_to_bat / continuous --to bat,natural tower zigzag + timed bomb floor; 1245f Red dwell; 81652f total,2026-07-30
+K2.1,21,Bat -> Below Spazer,0xA408,Below Spazer,0x9102,continuous,continuous,K2.0,,,start_to_below_spazer / continuous --to below_spazer,three-platform dry crossing; 668f Bat dwell; 82300f total,2026-07-30
+K2.2,22,Spazer (early detour),0xA447,Spazer Room,,open,optional,K2.1,spazer,,SM-SPAZER-*; SPAZER_EARLY,early walljump path → tip → fold; 100% seed; was parked safety-only,2026-08-03
+K2.3,23,Below Spazer -> West Tunnel,0xCF54,West Tunnel,0x911A,continuous,continuous,K2.1,,,start_to_warehouse / continuous --to warehouse,490f Below Spazer dwell; continuous green,2026-07-31
+K2.4,24,West -> Glass Tunnel,0xCEFB,Glass Tunnel,0xA360,continuous,continuous,K2.3,,,start_to_warehouse / continuous --to warehouse,horizontal glass path no PB,2026-07-31
+K2.5,25,Glass -> East Tunnel,0xCF80,East Tunnel,0xA348,continuous,continuous,K2.4,,,start_to_warehouse / continuous --to warehouse,,2026-07-31
+K2.6,26,East -> Warehouse Entrance,0xA6A1,Warehouse Entrance,0xA384,continuous,continuous,K2.5,,dev_kpdr_warehouse,start_to_warehouse / continuous --to warehouse,83512f total; entry 83391; integrity green,2026-07-31
+K2.7,27,Warehouse -> Business Center,0xA7DE,Business Center,0x9246,continuous,continuous,K2.6,,,continuous --to hijump,natural elevator; on start_to_hijump continuous,2026-07-30
+K2.8,28,Business -> Hi-Jump Shaft,0xAA41,Hi-Jump Shaft,0x92D6,continuous,continuous,K2.7,,,continuous --to hijump,Business descent + Super red door,2026-07-30
+K2.9,29,Hi-Jump Shaft -> Room,0xA9E5,Hi-Jump Room,0x9426,continuous,continuous,K2.8,,,continuous --to hijump,E-Tank PLM + morph tunnel,2026-07-30
+K2.10,30,Hi-Jump Boots collect,0xA9E5,Hi-Jump Room,,continuous,continuous,K2.9,hi_jump,,continuous --to hijump,real PLM bit 0x0100; 87696f continuous tip,2026-07-30
+K2.11,31,Hi-Jump Room -> Shaft,0xAA41,Hi-Jump Shaft,,continuous,continuous,K2.10,,,continuous --to kraid,natural blue-door return,2026-07-30
+K2.12,32,Hi-Jump Shaft -> Business,0xA7DE,Business Center,,continuous,continuous,K2.11,,,continuous --to kraid,Hi-Jump ledges + ordinary bomb tunnel; no IBJ,2026-07-30
+K2.13,33,Business -> Warehouse,0xA6A1,Warehouse Entrance,,continuous,continuous,K2.12,,,continuous --to kraid,platform climb + elevator; continuous-hardened,2026-07-30
+K2.14,34,Warehouse -> Zeela,0xA471,Warehouse Zeela Room,0x923A,continuous,continuous,K2.13,,,continuous --to kraid,three-Super wall + Hi-Jump from lower lip,2026-07-30
+K2.15,35,Zeela -> Warehouse Kihunter,0xA4DA,Warehouse Kihunter Room,0x9156,continuous,continuous,K2.14,,,continuous --to kraid,bomb tunnels + upper door,2026-07-30
+K2.16,36,Kihunter -> Baby Kraid,0xA521,Baby Kraid Room,0x917A,continuous,continuous,K2.15,,,continuous --to kraid,bomb-floor drop,2026-07-30
+K2.17,37,Baby Kraid -> Eye Door,0xA56B,Kraid's Eye Door,0x919E,continuous,continuous,K2.16,,,continuous --to kraid,kill-locked gray door natural,2026-07-30
+K2.18,38,Eye Door -> Kraid entry,0xA59F,Kraid's Room,0x91B6,continuous,continuous,K2.17,,dev_kpdr_kraid_entry,continuous --to kraid,97170f continuous tip; natural eye-door,2026-07-30
+K3.0,40,Kraid fight,0xA59F,Kraid's Room,,continuous,continuous,K2.18,kraid_boss,,continuous --to varia,Super-spray on continuous chain; fight segment of K3,2026-07-30
+K3.1,41,Varia Suit,0xA6E2,Varia Suit Room,0x91DA,continuous,continuous,K3.0,varia,,continuous --to varia,101954f continuous K3 tip; 0 loads / 0 progression writes,2026-07-30
+K3.2,42,Varia -> Kraid return,0xA59F,Kraid's Room,,continuous,continuous,K3.1,,,continuous --to business,integrity-green Business return twice at 113723f; 0 loads/progression/capacity/deaths,2026-08-01
+K3.3,43,Kraid -> Eye return,0xA59F,Kraid's Room,,continuous,continuous,K3.2,,,continuous --to business,integrity-green Business return twice; elevated jump-enter band,2026-08-01
+K3.4,44,Eye -> Baby return,0xA56B,Kraid's Eye Door,,continuous,continuous,K3.3,,,continuous --to business,integrity-green Business return twice,2026-08-01
+K3.5,45,Baby -> Kihunter return,0xA521,Baby Kraid Room,,continuous,continuous,K3.4,,,continuous --to business,integrity-green Business return twice; gray-door clear,2026-08-01
+K3.6,46,Kihunter -> Zeela return,0xA4DA,Warehouse Kihunter Room,,continuous,continuous,K3.5,,,continuous --to business,integrity-green Business return twice; Hi-Jump y-gated landing,2026-08-01
+K3.7,47,Zeela -> Warehouse return,0xA471,Warehouse Zeela Room,,continuous,continuous,K3.6,,,continuous --to business,integrity-green Business return twice; valid upper-left transition,2026-08-01
+K3.8,48,Warehouse -> Business,0xA6A1,Warehouse Entrance,,continuous,continuous,K3.7,,,continuous --to business,right-ledge reverse stack green; lower-lip correction + two-tier Super clear; 113723f twice,2026-08-01
+K4.0,50,Frog Savestation,0xB167,Frog Savestation,0x92FA,continuous,continuous,K3.8,,,continuous --to frog,Business elevator descent + blue-door exit; 114923f integrity green twice,2026-08-01
+K4.1,51,Frog Save -> Speedway,0xB106,Frog Speedway,0x980A,open,future,K4.0,,post_frog_continuous,pure frog-save-to-speedway,parked post-Speed shortcut; first Bubble is Cathedral,2026-08-03
+K4.2,52,Speedway -> Farming path,0xAF72,Bubble Mountain approach,0x97E6,open,future,K4.1,,,,Speedway corridor exit; parked post-Speed,2026-08-03
+K4.3,53,Cathedral climb -> Bubble Mountain,0xACB3,Bubble Mountain,0x971A,controller_dev,controller_dev,K4.0,,post_rising_tide_to_bubble_pure,pure rising-tide-to-bubble,CATH-01..04 pure GREEN first Bubble; not continuous,2026-08-03
+K4.4,54,Bubble -> Bat Cave,0xB07A,Bat Cave,0x958E,controller_dev,controller_dev,K4.3,,post_bubble_to_bat_pure,pure bubble-to-bat-cave,R19 pure GREEN 2012f; enemy-phase fire + sticky Super door,2026-08-03
+K4.5,55,Bat Cave -> Speed Hall / Speed Room,0xACF0,Speed Booster Hall,0x97B6,open,future,K4.4,,post_bubble_to_bat_pure,pure bat-to-speed-hall,★ next pure hop from Bat successor,2026-08-03
+K4.6,56,Speed Booster collect,0xAD1B,Speed Booster Room,0x95B2,open,future,K4.5,speed,,,real PLM collect,2026-08-01
+K4.7,57,Speed return -> Bubble,0xACB3,Bubble Mountain,,open,future,K4.6,,,,return for Wave branch,2026-08-01
+K4.8,58,Bubble -> Single Chamber,0xADAD,Single Chamber,,open,future,K4.7,,,,Wave path,2026-08-01
+K4.9,59,Single -> Double Chamber,0xAD5E,Double Chamber,,open,future,K4.8,,,,,2026-08-01
+K4.10,60,Wave Beam collect,0xADDE,Wave Beam Room,,open,future,K4.9,wave,,,real PLM,2026-08-01
+K4.11,61,Return to Business (Ice prep),0xA7DE,Business Center,,open,future,K4.10,,,,via Cathedral / Bubble reverse,2026-08-01
+K4.12,62,Business -> Ice Gate,0xA815,Ice Beam Gate Room,0x92BE,open,future,K4.11,,,,,2026-08-01
+K4.13,63,Ice Gate -> Ice Snake,0xA865,Ice Beam Snake Room,0x9312,open,future,K4.12,,,,,2026-08-01
+K4.14,64,Ice Snake -> Ice Reflect,0xA8B9,Ice Beam Reflection,0x9342,open,future,K4.13,,,,,2026-08-01
+K4.15,65,Ice Beam collect,0xA890,Ice Beam Room,0x937E,open,future,K4.14,ice,,,real PLM,2026-08-01
+K5.0,70,Elev up / Red Tower climb,0xA253,Red Tower,,open,future,K4.15,,,,post-Ice elev to Red,2026-08-01
+K5.1,71,Alpha Power Bombs collect,0xA3AE,Alpha Power Bomb Room,,open,future,K5.0,power_bombs,,SM-ALPHA-PB-01,first PB capacity,2026-08-01
+K5.2,72,Alpha PB -> Crateria elev path,0x962A,Crateria Kihunter / elev,,open,future,K5.1,,,,via Red/Green elev,2026-08-01
+K6.0,80,Crateria -> Moat,0x95FF,The Moat,0x8A36,open,future,K5.2,,,SM-MOAT-01,Speed/HJ Moat,2026-08-01
+K6.1,81,Moat -> West Ocean,0x93FE,West Ocean,0x8AEA,open,future,K6.0,,,,,2026-08-01
+K6.2,82,West Ocean -> WS Entrance,0xCA08,Wrecked Ship Entrance,0x89D6,open,future,K6.1,,,SM-WS-01,,2026-08-01
+K6.3,83,WS shaft -> Basement,0xCC6F,Basement,0xA21C,open,future,K6.2,,,,Supers red door,2026-08-01
+K6.4,84,Phantoon natural entry,0xCD13,Phantoon's Room,0xA2AC,open,future,K6.3,phantoon_entry,dev_phantoon_entry,phantoon.py,entry only; fight separate,2026-08-01
+K6.5,85,Phantoon fight,0xCD13,Phantoon's Room,,open,future,K6.4,phantoon_boss,,SM-PHAN-01,BossStrategy,2026-08-01
+K6.6,86,Post-Phantoon WS reverse,0xCA08,Wrecked Ship Entrance,,open,future,K6.5,,,,ship powered,2026-08-01
+K6.7,87,Gravity Suit collect,0xCE40,Gravity Suit Room,0xA1A4,open,future,K6.6,gravity,,,via West Ocean attic,2026-08-01
+K7.0,90,Return Maridia tube,0xCEFB,Glass Tunnel,,open,future,K6.7,,,,PB tube break,2026-08-01
+K7.1,91,Main Street / Everest path,0xD0B9,Main Street,,open,future,K7.0,,,,Maridia navigation,2026-08-01
+K7.2,92,Aqueduct / crab path,0xD5A7,Aqueduct,,open,future,K7.1,,,,,2026-08-01
+K7.3,93,Botwoon Hallway entry,0xD95E,Botwoon's Room,0xA774,open,future,K7.2,botwoon_entry,,SM-BOTW-01,,2026-08-01
+K7.4,94,Botwoon fight,0xD95E,Botwoon's Room,,open,future,K7.3,botwoon_boss,,SM-BOTW-02,,2026-08-01
+K7.5,95,Halfie / Colosseum,0xD72A,The Precious Room / Halfie,,open,future,K7.4,,,,,2026-08-01
+K7.6,96,Draygon natural entry,0xDA60,Draygon's Room,0xA840,open,future,K7.5,draygon_entry,,SM-DRAY-01,,2026-08-01
+K7.7,97,Draygon fight,0xDA60,Draygon's Room,,open,future,K7.6,draygon_boss,,SM-DRAY-02,,2026-08-01
+K7.8,98,Space Jump collect,0xD9AA,Space Jump Room,,open,future,K7.7,space_jump,,,post-Draygon,2026-08-01
+K8.0,100,Return to Norfair / Bubble,0xACB3,Bubble Mountain,,open,future,K7.8,,,,LN approach,2026-08-01
+K8.1,101,LN entry (Golden Torizo path),0xB656,Lower Norfair Elevator,0x95FA,open,future,K8.0,,,,Varia+Speed+SJ path,2026-08-01
+K8.2,102,LN farm / acid path,0xB510,LN amphitheater path,,open,future,K8.1,,,,,2026-08-01
+K8.3,103,Ridley natural entry,0xB32E,Ridley's Room,0x98CA,open,future,K8.2,ridley_entry,,SM-RIDLEY-01,,2026-08-01
+K8.4,104,Ridley fight,0xB32E,Ridley's Room,,open,future,K8.3,ridley_boss,,,BossStrategy,2026-08-01
+K9.0,110,G4 statues activate,0xA66A,Statues Room,,open,future,K8.4,g4,,,all 4 bosses,2026-08-01
+K9.1,111,Tourian elevator,0xDAAE,Tourian Elevator Room,0x9222,open,future,K9.0,,,,,2026-08-01
+K9.2,112,Metroid rooms clear,0xDDC4,Metroid Room 4,,open,future,K9.1,,,,Ice helpful; assists ok,2026-08-01
+K9.3,113,Mother Brain natural entry,0xDD58,Mother Brain Room,0xAAC8,open,future,K9.2,mb_entry,,SM-MB-01,,2026-08-01
+K9.4,114,Mother Brain fight (all phases),0xDD58,Mother Brain Room,,open,future,K9.3,mb_boss,,,multi-phase strategy,2026-08-01
+K9.5,115,Escape sequence,0xDEDE,Tourian Escape Room 4,,open,future,K9.4,escape,,SM-ESCAPE-01,timer,2026-08-01
+K9.6,116,Landing Site finish / ship,0x91F8,Landing Site,0x896A,open,future,K9.5,ship,,,endgame,2026-08-01
+K9.7,117,Ending / credits evidence,0x91F8,Landing Site / credits,,open,future,K9.6,credits,,,M8 continuous clear,2026-08-01
+OPT-PINK-PB,999,Pink PB maze (parked),0x9E11,Pink Brinstar Power Bomb Room,,parked,parked,K1.2,pink_pb,,SM-PINK-PB-HARD,not KPDR; optional backfill,2026-08-01

@@ -1,0 +1,171 @@
+{
+  "schemaVersion": 2,
+  "problemId": "room_aade_from_aa82_to_aa82",
+  "status": "verified_development_state",
+  "description": "Doorway-natural starter for Post Crocomire Power Bomb Room (0xAADE); entry just inside door, exit via RIGHT.",
+  "entryContract": {
+    "schemaVersion": 1,
+    "kind": "doorway_natural",
+    "doorPtrHex": "0x943E",
+    "entrySourceRoomIdHex": "0xAA82",
+    "doorOrientation": "right",
+    "face": null,
+    "exitTravelDirection": "RIGHT",
+    "sameDoorReturn": true,
+    "rngNote": "Re-roll enemy/door RNG by re-running doorway bootstrap with a different boot state or boot_idle_frames; door boundary stays fixed.",
+    "doorBlock": [
+      15,
+      7
+    ],
+    "doorPtr": 37950,
+    "entrySourceRoomId": 43650
+  },
+  "planning": {
+    "objective": "collect_and_return",
+    "entry": {
+      "sourceRoomId": 43650,
+      "sourceRoomIdHex": "0xAA82",
+      "endpoint": {
+        "roomId": 43742,
+        "roomIdHex": "0xAADE",
+        "logicalRoomId": 124,
+        "nodeId": 1,
+        "nodeName": "Post Crocomire Power Bomb Room Door (to Farming Room)",
+        "position": "left",
+        "orientation": "right",
+        "subtype": "blue",
+        "block": [
+          15,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "exit": {
+      "targetRoomId": 43650,
+      "targetRoomIdHex": "0xAA82",
+      "endpoint": {
+        "roomId": 43742,
+        "roomIdHex": "0xAADE",
+        "logicalRoomId": 124,
+        "nodeId": 1,
+        "nodeName": "Post Crocomire Power Bomb Room Door (to Farming Room)",
+        "position": "left",
+        "orientation": "right",
+        "subtype": "blue",
+        "block": [
+          15,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "staticPlan": {
+      "status": "planned_static",
+      "warning": "Air-cell connectivity only; jumps, physics, enemies, and dynamic blocks remain runtime work.",
+      "entryBlock": [
+        15,
+        7
+      ],
+      "objectiveBlock": [
+        7,
+        8
+      ],
+      "exitBlock": [
+        15,
+        7
+      ],
+      "pathBlocks": 8,
+      "waypointsBlocks": [
+        [
+          13,
+          7
+        ],
+        [
+          7,
+          7
+        ],
+        [
+          7,
+          8
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "entry_settle",
+      "buttons": [],
+      "frames": 20
+    },
+    {
+      "label": "deeper_into_room",
+      "buttons": [
+        "LEFT",
+        "A"
+      ],
+      "frames": 102
+    },
+    {
+      "label": "item_fanfare_wait",
+      "buttons": [],
+      "frames": 360
+    },
+    {
+      "label": "approach_exit_door",
+      "buttons": [
+        "RIGHT",
+        "A",
+        "B"
+      ],
+      "frames": 114
+    },
+    {
+      "label": "release_after_return_landing",
+      "buttons": [],
+      "frames": 1
+    },
+    {
+      "label": "return_jump_to_exit",
+      "buttons": [
+        "RIGHT",
+        "A",
+        "B"
+      ],
+      "frames": 60
+    },
+    {
+      "label": "open_exit_door",
+      "buttons": [
+        "RIGHT",
+        "X"
+      ],
+      "frames": 4
+    },
+    {
+      "label": "door_open_wait",
+      "buttons": [],
+      "frames": 40
+    },
+    {
+      "label": "enter_exit_door",
+      "buttons": [
+        "RIGHT",
+        "B"
+      ],
+      "frames": 110
+    }
+  ],
+  "acceptanceWarning": "Generated scaffold only. It must cross and settle in emulator before its status can become verified_development_state (use run --promote or the promote command).",
+  "promotedAt": "2026-08-02T00:47:53.652393+00:00",
+  "promotion": {
+    "reportPath": "/home/v/01_projects/11_games/retro_rl/super_metroid/recordings/room_clears/room_aade_from_aa82_to_aa82.json",
+    "reportSha256": "5e3bc1ddc85eefe7c55b8e93f8f0ca0476dda407f47942134450d94aaa1a7633",
+    "stateSha256": "c85064ef7511998f7b1cb2c8f311223b671ec18fc9338714f1300c5cb374c3ec",
+    "policySha256Before": "2f76975178c58fb558eb6bf11873f5b5dd0314a0cb61721d24773143ca66941a"
+  }
+}

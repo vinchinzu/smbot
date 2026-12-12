@@ -1,0 +1,532 @@
+"""Alpha PB escape and K6 approach tapes to Moat."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+from super_metroid.ram import SuperMetroidState, read_wram_u16
+from super_metroid.routes.controller_common import (
+    ensure_beam_ready,
+    hold,
+    is_morph,
+    require_room,
+    select_weapon,
+    unmorph,
+    wait_ordinary_room,
+)
+from super_metroid.routes.kpdr.room_ids import (
+    ROOM_ALPHA_PB,
+    ROOM_CATERPILLAR,
+    ROOM_CRATERIA_KIHUNTER,
+    ROOM_MOAT,
+    ROOM_RED_BRINSTAR_ELEVATOR,
+)
+from super_metroid.routes.kpdr.red_tower.alpha_pb import play_alpha_pb_collect_search
+from super_metroid.routes.rle import load_rle_json, play_rle_room_exit
+from super_metroid.routes.runtime import ControllerSession
+
+_DATA = Path(__file__).resolve().parents[1] / "data"
+_CATERPILLAR_RLE = load_rle_json(_DATA / "caterpillar_to_elevator_human_rle.json")
+_ELEVATOR_RLE = load_rle_json(_DATA / "elevator_to_kihunter_human_rle.json")
+_KIHUNTER_RLE = load_rle_json(_DATA / "kihunter_to_moat_human_rle.json")
+
+_ESCAPE_BUDGET = 2200
+_PROGRESS_WINDOW = 42
+
+
+def _clear_obstacle(session: ControllerSession, *, label: str) -> None:
+    """Jump and multi-shot diagonally through a stalled obstacle/enemy."""
+    for _ in range(18):
+        hold(session, 1, "A", reason=f"{label}_jump")
+    for frame in range(34):
+        buttons = ["R"]
+        if frame % 3 == 0:
+            buttons.append("X")
+        hold(session, 1, *buttons, reason=f"{label}_aim_shoot")
+    hold(session, 10, reason=f"{label}_land")
+
+
+def play_alpha_pb_to_caterpillar(session: ControllerSession) -> SuperMetroidState:
+    """Leave collected Alpha PB rightward despite enemy timing differences.
+
+    Public policy: jump the five midair platforms back to the right door.
+    Do not fall into the floor Samus Eaters; Boyons can knock Samus off.
+    Skip the missile-tank wall behind the Chozo. Ice-pin collect leave is
+    ``(341,171)`` p138 facing left — turn and run right.
+    https://wiki.supermetroid.run/Alpha_Power_Bomb_Room
+    """
+    require_room(session, ROOM_ALPHA_PB, "alpha_pb_to_caterpillar")
+    select_weapon(session, 0)
+
+    best_x = int(session.state.samus_x)
+    stale = 0
+    for frame in range(_ESCAPE_BUDGET):
+        state = session.state
+        if int(state.room_id) == ROOM_CATERPILLAR:
+            wait_ordinary_room(
+                session,
+                ROOM_CATERPILLAR,
+                settle_frames=260,
+                label="alpha_pb_to_caterpillar",
+                x_range=(20, 80),
+                y_range=(1920, 1940),
+            )
+            for _ in range(60):
+                state = session.state
+                if int(state.samus_y) >= 1930 and int(state.velocity_y) == 0:
+                    return state
+                hold(session, 1, reason="alpha_pb_to_caterpillar_land")
+            raise TimeoutError(
+                "alpha_pb_to_caterpillar: Caterpillar entry did not land: "
+                f"{session.state}"
+            )
+        if int(state.room_id) != ROOM_ALPHA_PB:
+            raise RuntimeError(
+                "alpha_pb_to_caterpillar: unexpected room "
+                f"0x{int(state.room_id):04X}"
+            )
+        if int(state.max_power_bombs) <= 0:
+            raise RuntimeError("alpha_pb_to_caterpillar: Alpha PB is not collected")
+
+        x = int(state.samus_x)
+        if x > best_x + 2:
+            best_x = x
+            stale = 0
+        else:
+            stale += 1
+
+        if stale >= _PROGRESS_WINDOW:
+            _clear_obstacle(session, label="alpha_pb_escape_stall")
+            stale = 0
+            best_x = int(session.state.samus_x)
+            continue
+
+        buttons = ["RIGHT", "B", "X"]
+        if frame % 52 < 30:
+            buttons.append("A")
+        hold(session, 1, *buttons, reason="alpha_pb_escape_advance")
+
+    state = session.state
+    raise TimeoutError(
+        "alpha_pb_to_caterpillar: escape timeout: "
+        f"xy=({state.samus_x},{state.samus_y}) pose={state.pose}"
+    )
+
+
+def play_caterpillar_to_elevator(session: ControllerSession) -> SuperMetroidState:
+    """Replay the dual-green climb from the natural Alpha PB return seat."""
+    return play_rle_room_exit(
+        session,
+        from_room=ROOM_CATERPILLAR,
+        to_room=ROOM_RED_BRINSTAR_ELEVATOR,
+        script=_CATERPILLAR_RLE,
+        label="caterpillar_to_elevator",
+        settle_frames=260,
+    )
+
+
+def play_elevator_to_kihunter(session: ControllerSession) -> SuperMetroidState:
+    """Ride up, traverse the connector, and settle in Kihunter."""
+    return play_rle_room_exit(
+        session,
+        from_room=ROOM_RED_BRINSTAR_ELEVATOR,
+        to_room=ROOM_CRATERIA_KIHUNTER,
+        script=_ELEVATOR_RLE,
+        label="elevator_to_kihunter",
+    )
+
+
+def play_kihunter_to_moat(session: ControllerSession) -> SuperMetroidState:
+    """Traverse Kihunter from its natural elevator entry and settle in Moat."""
+    return play_rle_room_exit(
+        session,
+        from_room=ROOM_CRATERIA_KIHUNTER,
+        to_room=ROOM_MOAT,
+        script=_KIHUNTER_RLE,
+        label="kihunter_to_moat",
+        settle_frames=260,
+    )
+
+
+def play_prkd_kihunter_to_moat(session: ControllerSession) -> SuperMetroidState:
+    """Climb from the elevator, bomb the yellow door, and dash into the Moat."""
+    from super_metroid.routes.kpdr.wrecked_ship.moat import (
+        lay_kihunter_door_bomb,
+        play_kihunter_climb,
+    )
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+
+    label = "prkd_kihunter_to_moat"
+    require_room(session, ROOM_CRATERIA_KIHUNTER, label)
+    energy = session.state.health
+    play_kihunter_climb(session)
+    state = lay_kihunter_door_bomb(session)
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_CRATERIA_KIHUNTER,
+            guide=((state.samus_x, state.samus_y), (552, 165), (600, 122),
+                   (657, 115), (705, 139), (735, 139)),
+            chords=("-", "L", "R", "R+B", "R+A", "R+B+A", "A"),
+            goal_x=(705, 735), goal_y=(138, 140), goal_grounded=True,
+            chunk=3, width=120, per_cell=20, tube=85, no_damage=True, max_frames=210,
+        ),
+        label=label,
+    )
+    for _ in range(360):
+        state = session.state
+        if state.health < energy:
+            raise RuntimeError(f"{label}: took damage reaching the Moat: {state}")
+        if state.room_id == ROOM_MOAT and state.game_state == 8 and not state.door_transition:
+            return state
+        hold(session, 1, "RIGHT", "B", reason=f"{label}_carry")
+    raise TimeoutError(f"{label}: Moat door never settled: {session.state}")
+
+
+_ALPHA_PB_ESCAPE_GUIDE = (
+    (341, 171), (428, 139), (512, 133), (590, 139), (675, 139), (735, 139),
+)
+_ALPHA_PB_ESCAPE_CHORDS = (
+    "R+B", "R+B+A", "R+A", "R", "L+B", "L+A", "A", "R+X", "R+B+X", "-",
+)
+
+
+def play_alpha_pb_to_caterpillar_search(session: ControllerSession) -> SuperMetroidState:
+    """Alpha Power Bomb Room (0xA3AE -> 0xA322) live beam-search east crossing."""
+    from super_metroid.routes.controller_common import unmorph
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+
+    label = "alpha_pb_to_caterpillar_search"
+    require_room(session, ROOM_ALPHA_PB, label)
+    unmorph(session)
+    if int(session.state.selected_item) != 0:
+        select_weapon(session, 0)
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_ALPHA_PB,
+            guide=_ALPHA_PB_ESCAPE_GUIDE,
+            chords=_ALPHA_PB_ESCAPE_CHORDS,
+            goal="region",
+            goal_x=(690, 750),
+            goal_y=(115, 155),
+            goal_grounded=True,
+            chunk=4,
+            width=120,
+            per_cell=16,
+            tube=64.0,
+            max_frames=600,
+        ),
+        label=label,
+    )
+    for frame in range(200):
+        st = session.state
+        if int(st.room_id) == ROOM_CATERPILLAR:
+            break
+        phase = frame % 16
+        if phase < 4:
+            hold(session, 1, "RIGHT", "X", reason=f"{label}_door_shot")
+        elif phase < 12:
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_door_push")
+        else:
+            hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_door_spin")
+    else:
+        raise TimeoutError(f"{label}: Caterpillar door missed: {session.state}")
+    return wait_ordinary_room(session, ROOM_CATERPILLAR, settle_frames=280, label=label)
+
+
+_ALPHA_PB_RETURN_DOOR_WORD = 0x10002 + 2 * (6 * 48 + 46)
+_ALPHA_PB_RETURN_GUIDE = (
+    (341, 171), (395, 171), (450, 82), (504, 93), (528, 96),
+    (575, 80), (618, 93), (658, 105), (696, 139), (752, 139),
+)
+_ALPHA_PB_RETURN_CHORDS = (
+    "R+B", "R+B+A", "R+B+X", "R+B+A+X",
+    "R+B+r", "R+B+r+X",
+    "R+B+D", "R+B+A+D",
+    "R+A", "R+X", "R", "A", "-",
+)
+
+_CATERPILLAR_WIDTH = 48
+_CATERPILLAR_SHOT_BLOCKS = ((102, 5), (92, 5), (90, 5))
+_CATERPILLAR_BLOCK_WORDS = tuple(
+    0x10002 + 2 * (row * _CATERPILLAR_WIDTH + col)
+    for row, col in _CATERPILLAR_SHOT_BLOCKS
+)
+_CATERPILLAR_WATCH_LOWER = tuple((word, 0x1000) for word in _CATERPILLAR_BLOCK_WORDS)
+_CATERPILLAR_REWARD_LOWER = tuple((word, 0x1000, 0, 75.0) for word in _CATERPILLAR_BLOCK_WORDS)
+_CATERPILLAR_CHORDS_LOWER = (
+    "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
+    "U+X", "U+A+X", "R+B+r+X", "L+B+l+X", "R+r+X", "L+l+X", "R+A+r+X", "L+A+l+X",
+)
+_CATERPILLAR_CHORDS_UPPER = (
+    "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
+)
+_CATERPILLAR_GUIDE_LOWER = (
+    (39, 1931), (75, 1900), (105, 1850), (88, 1795), (80, 1744),
+    (80, 1690), (96, 1640), (96, 1595), (80, 1552), (96, 1500),
+    (96, 1456), (96, 1405), (108, 1365),
+)
+_CATERPILLAR_GUIDE_UPPER = (
+    (108, 1380), (112, 1300), (168, 1220), (186, 1152), (174, 1080),
+    (156, 1000), (128, 928), (170, 870), (195, 816), (176, 740),
+    (128, 683),
+)
+_ELEVATOR_PROPERTIES = 0x0E16
+_ELEVATOR_STATUS = 0x0E18
+
+
+def play_alpha_pb_return_fast(session: ControllerSession) -> SuperMetroidState:
+    """Alpha Power Bomb Room (0xA3AE -> 0xA322) damage-free crossing with pre-opened door."""
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+
+    label = "alpha_pb_return_fast"
+    require_room(session, ROOM_ALPHA_PB, label)
+    energy = session.state.health
+    if is_morph(session.state.pose):
+        unmorph(session)
+    ensure_beam_ready(session, label=label)
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_ALPHA_PB,
+            guide=_ALPHA_PB_RETURN_GUIDE,
+            chords=_ALPHA_PB_RETURN_CHORDS,
+            goal="door",
+            goal_x=(730, 768),
+            goal_y=(90, 155),
+            goal_grounded=False,
+            chunk=3,
+            width=360,
+            per_cell=45,
+            tube=60.0,
+            speed_weight=10.0,
+            max_frames=260,
+            extra_frames=12,
+            watch=((_ALPHA_PB_RETURN_DOOR_WORD, 0x1000),),
+            reward=((_ALPHA_PB_RETURN_DOOR_WORD, 0x1000, 0, 15.0),),
+            no_damage=True,
+            smooth=True,
+        ),
+        label=label,
+    )
+    leave = wait_ordinary_room(session, ROOM_CATERPILLAR, settle_frames=280, label=label)
+    if leave.health < energy:
+        raise RuntimeError(f"{label}: took damage returning to Caterpillar Room")
+    return leave
+
+
+def play_alpha_pb_collect_and_return(session: ControllerSession) -> SuperMetroidState:
+    """Collect Alpha Power Bombs and return through the room's east door."""
+    play_alpha_pb_collect_search(session)
+    return play_alpha_pb_return_fast(session)
+
+
+def _caterpillar_climb_legs() -> tuple[Any, Any]:
+    """The lower (shot blocks) and upper (wall kicks to the pad) climb legs."""
+    from super_metroid.routes.skills.beam import BeamSpec
+
+    climb = dict(
+        room=ROOM_CATERPILLAR, chunk=3, width=400, per_cell=40, speed_weight=6.0, extra_frames=15,
+        no_damage=True, smooth=True, max_drop=32, miss_cost=60.0, footing_quota=0.25,
+    )
+    lower = BeamSpec(
+        guide=_CATERPILLAR_GUIDE_LOWER, chords=_CATERPILLAR_CHORDS_LOWER, goal="region",
+        goal_x=(30, 165), goal_y=(1335, 1415), goal_grounded=False, tube=80.0, max_frames=400,
+        watch=_CATERPILLAR_WATCH_LOWER, reward=_CATERPILLAR_REWARD_LOWER, **climb,
+    )
+    upper = BeamSpec(
+        guide=_CATERPILLAR_GUIDE_UPPER, chords=_CATERPILLAR_CHORDS_UPPER, goal="region",
+        goal_x=(124, 132), goal_y=(680, 686), goal_grounded=True, tube=92.0, max_frames=420, **climb,
+    )
+    return lower, upper
+
+
+def _ride_caterpillar_elevator(session: ControllerSession, *, label: str, energy: int, started: int) -> SuperMetroidState:
+    """Board the elevator from the pad and settle in Red Brinstar Elevator Room."""
+    climbed = session.frame - started
+    boarded_at: int | None = None
+    for frame in range(750):
+        st = session.state
+        if int(st.room_id) == ROOM_RED_BRINSTAR_ELEVATOR:
+            if st.game_state == 8 and not st.door_transition:
+                if st.health < energy:
+                    raise RuntimeError(f"{label}: took damage climbing Caterpillar Room")
+                print(
+                    f"[{label}] climb {climbed}f, board +{boarded_at or 0}f, "
+                    f"total {session.frame - started}f",
+                    flush=True,
+                )
+                return st
+            hold(session, 1, reason=f"{label}_elevator_settle")
+            continue
+        if int(st.room_id) != ROOM_CATERPILLAR:
+            raise RuntimeError(f"{label}: unexpected room 0x{int(st.room_id):04X}")
+        elev_prop = read_wram_u16(session.env, _ELEVATOR_PROPERTIES)
+        elev_stat = read_wram_u16(session.env, _ELEVATOR_STATUS)
+        if st.game_state in (9, 11) or st.pose == 155 or elev_stat != 0:
+            if boarded_at is None:
+                boarded_at = frame
+            hold(session, 1, reason=f"{label}_elevator_ride")
+        elif elev_prop == 1 and 121 <= st.samus_x <= 135 and st.velocity_x == 0 and st.momentum_x == 0:
+            hold(session, 1, "UP", reason=f"{label}_elevator_board")
+        elif st.samus_x < 123:
+            hold(session, 1, "RIGHT", reason=f"{label}_elevator_center_right")
+        elif st.samus_x > 133:
+            hold(session, 1, "LEFT", reason=f"{label}_elevator_center_left")
+        else:
+            hold(session, 1, "L", reason=f"{label}_elevator_brake")
+    raise TimeoutError(f"{label}: Caterpillar elevator ride timed out: {session.state}")
+
+
+def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMetroidState:
+    """Caterpillar Room (0xA322 -> 0x962A) damage-free wall-kick climb and elevator ride."""
+    from super_metroid.routes.skills.beam import play_climb
+
+    label = "caterpillar_to_elevator_searched"
+    require_room(session, ROOM_CATERPILLAR, label)
+    energy = session.state.health
+    ensure_beam_ready(session, label=label)
+    started = session.frame
+    play_climb(session, _caterpillar_climb_legs(), label=label)
+    return _ride_caterpillar_elevator(session, label=label, energy=energy, started=started)
+
+
+# The Cacatac on the ledge beside the climb (row 80) drops a Super 254 times in
+# 255 once health plus reserve is 50 or more (``ghz_to_red`` has the drop rule).
+# The one on the platform above (row 71) is out of the climb's line of fire.
+_CACATAC = 0xCFFF
+_SUPERS, _CHARGE, _FRAME = 0x09CA, 0x0CD0, 0x05B6
+_SHOTS = ((0x0B64, 8), (0x0B66, 8), (0x0B68, 8))
+_CATERPILLAR_SHOOT_CHORDS = _CATERPILLAR_CHORDS_UPPER + ("U+X", "U+A+X", "R+X", "L+X", "R+A+X", "L+A+X", "D+X", "X")
+
+
+def play_prkd_caterpillar_super_to_elevator(session: ControllerSession) -> SuperMetroidState:
+    """PRKD: the searched climb, taking the ledge Cacatac's Super on the way up."""
+    from dataclasses import replace
+
+    from super_metroid.combat.enemies.scan import list_enemies
+    from super_metroid.routes.skills.beam import BeamSpec, play_climb
+
+    label = "prkd_caterpillar_super"
+    require_room(session, ROOM_CATERPILLAR, label)
+    energy = session.state.health
+    if energy + session.state.reserve_health < 50:
+        raise RuntimeError(f"{label}: under 50 energy a Cacatac drops energy, not a Super ({energy})")
+    supers = int(session.state.super_missiles)
+    if supers >= int(session.state.max_super_missiles):
+        raise RuntimeError(f"{label}: Supers already full, the Cacatac would drop nothing useful")
+    ledge = [e for e in list_enemies(session) if e.enemy_id == _CACATAC and 1200 <= e.y <= 1320]
+    if not ledge:
+        raise RuntimeError(f"{label}: no Cacatac on the ledge beside the climb")
+    hp = 0x0F8C + 0x40 * ledge[0].slot
+    ensure_beam_ready(session, label=label)
+    started = session.frame
+    lower, upper = _caterpillar_climb_legs()
+    play_climb(session, (lower,), label=f"{label}_lower")
+    # Each 20-damage hit scores; the frame counter keeps the 31f wait for the drop apart from a loop.
+    take = BeamSpec(
+        room=ROOM_CATERPILLAR, guide=((108, 1380), (112, 1300), (168, 1270), (168, 1220), (186, 1152)),
+        chords=_CATERPILLAR_SHOOT_CHORDS, goal="region", goal_x=(30, 220), goal_y=(1000, 1300),
+        goal_words=((_SUPERS, 1, supers + 1),), chunk=3, width=400, per_cell=40, tube=92.0, speed_weight=6.0,
+        max_frames=600, extra_frames=15, no_damage=True, smooth=True,
+        watch=((_CHARGE, 8), (hp, 10), *_SHOTS, (_FRAME, 6)),
+        reward=((hp, 20, 2, 20.0), (hp, 20, 1, 40.0), (hp, 1, 0, 60.0), (_SUPERS, 1, supers + 1, 150.0)),
+    )
+    play_climb(session, (take,), label=f"{label}_take")
+    here = (int(session.state.samus_x), int(session.state.samus_y))
+    rest = tuple(p for p in _CATERPILLAR_GUIDE_UPPER if p[1] < here[1])
+    play_climb(session, (replace(upper, guide=(here, *rest)),), label=f"{label}_upper")
+    return _ride_caterpillar_elevator(session, label=label, energy=energy, started=started)
+
+
+# Red Brinstar Elevator Room: one cap block of the yellow ceiling door (16 wide).
+_ELEVATOR_DOOR_CAP = 0x10002 + 2 * (2 * 16 + 6)
+_POWER_BOMB_RADIUS = 0x0CEA
+_POWER_BOMB_FUSE = 0x0C86
+_ELEVATOR_EXIT_GUIDE = (
+    (126, 180), (96, 170), (80, 140), (75, 100), (90, 85), (110, 91), (128, 70),
+    (128, 40), (128, 0),
+)
+_ELEVATOR_EXIT_CHORDS = (
+    "-", "U", "A", "L", "R", "L+A", "R+A", "U+A", "L+B", "R+B", "X", "U+X",
+)
+# The ride takes input again a few frames before it stops at y=168.
+_ELEVATOR_CONTROL_Y = 174
+
+
+def play_elevator_to_kihunter_bombed(session: ControllerSession) -> SuperMetroidState:
+    """Red Brinstar Elevator (0x962A -> 0x948C): bomb the ceiling door on arrival.
+
+    Jumps as the elevator returns control, lays the Power Bomb in mid-air and
+    searches the climb, so Samus rises into the door as the blast opens it.
+    """
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+
+    label = "elevator_to_kihunter_bombed"
+    require_room(session, ROOM_RED_BRINSTAR_ELEVATOR, label)
+    for _ in range(200):
+        if session.state.samus_y <= _ELEVATOR_CONTROL_Y:
+            break
+        hold(session, 1, reason=f"{label}_ride")
+    bombs = session.state.power_bombs
+    if bombs < 1:
+        raise RuntimeError(f"{label}: the ceiling door needs one Power Bomb")
+    hold(session, 8, "RIGHT", "A", reason=f"{label}_jump")
+    for buttons in (("DOWN",), ("DOWN",), (), ("DOWN",), ("DOWN",), ()):
+        hold(session, 1, *buttons, reason=f"{label}_morph")
+    for _ in range(8):
+        if session.state.selected_item == 3:
+            break
+        hold(session, 1, "SELECT", reason=f"{label}_select")
+        hold(session, 1, reason=f"{label}_select")
+    for _ in range(4):
+        hold(session, 2, "X", reason=f"{label}_lay")
+        if session.state.power_bombs < bombs:
+            break
+        hold(session, 2, reason=f"{label}_lay")
+    if session.state.power_bombs >= bombs:
+        raise RuntimeError(f"{label}: Power Bomb was not laid: {session.state}")
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_RED_BRINSTAR_ELEVATOR,
+            guide=_ELEVATOR_EXIT_GUIDE,
+            chords=_ELEVATOR_EXIT_CHORDS,
+            goal="door",
+            goal_x=(90, 166),
+            goal_y=(0, 60),
+            chunk=2,
+            width=700,
+            per_cell=60,
+            tube=120.0,
+            speed_weight=4.0,
+            no_damage=True,
+            max_frames=260,
+            extra_frames=9,
+            smooth=True,
+            watch=((_POWER_BOMB_RADIUS, 0x800), (_ELEVATOR_DOOR_CAP, 0x1000), (_POWER_BOMB_FUSE, 8)),
+            reward=((_ELEVATOR_DOOR_CAP, 0x1000, 0, 60.0), (_ELEVATOR_DOOR_CAP, 0x1000, 8, 30.0)),
+        ),
+        label=label,
+    )
+    hold(session, 4, "UP", reason=f"{label}_door")
+    return wait_ordinary_room(session, ROOM_CRATERIA_KIHUNTER, settle_frames=300, label=label)
+
+
+__all__ = [
+    "ROOM_ALPHA_PB",
+    "ROOM_CATERPILLAR",
+    "play_alpha_pb_collect_and_return",
+    "play_alpha_pb_return_fast",
+    "play_alpha_pb_to_caterpillar",
+    "play_alpha_pb_to_caterpillar_search",
+    "play_caterpillar_to_elevator",
+    "play_caterpillar_to_elevator_searched",
+    "play_elevator_to_kihunter",
+    "play_elevator_to_kihunter_bombed",
+    "play_kihunter_to_moat",
+    "play_prkd_caterpillar_super_to_elevator",
+    "play_prkd_kihunter_to_moat",
+]

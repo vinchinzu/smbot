@@ -1,0 +1,291 @@
+{
+  "schema": "super_metroid_v7_frontier_diagnostic_v1",
+  "source": {
+    "v7_pin": "v7_early_supers natural r218 leave (0xD5EC, 185,930f, SHA 2ec28494890019fe\u2026)",
+    "v5_actions": "unchanged V5 rows 219..227 replayed verbatim from natural V7 r218 pin in stable-retro (snes9x 1.60, 0 RAM writes)",
+    "note": "Diagnostic only; active verified V7 Clean frontier remains r218."
+  },
+  "v7_r218_to_r227_probe": {
+    "rows": [
+      {
+        "row": 219,
+        "name": "Butterfly Room",
+        "target": "0xD340",
+        "v5_end": {
+          "room": "0xD340",
+          "xy": [
+            984,
+            1401
+          ],
+          "E": 254
+        },
+        "v7_end": {
+          "room": "0xD340",
+          "xy": [
+            984,
+            1401
+          ],
+          "E": 255,
+          "beq": "0x1007"
+        },
+        "first_div_f": null,
+        "first_div": null
+      },
+      {
+        "row": 220,
+        "name": "Plasma Spark Room",
+        "target": "0xD387",
+        "v5_end": {
+          "room": "0xD387",
+          "xy": [
+            39,
+            907
+          ],
+          "E": 254
+        },
+        "v7_end": {
+          "room": "0xD387",
+          "xy": [
+            39,
+            907
+          ],
+          "E": 255,
+          "beq": "0x1007"
+        },
+        "first_div_f": null,
+        "first_div": null
+      },
+      {
+        "row": 221,
+        "name": "Kassiuz Room",
+        "target": "0xD27E",
+        "v5_end": {
+          "room": "0xD27E",
+          "xy": [
+            39,
+            118
+          ],
+          "E": 259
+        },
+        "v7_end": {
+          "room": "0xD27E",
+          "xy": [
+            39,
+            118
+          ],
+          "E": 240,
+          "beq": "0x1007"
+        },
+        "first_div_f": null,
+        "first_div": null
+      },
+      {
+        "row": 222,
+        "name": "Plasma Tutorial Room",
+        "target": "0xD2AA",
+        "v5_end": {
+          "room": "0xD2AA",
+          "xy": [
+            39,
+            139
+          ],
+          "E": 259
+        },
+        "v7_end": {
+          "room": "0xD2AA",
+          "xy": [
+            39,
+            139
+          ],
+          "E": 240,
+          "beq": "0x1007"
+        },
+        "first_div_f": null,
+        "first_div": null
+      },
+      {
+        "row": 223,
+        "name": "Plasma Room",
+        "target": null,
+        "v5_end": {
+          "room": "0xD2AA",
+          "xy": [
+            395,
+            635
+          ],
+          "E": 259
+        },
+        "v7_end": {
+          "room": "0xD2AA",
+          "xy": [
+            395,
+            635
+          ],
+          "E": 240,
+          "beq": "0x100B"
+        },
+        "first_div_f": null,
+        "first_div": null
+      },
+      {
+        "row": 224,
+        "name": "Plasma Room",
+        "target": "0xD27E",
+        "v5_end": {
+          "room": "0xD27E",
+          "xy": [
+            216,
+            133
+          ],
+          "E": 239
+        },
+        "v7_end": {
+          "room": "0xD27E",
+          "xy": [
+            216,
+            133
+          ],
+          "E": 205,
+          "beq": "0x100B"
+        },
+        "first_div_f": null,
+        "first_div": null
+      },
+      {
+        "row": 225,
+        "name": "Plasma Tutorial Room",
+        "target": "0xD387",
+        "v5_end": {
+          "room": "0xD387",
+          "xy": [
+            216,
+            139
+          ],
+          "E": 289
+        },
+        "v7_end": {
+          "room": "0xD387",
+          "xy": [
+            216,
+            139
+          ],
+          "E": 215,
+          "beq": "0x100B"
+        },
+        "first_div_f": null,
+        "first_div": null
+      },
+      {
+        "row": 226,
+        "name": "Kassiuz Room",
+        "target": "0xD340",
+        "v5_end": {
+          "room": "0xD340",
+          "xy": [
+            728,
+            395
+          ],
+          "E": 269
+        },
+        "v7_end": {
+          "room": "0xD340",
+          "xy": [
+            728,
+            395
+          ],
+          "E": 195,
+          "beq": "0x100B"
+        },
+        "first_div_f": null,
+        "first_div": null
+      },
+      {
+        "row": 227,
+        "name": "Plasma Spark Room",
+        "target": "0xD408",
+        "v5_end": {
+          "room": "0xD408",
+          "xy": [
+            109,
+            93
+          ],
+          "E": 274
+        },
+        "v7_end": {
+          "room": "0xD408",
+          "xy": [
+            109,
+            93
+          ],
+          "E": 220,
+          "beq": "0x100B"
+        },
+        "first_div_f": 1591,
+        "first_div": {
+          "row": 227,
+          "rel_f": 1591,
+          "act": [
+            0,
+            0,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0
+          ],
+          "v5": {
+            "x": 476,
+            "y": 95,
+            "pose": 23,
+            "room": "0xD340",
+            "E": 249
+          },
+          "v7": {
+            "x": 476,
+            "y": 90,
+            "pose": 23,
+            "room": "0xD340",
+            "E": 195
+          }
+        }
+      }
+    ],
+    "first_div": {
+      "row": 227,
+      "rel_f": 1591,
+      "act": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        1,
+        0,
+        0,
+        0
+      ],
+      "v5": {
+        "x": 476,
+        "y": 95,
+        "pose": 23,
+        "room": "0xD340",
+        "E": 249
+      },
+      "v7": {
+        "x": 476,
+        "y": 90,
+        "pose": 23,
+        "room": "0xD340",
+        "E": 195
+      }
+    }
+  }
+}

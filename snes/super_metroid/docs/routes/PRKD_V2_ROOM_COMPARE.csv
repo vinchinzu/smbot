@@ -1,0 +1,203 @@
+row,leg,segment,from_room,to_room,name,v1_f,prkd_f,delta_v1_f,vod2_e2e_f,vod2_rta_f,wr1_rta_f,delta_vod2_f,prkd_skill,v11_rows,v11_f,v11_save_f,v11_skill,note
+1,0,s01_bombs,0xDF45,0xDF8D,Ceres Elevator Room,412,412,0,449,289,293,-37,prefix:source-prefix,r2,412,0,room-controller,
+2,1,s01_bombs,0xDF8D,0xDFD7,Falling Tile Room,301,301,0,304,139,136,-3,prefix:source-prefix,,,,,"bundled in V11 r3 (3,709f for R2-R8)"
+3,2,s01_bombs,0xDFD7,0xE021,Magnet Stairs Room,377,377,0,365,206,240,12,prefix:source-prefix,,,,,bundled in V11 r3
+4,3,s01_bombs,0xE021,0xE06B,Dead Scientist Room,279,279,0,276,116,120,3,prefix:source-prefix,,,,,bundled in V11 r3
+5,4,s01_bombs,0xE06B,0xE0B5,58 Escape,340,340,0,338,109,120,2,prefix:source-prefix,,,,,bundled in V11 r3
+6,5,s01_bombs,0xE0B5,0xE06B,Ceres Ridley's Room,1839,1839,0,1771,1613,1610,68,prefix:source-prefix,,,,,bundled in V11 r3
+7,6,s01_bombs,0xE06B,0xE021,58 Escape,292,292,0,268,105,104,24,prefix:source-prefix,,,,,bundled in V11 r3
+8,7,s01_bombs,0xE021,0xDFD7,Dead Scientist Room,281,281,0,278,112,115,3,prefix:source-prefix,,,,,bundled in V11 r3
+9,8,s01_bombs,0xDFD7,0xDF8D,Magnet Stairs Room,467,467,0,387,212,200,80,prefix:source-prefix,r10,467,0,override:ceres_magnet_return_clean.npz,
+10,9,s01_bombs,0xDF8D,0xDF45,Falling Tile Room,337,337,0,274,144,131,63,prefix:source-prefix,r11,337,0,override:ceres_falling_return_clean.npz,
+11,10,s01_bombs,0xDF45,0x91F8,Ceres Elevator Room,2586,2586,0,2399,279,272,187,prefix:source-prefix,r12,2586,0,override:ceres_elevator_return_clean.npz,
+12,11,s01_bombs,0x91F8,0x92FD,Landing Site,1069,1069,0,1089,917,913,-20,prefix:source-prefix,r13,1069,0,crateria.landing_to_parlor_fast,
+13,12,s01_bombs,0x92FD,0x96BA,Parlor and Alcatraz,868,868,0,638,474,477,230,prefix:source-prefix,r14,868,0,super_metroid.routes.kpdr.crateria.parlor_descent:play_parlor_to_climb_moonfall_clean,
+14,13,s01_bombs,0x96BA,0x975C,Climb,449,449,0,393,230,230,56,prefix:source-prefix,r15,449,0,super_metroid.routes.kpdr.crateria.climb_descent:play_climb_to_pit_moonfall_clean,
+15,14,s01_bombs,0x975C,0x97B5,Pit Room,474,474,0,545,345,263,-71,prefix:source-prefix,r16,474,0,super_metroid.routes.kpdr.early_spine:play_pit_to_elevator_fast,
+16,15,s01_bombs,0x97B5,0x9E9F,Blue Brinstar Elevator Room,287,287,0,243,77,79,44,prefix:source-prefix,r17,287,0,super_metroid.routes.kpdr.early_spine:play_blue_brinstar_elevator_fast,
+17,16,s01_bombs,0x9E9F,0x9F11,Morph Ball Room,1657,1657,0,1478,1319,1425,179,prefix:source-prefix,r18,1657,0,saved+idle:0,
+18,17,s01_bombs,0x9F11,0xA107,Construction Zone,360,360,0,388,239,218,-28,prefix:source-prefix,r20,360,0,saved+idle:0,
+19,18,s01_bombs,0xA107,0x9F11,First Missile Room,657,657,0,645,485,487,12,prefix:source-prefix,r21,657,0,saved+idle:0,
+20,19,s01_bombs,0x9F11,0x9E9F,Construction Zone,746,746,0,343,166,170,403,prefix:source-prefix,r22..24,746,,brinstar.construction_return_beam,
+21,20,s01_bombs,0x9E9F,0x97B5,Morph Ball Room,800,800,0,755,611,969,45,prefix:source-prefix,r25,800,0,saved+idle:1,
+22,21,s01_bombs,0x97B5,0x975C,Blue Brinstar Elevator Room,372,372,0,366,151,151,6,prefix:source-prefix,,,,,"bundled in V11 r26..28 (1,686f vs 3,281f = -1,595f)"
+23,22,s01_bombs,0x975C,0x96BA,Pit Room,909,542,-367,499,316,268,43,prefix:source-prefix,,,,,"bundled in V11 r26..28 (1,686f vs 3,281f = -1,595f)"
+24,23,s01_bombs,0x96BA,0x92FD,Climb,2000,772,-1228,980,811,731,-208,prefix:source-prefix,r26..28,1686,,tas/bodies/v11_climb_return.npz,"V11 TAS climb return r26..28 (1,686f for R22-R24 vs 3,281f)"
+25,24,s01_bombs,0x92FD,0x9879,Parlor and Alcatraz,1863,1041,-822,792,634,634,249,prefix:source-prefix,r29,1041,0,crateria.parlor_climb_to_flyway,V11 parlor_climb_to_flyway
+26,25,s01_bombs,0x9879,0x9804,Flyway,485,505,20,413,198,200,92,prefix:source-prefix,r30,505,0,super_metroid.combat.bomb_torizo:play_flyway_to_bomb_torizo,
+27,26,s01_bombs,0x9804,0x9879,Bomb Torizo Room,2907,2946,39,2129,1916,1950,817,prefix:source-prefix,r31+32,2946,0,crateria.bombs_pickup + super_metroid.combat.bomb_torizo:play_bomb_torizo_one_pack_leave,
+28,27,s02_alpha_pb,0x9879,0x92FD,Flyway,362,362,0,358,175,177,4,prefix:source-prefix,r33,362,0,crateria.flyway_to_parlor_fast,
+29,28,s02_alpha_pb,0x92FD,0x990D,Parlor and Alcatraz,1130,692,-438,643,474,555,49,prefix:source-prefix,r34,692,0,crateria.parlor_alcatraz_beam,V11 parlor_alcatraz_beam
+30,29,s02_alpha_pb,0x990D,0x99BD,Terminator Room,1060,1060,0,915,728,740,145,prefix:source-prefix,r35,1060,0,tape+idle:0,
+31,30,s02_alpha_pb,0x99BD,0x9969,Green Pirates Shaft,670,670,0,591,430,433,79,prefix:source-prefix,,,,,"bundled in V11 r36..38 (1,538f vs 1,538f)"
+32,31,s02_alpha_pb,0x9969,0x9938,Lower Mushrooms,457,457,0,450,250,270,7,prefix:source-prefix,,,,,bundled in V11 r36..38
+33,32,s02_alpha_pb,0x9938,0x9AD9,Green Brinstar Elevator Room,411,411,0,331,76,195,80,prefix:source-prefix,r36..38,1538,,brinstar.green_pirates_to_main_shaft,"V11 r36..38 (1,538f for R31-R33)"
+34,33,s02_alpha_pb,0x9AD9,0x9BC8,Green Brinstar Main Shaft,1029,1029,0,873,673,677,156,super_metroid.routes.kpdr.brinstar.early_supers:play_main_shaft_to_early_supers,,,,,V11 r39 bundles Early Supers + Bridge Missile
+35,34,s02_alpha_pb,0x9BC8,0x9AD9,Early Supers Room,1602,1574,-28,1110,909,905,464,super_metroid.routes.kpdr.brinstar.early_supers:play_supers_only_to_main_shaft,,,,,V11 takes Bridge Missile
+36,35,s02_alpha_pb,0x9AD9,0x9CB3,Green Brinstar Main Shaft,499,501,2,408,178,178,93,super_metroid.routes.kpdr.brinstar.early_supers:play_main_shaft_to_dachora_with_super,,,,,V11 r39 bundles Main Shaft -> Dachora
+37,36,s02_alpha_pb,0x9CB3,0x9D19,Dachora Room,1270,955,-315,937,739,711,18,brinstar.dachora_to_big_pink_fast,r40,955,0,brinstar.dachora_to_big_pink_fast,
+38,37,s02_alpha_pb,0x9D19,0x9E52,Big Pink,4406,2198,-2208,1963,1771,1771,235,super_metroid.routes.kpdr.brinstar.pink_to_ghz:play_dachora_entry_missile_charge_fast,r41..47,1770,,brinstar.charge_fast,"V11 charge_fast (1,770f; skips Big Pink Missile, PRKD needs +Missile)"
+39,38,s02_alpha_pb,0x9E52,0x9FBA,Green Hill Zone,1075,1012,-63,781,615,621,231,super_metroid.routes.kpdr.brinstar.early_brinstar:play_ghz_to_noob_clean,,,,,
+40,39,s02_alpha_pb,0x9FBA,0xA253,Noob Bridge,795,805,10,600,378,375,205,super_metroid.routes.kpdr.brinstar.ghz_to_red:play_noob_drops_search,,,,,
+41,40,s02_alpha_pb,0xA253,0xA2F7,Red Tower,617,616,-1,607,430,466,9,super_metroid.routes.kpdr.red_tower.beam_climb:play_prkd_red_ascent,,,,,PRKD climbs Red Tower with no HJ/Speed (V11 r127 has HJ/Speed)
+42,41,s02_alpha_pb,0xA2F7,0xA322,Hellway,506,506,0,403,228,199,103,super_metroid.routes.kpdr.red_tower.hellway_to_caterpillar:play_hellway_east_search,r128,396,110,super_metroid.routes.kpdr.red_tower.hellway_to_caterpillar:play_hellway_east_boost,V11 r128 uses Speed Booster (PRKD has no Speed yet)
+43,42,s02_alpha_pb,0xA322,0xA3AE,Caterpillar Room,435,435,0,346,177,270,89,super_metroid.routes.kpdr.red_tower.caterpillar_to_alpha_pb:play_caterpillar_descent,r129,496,-61,super_metroid.routes.kpdr.red_tower.caterpillar_to_alpha_pb:play_caterpillar_moonfall,V11 moonfall
+44,43,s02_alpha_pb,0xA3AE,0xA322,Alpha Power Bomb Room,980,980,0,825,641,643,155,super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_alpha_pb_collect_and_return,r130+131,964,16,super_metroid.routes.kpdr.red_tower.alpha_pb:play_alpha_pb_collect_search + super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_alpha_pb_return_fast,V11 alpha_pb collect+return
+45,44,s03_gravity,0xA322,0x962A,Caterpillar Room,1360,1221,-139,1120,968,1335,101,super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_caterpillar_to_elevator_searched,r132,1045,176,super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_caterpillar_to_elevator_searched,V11 r132 has no Cacatac Super farm
+46,45,s03_gravity,0x962A,0x948C,Red Brinstar Elevator Room,390,416,26,441,283,245,-25,super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed,r133,391,25,super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed,
+47,46,s03_gravity,0x948C,0x95FF,Crateria Kihunter Room,638,624,-14,600,444,451,24,super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_prkd_kihunter_to_moat,,,,,V11 r134..136 shinesparks across Moat/Ocean (PRKD has no Speed yet)
+48,47,s03_gravity,0x95FF,0x93FE,The Moat,848,848,0,835,572,572,13,super_metroid.routes.kpdr.wrecked_ship.moat:play_prkd_moat_to_west_ocean,,,,,PRKD CWJ Moat Missile (no Speed)
+49,48,s03_gravity,0x93FE,0xCA08,West Ocean,831,832,1,796,583,690,36,super_metroid.routes.kpdr.wrecked_ship.west_ocean:play_west_ocean_floor_run,,,,,PRKD West Ocean floor run (no Speed)
+50,49,s03_gravity,0xCA08,0xCAF6,Wrecked Ship Entrance,407,407,0,362,179,182,45,super_metroid.routes.kpdr.wrecked_ship.ws_entrance:play_ws_entrance_to_main,r137,397,10,as-recorded,
+51,50,s03_gravity,0xCAF6,0xCC6F,Wrecked Ship Main Shaft,1209,1209,0,805,646,682,404,super_metroid.routes.kpdr.wrecked_ship.ws_main:play_ws_main_to_basement,r138,1205,4,power-bomb-descent,
+52,51,s03_gravity,0xCC6F,0xCD13,Basement,1021,1023,2,554,347,344,469,super_metroid.routes.kpdr.wrecked_ship.ws_basement:play_ws_basement_stocked_arrival,r139,1024,-1,super_metroid.routes.kpdr.wrecked_ship.ws_basement:play_ws_basement_stocked_arrival,
+53,52,s03_gravity,0xCD13,0xCC6F,Phantoon's Room,7371,7961,590,3852,3641,2458,4109,wrecked_ship.phantoon_search,r140,5311,2650,wrecked_ship.phantoon_search,
+54,53,s03_gravity,0xCC6F,0xCAF6,Basement,600,597,-3,497,309,375,100,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_basement_to_main,r141,601,-4,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_basement_to_main,
+55,54,s03_gravity,0xCAF6,0xCDA8,Wrecked Ship Main Shaft,567,556,-11,425,260,301,131,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_main_to_west_super,,,,,
+56,55,s03_gravity,0xCDA8,0xCAF6,Wrecked Ship West Super Room,791,770,-21,710,519,540,60,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_west_super,,,,,
+57,56,s03_gravity,0xCAF6,0xCA52,Wrecked Ship Main Shaft,1258,1546,288,918,762,803,628,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_west_super_to_attic,r142,1462,84,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_main_to_attic,
+58,57,s03_gravity,0xCA52,0x93FE,Attic,1877,1322,-555,929,628,580,393,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_attic_to_ocean,r143,1862,-540,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_attic_to_ocean,
+59,58,s03_gravity,0x93FE,0x9461,West Ocean,1274,1349,75,944,767,720,405,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_ocean_to_pancakes,r144,992,357,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_ocean_to_pancakes,
+60,59,s03_gravity,0x9461,0x968F,Pancakes and Wavers Room,377,360,-17,301,141,141,59,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_pancakes_to_geemer,r145,366,-6,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_pancakes_to_geemer,
+61,60,s03_gravity,0x968F,0xC98E,Homing Geemer Room,282,271,-11,276,42,42,-5,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_geemer_to_bowling,r146,283,-12,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_geemer_to_bowling,
+62,61,s03_gravity,0xC98E,0xCE40,Bowling Alley,2786,2538,-248,2486,2335,2330,52,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_bowling_to_gravity,r147,2597,-59,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_bowling_to_gravity,
+63,62,s03_gravity,0xCE40,0x93FE,Gravity Suit Room,956,958,2,909,638,629,49,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_gravity_to_ocean,r148+149,949,9,super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_gravity_collect + super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_gravity_to_ocean,
+64,63,s04_wave,0x93FE,0x95FF,West Ocean,615,617,2,574,414,540,43,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_west_ocean_to_moat,r150,580,37,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_west_ocean_to_moat,
+65,64,s04_wave,0x95FF,0x948C,The Moat,382,434,52,337,163,163,97,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_moat_to_kihunter,r151,425,9,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_moat_to_kihunter,
+66,65,s04_wave,0x948C,0x962A,Crateria Kihunter Room,781,816,35,509,318,325,307,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_prkd_kihunter_to_elevator,r152,632,184,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_kihunter_to_elevator,
+67,66,s04_wave,0x962A,0xA322,Red Brinstar Elevator Room,371,386,15,323,92,93,63,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_elevator_to_caterpillar,r153,381,5,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_elevator_to_caterpillar,
+68,67,s04_wave,0xA322,0xA2F7,Caterpillar Room,937,945,8,823,667,771,122,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_caterpillar_to_hellway,r154,925,20,super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_caterpillar_to_hellway,
+69,68,s04_wave,0xA2F7,0xA253,Hellway,533,507,-26,352,177,177,155,super_metroid.routes.kpdr.red_tower.hellway_to_caterpillar:play_hellway_to_red_tower_search,r155,558,-51,red_tower.hellway_to_red_tower_search,
+70,69,s04_wave,0xA253,0xA3DD,Red Tower,1171,1147,-24,763,605,605,384,super_metroid.routes.kpdr.red_tower.red_stack:play_prkd_red_tower_to_skree,r156..160,1714,,red_tower.hellway_to_skree_maridia,
+71,70,s04_wave,0xA3DD,0xA408,Skree Boost Room,360,360,0,319,152,144,41,super_metroid.routes.kpdr.red_tower.below_spazer_west:play_prkd_skree_to_below_spazer,r161,496,-136,tape+idle:0,
+72,71,s04_wave,0xA408,0xA447,Below Spazer,1291,863,-428,501,350,356,362,super_metroid.routes.kpdr.spazer.approach:play_prkd_below_spazer_to_spazer,,,,,
+73,72,s04_wave,0xA447,0xA408,Spazer Room,1223,1167,-56,683,520,780,484,super_metroid.routes.kpdr.spazer.collect:play_prkd_spazer_collect_return,,,,,
+74,73,s04_wave,0xA408,0xCF54,Below Spazer,1410,1409,-1,582,423,150,827,super_metroid.routes.kpdr.spazer.drop:play_spazer_top_to_west,r162,407,1002,red_tower.below_spazer_east_search,V11 enters from lower west floor (skipped Spazer); PRKD drops from Spazer
+75,74,s04_wave,0xCF54,0xCEFB,West Maridia Tube Tunnel,213,219,6,215,47,48,4,super_metroid.routes.kpdr.red_tower.red_stack:play_west_to_glass,r163,213,6,tape+idle:0,
+76,75,s04_wave,0xCEFB,0xCF80,Maridia Tube,491,516,25,412,241,241,104,super_metroid.routes.kpdr.maridia.entry:play_prkd_tube_break_east,,,,,
+77,76,s04_wave,0xCF80,0xA6A1,Boyon Gate Hall,264,263,-1,247,41,41,16,super_metroid.routes.kpdr.red_tower.red_stack:play_east_to_warehouse,r235,881,-618,maridia.boyon_gate_reliable,
+78,77,s04_wave,0xA6A1,0xA7DE,Warehouse Entrance,381,382,1,280,77,77,102,super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_warehouse_down_to_business,r236,383,-1,norfair.warehouse_down_to_business,
+79,78,s04_wave,0xA7DE,0xAA41,Business Center,970,1013,43,891,695,696,122,super_metroid.routes.kpdr.kraid.collect_hijump:play_business_to_hj_shaft_fast,,,,,"V11 r84 bundles Business->HJ->Cathedral (4,446f)"
+80,79,s04_wave,0xAA41,0xA9E5,Hi Jump Energy Tank Room,710,695,-15,886,706,699,-191,super_metroid.routes.kpdr.kraid.collect_hijump:play_hj_shaft_to_hj_room_fast,,,,,bundled in V11 r84
+81,80,s04_wave,0xA9E5,0xAA41,Hi Jump Boots Room,918,897,-21,753,577,585,144,super_metroid.routes.kpdr.kraid.return_hijump:play_prkd_hj_room_to_shaft,,,,,bundled in V11 r84
+82,81,s04_wave,0xAA41,0xA7DE,Hi Jump Energy Tank Room,1490,1490,0,488,321,289,1002,super_metroid.routes.kpdr.kraid.return_hijump:play_hj_shaft_to_business_fast,,,,,bundled in V11 r84
+83,82,s04_wave,0xA7DE,0xA815,Business Center,495,403,-92,406,202,215,-3,super_metroid.routes.kpdr.ice.business_to_gate:play_prkd_business_to_ice_gate,r111,458,-55,norfair.business_floor_to_ice_gate_v11,
+84,83,s04_wave,0xA815,0xA75D,Ice Beam Gate Room,439,442,3,375,216,227,67,super_metroid.routes.kpdr.ice.gate_to_acid:play_prkd_ice_gate_to_acid,r112,395,47,norfair.ice_gate_to_acid,
+85,84,s04_wave,0xA75D,0xA8B9,Ice Beam Trippers Room,880,719,-161,344,174,176,375,super_metroid.routes.kpdr.ice.acid_to_snake:play_ice_acid_to_snake,r113,652,67,norfair.ice_acid_to_snake,
+86,85,s04_wave,0xA8B9,0xA890,Ice Beam Snake Room,813,910,97,360,198,257,550,super_metroid.routes.kpdr.ice.fast_route:play_ice_snake_to_ice_fast,r114..115,848,,norfair.ice_snake_to_ice_fast,V11 r114..115 (848f for Snake+Ice pickup)
+87,86,s04_wave,0xA890,0xA8B9,Ice Beam Room,219,219,0,666,497,487,-447,super_metroid.routes.kpdr.ice.fast_route:play_ice_to_snake_fast,,,,,"bundled in V11 r116..119 (1,419f for R87-R90 vs PRKD 1,459f)"
+88,87,s04_wave,0xA8B9,0xA75D,Ice Beam Snake Room,411,411,0,387,229,233,24,super_metroid.routes.kpdr.ice.fast_route:play_ice_snake_to_acid_fast,,,,,bundled in V11 r116..119
+89,88,s04_wave,0xA75D,0xA815,Ice Beam Trippers Room,495,495,0,336,150,152,159,super_metroid.routes.kpdr.ice.fast_route:play_ice_acid_to_gate_mockball,,,,,bundled in V11 r116..119
+90,89,s04_wave,0xA815,0xA7DE,Ice Beam Gate Room,334,334,0,372,208,206,-38,super_metroid.routes.kpdr.ice.fast_route:play_ice_gate_run_to_business,r116..119,1419,,norfair.ice_return_mockball,"V11 r116..119 (1,419f for R87-R90 vs PRKD 1,459f)"
+91,90,s04_wave,0xA7DE,0xA7B3,Business Center,316,316,0,240,61,62,76,super_metroid.routes.kpdr.norfair.cathedral:play_business_ice_lip_to_cathedral,r84,4446,-4130,norfair.business_hijump_to_cathedral_fast,
+92,91,s04_wave,0xA7B3,0xA788,Cathedral Entrance,567,567,0,459,291,290,108,norfair.cathedral_entrance_fast,r85,570,-3,norfair.cathedral_entrance_fast,
+93,92,s04_wave,0xA788,0xAFA3,Cathedral,588,657,69,528,325,325,129,norfair.cathedral_fast,r86,674,-17,norfair.cathedral_fast,
+94,93,s04_wave,0xAFA3,0xACB3,Rising Tide,1653,2144,491,616,443,439,1528,super_metroid.routes.kpdr.norfair.rising_tide:play_rising_tide_to_bubble,r87,963,1181,norfair.rising_tide_no_hijump,
+95,94,s04_wave,0xACB3,0xB07A,Bubble Mountain,630,637,7,721,561,419,-84,super_metroid.routes.kpdr.norfair._to_bat_cave_mid:play_prkd_bubble_to_bat_cave,r88..93,609,,norfair.bubble_to_bat_climb,
+96,95,s04_wave,0xB07A,0xACF0,Bat Cave,435,653,218,375,188,182,278,norfair.bat_cave_to_speed_fast,r94..95,423,,norfair.bat_cave_to_speed_fast,
+97,96,s04_wave,0xACF0,0xAD1B,Speed Booster Hall,996,1028,32,759,575,645,269,norfair.speed_hall_to_speed_room,r96,1716,,norfair.speed_hall_to_speed,"V11 r96 (1,716f for Hall+Speed pickup vs PRKD R97+R98 = 2,095f)"
+98,97,s04_wave,0xAD1B,0xACF0,Speed Booster Room,1099,1078,-21,726,514,514,352,super_metroid.routes.kpdr.norfair.speed_return:play_speed_pickup_to_hall,,,,,bundled in V11 r96 (collect) + r97..98 (exit)
+99,98,s04_wave,0xACF0,0xB07A,Speed Booster Hall,621,624,3,539,338,338,85,super_metroid.routes.kpdr.norfair.speed_return:play_speed_hall_to_bat_cave,r97..98,964,,norfair.speed_room_to_bat_cave,V11 r97..98 (964f for Speed exit+Hall return)
+100,99,s04_wave,0xB07A,0xACB3,Bat Cave,1199,1361,162,547,382,394,814,super_metroid.routes.kpdr.norfair.speed_return:play_prkd_bat_cave_return_ridley_stock,r99,2524,-1163,norfair.bat_cave_return_five_supers,
+101,100,s04_wave,0xACB3,0xAD5E,Bubble Mountain,322,354,32,312,114,114,42,norfair.bubble_to_single_searched,r100,313,41,norfair.bubble_to_single_searched,
+102,101,s04_wave,0xAD5E,0xADAD,Single Chamber,468,470,2,392,176,175,78,norfair.single_to_double_searched,r101,464,6,norfair.single_to_double_searched,
+103,102,s04_wave,0xADAD,0xADDE,Double Chamber,966,771,-195,931,761,768,-160,super_metroid.routes.kpdr.wave.double_to_wave:play_double_chamber_to_wave_skip_pack,r102..103,1576,,norfair.double_to_wave_searched,"V11 r102..103 includes Wave pickup (1,576f vs PRKD R103+R104 = 1,488f)"
+104,103,s04_wave,0xADDE,0xADAD,Wave Beam Room,747,727,-20,700,509,585,27,super_metroid.routes.kpdr.wave.wave_to_double:play_wave_pickup_to_double_chamber,r104,259,,norfair.wave_to_double_searched,V11 r104 exit only (259f; pickup in r102..103)
+105,104,s05_ridley,0xADAD,0xAD5E,Double Chamber,657,607,-50,483,272,269,124,norfair.double_to_single_searched,r105,559,48,norfair.double_to_single_searched,
+106,105,s05_ridley,0xAD5E,0xAE07,Single Chamber,400,388,-12,374,174,172,14,super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_single_chamber_to_spiky,,,,,
+107,106,s05_ridley,0xAE07,0xAE32,Spiky Platforms Tunnel,546,592,46,654,484,509,-62,super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_spiky_platforms_to_volcano,,,,,
+108,107,s05_ridley,0xAE32,0xAE74,Volcano Room,700,717,17,624,449,442,93,super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_volcano_to_kronic,,,,,
+109,108,s05_ridley,0xAE74,0xAF14,Kronic Boost Room,1114,918,-196,510,347,290,408,super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_kronic_boost_high_bomb,r246,881,37,norfair.kronic_boost_direct,
+110,109,s05_ridley,0xAF14,0xAF3F,Lava Dive Room,1236,1236,0,629,412,298,607,super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_lava_dive,r247,960,276,norfair.lava_dive_direct,
+111,110,s05_ridley,0xAF3F,0xB236,Lower Norfair Elevator,430,430,0,305,79,84,125,norfair.ln_elevator_down,r248,418,12,norfair.ln_elevator_down,
+112,111,s05_ridley,0xB236,0xB3A5,Main Hall,1110,1110,0,896,710,710,214,super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_main_hall_east,,,,,
+113,112,s05_ridley,0xB3A5,0xB457,Fast Pillars Setup Room,623,624,1,532,375,705,92,super_metroid.routes.kpdr.norfair.lower_norfair_gauntlet:play_prkd_fast_pillars_setup,r259,229,395,norfair.fast_pillars_direct,
+114,113,s05_ridley,0xB457,0xB4AD,Pillar Room,1178,1197,19,406,214,218,791,super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_pillar_room,r260,885,312,norfair.pillar_room_direct,
+115,114,s05_ridley,0xB4AD,0xB4E5,The Worst Room In The Game,1023,1075,52,888,647,675,187,super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_worst_room,r261,850,225,norfair.worst_room_direct,
+116,115,s05_ridley,0xB4E5,0xB585,Amphitheatre,1187,1210,23,921,727,723,289,super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_amphitheatre,r262,1224,-14,norfair.amphitheatre_direct,
+117,116,s05_ridley,0xB585,0xB5D5,Red Kihunter Shaft,1636,1681,45,1141,955,964,540,super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_red_kihunter,r263..265,1620,,norfair.red_kihunter_direct,
+118,117,s05_ridley,0xB5D5,0xB62B,Wasteland,1376,1376,0,1038,867,827,338,super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_wasteland,r266,1787,-411,norfair.wasteland_direct,
+119,118,s05_ridley,0xB62B,0xB482,Metal Pirates Room,2069,2069,0,915,753,975,1154,super_metroid.routes.kpdr.norfair.lower_norfair_gauntlet:play_metal_pirates_from_door,r267..268,1013,,norfair.metal_pirates_from_door,
+120,119,s05_ridley,0xB482,0xB37A,Plowerhouse Room,545,542,-3,322,153,153,220,super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_plowerhouse,r269,487,55,norfair.plowerhouse_west,
+121,120,s05_ridley,0xB37A,0xB32E,Lower Norfair Farming Room,708,760,52,802,494,492,-42,super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_farming_to_ridley,r270,974,-214,norfair.ln_farming_to_ridley,
+122,121,s06_kraid_varia,0xB32E,0xB37A,Ridley's Room,6901,7037,136,3864,3647,4200,3173,super_metroid.combat.prkd_ridley:play_prkd_ridley,r274,407,6630,norfair.ridley_room_return,
+123,122,s06_kraid_varia,0xB37A,0xB482,Lower Norfair Farming Room,1011,1224,213,575,412,419,649,super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_ln_farming_return,r275,708,516,norfair.ln_farming_return,
+124,123,s06_kraid_varia,0xB482,0xB62B,Plowerhouse Room,684,684,0,370,200,210,314,super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_plowerhouse_return,r276,707,-23,norfair.plowerhouse_return,
+125,124,s06_kraid_varia,0xB62B,0xB5D5,Metal Pirates Room,433,415,-18,335,138,156,80,super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_metal_pirates_return,r277,477,-62,norfair.metal_pirates_return,
+126,125,s06_kraid_varia,0xB5D5,0xB585,Wasteland,1266,1362,96,980,813,731,382,super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_wasteland_return,r278,1602,-240,norfair.wasteland_return,
+127,126,s06_kraid_varia,0xB585,0xB6EE,Red Kihunter Shaft,1765,1728,-37,1084,906,937,644,super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_red_kihunter_return,r279,1803,-75,norfair.red_kihunter_return,
+128,127,s06_kraid_varia,0xB6EE,0xB510,Lower Norfair Fireflea Room,721,761,40,554,390,403,207,super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_fireflea_return,r280,1067,-306,norfair.fireflea_return,
+129,128,s06_kraid_varia,0xB510,0xB656,Lower Norfair Spring Ball Maze,450,463,13,379,183,214,84,super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_spring_ball_maze_return,r281,678,-215,norfair.spring_ball_maze_direct,
+130,129,s06_kraid_varia,0xB656,0xAD5E,Three Musketeers' Room,1310,1369,59,958,729,695,411,super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_three_musketeers_return,r282,1283,86,norfair.three_musketeers_return,
+131,130,s06_kraid_varia,0xAD5E,0xACB3,Single Chamber,1436,1451,15,869,679,692,582,super_metroid.routes.kpdr.norfair.business_frog:play_prkd_single_chamber_return,r283,1362,89,norfair.single_chamber_return,V11 r283 LN escape return (has SJ)
+132,131,s06_kraid_varia,0xACB3,0xAF72,Bubble Mountain,915,814,-101,624,458,415,190,super_metroid.routes.kpdr.norfair.business_frog:play_prkd_bubble_direct_to_farm,r107,1052,-238,norfair.bubble_to_farm_searched,
+133,132,s06_kraid_varia,0xAF72,0xB106,Upper Norfair Farming Room,314,314,0,271,99,100,43,super_metroid.routes.kpdr.norfair.business_frog:play_un_farm_to_frog_speedway,r287,306,8,norfair.un_farm_to_frog_speedway,
+134,133,s06_kraid_varia,0xB106,0xB167,Frog Speedway,419,420,1,372,216,240,48,super_metroid.routes.kpdr.norfair.business_frog:play_frog_speedway_return,r288,419,1,norfair.frog_speedway_return,
+135,134,s06_kraid_varia,0xB167,0xA7DE,Frog Savestation,281,281,0,214,43,45,67,super_metroid.routes.kpdr.norfair.business_frog:play_frog_save_return,r289,281,0,norfair.frog_save_return,
+136,135,s06_kraid_varia,0xA7DE,0xA6A1,Business Center,1054,981,-73,901,697,706,80,norfair.business_super_to_warehouse_search,r120,813,168,norfair.business_super_to_warehouse_search,V11 r120 business_super_to_warehouse_search (no SJ!)
+137,136,s06_kraid_varia,0xA6A1,0xA471,Warehouse Entrance,772,771,-1,545,380,390,226,super_metroid.routes.kpdr.kraid.varia_return:play_prkd_warehouse_to_zeela,r61..68,798,,kraid.warehouse_direct,
+138,137,s06_kraid_varia,0xA471,0xA4DA,Warehouse Zeela Room,815,815,0,455,295,304,360,super_metroid.routes.kpdr.kraid.varia_return:play_prkd_zeela_to_kihunter,r69,1109,-294,kraid.zeela_to_kihunter_clean,
+139,138,s06_kraid_varia,0xA4DA,0xA521,Warehouse Kihunter Room,721,623,-98,423,209,225,200,super_metroid.routes.kpdr.kraid.varia_return:play_prkd_kihunter_to_baby_kraid,r70,723,-100,kraid.kihunter_to_baby,
+140,139,s06_kraid_varia,0xA521,0xA56B,Baby Kraid Room,1448,1390,-58,372,213,212,1018,super_metroid.routes.kpdr.kraid.from_kraid:play_baby_kraid_to_eye_clean,r71,1709,-319,kraid.baby_kraid_to_eye_clean,
+141,140,s06_kraid_varia,0xA56B,0xA59F,Kraid Eye Door Room,446,459,13,336,175,177,123,super_metroid.routes.kpdr.kraid.to_kraid:play_eye_to_kraid_searched,r72,450,9,kraid.eye_door_searched,
+142,141,s06_kraid_varia,0xA59F,0xA6E2,Kraid Room,3130,1807,-1323,1395,1237,1294,412,super_metroid.routes.kpdr.kraid.varia_return:play_prkd_kraid_to_varia,r73,1796,11,kraid.adaptive_kill,V11 kraid.adaptive_kill (needs Supers for quick-kill)
+143,142,s06_kraid_varia,0xA6E2,0xA59F,Varia Suit Room,824,824,0,822,656,653,2,super_metroid.routes.kpdr.kraid.varia_return:play_prkd_varia_collect_and_return,r74+75,829,-5,kraid.varia_collect_prompt + kraid.varia_to_kraid_searched,V11 varia_collect + varia_to_kraid
+144,143,s07_draygon,0xA59F,0xA56B,Kraid Room,293,293,0,289,125,135,4,kraid.kraid_to_eye_searched,r76,304,-11,kraid.kraid_to_eye_searched,
+145,144,s07_draygon,0xA56B,0xA521,Kraid Eye Door Room,808,335,-473,315,146,134,20,kraid.eye_to_baby_tas,r77,340,-5,kraid.eye_to_baby_tas,V11 TAS follow: kraid.eye_to_baby_tas
+146,145,s07_draygon,0xA521,0xA4DA,Baby Kraid Room,1271,444,-827,438,217,215,6,kraid.baby_kraid_return_tas,r78,509,-65,kraid.baby_kraid_return_tas,V11 TAS follow: kraid.baby_kraid_return_tas
+147,146,s07_draygon,0xA4DA,0xA471,Warehouse Kihunter Room,925,329,-596,340,185,187,-11,kraid.kihunter_return_tas,r79,315,14,kraid.kihunter_return_tas,V11 TAS follow: kraid.kihunter_return_tas
+148,147,s07_draygon,0xA471,0xA6A1,Warehouse Zeela Room,594,594,0,434,281,319,160,super_metroid.routes.kpdr.kraid.varia_return:play_prkd_zeela_return,r82,606,-12,kraid.zeela_return_clean,
+149,148,s07_draygon,0xA6A1,0xCF80,Warehouse Entrance,490,488,-2,350,181,179,138,super_metroid.routes.kpdr.kraid.varia_return:play_prkd_warehouse_east_to_boyon,r291,330,158,red_tower.warehouse_return,V11 red_tower.warehouse_return
+150,149,s07_draygon,0xCF80,0xCEFB,Boyon Gate Hall,244,244,0,209,42,42,35,red_tower.boyon_return,r292,208,36,red_tower.boyon_return,
+151,150,s07_draygon,0xCEFB,0xCFC9,Maridia Tube,581,581,0,334,91,91,247,super_metroid.routes.kpdr.maridia.entry:play_prkd_broken_tube_to_main_street,r164..199,864,,super_metroid.routes.kpdr.maridia.entry:play_tube_direct,V11 tube_direct breaks glass too; PRKD glass already broken
+152,151,s07_draygon,0xCFC9,0xD017,Main Street,455,453,-2,361,163,169,92,super_metroid.routes.kpdr.maridia.main_street:play_prkd_main_street_to_fish_tank,,,,,
+153,152,s07_draygon,0xD017,0xD0B9,Fish Tank,1060,1319,259,326,137,146,993,super_metroid.routes.kpdr.maridia.main_street:play_prkd_fish_tank_to_everest,,,,,
+154,153,s07_draygon,0xD0B9,0xD1A3,Mt. Everest,992,862,-130,455,288,284,407,super_metroid.routes.kpdr.maridia.entry:play_prkd_everest_from_fish_tank,r201,1243,-381,super_metroid.routes.kpdr.maridia.entry:play_everest_short_sparks,
+155,154,s07_draygon,0xD1A3,0xD5A7,Crab Shaft,525,500,-25,367,182,184,133,super_metroid.routes.kpdr.maridia.entry:play_prkd_crab_shaft,r202,699,-199,super_metroid.routes.kpdr.maridia.entry:play_crab_shaft_direct,
+156,155,s07_draygon,0xD5A7,0xD617,Aqueduct,938,912,-26,576,427,419,336,super_metroid.routes.kpdr.maridia.entry:play_prkd_aqueduct_walljump,r203,905,7,super_metroid.routes.kpdr.maridia.entry:play_aqueduct_short_spark,
+157,156,s07_draygon,0xD617,0xD95E,Botwoon Hallway,712,710,-2,562,352,311,148,super_metroid.routes.kpdr.maridia.entry:play_botwoon_hallway_direct,r204,713,-3,super_metroid.routes.kpdr.maridia.entry:play_botwoon_hallway_direct,
+158,157,s07_draygon,0xD95E,0xD7E4,Botwoon's Room,2103,1897,-206,1080,856,791,817,super_metroid.combat.botwoon:play_botwoon_stocked,r205,3090,-1193,super_metroid.combat.botwoon:play_botwoon_stocked,
+159,158,s07_draygon,0xD7E4,0xD913,Botwoon Energy Tank Room,1145,1196,51,1155,953,1052,41,super_metroid.routes.kpdr.maridia.halfie_climb:play_botwoon_etank_to_halfie,,,,,"bundled in V11 r206..208 (2,184f vs PRKD R159-R161 = 2,136f)"
+160,159,s07_draygon,0xD913,0xD72A,Halfie Climb Room,352,361,9,343,164,170,18,super_metroid.routes.kpdr.maridia.halfie_climb:play_halfie_charge_to_colosseum,,,,,bundled in V11 r206..208
+161,160,s07_draygon,0xD72A,0xD78F,Colosseum,639,613,-26,519,350,352,94,super_metroid.routes.kpdr.maridia.halfie_climb:play_colosseum_spark_to_precious,r206..208,2184,,super_metroid.routes.kpdr.maridia.halfie_climb:play_etank_halfie_chain,"V11 r206..208 (2,184f for R159-R161 vs PRKD 2,136f)"
+162,161,s07_draygon,0xD78F,0xDA60,The Precious Room,849,823,-26,455,225,224,368,maridia.precious_direct,r209,848,-25,maridia.precious_direct,
+163,162,s07_draygon,0xDA60,0xD78F,Draygon's Room,4541,4389,-152,2978,2760,2734,1411,super_metroid.combat.prkd_draygon:play_draygon_prkd_shinespark,r210,3746,,maridia.draygon_clean,V11 draygon_clean exits to SJ room; PRKD exits back to Precious
+164,163,s08_g4,0xD78F,0xD72A,The Precious Room,325,325,0,336,156,177,-11,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_precious_return,r214,354,-29,super_metroid.routes.kpdr.maridia.space_jump_run:play_precious_climb_searched,
+165,164,s08_g4,0xD72A,0xD913,Colosseum,1593,1590,-3,507,331,360,1083,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_colosseum_return,r215,2309,-719,super_metroid.routes.kpdr.maridia.space_jump_run:play_colosseum_recharge_searched,
+166,165,s08_g4,0xD913,0xD7E4,Halfie Climb Room,335,330,-5,340,163,164,-10,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_halfie_to_botwoon_etank,,,,,
+167,166,s08_g4,0xD7E4,0xD95E,Botwoon Energy Tank Room,543,542,-1,365,200,200,177,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_etank_return,,,,,
+168,167,s08_g4,0xD95E,0xD617,Botwoon's Room,354,354,0,253,79,90,101,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_room_return,,,,,
+169,168,s08_g4,0xD617,0xD5A7,Botwoon Hallway,480,486,6,444,270,290,42,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_hallway_return,,,,,
+170,169,s08_g4,0xD5A7,0xD1A3,Aqueduct,583,597,14,396,224,221,201,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_aqueduct_return,,,,,
+171,170,s08_g4,0xD1A3,0xD0B9,Crab Shaft,407,436,29,380,173,195,56,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_crab_shaft_return,,,,,
+172,171,s08_g4,0xD0B9,0xD104,Mt. Everest,2177,1958,-219,472,305,304,1486,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_everest_to_red_fish,,,,,
+173,172,s08_g4,0xD104,0xA322,Red Fish Room,926,680,-246,655,421,415,25,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_red_fish_to_caterpillar,,,,,
+174,173,s08_g4,0xA322,0x962A,Caterpillar Room,920,924,4,842,699,700,82,super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_caterpillar_from_red_fish,r303,1093,-169,red_tower.caterpillar_to_elevator,V11 r303 has SJ (PRKD enters from Red Fish)
+175,174,s08_g4,0x962A,0x948C,Red Brinstar Elevator Room,342,351,9,315,150,157,36,super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed,r304,399,-48,red_tower.red_elevator_to_crateria,
+176,175,s08_g4,0x948C,0x95D4,Crateria Kihunter Room,540,507,-33,387,235,254,120,super_metroid.routes.kpdr.tourian.entry:play_prkd_crateria_kihunter_return,r305,700,-193,tourian.crateria_kihunter_return,
+177,176,s08_g4,0x95D4,0x91F8,Crateria Tube,306,293,-13,269,25,24,24,tourian.crateria_tube_return,r306,296,-3,tourian.crateria_tube_return,
+178,177,s08_g4,0x91F8,0x92FD,Landing Site,1595,1599,4,461,233,233,1138,super_metroid.routes.kpdr.tourian.entry:play_prkd_landing_site_gunship_refill,r307,1600,-1,tourian.landing_site_gunship_refill,V11 Gunship refill
+179,178,s08_g4,0x92FD,0x990D,Parlor and Alcatraz,680,680,0,472,310,191,208,super_metroid.routes.kpdr.tourian.entry:play_prkd_parlor_to_terminator,r308,716,-36,tourian.parlor_to_terminator,
+180,179,s08_g4,0x990D,0x99BD,Terminator Room,415,415,0,370,191,191,45,tourian.terminator_to_green_pirates,r309,425,-10,tourian.terminator_to_green_pirates,
+181,180,s08_g4,0x99BD,0xA5ED,Green Pirates Shaft,647,647,0,706,552,427,-59,tourian.green_pirates_fast,r310,647,0,tourian.green_pirates_fast,
+182,181,s08_g4,0xA5ED,0xA66A,Statues Hallway,392,392,0,406,189,210,-14,tourian.statues_hallway_sprint,r311,392,0,tourian.statues_hallway_sprint,
+183,182,s08_g4,0xA66A,0xDAAE,Statues Room,3234,3233,-1,3278,3070,3077,-45,tourian.statues_room_to_tourian,r312,3234,-1,tourian.statues_room_to_tourian,
+184,183,s09_big_boy,0xDAAE,0xDAE1,Tourian First Room,887,887,0,755,598,601,132,tourian.first_room_direct,r313..315,887,,tourian.first_room_direct,
+185,184,s09_big_boy,0xDAE1,0xDB31,Metroid Room 1,521,519,-2,630,470,646,-111,super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_1_searched,,,,,"bundled in V11 r316..319 (2,128f vs PRKD R185-R188 = 2,064f)"
+186,185,s09_big_boy,0xDB31,0xDB7D,Metroid Room 2,411,517,106,379,208,210,138,super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_2_searched,,,,,bundled in V11 r316..319
+187,186,s09_big_boy,0xDB7D,0xDBCD,Metroid Room 3,636,634,-2,561,400,484,73,super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_3_searched,,,,,bundled in V11 r316..319
+188,187,s09_big_boy,0xDBCD,0xDC19,Metroid Room 4,496,557,61,582,372,421,-25,super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_4_searched,r316..319,2128,,super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_rooms_searched,"V11 r316..319 (2,128f for R185-R188 vs PRKD 2,064f)"
+189,188,s09_big_boy,0xDC19,0xDC65,Tourian Hopper Room,368,476,108,273,108,108,203,super_metroid.routes.kpdr.tourian.searched:play_hopper_room_searched,r320,303,173,super_metroid.routes.kpdr.tourian.searched:play_hopper_room_searched,
+190,189,s09_big_boy,0xDC65,0xDCB1,Dust Torizo Room,271,279,8,274,101,110,5,super_metroid.routes.kpdr.tourian.searched:play_dust_torizo_searched,r321,271,8,super_metroid.routes.kpdr.tourian.searched:play_dust_torizo_searched,
+191,190,s09_big_boy,0xDCB1,0xDCFF,Big Boy Room,3058,3119,61,1527,1319,1317,1592,super_metroid.routes.kpdr.tourian.searched:play_big_boy_searched,r322..323,3191,,super_metroid.routes.kpdr.tourian.searched:play_big_boy_searched,
+192,191,s10_ship,0xDCFF,0xDDC4,Seaweed Room,1175,1140,-35,307,115,75,833,super_metroid.routes.kpdr.tourian.searched:play_seaweed_to_eye_after_skip,r326,259,,super_metroid.routes.kpdr.tourian.searched:play_seaweed_to_eye_searched,"V11 r326 is direct (259f); with Recharge r324+325+326 = 1,132f"
+193,192,s10_ship,0xDDC4,0xDDF3,Tourian Eye Door Room,618,618,0,581,422,429,37,super_metroid.routes.kpdr.tourian.searched:play_eye_door_searched,r327,573,45,super_metroid.routes.kpdr.tourian.searched:play_eye_door_searched,
+194,193,s10_ship,0xDDF3,0xDD58,Rinka Shaft,445,445,0,294,116,119,151,tourian.rinka_shaft_direct,r328..330,406,,tourian.rinka_shaft_direct,
+195,194,s10_ship,0xDD58,0xDE4D,Mother Brain Room,16549,16690,141,14667,14503,14610,2023,super_metroid.combat.prkd_mother_brain:play_prkd_mother_brain_full,r331+332,13799,,super_metroid.routes.kpdr.tourian.metroid_rooms:play_mother_brain_phase12_dodging + escape.mb3_close,V11 r331+332 has Plasma Beam (PRKD has Spazer)
+196,195,s10_ship,0xDE4D,0xDE7A,Tourian Escape Room 1,293,274,-19,305,130,128,-31,escape.room1_tas,r333,293,-19,escape.room1_tas,
+197,196,s10_ship,0xDE7A,0xDEA7,Tourian Escape Room 2,334,261,-73,270,96,120,-9,escape.room2_tas,r334,257,4,escape.room2_tas,
+198,197,s10_ship,0xDEA7,0xDEDE,Tourian Escape Room 3,846,1080,234,542,368,367,538,escape.room3_tas,r335,440,640,escape.room3_tas,
+199,198,s10_ship,0xDEDE,0x96BA,Tourian Escape Room 4,1942,1881,-61,1149,960,970,732,escape.room4_tas,r336,1204,677,escape.room4_tas,
+200,199,s10_ship,0x96BA,0x92FD,Climb,580,581,1,483,318,360,98,escape.climb_spark,r337,498,83,escape.climb_spark,V11 escape.climb_spark
+201,200,s10_ship,0x92FD,0x91F8,Parlor and Alcatraz,726,721,-5,703,546,544,18,escape.parlor_beam,r338,728,-7,escape.parlor_beam,
+202,201,s10_ship,0x91F8,Ship,Landing Site,935,950,15,890,892,812,60,super_metroid.combat.escape:play_ship_launch_searched,r339,875,75,super_metroid.combat.escape:play_ship_launch_searched,

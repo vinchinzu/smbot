@@ -1,0 +1,181 @@
+--- a/cores/snes/cpuexec.cpp
++++ b/cores/snes/cpuexec.cpp
+@@ -210,6 +210,10 @@
+ bool8 finishedFrame = false;
+ #endif
+ 
++// fastsnes.cpp: exact fast-forward of a wait-for-interrupt spin loop.
++extern uint32 fs_idle_pc, fs_ops;
++void fs_idle_arrive (void);
++
+ void S9xMainLoop (void)
+ {
+ #ifdef LAGFIX
+@@ -290,6 +294,9 @@
+ 		if (CPU.Flags & SCAN_KEYS_FLAG)
+ 			break;
+ 
++		if (Registers.PBPC == fs_idle_pc)
++			fs_idle_arrive();
++
+ 		uint8				Op;
+ 		struct	SOpcodes	*Opcodes;
+ 
+@@ -322,6 +329,7 @@
+ #endif
+ 		Registers.PCw++;
+ 		(*Opcodes[Op].S9xOpcode)();
++		fs_ops++;
+ 
+ 		if (Settings.SA1)
+ 			S9xSA1MainLoop();
+--- a/cores/snes/apu/apu.cpp
++++ b/cores/snes/apu/apu.cpp
+@@ -205,6 +205,8 @@
+ #define APU_NUMERATOR_PAL			34176
+ #define APU_DENOMINATOR_PAL			709379
+ 
++extern "C" int fs_skip_dsp;
++
+ namespace SNES
+ {
+ #include "bapu/dsp/blargg_endian.h"
+@@ -668,6 +670,11 @@
+ void S9xAPUEndScanline (void)
+ {
+ 	S9xAPUExecute();
++	if (fs_skip_dsp)
++	{
++		SNES::dsp.clock = 0;
++		return;
++	}
+ 	SNES::dsp.synchronize();
+ 
+ 	if (SNES::dsp.spc_dsp.sample_count() >= APU_MINIMUM_SAMPLE_BLOCK || !spc::sound_in_sync)
+--- a/cores/snes/apu/bapu/dsp/sdsp.hpp
++++ b/cores/snes/apu/bapu/dsp/sdsp.hpp
+@@ -1,9 +1,17 @@
+ #include "SPC_DSP.h"
+ #include <stdio.h>
+ 
++extern "C" int fs_skip_dsp;
++extern "C" uint64_t fs_dsp_reads;
++
+ class DSP : public Processor {
+ public:
+   inline uint8 read(uint8 addr) {
++    if (fs_skip_dsp) {
++      fs_dsp_reads++;
++      clock = 0;
++      return spc_dsp.read(addr);
++    }
+     synchronize ();
+     return spc_dsp.read(addr);
+   }
+@@ -16,6 +24,11 @@
+   }
+ 
+   inline void write(uint8 addr, uint8 data) {
++    if (fs_skip_dsp) {
++      clock = 0;
++      spc_dsp.write(addr, data);
++      return;
++    }
+     synchronize ();
+     spc_dsp.write(addr, data);
+   }
+--- a/cores/snes/apu/bapu/smp/smp.cpp
++++ b/cores/snes/apu/bapu/smp/smp.cpp
+@@ -40,8 +40,91 @@
+ #endif
+ }
+ 
++extern "C" int fs_smp_idle_skip;
++extern "C" uint64_t fs_smp_skipped;
++
++template<unsigned F>
++static inline uint32_t fs_timer_cycles_to_fire(const SMP::Timer<F> &t) {
++  if (!t.enable) return 0x7fffffffu;
++  uint32_t s2_need = ((uint32_t)t.target - (uint32_t)t.stage2_ticks) & 0xffu;
++  if (s2_need == 0) s2_need = 256u;
++  return (F - (uint32_t)t.stage1_ticks) + (s2_need - 1u) * F;
++}
++
++template<unsigned F>
++static inline void fs_advance_timer(SMP::Timer<F> &t, uint32_t clocks) {
++  uint32_t s1 = (uint32_t)t.stage1_ticks + clocks;
++  uint32_t ticks = s1 / F;
++  t.stage1_ticks = (uint8_t)(s1 % F);
++  if (!ticks || !t.enable) return;
++  uint32_t period = t.target ? (uint32_t)t.target : 256u;
++  uint32_t first = ((uint32_t)t.target - (uint32_t)t.stage2_ticks) & 0xffu;
++  if (first == 0) first = 256u;
++  if (ticks < first) {
++    t.stage2_ticks = (uint8_t)(t.stage2_ticks + ticks);
++  } else {
++    uint32_t rem = ticks - first;
++    uint32_t fires = 1u + rem / period;
++    t.stage2_ticks = (uint8_t)(rem % period);
++    t.stage3_ticks = (uint8_t)((t.stage3_ticks + fires) & 15u);
++  }
++}
++
++// Exact fast-forward of SPC700 timer-wait loops:
++//   EC FD/FE/FF 00 ; F0 FB   (MOV Y, !$00FD..FF ; BEQ -5, 8 cycles/pass)
++//   E4/EB/F8 FD/FE/FF ; F0 FC (MOV A/Y/X, $FD..FF ; BEQ -4, 7 cycles/pass, direct page 0)
++static inline void fs_try_smp_idle_skip(SMP &s) {
++  if (!fs_smp_idle_skip || s.opcode_cycle != 0 || s.clock >= -8 || s.regs.pc >= 0xffbb)
++    return;
++  const uint8 *p = s.apuram + s.regs.pc;
++  uint8 reg_op = p[0];
++  uint8 lo = 0;
++  uint32_t pass_cyc = 0;
++  if (reg_op == 0xec && p[1] >= 0xfd && p[2] == 0x00 && p[3] == 0xf0 && p[4] == 0xfb) {
++    lo = p[1];
++    pass_cyc = 8;
++  } else if ((reg_op == 0xe4 || reg_op == 0xeb || reg_op == 0xf8) && !s.regs.p.p
++             && p[1] >= 0xfd && p[2] == 0xf0 && p[3] == 0xfc) {
++    lo = p[1];
++    pass_cyc = 7;
++  } else {
++    return;
++  }
++  uint32_t c_fire = 0;
++  if (lo == 0xfd) {
++    if (s.timer0.stage3_ticks) return;
++    c_fire = fs_timer_cycles_to_fire(s.timer0);
++  } else if (lo == 0xfe) {
++    if (s.timer1.stage3_ticks) return;
++    c_fire = fs_timer_cycles_to_fire(s.timer1);
++  } else {
++    if (s.timer2.stage3_ticks) return;
++    c_fire = fs_timer_cycles_to_fire(s.timer2);
++  }
++  uint32_t max_clk = (uint32_t)(-s.clock - 1);
++  uint32_t limit = (c_fire - 1u < max_clk) ? (c_fire - 1u) : max_clk;
++  uint32_t passes = limit / pass_cyc;
++  if (passes == 0) return;
++  uint32_t delta = passes * pass_cyc;
++  fs_advance_timer(s.timer0, delta);
++  fs_advance_timer(s.timer1, delta);
++  fs_advance_timer(s.timer2, delta);
++  s.clock += (int)delta;
++  dsp.clock += (int)delta;
++  s.opcode_number = 0xf0;
++  s.opcode_cycle = 0;
++  if (pass_cyc == 8) { s.sp = lo; s.rd = 0xfb; s.regs.B.y = 0; }
++  else { s.dp = lo; s.rd = 0xfc; if (reg_op == 0xe4) s.regs.B.a = 0; else if (reg_op == 0xeb) s.regs.B.y = 0; else s.regs.x = 0; }
++  s.regs.p.n = 0;
++  s.regs.p.z = 1;
++  fs_smp_skipped += passes;
++}
++
+ void SMP::enter() {
+-  while(clock < 0) op_step();
++  while(clock < 0) {
++    fs_try_smp_idle_skip(*this);
++    op_step();
++  }
+ }
+ 
+ void SMP::power() {

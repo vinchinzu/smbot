@@ -1,0 +1,266 @@
+"""KPDR rooms that follow the 100% movie's room traces from the live entry.
+
+The 4010M movie carries this route's items through the Warehouse, Hi-Jump and
+Speed rooms (Morph, Bombs and Charge, then Varia, Hi-Jump and Speed), so
+:mod:`super_metroid.routes.skills.tas_follow` can track its inputs and adapt
+them to the entry we actually have. A leg falls back to the older controller
+when the search loses the movie, so a new arrival cannot stop a build.
+
+Slices come from ``scripts/export/tas_room_refs.py`` (see each leg's folder).
+"""
+
+from __future__ import annotations
+
+import importlib
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from super_metroid.paths import TAS_SLICE_DIR
+from super_metroid.routes.runtime import ControllerSession
+
+_FINISH_CHORDS = (
+    "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A", "U", "D",
+    "L+B+l", "R+B+r", "X", "L+B+X", "R+B+X",
+)
+
+
+@dataclass(frozen=True)
+class TasLeg:
+    """One room: the slice to follow, where it leads, and what to do if lost."""
+
+    slices: str  # folder under ``tas/slices``
+    room: int
+    dest: int
+    fallback: tuple[str, str]  # (module, function) of the older controller
+    max_frames: int = 900
+    # Follow to this trace state, then search plain chords to the door: for a
+    # stretch where the movie waits on an enemy that our run has elsewhere.
+    chords_after: int | None = None
+    width: int = 300
+    per_cell: int = 24
+    # Cut any node that spends a Missile or Super, and drop the movie's Select
+    # presses, for a leg where the movie only shoots the beam (Frog rooms).
+    keep_ammo: bool = False
+
+
+def finish_spec(ref: Any, start: int):
+    """A chord leg along the movie's own line from trace state ``start`` to its door."""
+    from super_metroid.routes.skills.beam import BeamSpec
+
+    line = [ref.states[i] for i in range(start, len(ref.states), 6)] + [ref.states[-1]]
+    end = ref.states[-1]
+    return BeamSpec(
+        room=ref.room, guide=tuple((int(s.x), int(s.y)) for s in line), chords=_FINISH_CHORDS,
+        goal="door", goal_x=(int(end.x) - 40, int(end.x) + 40),
+        goal_y=(int(end.y) - 40, int(end.y) + 40), chunk=3, width=300, max_frames=700,
+        energy_weight=4.0,
+    )
+
+
+def leg_steps(ref: Any, leg: TasLeg) -> tuple:
+    from super_metroid.routes.skills.tas_follow import Finish, Follow
+
+    search = dict(width=leg.width, per_cell=leg.per_cell, max_frames=leg.max_frames)
+    if leg.keep_ammo:
+        search["pickups"] = ((0, SUPERS, 0), (0, MISSILES, 0))
+    if leg.chords_after is None:
+        return (Follow(**search),)
+    return (
+        Follow(goal=leg.chords_after, **search),
+        Finish((finish_spec(ref, leg.chords_after),), seeds=4, kept=3),
+    )
+
+
+def beam_first(ref: Any, selected: int, pads: int = 4) -> Any:
+    """The movie enters on the beam: add item cancel (Y) to its first ``pads`` entries if we do not.
+
+    Y on the movie's own frames costs nothing. Without it, a leg that enters with
+    Missiles selected fires them where the movie shoots the beam, and loses the movie
+    (R147 Kihunter return after the R146 Missile line: stalled at 63/156).
+    """
+    from dataclasses import replace
+
+    if not selected:
+        return ref
+    cancel = 1 << 14
+    raw_end = ref.frames[min(pads, len(ref.frames) - 1)]
+    return replace(
+        ref,
+        pads=tuple(pad | cancel if i < pads else pad for i, pad in enumerate(ref.pads)),
+        raw_pads=tuple(pad | cancel if i < raw_end else pad for i, pad in enumerate(ref.raw_pads)),
+    )
+
+
+def without_select(ref: Any) -> Any:
+    """The movie with every Select press removed, so a follow never arms Missiles."""
+    from dataclasses import replace
+
+    select = 1 << 13
+    return replace(
+        ref,
+        raw_pads=tuple(pad & ~select for pad in ref.raw_pads),
+        pads=tuple(pad & ~select for pad in ref.pads),
+        tail=tuple(pad & ~select for pad in ref.tail),
+    )
+
+
+def play_tas_leg(
+    session: ControllerSession, leg: TasLeg, label: str, *, accept: Callable[[Any], bool] | None = None,
+) -> object:
+    """Follow the movie through ``leg.room``; the older controller if it is lost."""
+    from super_metroid.routes.skills.tas_follow import TasRoom, play_tas_room
+
+    if session.state.room_id != leg.room:
+        raise RuntimeError(f"{label} requires room 0x{leg.room:04X}, in 0x{session.state.room_id:04X}")
+    ref = TasRoom.load(leg.room, TAS_SLICE_DIR / leg.slices)
+    ref = beam_first(without_select(ref) if leg.keep_ammo else ref, session.state.selected_item)
+    try:
+        return play_tas_room(session, ref, leg_steps(ref, leg), dest=leg.dest, label=label, accept=accept)
+    except TimeoutError as error:
+        module, func = leg.fallback
+        print(f"[{label}] {error}; falling back to {func}", flush=True)
+        return getattr(importlib.import_module(module), func)(session)
+
+
+_FROM_KRAID = "super_metroid.routes.kpdr.kraid.from_kraid"
+
+EYE_TO_BABY = TasLeg(
+    "warehouse_out_4010M", 0xA56B, 0xA521, (_FROM_KRAID, "play_eye_to_baby_return"),
+)
+BABY_RETURN = TasLeg(
+    "warehouse_out_4010M", 0xA521, 0xA4DA, (_FROM_KRAID, "play_baby_kraid_return_clean"),
+    max_frames=1200,
+)
+KIHUNTER_RETURN = TasLeg(
+    "warehouse_out_4010M", 0xA4DA, 0xA471, (__name__, "_play_kihunter_return_precise"),
+)
+ZEELA_TO_ETANK = TasLeg(
+    "warehouse_out_4010M", 0xA471, 0xA4B1, (_FROM_KRAID, "play_zeela_to_etank_clean"),
+    chords_after=60,
+)
+
+
+_BUSINESS_FROG = "super_metroid.routes.kpdr.norfair.business_frog"
+# Sniq any% 3653M: blue run with shots ahead to open the west door, then the blue
+# hop over the save pod. The movie carries Speed Booster here, as PRKD does.
+# The movie leaves the Farming Room already running (vx 2), so the Speedway starts
+# with speed. Beam only, as above.
+UN_FARM = TasLeg(
+    "frog_any_3653M", 0xAF72, 0xB106, (_BUSINESS_FROG, "play_un_farm_to_frog_speedway"), keep_ammo=True,
+)
+FROG_SPEEDWAY = TasLeg(
+    "frog_any_3653M", 0xB106, 0xB167, (_BUSINESS_FROG, "play_frog_speedway_return"), keep_ammo=True,
+)
+FROG_SAVE = TasLeg(
+    "frog_any_3653M", 0xB167, 0xA7DE, (_BUSINESS_FROG, "play_frog_save_return"), keep_ammo=True,
+)
+
+
+_NORFAIR_GAUNTLET = "super_metroid.routes.kpdr.norfair.prkd_gauntlet"
+# Sniq low% 3273M: Amphitheatre in 498f and Red Kihunter Shaft in 1,065f (ours: 1,225f
+# and 1,638f). Slices in ``tas/slices/norfair_low_3273M`` (``tas_room_refs.py``).
+FAST_PILLARS = TasLeg(
+    "norfair_low_3273M", 0xB3A5, 0xB457,
+    ("super_metroid.routes.kpdr.norfair.lower_norfair_gauntlet", "play_prkd_fast_pillars_setup"), max_frames=1000,
+)
+PILLAR_ROOM = TasLeg(
+    "norfair_low_3273M", 0xB457, 0xB4AD, ("super_metroid.routes.kpdr.norfair.lower_norfair_approach", "play_prkd_pillar_room"), max_frames=1000,
+)
+WORST_ROOM = TasLeg(
+    "norfair_low_3273M", 0xB4AD, 0xB4E5, (_NORFAIR_GAUNTLET, "play_prkd_worst_room"), max_frames=1100,
+)
+AMPHITHEATRE = TasLeg(
+    "norfair_low_3273M", 0xB4E5, 0xB585, (_NORFAIR_GAUNTLET, "play_prkd_amphitheatre"), max_frames=900,
+)
+RED_KIHUNTER = TasLeg(
+    "norfair_low_3273M", 0xB585, 0xB5D5, (_NORFAIR_GAUNTLET, "play_prkd_red_kihunter"), max_frames=1400,
+    keep_ammo=True,
+)
+
+
+def play_worst_room_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, WORST_ROOM, "worst_room_tas")
+
+
+def play_amphitheatre_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, AMPHITHEATRE, "amphitheatre_tas")
+
+
+def play_red_kihunter_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, RED_KIHUNTER, "red_kihunter_tas")
+
+
+def play_un_farm_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, UN_FARM, "un_farm_tas")
+
+
+def play_frog_speedway_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, FROG_SPEEDWAY, "frog_speedway_tas")
+
+
+def play_frog_save_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, FROG_SAVE, "frog_save_tas")
+
+
+def play_eye_to_baby_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, EYE_TO_BABY, "eye_to_baby_tas")
+
+
+SUPERS, MISSILES = 0x09CA, 0x09C6  # WRAM ammo counts
+BABY_RETURN_MISSILES = 6  # 2 for Mini-Kraid (400 HP, 200 a Missile) + 1 per pink pirate, 1 spare
+
+
+def play_baby_kraid_return_tas(session: ControllerSession) -> object:
+    """Baby Kraid Room westbound: the movie's Missiles clear the gray door; no Super is ever spent.
+
+    The movie's own Select presses can land on Supers once its frames shift. A
+    node that spends one is cut, and so is one past ``BABY_RETURN_MISSILES``
+    Missiles. The search then keeps a line that runs through Mini-Kraid's drops
+    (Supers here), so the leg leaves with more Supers than it entered with.
+    """
+    from super_metroid.routes.skills.tas_follow import Follow, TasRoom, play_tas_room
+
+    label = "baby_kraid_return_tas"
+    if session.state.room_id != BABY_RETURN.room:
+        raise RuntimeError(f"{label} requires room 0x{BABY_RETURN.room:04X}, in 0x{session.state.room_id:04X}")
+    ref = TasRoom.load(BABY_RETURN.room, TAS_SLICE_DIR / BABY_RETURN.slices)
+    spend = min(BABY_RETURN_MISSILES, session.state.missiles)
+    guard = Follow(
+        width=BABY_RETURN.width, per_cell=BABY_RETURN.per_cell, max_frames=BABY_RETURN.max_frames,
+        pickups=((0, SUPERS, 0), (0, MISSILES, -spend)),
+    )
+    try:
+        return play_tas_room(session, ref, (guard,), dest=BABY_RETURN.dest, label=label, join=3)
+    except TimeoutError as error:
+        module, func = BABY_RETURN.fallback
+        print(f"[{label}] {error}; falling back to {func}", flush=True)
+        return getattr(importlib.import_module(module), func)(session)
+
+
+def play_kihunter_return_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, KIHUNTER_RETURN, "kihunter_return_tas")
+
+
+def _play_kihunter_return_precise(session: ControllerSession) -> object:
+    from super_metroid.routes.kpdr.kraid.from_kraid import play_kihunter_return_clean
+    from super_metroid.routes.skills.tas_follow import MOVE_CHORDS, Follow, TasRoom, play_tas_room
+
+    leg = KIHUNTER_RETURN
+    label = "kihunter_return_precise"
+    ref = beam_first(TasRoom.load(leg.room, TAS_SLICE_DIR / leg.slices), session.state.selected_item)
+    # After jumping into the shaft, the horizontal turn has to wait for the lip.
+    # One-frame steps let the rising aim pose survive a different number of lag frames.
+    steps = (
+        Follow(goal=53, width=160),
+        Follow(chunk=1, width=240, per_cell=24, stall=110,
+               chords=MOVE_CHORDS + ("A+l", "A+r", "U+A", "U+A+X", "A+L", "A+R")),
+    )
+    try:
+        return play_tas_room(session, ref, steps, dest=leg.dest, label=label)
+    except TimeoutError as error:
+        print(f"[{label}] {error}; falling back to play_kihunter_return_clean", flush=True)
+        return play_kihunter_return_clean(session)
+
+
+def play_zeela_to_etank_tas(session: ControllerSession) -> object:
+    return play_tas_leg(session, ZEELA_TO_ETANK, "zeela_to_etank_tas")

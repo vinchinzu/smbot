@@ -1,0 +1,2133 @@
+{
+  "policy_id": "prkd_v5",
+  "description": "PRKD v5 builds on the audited 49:57.93 v4 run. R38 keeps the Big Pink Missile and Charge Beam with a faster descent. R39 carries the TAS spin exit into Noob Bridge. R134–R136 use the TAS Frog rooms and the live Business Center climb. R198 uses the TAS rising-spin exit.",
+  "route_variant": "prkd",
+  "leg_plan": {
+    "plan": "docs/routes/prkd_route.json",
+    "source_stem": "recordings/speed_benchmarks/v11_wip/v11_r339_fast9_clean",
+    "source_sha256": "723ed46ab8162a79f5b9d1091bfdd0f916680bcc3011a757cb33e302a12006b8",
+    "prefix_end_frames": [
+      8542
+    ],
+    "entry_loadout_overrides": {
+      "81": {
+        "etanks": 1,
+        "max_energy": 199
+      },
+      "82": {
+        "etanks": 1,
+        "max_energy": 199
+      },
+      "83": {
+        "max_missiles": 20
+      },
+      "84": {
+        "max_missiles": 20
+      },
+      "85": {
+        "max_missiles": 20
+      },
+      "86": {
+        "max_missiles": 20
+      },
+      "87": {
+        "max_missiles": 20,
+        "beams_mask": "0x1006",
+        "upgrades": [
+          "Morph Ball",
+          "Bombs",
+          "Charge Beam",
+          "Gravity Suit",
+          "Spazer Beam",
+          "Hi-Jump Boots",
+          "Ice Beam"
+        ]
+      },
+      "88": {
+        "max_missiles": 20
+      },
+      "89": {
+        "max_missiles": 20
+      },
+      "90": {
+        "max_missiles": 20
+      },
+      "91": {
+        "max_missiles": 20
+      },
+      "92": {
+        "max_missiles": 20
+      },
+      "93": {
+        "max_missiles": 20
+      },
+      "94": {
+        "max_missiles": 20
+      },
+      "95": {
+        "max_missiles": 20
+      },
+      "96": {
+        "max_missiles": 20
+      },
+      "97": {
+        "max_missiles": 20
+      },
+      "98": {
+        "max_missiles": 20
+      },
+      "99": {
+        "max_missiles": 20
+      },
+      "100": {
+        "max_missiles": 20
+      },
+      "101": {
+        "max_missiles": 20
+      },
+      "102": {
+        "max_missiles": 20
+      },
+      "103": {
+        "max_missiles": 20
+      }
+    },
+    "allowed_detour_rooms": {
+      "192": [
+        "0xDD2E"
+      ]
+    }
+  },
+  "rules": [
+    {
+      "rule_id": "ceres_elevator_out",
+      "name": "Ceres Elevator outbound TAS spinning moonfall",
+      "start_row": 1,
+      "end_row": 1,
+      "from_room": "0xDF45",
+      "to_room": "0xDF8D",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_elevator_out"
+    },
+    {
+      "rule_id": "ceres_falling_out",
+      "name": "Falling Tile outbound searched magnet-feet line",
+      "start_row": 2,
+      "end_row": 2,
+      "from_room": "0xDF8D",
+      "to_room": "0xDFD7",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_falling_out"
+    },
+    {
+      "rule_id": "ceres_magnet_out",
+      "name": "Magnet Stairs outbound searched TAS descent",
+      "start_row": 3,
+      "end_row": 3,
+      "from_room": "0xDFD7",
+      "to_room": "0xE021",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_magnet_out"
+    },
+    {
+      "rule_id": "ceres_scientist_out",
+      "name": "Dead Scientist outbound shutter-paced L-pump dash",
+      "start_row": 4,
+      "end_row": 4,
+      "from_room": "0xE021",
+      "to_room": "0xE06B",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_scientist_out"
+    },
+    {
+      "rule_id": "ceres_flat_out",
+      "name": "58 Escape outbound shutter-paced L-pump dash",
+      "start_row": 5,
+      "end_row": 5,
+      "from_room": "0xE06B",
+      "to_room": "0xE0B5",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_flat_out"
+    },
+    {
+      "rule_id": "ceres_ridley_fast",
+      "name": "Ceres Ridley exact 96f tail-tank and west-ledge exit",
+      "start_row": 6,
+      "end_row": 6,
+      "from_room": "0xE0B5",
+      "to_room": "0xE06B",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_ridley"
+    },
+    {
+      "rule_id": "ceres_flat_return",
+      "name": "58 Escape return shutter-paced L-pump dash",
+      "start_row": 7,
+      "end_row": 7,
+      "from_room": "0xE06B",
+      "to_room": "0xE021",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_flat_return"
+    },
+    {
+      "rule_id": "ceres_scientist_return",
+      "name": "Dead Scientist return shutter-paced L-pump dash",
+      "start_row": 8,
+      "end_row": 8,
+      "from_room": "0xE021",
+      "to_room": "0xDFD7",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_scientist_return"
+    },
+    {
+      "rule_id": "ceres_magnet_return",
+      "name": "Magnet Stairs return searched climb with live shutter/steam watch",
+      "start_row": 9,
+      "end_row": 9,
+      "from_room": "0xDFD7",
+      "to_room": "0xDF8D",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_magnet_return"
+    },
+    {
+      "rule_id": "ceres_falling_return",
+      "name": "Falling Tile return d-boost into fast spin entry",
+      "start_row": 10,
+      "end_row": 10,
+      "from_room": "0xDF8D",
+      "to_room": "0xDF45",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_falling_return"
+    },
+    {
+      "rule_id": "ceres_elevator_return",
+      "name": "Ceres Elevator return searched 6-WJ central chimney climb to Landing Site",
+      "start_row": 11,
+      "end_row": 11,
+      "from_room": "0xDF45",
+      "to_room": "0x91F8",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_elevator_return"
+    },
+    {
+      "rule_id": "prkd_landing_to_parlor",
+      "name": "Landing Site west to Parlor",
+      "start_row": 12,
+      "end_row": 12,
+      "from_room": "0x91F8",
+      "to_room": "0x92FD",
+      "mode": "override",
+      "target": "recordings/speed_benchmarks/prkd_v4/legs/r012_landing.npz"
+    },
+    {
+      "rule_id": "prkd_parlor_descent",
+      "name": "Parlor moonfall to the right post of Climb",
+      "start_row": 13,
+      "end_row": 13,
+      "from_room": "0x92FD",
+      "to_room": "0x96BA",
+      "mode": "override",
+      "target": "recordings/speed_benchmarks/prkd_v4/legs/r013_parlor.npz"
+    },
+    {
+      "rule_id": "prkd_climb_descent",
+      "name": "Climb right-wall descent to Pit Room",
+      "start_row": 14,
+      "end_row": 14,
+      "from_room": "0x96BA",
+      "to_room": "0x975C",
+      "mode": "override",
+      "target": "recordings/speed_benchmarks/prkd_v4/legs/r014_climb.npz"
+    },
+    {
+      "rule_id": "prkd_pit_to_elevator",
+      "name": "Pit Room upper platforms to the elevator room entrance",
+      "start_row": 15,
+      "end_row": 15,
+      "from_room": "0x975C",
+      "to_room": "0x97B5",
+      "mode": "override",
+      "target": "recordings/speed_benchmarks/prkd_v4/legs/r015_pit.npz"
+    },
+    {
+      "rule_id": "prkd_elevator_to_morph",
+      "name": "Blue Brinstar elevator down, boarding on the first ready frame",
+      "start_row": 16,
+      "end_row": 16,
+      "from_room": "0x97B5",
+      "to_room": "0x9E9F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_elevator_to_morph"
+    },
+    {
+      "rule_id": "prkd_morph_pickup",
+      "name": "Morph Ball pickup, tunnel roll-out and east door (live beam legs)",
+      "start_row": 17,
+      "end_row": 17,
+      "from_room": "0x9E9F",
+      "to_room": "0x9F11",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_morph_pickup"
+    },
+    {
+      "rule_id": "prkd_cz_to_first_missile",
+      "name": "Construction Zone drop under the first block to the First Missile door",
+      "start_row": 18,
+      "end_row": 18,
+      "from_room": "0x9F11",
+      "to_room": "0xA107",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_cz_to_first_missile"
+    },
+    {
+      "rule_id": "prkd_first_missile",
+      "name": "First Missile orb shot, pickup and east exit",
+      "start_row": 19,
+      "end_row": 19,
+      "from_room": "0xA107",
+      "to_room": "0x9F11",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_first_missile"
+    },
+    {
+      "rule_id": "prkd_cz_return",
+      "name": "Construction Zone return: tunnel roll, col-8 climb, under-block break, upper-left door",
+      "start_row": 20,
+      "end_row": 20,
+      "from_room": "0x9F11",
+      "to_room": "0x9E9F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_cz_return"
+    },
+    {
+      "rule_id": "prkd_morph_return",
+      "name": "Morph Ball Room west sprint, pad brake and elevator up",
+      "start_row": 21,
+      "end_row": 21,
+      "from_room": "0x9E9F",
+      "to_room": "0x97B5",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_morph_return"
+    },
+    {
+      "rule_id": "prkd_elevator_to_pit",
+      "name": "Blue Brinstar elevator top, west dash into Pit",
+      "start_row": 22,
+      "end_row": 22,
+      "from_room": "0x97B5",
+      "to_room": "0x975C",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_elevator_to_pit"
+    },
+    {
+      "rule_id": "prkd_pit_return_tas",
+      "name": "Pit Room return to Climb via Sniq 3653M TAS-follow with Missile recovery",
+      "start_row": 23,
+      "end_row": 23,
+      "from_room": "0x975C",
+      "to_room": "0x96BA",
+      "mode": "skill",
+      "target": "crateria.pit_return_tas",
+      "exit_contract": {
+        "min_energy": 99,
+        "min_missiles": 5
+      }
+    },
+    {
+      "rule_id": "prkd_climb_return_tas",
+      "name": "Climb return from Pit to Parlor via Sniq 3653M TAS-follow",
+      "start_row": 24,
+      "end_row": 24,
+      "from_room": "0x96BA",
+      "to_room": "0x92FD",
+      "mode": "skill",
+      "target": "crateria.climb_return_tas"
+    },
+    {
+      "rule_id": "prkd_parlor_return_tas",
+      "name": "Parlor return from Climb hatch to Flyway via Sniq 3653M TAS-follow",
+      "start_row": 25,
+      "end_row": 25,
+      "from_room": "0x92FD",
+      "to_room": "0x9879",
+      "mode": "skill",
+      "target": "crateria.parlor_climb_to_flyway_tas"
+    },
+    {
+      "rule_id": "prkd_flyway_to_bomb_torizo",
+      "name": "Flyway east arm-pump dash and early Missile clear to Bomb Torizo",
+      "start_row": 26,
+      "end_row": 26,
+      "from_room": "0x9879",
+      "to_room": "0x9804",
+      "mode": "skill",
+      "target": "crateria.flyway_to_bomb_torizo_fast"
+    },
+    {
+      "rule_id": "prkd_bomb_torizo_room",
+      "name": "Bomb Torizo RNG-adaptive 1-cycle kill and fast Flyway exit",
+      "start_row": 27,
+      "end_row": 27,
+      "from_room": "0x9804",
+      "to_room": "0x9879",
+      "mode": "skill",
+      "target": "crateria.bomb_torizo_room",
+      "exit_contract": {
+        "min_missiles": 5
+      }
+    },
+    {
+      "rule_id": "prkd_flyway_to_parlor",
+      "name": "Flyway west arm-pump dash to Parlor",
+      "start_row": 28,
+      "end_row": 28,
+      "from_room": "0x9879",
+      "to_room": "0x92FD",
+      "mode": "skill",
+      "target": "crateria.flyway_to_parlor_fast"
+    },
+    {
+      "rule_id": "prkd_parlor_alcatraz_tas",
+      "name": "Post-Bombs Parlor chute climb and bomb-wall exit to Terminator",
+      "start_row": 29,
+      "end_row": 29,
+      "from_room": "0x92FD",
+      "to_room": "0x990D",
+      "mode": "skill",
+      "target": "crateria.parlor_alcatraz_tas"
+    },
+    {
+      "rule_id": "prkd_terminator_tas",
+      "name": "Terminator via 4010M TAS-follow",
+      "start_row": 30,
+      "end_row": 30,
+      "from_room": "0x990D",
+      "to_room": "0x99BD",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_terminator_tas"
+    },
+    {
+      "rule_id": "prkd_green_pirates_tas",
+      "name": "Green Pirates Shaft via 4010M TAS-follow",
+      "start_row": 31,
+      "end_row": 31,
+      "from_room": "0x99BD",
+      "to_room": "0x9969",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_green_pirates_tas"
+    },
+    {
+      "rule_id": "prkd_lower_mushrooms_tas",
+      "name": "Lower Mushrooms via 4010M TAS-follow",
+      "start_row": 32,
+      "end_row": 32,
+      "from_room": "0x9969",
+      "to_room": "0x9938",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_lower_mushrooms_tas"
+    },
+    {
+      "rule_id": "prkd_green_elevator_tas",
+      "name": "Green Brinstar elevator via 4010M TAS-follow",
+      "start_row": 33,
+      "end_row": 33,
+      "from_room": "0x9938",
+      "to_room": "0x9AD9",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_green_elevator_tas"
+    },
+    {
+      "rule_id": "v11_opening_to_early_supers",
+      "name": "Green Brinstar elevator to Early Supers",
+      "start_row": 34,
+      "end_row": 34,
+      "from_room": "0x9AD9",
+      "to_room": "0x9BC8",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.early_supers:play_main_shaft_to_early_supers"
+    },
+    {
+      "rule_id": "early_supers_only",
+      "name": "Early Supers without the Bridge Missile",
+      "start_row": 35,
+      "end_row": 35,
+      "from_room": "0x9BC8",
+      "to_room": "0x9AD9",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.early_supers:play_supers_only_to_main_shaft"
+    },
+    {
+      "rule_id": "dachora_super_door",
+      "name": "Main Shaft to Dachora with one Super",
+      "start_row": 36,
+      "end_row": 36,
+      "from_room": "0x9AD9",
+      "to_room": "0x9CB3",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.early_supers:play_main_shaft_to_dachora_with_super"
+    },
+    {
+      "rule_id": "v11_dachora_fast",
+      "name": "Fast Dachora Room to Big Pink (V11)",
+      "start_row": 37,
+      "end_row": 37,
+      "from_room": "0x9CB3",
+      "to_room": "0x9D19",
+      "mode": "skill",
+      "target": "brinstar.dachora_to_big_pink_fast"
+    },
+    {
+      "rule_id": "v2_big_pink_missile_charge_fast",
+      "name": "Fast Big Pink lower Missile and Charge Beam to Green Hill Zone",
+      "start_row": 38,
+      "end_row": 38,
+      "from_room": "0x9D19",
+      "to_room": "0x9E52",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.pink_to_ghz:play_dachora_entry_missile_charge_v5"
+    },
+    {
+      "rule_id": "green_hill_zone_to_noob_bridge",
+      "name": "Green Hill Zone to Noob Bridge",
+      "start_row": 39,
+      "end_row": 39,
+      "from_room": "0x9E52",
+      "to_room": "0x9FBA",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.early_brinstar:play_ghz_to_noob_v5"
+    },
+    {
+      "rule_id": "noob_bridge_drops",
+      "name": "Noob Bridge to Red Tower, taking two Cacatac energy drops",
+      "start_row": 40,
+      "end_row": 40,
+      "from_room": "0x9FBA",
+      "to_room": "0xA253",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.ghz_to_red:play_noob_drops_search"
+    },
+    {
+      "rule_id": "red_tower_climb",
+      "name": "Red Tower climb to Hellway on wall kicks and one ledge shot",
+      "start_row": 41,
+      "end_row": 41,
+      "from_room": "0xA253",
+      "to_room": "0xA2F7",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.red_tower.beam_climb:play_prkd_red_ascent"
+    },
+    {
+      "rule_id": "hellway_east",
+      "name": "Hellway to Caterpillar Room",
+      "start_row": 42,
+      "end_row": 42,
+      "from_room": "0xA2F7",
+      "to_room": "0xA322",
+      "mode": "skill",
+      "target": "super_metroid.routes.rooms.hellway:play_hellway_east"
+    },
+    {
+      "rule_id": "caterpillar_descent",
+      "name": "Caterpillar descent and Alpha Power Bomb door",
+      "start_row": 43,
+      "end_row": 43,
+      "from_room": "0xA322",
+      "to_room": "0xA3AE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.red_tower.caterpillar_to_alpha_pb:play_caterpillar_descent"
+    },
+    {
+      "rule_id": "alpha_pb_collect_and_return",
+      "name": "Collect Alpha Power Bombs and return to Caterpillar Room",
+      "start_row": 44,
+      "end_row": 44,
+      "from_room": "0xA3AE",
+      "to_room": "0xA322",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_alpha_pb_collect_and_return"
+    },
+    {
+      "rule_id": "v11_caterpillar_to_elevator",
+      "name": "Caterpillar climb to Red Brinstar Elevator (V11 fast, Supers already stocked in Noob Bridge)",
+      "start_row": 45,
+      "end_row": 45,
+      "from_room": "0xA322",
+      "to_room": "0x962A",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_caterpillar_to_elevator_searched"
+    },
+    {
+      "rule_id": "elevator_to_kihunter",
+      "name": "Red Brinstar Elevator ride, Power Bomb on the ceiling door, climb to Crateria Kihunter",
+      "start_row": 46,
+      "end_row": 46,
+      "from_room": "0x962A",
+      "to_room": "0x948C",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed"
+    },
+    {
+      "rule_id": "kihunter_to_moat",
+      "name": "Crateria Kihunter climb, Power Bomb door, and dash into the Moat",
+      "start_row": 47,
+      "end_row": 47,
+      "from_room": "0x948C",
+      "to_room": "0x95FF",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_prkd_kihunter_to_moat"
+    },
+    {
+      "rule_id": "moat_missile_cwj",
+      "name": "Moat Missile and continuous wall jump to West Ocean",
+      "start_row": 48,
+      "end_row": 48,
+      "from_room": "0x95FF",
+      "to_room": "0x93FE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.moat:play_prkd_moat_to_west_ocean"
+    },
+    {
+      "rule_id": "west_ocean_floor_run",
+      "name": "West Ocean floor run without Speed Booster, one Super on the green door",
+      "start_row": 49,
+      "end_row": 49,
+      "from_room": "0x93FE",
+      "to_room": "0xCA08",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.west_ocean:play_west_ocean_floor_run"
+    },
+    {
+      "rule_id": "ws_entrance_to_main",
+      "name": "Wrecked Ship Entrance to Main Shaft (KPDR skill)",
+      "start_row": 50,
+      "end_row": 50,
+      "from_room": "0xCA08",
+      "to_room": "0xCAF6",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.ws_entrance:play_ws_entrance_to_main"
+    },
+    {
+      "rule_id": "ws_main_to_basement",
+      "name": "Main Shaft descent, Power Bomb the pipes, last Super on the floor hatch (KPDR skill)",
+      "start_row": 51,
+      "end_row": 51,
+      "from_room": "0xCAF6",
+      "to_room": "0xCC6F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.ws_main:play_ws_main_to_basement"
+    },
+    {
+      "rule_id": "basement_to_phantoon",
+      "name": "Basement to Phantoon: searched bomb tunnel, Missiles on Gadora, Fast-R1 door alignment",
+      "start_row": 52,
+      "end_row": 52,
+      "from_room": "0xCC6F",
+      "to_room": "0xCD13",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.ws_basement:play_ws_basement_fast_entry"
+    },
+    {
+      "rule_id": "phantoon_search",
+      "name": "Phantoon lookahead fight and loot exit (KPDR V11 row 140)",
+      "start_row": 53,
+      "end_row": 53,
+      "from_room": "0xCD13",
+      "to_room": "0xCC6F",
+      "mode": "skill",
+      "target": "wrecked_ship.phantoon_search"
+    },
+    {
+      "rule_id": "basement_to_main",
+      "name": "Powered Basement: bomb the tunnel, jump through the hatch (KPDR skill)",
+      "start_row": 54,
+      "end_row": 54,
+      "from_room": "0xCC6F",
+      "to_room": "0xCAF6",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_basement_to_main"
+    },
+    {
+      "rule_id": "shaft_to_west_super",
+      "name": "Main Shaft: one mid-air Power Bomb opens the pit, out the West Super door",
+      "start_row": 55,
+      "end_row": 55,
+      "from_room": "0xCAF6",
+      "to_room": "0xCDA8",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_main_to_west_super"
+    },
+    {
+      "rule_id": "west_super",
+      "name": "West Super Room: five Supers, back to the Main Shaft",
+      "start_row": 56,
+      "end_row": 56,
+      "from_room": "0xCDA8",
+      "to_room": "0xCAF6",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_west_super"
+    },
+    {
+      "rule_id": "shaft_to_attic",
+      "name": "Main Shaft climb from the West Super door to the Attic (KPDR climb legs)",
+      "start_row": 57,
+      "end_row": 57,
+      "from_room": "0xCAF6",
+      "to_room": "0xCA52",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_west_super_to_attic"
+    },
+    {
+      "rule_id": "prkd_attic_to_ocean",
+      "name": "Attic: searched kill order, no energy lost, exit (KPDR clear, PRKD reserves)",
+      "start_row": 58,
+      "end_row": 58,
+      "from_room": "0xCA52",
+      "to_room": "0x93FE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_attic_to_ocean"
+    },
+    {
+      "rule_id": "ocean_to_pancakes",
+      "name": "West Ocean hillside and column-21 tunnel (KPDR skill)",
+      "start_row": 59,
+      "end_row": 59,
+      "from_room": "0x93FE",
+      "to_room": "0x9461",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_ocean_to_pancakes"
+    },
+    {
+      "rule_id": "pancakes_to_geemer",
+      "name": "Pancakes and Wavers east door (KPDR skill)",
+      "start_row": 60,
+      "end_row": 60,
+      "from_room": "0x9461",
+      "to_room": "0x968F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_pancakes_to_geemer"
+    },
+    {
+      "rule_id": "geemer_to_bowling",
+      "name": "Homing Geemer east door (KPDR skill)",
+      "start_row": 61,
+      "end_row": 61,
+      "from_room": "0x968F",
+      "to_room": "0xC98E",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_geemer_to_bowling"
+    },
+    {
+      "rule_id": "prkd_bowling",
+      "name": "Suitless Bowling Alley: two spike hits into the statue's hand, ride, exit",
+      "start_row": 62,
+      "end_row": 62,
+      "from_room": "0xC98E",
+      "to_room": "0xCE40",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_bowling_to_gravity"
+    },
+    {
+      "rule_id": "gravity_to_ocean",
+      "name": "Gravity Suit pickup and west door (KPDR skills)",
+      "start_row": 63,
+      "end_row": 63,
+      "from_room": "0xCE40",
+      "to_room": "0x93FE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_gravity_to_ocean"
+    },
+    {
+      "rule_id": "ocean_to_moat",
+      "name": "West Ocean searched west to the Moat (KPDR skill)",
+      "start_row": 64,
+      "end_row": 64,
+      "from_room": "0x93FE",
+      "to_room": "0x95FF",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_west_ocean_to_moat"
+    },
+    {
+      "rule_id": "moat_to_kihunter",
+      "name": "Moat searched west over the pedestal (KPDR skill)",
+      "start_row": 65,
+      "end_row": 65,
+      "from_room": "0x95FF",
+      "to_room": "0x948C",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_moat_to_kihunter"
+    },
+    {
+      "rule_id": "prkd_kihunter_to_elevator",
+      "name": "Kihunter shaft and hatch bomb (KPDR legs), then the two crabs' Power Bomb drops",
+      "start_row": 66,
+      "end_row": 66,
+      "from_room": "0x948C",
+      "to_room": "0x962A",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_prkd_kihunter_to_elevator"
+    },
+    {
+      "rule_id": "elevator_to_caterpillar",
+      "name": "Red Brinstar elevator drop and ride (KPDR skill)",
+      "start_row": 67,
+      "end_row": 67,
+      "from_room": "0x962A",
+      "to_room": "0xA322",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_elevator_to_caterpillar"
+    },
+    {
+      "rule_id": "caterpillar_to_hellway",
+      "name": "Caterpillar descent to the Hellway door (KPDR skill)",
+      "start_row": 68,
+      "end_row": 68,
+      "from_room": "0xA322",
+      "to_room": "0xA2F7",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_caterpillar_to_hellway"
+    },
+    {
+      "rule_id": "hellway_to_red_tower",
+      "name": "Hellway west to Red Tower (KPDR skill)",
+      "start_row": 69,
+      "end_row": 69,
+      "from_room": "0xA2F7",
+      "to_room": "0xA253",
+      "mode": "skill",
+      "target": "super_metroid.routes.rooms.hellway:play_hellway_west"
+    },
+    {
+      "rule_id": "prkd_red_tower_to_skree",
+      "name": "Red Tower from Hellway down to the Skree Boost Room (KPDR descent, no Geega farm)",
+      "start_row": 70,
+      "end_row": 70,
+      "from_room": "0xA253",
+      "to_room": "0xA3DD",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.red_tower.red_stack:play_prkd_red_tower_to_skree"
+    },
+    {
+      "rule_id": "prkd_skree_to_below_spazer",
+      "name": "Skree Boost Room by beam search, shooting the door's shot wall",
+      "start_row": 71,
+      "end_row": 71,
+      "from_room": "0xA3DD",
+      "to_room": "0xA408",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.red_tower.below_spazer_west:play_prkd_skree_to_below_spazer"
+    },
+    {
+      "rule_id": "v2_below_spazer_to_spazer",
+      "name": "Fast reactive Below Spazer climb + bomb tunnel to Spazer Room",
+      "start_row": 72,
+      "end_row": 72,
+      "from_room": "0xA408",
+      "to_room": "0xA447",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.spazer.approach:play_prkd_below_spazer_to_spazer"
+    },
+    {
+      "rule_id": "spazer_collect_return",
+      "name": "Spazer pedestal, then the blue door back to the Below Spazer top (KPDR)",
+      "start_row": 73,
+      "end_row": 73,
+      "from_room": "0xA447",
+      "to_room": "0xA408",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.spazer.collect:play_prkd_spazer_collect_return"
+    },
+    {
+      "rule_id": "spazer_top_to_west_tube",
+      "name": "Below Spazer fast beam climb to r6 c8, bomb shaft drop and east exit to West Maridia Tube Tunnel",
+      "start_row": 74,
+      "end_row": 74,
+      "from_room": "0xA408",
+      "to_room": "0xCF54",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.spazer.drop:play_spazer_top_to_west_fast"
+    },
+    {
+      "rule_id": "west_tube_to_maridia_tube",
+      "name": "West Maridia Tube Tunnel east (KPDR)",
+      "start_row": 75,
+      "end_row": 75,
+      "from_room": "0xCF54",
+      "to_room": "0xCEFB",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.red_tower.red_stack:play_west_to_glass"
+    },
+    {
+      "rule_id": "prkd_tube_break_east",
+      "name": "Maridia Tube east, breaking the glass with a Power Bomb on the way",
+      "start_row": 76,
+      "end_row": 76,
+      "from_room": "0xCEFB",
+      "to_room": "0xCF80",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_tube_break_east"
+    },
+    {
+      "rule_id": "boyon_to_warehouse",
+      "name": "Boyon Gate Hall east to Warehouse Entrance (KPDR)",
+      "start_row": 77,
+      "end_row": 77,
+      "from_room": "0xCF80",
+      "to_room": "0xA6A1",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.red_tower.red_stack:play_east_to_warehouse"
+    },
+    {
+      "rule_id": "warehouse_down_to_business",
+      "name": "Warehouse Entrance elevator down to Business Center (KPDR)",
+      "start_row": 78,
+      "end_row": 78,
+      "from_room": "0xA6A1",
+      "to_room": "0xA7DE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_warehouse_down_to_business"
+    },
+    {
+      "rule_id": "business_to_hj_shaft",
+      "name": "Business Center descent and the red door, on a Super when Missiles are short (KPDR)",
+      "start_row": 79,
+      "end_row": 79,
+      "from_room": "0xA7DE",
+      "to_room": "0xAA41",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.collect_hijump:play_business_to_hj_shaft_fast"
+    },
+    {
+      "rule_id": "hj_shaft_to_hj_room",
+      "name": "Hi-Jump E-Tank room pass 1, killing the Sova (KPDR)",
+      "start_row": 80,
+      "end_row": 80,
+      "from_room": "0xAA41",
+      "to_room": "0xA9E5",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.collect_hijump:play_hj_shaft_to_hj_room_fast"
+    },
+    {
+      "rule_id": "prkd_hj_room_to_shaft",
+      "name": "Hi-Jump Boots, then back over the pillar (KPDR)",
+      "start_row": 81,
+      "end_row": 81,
+      "from_room": "0xA9E5",
+      "to_room": "0xAA41",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.return_hijump:play_prkd_hj_room_to_shaft"
+    },
+    {
+      "rule_id": "hj_shaft_to_business",
+      "name": "Hi-Jump E-Tank room climb, Missile, bomb tunnel, E-Tank, back to Business Center (KPDR)",
+      "start_row": 82,
+      "end_row": 82,
+      "from_room": "0xAA41",
+      "to_room": "0xA7DE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.return_hijump:play_hj_shaft_to_business_fast"
+    },
+    {
+      "rule_id": "prkd_business_to_ice_gate",
+      "name": "Business Center floor: a Zeela's Super drop, then the green Ice Gate door (KPDR search)",
+      "start_row": 83,
+      "end_row": 83,
+      "from_room": "0xA7DE",
+      "to_room": "0xA815",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ice.business_to_gate:play_prkd_business_to_ice_gate"
+    },
+    {
+      "rule_id": "prkd_ice_gate_to_acid",
+      "name": "Ice Beam Gate Room west under the two pistons, no Speed Booster (beam search)",
+      "start_row": 84,
+      "end_row": 84,
+      "from_room": "0xA815",
+      "to_room": "0xA75D",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ice.gate_to_acid:play_prkd_ice_gate_to_acid"
+    },
+    {
+      "rule_id": "ice_acid_to_snake",
+      "name": "Ice Beam Trippers room to the Snake room (KPDR)",
+      "start_row": 85,
+      "end_row": 85,
+      "from_room": "0xA75D",
+      "to_room": "0xA8B9",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ice.acid_to_snake:play_ice_acid_to_snake_fast"
+    },
+    {
+      "rule_id": "ice_snake_to_ice",
+      "name": "Snake room right column to Ice Beam, collected (KPDR)",
+      "start_row": 86,
+      "end_row": 86,
+      "from_room": "0xA8B9",
+      "to_room": "0xA890",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_snake_to_ice_fast"
+    },
+    {
+      "rule_id": "ice_to_snake",
+      "name": "Ice Beam Room back to the Snake room at run speed (KPDR)",
+      "start_row": 87,
+      "end_row": 87,
+      "from_room": "0xA890",
+      "to_room": "0xA8B9",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_to_snake_fast"
+    },
+    {
+      "rule_id": "ice_snake_to_acid",
+      "name": "Snake room back to the Trippers room (KPDR)",
+      "start_row": 88,
+      "end_row": 88,
+      "from_room": "0xA8B9",
+      "to_room": "0xA75D",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_snake_to_acid_fast"
+    },
+    {
+      "rule_id": "ice_acid_to_gate_mockball",
+      "name": "Trippers room to Pillar 2, then a Tripper-synced mockball under the Ice Gate shutter (KPDR)",
+      "start_row": 89,
+      "end_row": 89,
+      "from_room": "0xA75D",
+      "to_room": "0xA815",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_acid_to_gate_mockball"
+    },
+    {
+      "rule_id": "ice_gate_run_to_business",
+      "name": "Ice Gate run east to Business Center (KPDR)",
+      "start_row": 90,
+      "end_row": 90,
+      "from_room": "0xA815",
+      "to_room": "0xA7DE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_gate_run_to_business"
+    },
+    {
+      "rule_id": "business_ice_lip_to_cathedral",
+      "name": "Business Center Ice Gate lip to Cathedral Entrance over the central ledge",
+      "start_row": 91,
+      "end_row": 91,
+      "from_room": "0xA7DE",
+      "to_room": "0xA7B3",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.cathedral:play_business_ice_lip_to_cathedral_v5"
+    },
+    {
+      "rule_id": "cathedral_entrance_fast",
+      "name": "Cathedral Entrance: left shaft, floor, right-wall climb, 5-Missile red door (KPDR)",
+      "start_row": 92,
+      "end_row": 92,
+      "from_room": "0xA7B3",
+      "to_room": "0xA788",
+      "mode": "skill",
+      "target": "norfair.cathedral_entrance_fast"
+    },
+    {
+      "rule_id": "cathedral_fast",
+      "name": "Cathedral high line, 1-Super green door (KPDR)",
+      "start_row": 93,
+      "end_row": 93,
+      "from_room": "0xA788",
+      "to_room": "0xAFA3",
+      "mode": "skill",
+      "target": "norfair.cathedral_fast"
+    },
+    {
+      "rule_id": "prkd_rising_tide_to_bubble",
+      "name": "Rising Tide Gravity tunnel and Hi-Jump exit to Bubble Mountain",
+      "start_row": 94,
+      "end_row": 94,
+      "from_room": "0xAFA3",
+      "to_room": "0xACB3",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.rising_tide:play_rising_tide_to_bubble",
+      "exit_contract": {
+        "min_energy": 100
+      }
+    },
+    {
+      "rule_id": "prkd_bubble_to_bat_cave",
+      "name": "Bubble Mountain wall-kick climb, Cacatac Super, then Bat Cave",
+      "start_row": 95,
+      "end_row": 95,
+      "from_room": "0xACB3",
+      "to_room": "0xB07A",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair._to_bat_cave_mid:play_prkd_bubble_to_bat_cave"
+    },
+    {
+      "rule_id": "prkd_bat_cave_to_speed_hall",
+      "name": "Bat Cave shot-block shafts to Speed Booster Hall",
+      "start_row": 96,
+      "end_row": 96,
+      "from_room": "0xB07A",
+      "to_room": "0xACF0",
+      "mode": "skill",
+      "target": "norfair.bat_cave_to_speed_fast"
+    },
+    {
+      "rule_id": "prkd_speed_hall_to_speed_room",
+      "name": "Speed Hall crumble dash and red hatch",
+      "start_row": 97,
+      "end_row": 97,
+      "from_room": "0xACF0",
+      "to_room": "0xAD1B",
+      "mode": "skill",
+      "target": "norfair.speed_hall_to_speed_room"
+    },
+    {
+      "rule_id": "prkd_speed_pickup_to_hall",
+      "name": "Collect Speed Booster and return to its hall",
+      "start_row": 98,
+      "end_row": 98,
+      "from_room": "0xAD1B",
+      "to_room": "0xACF0",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.speed_return:play_prkd_speed_pickup_to_hall_fast"
+    },
+    {
+      "rule_id": "prkd_speed_hall_to_bat_cave",
+      "name": "Run west through Speed Hall to the Bat Cave shelf",
+      "start_row": 99,
+      "end_row": 99,
+      "from_room": "0xACF0",
+      "to_room": "0xB07A",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.speed_return:play_speed_hall_to_bat_cave"
+    },
+    {
+      "rule_id": "prkd_bat_cave_return",
+      "name": "Bat Cave Gamet Super/Energy stock and descent back to Bubble Mountain",
+      "start_row": 100,
+      "end_row": 100,
+      "from_room": "0xB07A",
+      "to_room": "0xACB3",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.speed_return:play_prkd_bat_cave_return_ridley_stock"
+    },
+    {
+      "rule_id": "prkd_bubble_to_single_chamber",
+      "name": "Bubble Mountain top-right shelf down to Single Chamber",
+      "start_row": 101,
+      "end_row": 101,
+      "from_room": "0xACB3",
+      "to_room": "0xAD5E",
+      "mode": "skill",
+      "target": "norfair.bubble_to_single_searched"
+    },
+    {
+      "rule_id": "prkd_single_to_double_chamber",
+      "name": "Single Chamber descent and one-Super exit to Double Chamber",
+      "start_row": 102,
+      "end_row": 102,
+      "from_room": "0xAD5E",
+      "to_room": "0xADAD",
+      "mode": "skill",
+      "target": "norfair.single_to_double_searched"
+    },
+    {
+      "rule_id": "prkd_double_chamber_to_wave",
+      "name": "Double Chamber gate and Wave hatch with five Missiles, skipping the pack",
+      "start_row": 103,
+      "end_row": 103,
+      "from_room": "0xADAD",
+      "to_room": "0xADDE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wave.double_to_wave:play_double_chamber_to_wave_skip_pack"
+    },
+    {
+      "rule_id": "prkd_wave_pickup_to_double_chamber",
+      "name": "Collect Wave Beam and return to Double Chamber",
+      "start_row": 104,
+      "end_row": 104,
+      "from_room": "0xADDE",
+      "to_room": "0xADAD",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wave.wave_to_double:play_wave_pickup_to_double_chamber"
+    },
+    {
+      "rule_id": "prkd_double_chamber_return",
+      "name": "Double Chamber crumble column and lower west hatch",
+      "start_row": 105,
+      "end_row": 105,
+      "from_room": "0xADAD",
+      "to_room": "0xAD5E",
+      "mode": "skill",
+      "target": "norfair.double_to_single_searched"
+    },
+    {
+      "rule_id": "prkd_single_chamber_to_spiky",
+      "name": "Single Chamber lower shafts to Spiky Platforms Tunnel",
+      "start_row": 106,
+      "end_row": 106,
+      "from_room": "0xAD5E",
+      "to_room": "0xAE07",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_single_chamber_to_spiky"
+    },
+    {
+      "rule_id": "prkd_spiky_platforms_to_volcano",
+      "name": "Spiky Platforms Tunnel through the central pistons to Volcano Room",
+      "start_row": 107,
+      "end_row": 107,
+      "from_room": "0xAE07",
+      "to_room": "0xAE32",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_spiky_platforms_to_volcano"
+    },
+    {
+      "rule_id": "prkd_volcano_to_kronic",
+      "name": "Volcano Room shaft and low lava passage to Kronic Boost",
+      "start_row": 108,
+      "end_row": 108,
+      "from_room": "0xAE32",
+      "to_room": "0xAE74",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_volcano_to_kronic"
+    },
+    {
+      "rule_id": "prkd_kronic_to_lava_dive",
+      "name": "Kronic Boost descent, yellow hatch and Viola Power Bombs",
+      "start_row": 109,
+      "end_row": 109,
+      "from_room": "0xAE74",
+      "to_room": "0xAF14",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_kronic_boost_high_bomb"
+    },
+    {
+      "rule_id": "prkd_lava_dive_to_elevator",
+      "name": "Lava Dive Gravity Jump to the Lower Norfair Elevator",
+      "start_row": 110,
+      "end_row": 110,
+      "from_room": "0xAF14",
+      "to_room": "0xAF3F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_lava_dive"
+    },
+    {
+      "rule_id": "prkd_lower_norfair_elevator",
+      "name": "Ride the Lower Norfair Elevator to Main Hall",
+      "start_row": 111,
+      "end_row": 111,
+      "from_room": "0xAF3F",
+      "to_room": "0xB236",
+      "mode": "skill",
+      "target": "norfair.ln_elevator_down"
+    },
+    {
+      "rule_id": "prkd_main_hall_east",
+      "name": "Main Hall east to Fast Pillars Setup",
+      "start_row": 112,
+      "end_row": 112,
+      "from_room": "0xB236",
+      "to_room": "0xB3A5",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_main_hall_east"
+    },
+    {
+      "rule_id": "prkd_fast_pillars_setup",
+      "name": "Fast Pillars Setup Power Bomb shaft",
+      "start_row": 113,
+      "end_row": 113,
+      "from_room": "0xB3A5",
+      "to_room": "0xB457",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_gauntlet:play_prkd_fast_pillars_setup"
+    },
+    {
+      "rule_id": "prkd_pillar_room",
+      "name": "Pillar Room with two Power Bombs",
+      "start_row": 114,
+      "end_row": 114,
+      "from_room": "0xB457",
+      "to_room": "0xB4AD",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_pillar_room"
+    },
+    {
+      "rule_id": "prkd_worst_room",
+      "name": "Worst Room in the Game ceiling Power Bomb and wall-jump climb",
+      "start_row": 115,
+      "end_row": 115,
+      "from_room": "0xB4AD",
+      "to_room": "0xB4E5",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_worst_room"
+    },
+    {
+      "rule_id": "prkd_amphitheatre",
+      "name": "Amphitheatre under-wall drop and grounded-seat wall-jump climb",
+      "start_row": 116,
+      "end_row": 116,
+      "from_room": "0xB4E5",
+      "to_room": "0xB585",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_amphitheatre"
+    },
+    {
+      "rule_id": "prkd_red_kihunter",
+      "name": "Red Kihunter Shaft damageless 3-zig descent and 1-PB yellow floor hatch",
+      "start_row": 117,
+      "end_row": 117,
+      "from_room": "0xB585",
+      "to_room": "0xB5D5",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_red_kihunter"
+    },
+    {
+      "rule_id": "prkd_wasteland",
+      "name": "Wasteland damageless morph tunnel, west corridor, 1-PB shaft and 1-Super green door",
+      "start_row": 118,
+      "end_row": 118,
+      "from_room": "0xB5D5",
+      "to_room": "0xB62B",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_wasteland"
+    },
+    {
+      "rule_id": "prkd_metal_pirates",
+      "name": "Metal Pirates: two raced shinespark echo kills (4096 each), drops on the exit run; beam fight fallback",
+      "start_row": 119,
+      "end_row": 119,
+      "from_room": "0xB62B",
+      "to_room": "0xB482",
+      "mode": "skill",
+      "target": "super_metroid.combat.metal_pirates:play_metal_pirates_echo_room"
+    },
+    {
+      "rule_id": "prkd_plowerhouse",
+      "name": "Plowerhouse Room beam crossing above lava",
+      "start_row": 120,
+      "end_row": 120,
+      "from_room": "0xB482",
+      "to_room": "0xB37A",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_plowerhouse"
+    },
+    {
+      "rule_id": "prkd_farming_to_ridley",
+      "name": "Lower Norfair Farming Room damageless crossing and 1-Super Gadora eye kill",
+      "start_row": 121,
+      "end_row": 121,
+      "from_room": "0xB37A",
+      "to_room": "0xB32E",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_farming_to_ridley"
+    },
+    {
+      "rule_id": "prkd_ridley",
+      "name": "Ridley intro Super volley, AI-steered fight (no swoop/hover), drop sweep and Hi-Jump east exit",
+      "start_row": 122,
+      "end_row": 122,
+      "from_room": "0xB32E",
+      "to_room": "0xB37A",
+      "mode": "skill",
+      "target": "super_metroid.combat.ridley:play_ridley_steer"
+    },
+    {
+      "rule_id": "prkd_ln_farming_return",
+      "name": "Lower Norfair Farming Room return with PB Viola/Gamet stock (E+Super+PB)",
+      "start_row": 123,
+      "end_row": 123,
+      "from_room": "0xB37A",
+      "to_room": "0xB482",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_ln_farming_return"
+    },
+    {
+      "rule_id": "prkd_plowerhouse_return",
+      "name": "Plowerhouse Room eastbound beam crossing above lava",
+      "start_row": 124,
+      "end_row": 124,
+      "from_room": "0xB482",
+      "to_room": "0xB62B",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_plowerhouse_return"
+    },
+    {
+      "rule_id": "prkd_metal_pirates_return",
+      "name": "Metal Pirates Room eastbound sprint back to Wasteland",
+      "start_row": 125,
+      "end_row": 125,
+      "from_room": "0xB62B",
+      "to_room": "0xB5D5",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_metal_pirates_return"
+    },
+    {
+      "rule_id": "prkd_wasteland_return",
+      "name": "Wasteland eastbound spike climb, 1-PB ceiling, Kihunter sprint, morph tunnel and ceiling door",
+      "start_row": 126,
+      "end_row": 126,
+      "from_room": "0xB5D5",
+      "to_room": "0xB585",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_wasteland_return"
+    },
+    {
+      "rule_id": "prkd_red_kihunter_return",
+      "name": "Red Kihunter Shaft return: 1-PB floor tunnel and damageless no-SJ climb",
+      "start_row": 127,
+      "end_row": 127,
+      "from_room": "0xB585",
+      "to_room": "0xB6EE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_red_kihunter_return"
+    },
+    {
+      "rule_id": "prkd_fireflea_return",
+      "name": "Lower Norfair Fireflea Room damageless no-SJ climb to Spring Ball Maze",
+      "start_row": 128,
+      "end_row": 128,
+      "from_room": "0xB6EE",
+      "to_room": "0xB510",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_fireflea_return"
+    },
+    {
+      "rule_id": "prkd_spring_ball_maze_return",
+      "name": "Lower Norfair Spring Ball Maze damageless west shaft climb to Three Musketeers",
+      "start_row": 129,
+      "end_row": 129,
+      "from_room": "0xB510",
+      "to_room": "0xB656",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_spring_ball_maze_return"
+    },
+    {
+      "rule_id": "prkd_three_musketeers_return",
+      "name": "Three Musketeers' Room wall-hop, acid morph tunnel and 3-chimney no-SJ climb",
+      "start_row": 130,
+      "end_row": 130,
+      "from_room": "0xB656",
+      "to_room": "0xAD5E",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_three_musketeers_return"
+    },
+    {
+      "rule_id": "prkd_single_chamber_return",
+      "name": "Single Chamber return westbound without Space Jump",
+      "start_row": 131,
+      "end_row": 131,
+      "from_room": "0xAD5E",
+      "to_room": "0xACB3",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.business_frog:play_prkd_single_chamber_return"
+    },
+    {
+      "rule_id": "prkd_bubble_direct_to_farm",
+      "name": "Bubble Mountain westbound drop and 1-PB floor to Upper Norfair Farming Room",
+      "start_row": 132,
+      "end_row": 132,
+      "from_room": "0xACB3",
+      "to_room": "0xAF72",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.business_frog:play_prkd_bubble_direct_to_farm"
+    },
+    {
+      "rule_id": "prkd_un_farm_to_frog_speedway",
+      "name": "Upper Norfair Farming Room west to Frog Speedway (KPDR)",
+      "start_row": 133,
+      "end_row": 133,
+      "from_room": "0xAF72",
+      "to_room": "0xB106",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.business_frog:play_un_farm_to_frog_speedway"
+    },
+    {
+      "rule_id": "prkd_frog_speedway_return",
+      "name": "Frog Speedway blue run, door shot ahead, blue exit (Sniq any% TAS-follow)",
+      "start_row": 134,
+      "end_row": 134,
+      "from_room": "0xB106",
+      "to_room": "0xB167",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tas_rooms:play_frog_speedway_tas"
+    },
+    {
+      "rule_id": "prkd_frog_save_return",
+      "name": "Frog Savestation blue hop over the save pod (Sniq any% TAS-follow)",
+      "start_row": 135,
+      "end_row": 135,
+      "from_room": "0xB167",
+      "to_room": "0xA7DE",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tas_rooms:play_frog_save_tas"
+    },
+    {
+      "rule_id": "prkd_v5_business_frog_climb",
+      "name": "Business Center from the Frog door to Warehouse Entrance (climbing beam, best of three)",
+      "start_row": 136,
+      "end_row": 136,
+      "from_room": "0xA7DE",
+      "to_room": "0xA6A1",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.norfair.business_climb:play_business_frog_to_warehouse_climb"
+    },
+    {
+      "rule_id": "prkd_warehouse_to_zeela",
+      "name": "Warehouse Entrance 1-Super lower lip break and Hi-Jump exit to Zeela Room",
+      "start_row": 137,
+      "end_row": 137,
+      "from_room": "0xA6A1",
+      "to_room": "0xA471",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_warehouse_to_zeela"
+    },
+    {
+      "rule_id": "prkd_zeela_to_kihunter",
+      "name": "Warehouse Zeela Room morph-bomb descent and ceiling door exit to Kihunter Room",
+      "start_row": 138,
+      "end_row": 138,
+      "from_room": "0xA471",
+      "to_room": "0xA4DA",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_zeela_to_kihunter"
+    },
+    {
+      "rule_id": "prkd_kihunter_to_baby_kraid",
+      "name": "Warehouse Kihunter Room low-HP energy farm, morph chute and east exit to Baby Kraid",
+      "start_row": 139,
+      "end_row": 139,
+      "from_room": "0xA4DA",
+      "to_room": "0xA521",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_kihunter_to_baby_kraid"
+    },
+    {
+      "rule_id": "prkd_baby_kraid_to_eye",
+      "name": "Baby Kraid Room Speed Booster dash, pirate + Mini-Kraid Super drops and east exit",
+      "start_row": 140,
+      "end_row": 140,
+      "from_room": "0xA521",
+      "to_room": "0xA56B",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.from_kraid:play_prkd_baby_kraid_to_eye"
+    },
+    {
+      "rule_id": "prkd_eye_to_kraid",
+      "name": "Kraid Eye Door Room 1-Super Gadora kill into Kraid Room (KPDR)",
+      "start_row": 141,
+      "end_row": 141,
+      "from_room": "0xA56B",
+      "to_room": "0xA59F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.to_kraid:play_eye_to_kraid_searched"
+    },
+    {
+      "rule_id": "prkd_kraid_to_varia",
+      "name": "Kraid Charge+Wave+Ice+Spazer (+Missile) fight, drop sweep and east exit to Varia Suit",
+      "start_row": 142,
+      "end_row": 142,
+      "from_room": "0xA59F",
+      "to_room": "0xA6E2",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_kraid_to_varia"
+    },
+    {
+      "rule_id": "prkd_varia_collect_and_return",
+      "name": "Varia Suit pickup and west return to Kraid Room",
+      "start_row": 143,
+      "end_row": 143,
+      "from_room": "0xA6E2",
+      "to_room": "0xA59F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_varia_collect_and_return"
+    },
+    {
+      "rule_id": "prkd_kraid_to_eye",
+      "name": "Kraid Room exit west to Kraid Eye Door (KPDR)",
+      "start_row": 144,
+      "end_row": 144,
+      "from_room": "0xA59F",
+      "to_room": "0xA56B",
+      "mode": "skill",
+      "target": "kraid.kraid_to_eye_searched"
+    },
+    {
+      "rule_id": "v11_eye_to_baby_tas",
+      "name": "Kraid Eye Door Room return (TAS follow)",
+      "start_row": 145,
+      "end_row": 145,
+      "from_room": "0xA56B",
+      "to_room": "0xA521",
+      "mode": "skill",
+      "target": "kraid.eye_to_baby_tas"
+    },
+    {
+      "rule_id": "v11_baby_kraid_return_tas",
+      "name": "Baby Kraid Room return (TAS follow)",
+      "start_row": 146,
+      "end_row": 146,
+      "from_room": "0xA521",
+      "to_room": "0xA4DA",
+      "mode": "skill",
+      "target": "kraid.baby_kraid_return_tas"
+    },
+    {
+      "rule_id": "v11_kihunter_return_tas",
+      "name": "Warehouse Kihunter Room return (TAS follow)",
+      "start_row": 147,
+      "end_row": 147,
+      "from_room": "0xA4DA",
+      "to_room": "0xA471",
+      "mode": "skill",
+      "target": "kraid.kihunter_return_tas"
+    },
+    {
+      "rule_id": "prkd_zeela_return",
+      "name": "Warehouse Zeela Room return west to Warehouse Entrance",
+      "start_row": 148,
+      "end_row": 148,
+      "from_room": "0xA471",
+      "to_room": "0xA6A1",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_zeela_return"
+    },
+    {
+      "rule_id": "prkd_warehouse_east_to_boyon",
+      "name": "Warehouse Entrance east-door 1-Super return to Boyon Gate Hall",
+      "start_row": 149,
+      "end_row": 149,
+      "from_room": "0xA6A1",
+      "to_room": "0xCF80",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_warehouse_east_to_boyon"
+    },
+    {
+      "rule_id": "prkd_boyon_return",
+      "name": "Boyon Gate Hall west to broken Maridia Tube (KPDR)",
+      "start_row": 150,
+      "end_row": 150,
+      "from_room": "0xCF80",
+      "to_room": "0xCEFB",
+      "mode": "skill",
+      "target": "red_tower.boyon_return"
+    },
+    {
+      "rule_id": "prkd_broken_tube_to_main_street",
+      "name": "Broken Maridia Tube climb up to Main Street",
+      "start_row": 151,
+      "end_row": 151,
+      "from_room": "0xCEFB",
+      "to_room": "0xCFC9",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_broken_tube_to_main_street"
+    },
+    {
+      "rule_id": "prkd_main_street_to_fish_tank",
+      "name": "Main Street climb to Fish Tank east door",
+      "start_row": 152,
+      "end_row": 152,
+      "from_room": "0xCFC9",
+      "to_room": "0xD017",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.main_street:play_prkd_main_street_to_fish_tank"
+    },
+    {
+      "rule_id": "prkd_fish_tank_to_everest",
+      "name": "Fish Tank upper crossing to east ceiling hatch into Mt. Everest",
+      "start_row": 153,
+      "end_row": 153,
+      "from_room": "0xD017",
+      "to_room": "0xD0B9",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.main_street:play_prkd_fish_tank_to_everest"
+    },
+    {
+      "rule_id": "prkd_everest_from_fish_tank",
+      "name": "Mt. Everest from east Fish Tank chimney: Spark 1 + wall-jump to Crab Shaft",
+      "start_row": 154,
+      "end_row": 154,
+      "from_room": "0xD0B9",
+      "to_room": "0xD1A3",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_everest_from_fish_tank"
+    },
+    {
+      "rule_id": "prkd_crab_shaft",
+      "name": "Crab Shaft drop and 1-Super green hatch to Aqueduct",
+      "start_row": 155,
+      "end_row": 155,
+      "from_room": "0xD1A3",
+      "to_room": "0xD5A7",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_crab_shaft"
+    },
+    {
+      "rule_id": "prkd_aqueduct_walljump",
+      "name": "Aqueduct 1-PB floor and no-SJ wall-jump climb to Botwoon Hallway",
+      "start_row": 156,
+      "end_row": 156,
+      "from_room": "0xD5A7",
+      "to_room": "0xD617",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_aqueduct_walljump"
+    },
+    {
+      "rule_id": "prkd_botwoon_hallway_direct",
+      "name": "Botwoon Hallway east speed-dash to Botwoon Room (KPDR)",
+      "start_row": 157,
+      "end_row": 157,
+      "from_room": "0xD617",
+      "to_room": "0xD95E",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.entry:play_botwoon_hallway_direct"
+    },
+    {
+      "rule_id": "prkd_botwoon",
+      "name": "Botwoon Charge+Wave+Ice+Spazer fight and drop sweep to Botwoon E-Tank Room",
+      "start_row": 158,
+      "end_row": 158,
+      "from_room": "0xD95E",
+      "to_room": "0xD7E4",
+      "mode": "skill",
+      "target": "super_metroid.combat.botwoon:play_botwoon_stocked"
+    },
+    {
+      "rule_id": "prkd_botwoon_etank_to_halfie",
+      "name": "Botwoon E-Tank #3 pickup and speed-block exit to Halfie Climb (KPDR)",
+      "start_row": 159,
+      "end_row": 159,
+      "from_room": "0xD7E4",
+      "to_room": "0xD913",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.halfie_climb:play_botwoon_etank_to_halfie"
+    },
+    {
+      "rule_id": "prkd_halfie_charge_to_colosseum",
+      "name": "Halfie Climb short-charge climb to Colosseum (KPDR)",
+      "start_row": 160,
+      "end_row": 160,
+      "from_room": "0xD913",
+      "to_room": "0xD72A",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.halfie_climb:play_halfie_charge_to_colosseum"
+    },
+    {
+      "rule_id": "prkd_colosseum_spark_to_precious",
+      "name": "Colosseum shinespark crossing to Precious Room (KPDR)",
+      "start_row": 161,
+      "end_row": 161,
+      "from_room": "0xD72A",
+      "to_room": "0xD78F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.halfie_climb:play_colosseum_spark_to_precious"
+    },
+    {
+      "rule_id": "prkd_precious_direct",
+      "name": "Precious Room descent and 3-Missile eye door into Draygon Room, keeping the Super for the Caterpillar green gate (R174)",
+      "start_row": 162,
+      "end_row": 162,
+      "from_room": "0xD78F",
+      "to_room": "0xDA60",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.halfie_climb:play_precious_room_keep_super"
+    },
+    {
+      "rule_id": "prkd_draygon",
+      "name": "Draygon no-SJ shinespark kill and beam wall-jump exit to Precious Room",
+      "start_row": 163,
+      "end_row": 163,
+      "from_room": "0xDA60",
+      "to_room": "0xD78F",
+      "mode": "skill",
+      "target": "super_metroid.combat.draygon:play_draygon_to_precious"
+    },
+    {
+      "rule_id": "prkd_precious_return",
+      "name": "Precious Room no-SJ wall-jump climb back to Colosseum",
+      "start_row": 164,
+      "end_row": 164,
+      "from_room": "0xD78F",
+      "to_room": "0xD72A",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_precious_return"
+    },
+    {
+      "rule_id": "prkd_colosseum_return",
+      "name": "Colosseum westbound pillar beam crossing back to Halfie Climb",
+      "start_row": 165,
+      "end_row": 165,
+      "from_room": "0xD72A",
+      "to_room": "0xD913",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_colosseum_return"
+    },
+    {
+      "rule_id": "prkd_halfie_to_botwoon_etank",
+      "name": "Halfie Climb westbound drop to Botwoon E-Tank Room",
+      "start_row": 166,
+      "end_row": 166,
+      "from_room": "0xD913",
+      "to_room": "0xD7E4",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_halfie_to_botwoon_etank"
+    },
+    {
+      "rule_id": "prkd_botwoon_etank_return",
+      "name": "Botwoon E-Tank Room westbound short-charge sprint to Botwoon Room",
+      "start_row": 167,
+      "end_row": 167,
+      "from_room": "0xD7E4",
+      "to_room": "0xD95E",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_etank_return"
+    },
+    {
+      "rule_id": "prkd_botwoon_room_return",
+      "name": "Botwoon Room westbound return to Botwoon Hallway",
+      "start_row": 168,
+      "end_row": 168,
+      "from_room": "0xD95E",
+      "to_room": "0xD617",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_room_return"
+    },
+    {
+      "rule_id": "prkd_botwoon_hallway_return",
+      "name": "Botwoon Hallway westbound crumble/speed return to Aqueduct",
+      "start_row": 169,
+      "end_row": 169,
+      "from_room": "0xD617",
+      "to_room": "0xD5A7",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_hallway_return"
+    },
+    {
+      "rule_id": "prkd_aqueduct_return",
+      "name": "Aqueduct westbound morph-bomb return to Crab Shaft",
+      "start_row": 170,
+      "end_row": 170,
+      "from_room": "0xD5A7",
+      "to_room": "0xD1A3",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_aqueduct_return"
+    },
+    {
+      "rule_id": "prkd_crab_shaft_return",
+      "name": "Crab Shaft westbound return to Mt. Everest",
+      "start_row": 171,
+      "end_row": 171,
+      "from_room": "0xD1A3",
+      "to_room": "0xD0B9",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_crab_shaft_return"
+    },
+    {
+      "rule_id": "prkd_everest_to_red_fish",
+      "name": "Mt. Everest Sciser farm, r24 short-charge and midair diagonal spark to Red Fish Room",
+      "start_row": 172,
+      "end_row": 172,
+      "from_room": "0xD0B9",
+      "to_room": "0xD104",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_everest_to_red_fish"
+    },
+    {
+      "rule_id": "prkd_red_fish_to_caterpillar",
+      "name": "Red Fish Room east chimney climb and r6 morph tunnel west to Caterpillar Room",
+      "start_row": 173,
+      "end_row": 173,
+      "from_room": "0xD104",
+      "to_room": "0xA322",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_red_fish_to_caterpillar"
+    },
+    {
+      "rule_id": "prkd_caterpillar_from_red_fish",
+      "name": "Caterpillar Room 1-Super green gate, r55 morph tunnel and elevator up to Red Brinstar",
+      "start_row": 174,
+      "end_row": 174,
+      "from_room": "0xA322",
+      "to_room": "0x962A",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_caterpillar_from_red_fish"
+    },
+    {
+      "rule_id": "prkd_red_elevator_to_crateria",
+      "name": "Red Brinstar Elevator no-SJ climb to Crateria Kihunter Room",
+      "start_row": 175,
+      "end_row": 175,
+      "from_room": "0x962A",
+      "to_room": "0x948C",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed"
+    },
+    {
+      "rule_id": "prkd_crateria_kihunter_return",
+      "name": "Crateria Kihunter Room no-SJ shaft climb and west exit to Crateria Tube",
+      "start_row": 176,
+      "end_row": 176,
+      "from_room": "0x948C",
+      "to_room": "0x95D4",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.entry:play_prkd_crateria_kihunter_return"
+    },
+    {
+      "rule_id": "prkd_crateria_tube_return",
+      "name": "Crateria Tube flat west sprint to Landing Site (KPDR)",
+      "start_row": 177,
+      "end_row": 177,
+      "from_room": "0x95D4",
+      "to_room": "0x91F8",
+      "mode": "skill",
+      "target": "tourian.crateria_tube_return"
+    },
+    {
+      "rule_id": "prkd_landing_site_gunship_refill",
+      "name": "Landing Site Hi-Jump onto Gunship, full E/M/S/PB refill and west sprint to Parlor",
+      "start_row": 178,
+      "end_row": 178,
+      "from_room": "0x91F8",
+      "to_room": "0x92FD",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.entry:play_prkd_landing_site_gunship_refill"
+    },
+    {
+      "rule_id": "prkd_parlor_to_terminator",
+      "name": "Parlor no-SJ upper crossing and c15 bomb wall to Terminator Room",
+      "start_row": 179,
+      "end_row": 179,
+      "from_room": "0x92FD",
+      "to_room": "0x990D",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.entry:play_prkd_parlor_to_terminator"
+    },
+    {
+      "rule_id": "prkd_terminator_to_green_pirates",
+      "name": "Terminator Room west sprint to Green Pirates Shaft (KPDR)",
+      "start_row": 180,
+      "end_row": 180,
+      "from_room": "0x990D",
+      "to_room": "0x99BD",
+      "mode": "skill",
+      "target": "tourian.terminator_to_green_pirates"
+    },
+    {
+      "rule_id": "prkd_green_pirates_fast",
+      "name": "Green Pirates Shaft descent and 1-Super red door to Statues Hallway (KPDR)",
+      "start_row": 181,
+      "end_row": 181,
+      "from_room": "0x99BD",
+      "to_room": "0xA5ED",
+      "mode": "skill",
+      "target": "tourian.green_pirates_fast"
+    },
+    {
+      "rule_id": "prkd_statues_hallway_sprint",
+      "name": "Statues Hallway east sprint to Golden Four Statues Room (KPDR)",
+      "start_row": 182,
+      "end_row": 182,
+      "from_room": "0xA5ED",
+      "to_room": "0xA66A",
+      "mode": "skill",
+      "target": "tourian.statues_hallway_sprint"
+    },
+    {
+      "rule_id": "prkd_statues_room_to_tourian",
+      "name": "Golden Four Statues unlock and elevator down to Tourian First Room (KPDR)",
+      "start_row": 183,
+      "end_row": 183,
+      "from_room": "0xA66A",
+      "to_room": "0xDAAE",
+      "mode": "skill",
+      "target": "tourian.statues_room_to_tourian"
+    },
+    {
+      "rule_id": "prkd_tourian_first_room_direct",
+      "name": "Tourian First Room direct drop to Metroid Room 1 (KPDR)",
+      "start_row": 184,
+      "end_row": 184,
+      "from_room": "0xDAAE",
+      "to_room": "0xDAE1",
+      "mode": "skill",
+      "target": "tourian.first_room_direct"
+    },
+    {
+      "rule_id": "prkd_metroid_room_1",
+      "name": "Metroid Room 1 Ice+Super live search (KPDR)",
+      "start_row": 185,
+      "end_row": 185,
+      "from_room": "0xDAE1",
+      "to_room": "0xDB31",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_1_searched"
+    },
+    {
+      "rule_id": "prkd_metroid_room_2",
+      "name": "Metroid Room 2 Ice+Super live search (KPDR)",
+      "start_row": 186,
+      "end_row": 186,
+      "from_room": "0xDB31",
+      "to_room": "0xDB7D",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_2_searched"
+    },
+    {
+      "rule_id": "prkd_metroid_room_3",
+      "name": "Metroid Room 3 Ice+Super live search (KPDR)",
+      "start_row": 187,
+      "end_row": 187,
+      "from_room": "0xDB7D",
+      "to_room": "0xDBCD",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_3_searched"
+    },
+    {
+      "rule_id": "prkd_metroid_room_4",
+      "name": "Metroid Room 4 Ice+Super live search keeping >=9 Supers (KPDR)",
+      "start_row": 188,
+      "end_row": 188,
+      "from_room": "0xDBCD",
+      "to_room": "0xDC19",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_4_searched"
+    },
+    {
+      "rule_id": "prkd_hopper_room",
+      "name": "Tourian Hopper Room west beam crossing to Dust Torizo Room (KPDR)",
+      "start_row": 189,
+      "end_row": 189,
+      "from_room": "0xDC19",
+      "to_room": "0xDC65",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.searched:play_hopper_room_searched"
+    },
+    {
+      "rule_id": "prkd_dust_torizo",
+      "name": "Dust Torizo Room west crossing to Big Boy Room (KPDR)",
+      "start_row": 190,
+      "end_row": 190,
+      "from_room": "0xDC65",
+      "to_room": "0xDCB1",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.searched:play_dust_torizo_searched"
+    },
+    {
+      "rule_id": "prkd_big_boy",
+      "name": "Big Boy: searched Baby wake, pocket wait for the camera unlock, early exit after the drain",
+      "start_row": 191,
+      "end_row": 191,
+      "from_room": "0xDCB1",
+      "to_room": "0xDCFF",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.searched:play_big_boy_fast_drain"
+    },
+    {
+      "rule_id": "prkd_seaweed_to_eye",
+      "name": "Seaweed Room recharge dip (399E) and 1-Super red hatch to Eye Door Room (KPDR)",
+      "start_row": 192,
+      "end_row": 192,
+      "from_room": "0xDCFF",
+      "to_room": "0xDDC4",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.searched:play_seaweed_to_eye_after_skip"
+    },
+    {
+      "rule_id": "prkd_eye_door",
+      "name": "Tourian Eye Door Room crossing and 1-Super Gadora kill to Rinka Shaft (KPDR)",
+      "start_row": 193,
+      "end_row": 193,
+      "from_room": "0xDDC4",
+      "to_room": "0xDDF3",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.tourian.searched:play_eye_door_searched"
+    },
+    {
+      "rule_id": "prkd_rinka_shaft",
+      "name": "Rinka Shaft direct descent to Mother Brain Room (KPDR)",
+      "start_row": 194,
+      "end_row": 194,
+      "from_room": "0xDDF3",
+      "to_room": "0xDD58",
+      "mode": "skill",
+      "target": "tourian.rinka_shaft_direct"
+    },
+    {
+      "rule_id": "prkd_mother_brain",
+      "name": "Mother Brain Ice Zeb Skip, standing-R MB1, no-Plasma MB2 wide shots + kill timing, safe Rainbow wait, MB3 Hyper closeout",
+      "start_row": 195,
+      "end_row": 195,
+      "from_room": "0xDD58",
+      "to_room": "0xDE4D",
+      "mode": "skill",
+      "target": "super_metroid.combat.mother_brain:play_mother_brain_full_wide"
+    },
+    {
+      "rule_id": "prkd_escape_room_1",
+      "name": "Tourian Escape Room 1 TAS follow to Escape Room 2 (KPDR)",
+      "start_row": 196,
+      "end_row": 196,
+      "from_room": "0xDE4D",
+      "to_room": "0xDE7A",
+      "mode": "skill",
+      "target": "escape.room1_tas"
+    },
+    {
+      "rule_id": "prkd_escape_room_2",
+      "name": "Tourian Escape Room 2 TAS follow to Escape Room 3 (KPDR)",
+      "start_row": 197,
+      "end_row": 197,
+      "from_room": "0xDE7A",
+      "to_room": "0xDEA7",
+      "mode": "skill",
+      "target": "escape.room2_tas"
+    },
+    {
+      "rule_id": "prkd_escape_room_3",
+      "name": "Tourian Escape Room 3 blue run and rising-spin exit",
+      "start_row": 198,
+      "end_row": 198,
+      "from_room": "0xDEA7",
+      "to_room": "0xDEDE",
+      "mode": "skill",
+      "target": "super_metroid.combat.escape:play_tourian_escape_three_any"
+    },
+    {
+      "rule_id": "prkd_escape_room_4",
+      "name": "Tourian Escape Room 4: wall-kick beam legs and steered shaft fall (no Space Jump)",
+      "start_row": 199,
+      "end_row": 199,
+      "from_room": "0xDEDE",
+      "to_room": "0x96BA",
+      "mode": "skill",
+      "target": "escape.room4_nosj"
+    },
+    {
+      "rule_id": "prkd_escape_climb_spark",
+      "name": "Climb short-charge vertical shinespark to Parlor (KPDR)",
+      "start_row": 200,
+      "end_row": 200,
+      "from_room": "0x96BA",
+      "to_room": "0x92FD",
+      "mode": "skill",
+      "target": "escape.climb_spark"
+    },
+    {
+      "rule_id": "prkd_escape_parlor_beam",
+      "name": "Parlor three-leg escape beam to Landing Site (KPDR)",
+      "start_row": 201,
+      "end_row": 201,
+      "from_room": "0x92FD",
+      "to_room": "0x91F8",
+      "mode": "skill",
+      "target": "escape.parlor_beam"
+    },
+    {
+      "rule_id": "prkd_escape_ship_launch",
+      "name": "Landing Site searched run to Gunship launch and ending (KPDR)",
+      "start_row": 202,
+      "end_row": 202,
+      "from_room": "0x91F8",
+      "to_room": null,
+      "mode": "skill",
+      "target": "super_metroid.combat.escape:play_ship_launch_searched"
+    }
+  ]
+}

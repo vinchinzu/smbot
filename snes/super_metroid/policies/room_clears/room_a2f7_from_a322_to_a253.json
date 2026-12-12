@@ -1,0 +1,245 @@
+{
+  "schemaVersion": 2,
+  "problemId": "room_a2f7_from_a322_to_a253",
+  "status": "verified_development_state",
+  "description": "Doorway-natural starter for Hellway (0xA2F7); entry just inside door, exit via LEFT.",
+  "entryContract": {
+    "schemaVersion": 1,
+    "kind": "doorway_natural",
+    "doorPtrHex": "0x90AE",
+    "entrySourceRoomIdHex": "0xA322",
+    "doorOrientation": "right",
+    "face": null,
+    "exitTravelDirection": "LEFT",
+    "sameDoorReturn": false,
+    "rngNote": "Re-roll enemy/door RNG by re-running doorway bootstrap with a different boot state or boot_idle_frames; door boundary stays fixed.",
+    "doorBlock": [
+      47,
+      7
+    ],
+    "doorPtr": 37038,
+    "entrySourceRoomId": 41762
+  },
+  "planning": {
+    "objective": "traverse_to_exit",
+    "entry": {
+      "sourceRoomId": 41762,
+      "sourceRoomIdHex": "0xA322",
+      "endpoint": {
+        "roomId": 41719,
+        "roomIdHex": "0xA2F7",
+        "logicalRoomId": 74,
+        "nodeId": 2,
+        "nodeName": "Hellway Right Door (to Caterpillar Room)",
+        "position": "left",
+        "orientation": "right",
+        "subtype": "blue",
+        "block": [
+          47,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "exit": {
+      "targetRoomId": 41555,
+      "targetRoomIdHex": "0xA253",
+      "endpoint": {
+        "roomId": 41719,
+        "roomIdHex": "0xA2F7",
+        "logicalRoomId": 74,
+        "nodeId": 1,
+        "nodeName": "Hellway Left Door (to Red Tower)",
+        "position": "right",
+        "orientation": "left",
+        "subtype": "blue",
+        "block": [
+          0,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "staticPlan": {
+      "status": "planned_static",
+      "warning": "Air-cell connectivity only; jumps, physics, enemies, and dynamic blocks remain runtime work.",
+      "entryBlock": [
+        47,
+        7
+      ],
+      "objectiveBlock": [
+        0,
+        7
+      ],
+      "exitBlock": [
+        0,
+        7
+      ],
+      "pathBlocks": 44,
+      "waypointsBlocks": [
+        [
+          45,
+          7
+        ],
+        [
+          2,
+          7
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "select_beam",
+      "buttons": [
+        "SELECT"
+      ],
+      "frames": 1
+    },
+    {
+      "label": "weapon_settle",
+      "buttons": [],
+      "frames": 25
+    },
+    {
+      "label": "entry_settle",
+      "buttons": [],
+      "frames": 20
+    },
+    {
+      "label": "run_to_first_jump",
+      "buttons": [
+        "LEFT",
+        "B"
+      ],
+      "frames": 25
+    },
+    {
+      "label": "jump_1",
+      "buttons": [
+        "LEFT",
+        "A",
+        "B",
+        "X"
+      ],
+      "frames": 25
+    },
+    {
+      "label": "run_after_jump_1",
+      "buttons": [
+        "LEFT",
+        "B",
+        "X"
+      ],
+      "frames": 40
+    },
+    {
+      "label": "jump_2",
+      "buttons": [
+        "LEFT",
+        "A",
+        "B",
+        "X"
+      ],
+      "frames": 25
+    },
+    {
+      "label": "run_after_jump_2",
+      "buttons": [
+        "LEFT",
+        "B",
+        "X"
+      ],
+      "frames": 50
+    },
+    {
+      "label": "jump_3",
+      "buttons": [
+        "LEFT",
+        "A",
+        "B",
+        "X"
+      ],
+      "frames": 20
+    },
+    {
+      "label": "run_after_jump_3",
+      "buttons": [
+        "LEFT",
+        "B",
+        "X"
+      ],
+      "frames": 40
+    },
+    {
+      "label": "jump_4",
+      "buttons": [
+        "LEFT",
+        "A",
+        "B",
+        "X"
+      ],
+      "frames": 15
+    },
+    {
+      "label": "run_after_jump_4",
+      "buttons": [
+        "LEFT",
+        "B",
+        "X"
+      ],
+      "frames": 40
+    },
+    {
+      "label": "jump_5",
+      "buttons": [
+        "LEFT",
+        "A",
+        "B",
+        "X"
+      ],
+      "frames": 20
+    },
+    {
+      "label": "run_to_left_door",
+      "buttons": [
+        "LEFT",
+        "B"
+      ],
+      "frames": 100
+    },
+    {
+      "label": "open_exit_door",
+      "buttons": [
+        "LEFT",
+        "X"
+      ],
+      "frames": 8
+    },
+    {
+      "label": "door_open_wait",
+      "buttons": [],
+      "frames": 45
+    },
+    {
+      "label": "enter_exit_door",
+      "buttons": [
+        "LEFT",
+        "B"
+      ],
+      "frames": 150
+    }
+  ],
+  "acceptanceWarning": "Generated scaffold only. It must cross and settle in emulator before its status can become verified_development_state (use run --promote or the promote command).",
+  "promotedAt": "2026-08-02T01:08:34.282784+00:00",
+  "promotion": {
+    "reportPath": "/home/v/01_projects/11_games/retro_rl/super_metroid/recordings/room_clears/room_a2f7_from_a322_to_a253.json",
+    "reportSha256": "e605d33fa49c5895efb743068d35a5fa89992d1e8e3b3392cb2b2e48e71b4e5e",
+    "stateSha256": "ab28b15c68d7b2a85b19b0bf5a5f8b50c4ac823efb2a8944c1afc6668b1cff58",
+    "policySha256Before": "907704cef4d4a635e0bfc6a3ecf22e6d2419324ef1890230e47f0e8113edc3d7"
+  }
+}

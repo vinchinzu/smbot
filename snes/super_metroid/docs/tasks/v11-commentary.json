@@ -1,0 +1,10 @@
+[
+  {"row": 26, "offset": 0, "frames": 420, "kind": "fix", "text": "Climb restored: the TAS-kick return V10 had dropped (rows 26-28)"},
+  {"row": 29, "offset": 0, "frames": 420, "kind": "fix", "text": "Parlor return on beam legs: no more pushing into the Flyway door"},
+  {"row": 34, "offset": 0, "frames": 300, "kind": "fix", "text": "Alcatraz chute searched from the live leave: no retried wall jumps"},
+  {"row": 34, "offset": 340, "frames": 120, "kind": "note", "text": "Open: Samus still unmorphs once while the bomb fuse burns"},
+  {"row": 48, "offset": 0, "frames": 300, "kind": "note", "text": "Below Spazer pits are now searched; the fixed hops missed after the upstream time save"},
+  {"row": 78, "offset": 0, "frames": 300, "kind": "note", "text": "Entry delay chosen by search (Kraid area still slow and idle-heavy)"},
+  {"row": 79, "offset": 200, "frames": 420, "kind": "bombjump", "text": "Open: infinite bomb jump climb, replace with a searched climb"},
+  {"row": 85, "offset": 620, "frames": 360, "kind": "bombjump", "text": "Open: bomb jump chimney although Hi-Jump is already held"}
+]

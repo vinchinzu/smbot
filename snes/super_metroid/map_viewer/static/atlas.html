@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Zebes · TAS map</title>
+  <link rel="stylesheet" href="atlas.css">
+  <script src="atlas.js" defer></script>
+</head>
+<body>
+  <header class="appbar">
+    <div class="title"><span>SUPER METROID</span><h1>Zebes TAS map</h1></div>
+    <nav class="region-links" aria-label="Region shortcuts">
+      <button type="button" id="overview">Overview</button>
+      <select id="region" aria-label="Jump to a region"><option value="">All regions</option></select>
+    </nav>
+    <a href="traces.json" download>Trace data</a>
+  </header>
+  <main class="map" id="map">
+    <canvas id="terrain" aria-hidden="true"></canvas>
+    <canvas id="viewport" tabindex="0" aria-label="Super Metroid world map. Drag to pan, scroll or pinch to zoom. Arrow keys pan. Plus and minus zoom."></canvas>
+    <details id="timing-gaps" class="timing-gaps" hidden>
+      <summary>Timing gaps</summary>
+      <label>Compare against <select id="gap-reference"></select></label>
+      <p id="gap-coverage"></p>
+      <ol id="gap-list"></ol>
+    </details>
+    <aside id="layers" class="layers" aria-label="TAS map layers">
+      <h2>Route overlays</h2>
+      <div id="layer-options"></div>
+    </aside>
+    <div class="zoom-controls" aria-label="Map zoom">
+      <button id="zoom-in" type="button" aria-label="Zoom in">+</button>
+      <button id="zoom-out" type="button" aria-label="Zoom out">−</button>
+      <output id="magnification"></output>
+    </div>
+    <div id="hover" class="hover" hidden></div>
+  </main>
+  <footer class="transport" aria-label="TAS frame controls">
+    <div class="transport-controls">
+      <button type="button" id="play">Play</button>
+      <div class="step-buttons">
+        <button type="button" id="prev" aria-label="Previous frame">−1f</button>
+        <button type="button" id="next" aria-label="Next frame">+1f</button>
+      </div>
+      <select id="speed" aria-label="Playback speed">
+        <option value=".25">¼ speed</option>
+        <option value=".5" selected>½ speed</option>
+        <option value="1">Full speed</option>
+      </select>
+      <select id="movie" aria-label="Run to play"></select>
+      <select id="rooms" aria-label="Jump to a room"></select>
+      <label class="follow"><input type="checkbox" id="follow"> Follow Samus</label>
+    </div>
+    <div class="timeline">
+      <input type="range" id="frame" min="0" max="0" value="0" aria-label="Movie timeline">
+      <output id="time" for="frame"></output>
+    </div>
+    <div class="readout">
+      <span id="position"></span><span id="comparison" title="Room time difference and center separation at equal room time" hidden></span>
+    </div>
+    <div class="readout"><span id="passage" title="Room IDs and the source frame window, with the end excluded"></span></div>
+  </footer>
+  <script id="atlas-data" type="application/json">__ATLAS_DATA__</script>
+</body>
+</html>

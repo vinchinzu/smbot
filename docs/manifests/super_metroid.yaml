@@ -1,0 +1,24 @@
+game: super_metroid
+title: "Super Metroid"
+directory: snes/super_metroid
+genre_tracks:
+  - metroidvania_navigation
+capability_phase: 4
+project_state: route-building
+maturity: M5
+runtime_class: bronze
+intervention_class: resource_assisted
+popularity: very_high
+engineering_effort: high
+transfer_value: very_high
+ending_definition: verified ending/credits after escape
+start_contract: power_on
+completion_contract: full_credits
+best_manifest: snes/super_metroid/recordings/phantoon.json
+best_video: snes/super_metroid/recordings/phantoon.mp4
+assist_contract: snes/super_metroid/docs/ASSIST_CONTRACT.md
+status_doc: snes/super_metroid/docs/STATUS.md
+plan_doc: snes/super_metroid/docs/plan.md
+last_verified: 2026-08-24
+blocker: Clean master proves 35 room transitions; finish row 39 natural ammo farm and Spore rollout kill
+notes: Continuous power-on → Phantoon defeat + basement leave (KPDR K6, 195,336f x2); not yet ending.

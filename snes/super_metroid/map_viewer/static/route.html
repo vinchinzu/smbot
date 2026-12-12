@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Super Metroid · Route Review</title>
+  <link rel="stylesheet" href="route.css">
+  <script src="route.js" defer></script>
+</head>
+<body>
+  <header class="masthead">
+    <div>
+      <p class="game">SUPER METROID</p>
+      <h1>Route review</h1>
+      <p id="scope" class="scope"></p>
+    </div>
+    <div class="source-info">
+      <div id="sources" class="sources"></div>
+      <a class="download" href="trace.json" download>Download trace JSON</a>
+    </div>
+  </header>
+  <main class="layout">
+    <aside class="route-panel" aria-labelledby="route-heading">
+      <div class="panel-header">
+        <div><h2 id="route-heading">Room visits</h2><p id="route-count"></p></div>
+        <label id="filter" hidden><input id="changed" type="checkbox"> Changed</label>
+      </div>
+      <nav id="visits" aria-label="Route in play order"></nav>
+    </aside>
+    <section class="workspace" aria-labelledby="room-name">
+      <div class="panel-header room-header">
+        <div><p id="room-area" class="eyebrow"></p><h2 id="room-name"></h2></div>
+        <div class="view-switch" aria-label="Map view">
+          <button id="room-mode" type="button" aria-pressed="true">Room</button>
+          <button id="area-mode" type="button" aria-pressed="false">Area</button>
+        </div>
+      </div>
+      <div class="stage">
+        <div id="map-wrap" class="map-wrap">
+          <canvas id="map" aria-label="Editor map with projected Samus trajectories"></canvas>
+          <span id="base-marker" class="pin baseline" hidden></span>
+          <span id="marker" class="pin current" hidden></span>
+          <span id="map-source" class="map-source"></span>
+        </div>
+        <section id="screen" class="screen" aria-label="Emulator replay" hidden>
+          <video id="replay" playsinline preload="auto" muted aria-label="Synchronized emulator replay"></video>
+          <div class="screen-caption">
+            <span id="replay-label"></span>
+            <button id="sound" type="button" aria-pressed="false">Sound off</button>
+          </div>
+        </section>
+      </div>
+      <section class="transport" aria-label="Frame controls">
+        <div class="controls">
+          <button id="play" type="button" class="play">Play</button>
+          <button id="prev" type="button" aria-label="Previous frame" title="Previous frame (←)">−1f</button>
+          <button id="next" type="button" aria-label="Next frame" title="Next frame (→)">+1f</button>
+          <select id="speed" aria-label="Playback speed">
+            <option value="0.25">¼ speed</option>
+            <option value="0.5" selected>½ speed</option>
+            <option value="1">Full speed</option>
+          </select>
+          <output id="time" for="scrub"></output>
+        </div>
+        <input id="scrub" type="range" min="0" max="0" value="0" aria-label="Frame within room visit">
+        <div class="readout"><span id="coords"></span><span id="frame"></span></div>
+      </section>
+      <section id="compare" class="comparison" aria-label="Room comparison" hidden>
+        <div><span class="eyebrow">Room time Δ</span><strong id="delta"></strong></div>
+        <div><span class="eyebrow">Peak separation</span><strong id="peak"></strong></div>
+        <button id="jump" type="button">Jump to peak</button>
+        <p>Separation compares center points at the same time after room entry. It can reflect pace, movement, or both.</p>
+      </section>
+    </section>
+  </main>
+  <script id="route-data" type="application/json">__ROUTE_DATA__</script>
+</body>
+</html>

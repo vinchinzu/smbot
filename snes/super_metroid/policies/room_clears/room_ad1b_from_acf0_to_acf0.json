@@ -1,0 +1,289 @@
+{
+  "schemaVersion": 2,
+  "problemId": "room_ad1b_from_acf0_to_acf0",
+  "status": "verified_development_state",
+  "description": "Doorway-natural starter for Speed Booster Room (0xAD1B); entry just inside door, exit via LEFT.",
+  "entryContract": {
+    "schemaVersion": 1,
+    "kind": "doorway_natural",
+    "doorPtrHex": "0x95B2",
+    "entrySourceRoomIdHex": "0xACF0",
+    "doorOrientation": "left",
+    "face": null,
+    "exitTravelDirection": "LEFT",
+    "sameDoorReturn": true,
+    "rngNote": "Re-roll enemy/door RNG by re-running doorway bootstrap with a different boot state or boot_idle_frames; door boundary stays fixed.",
+    "doorBlock": [
+      0,
+      7
+    ],
+    "doorPtr": 38322,
+    "entrySourceRoomId": 44272
+  },
+  "planning": {
+    "objective": "collect_and_return",
+    "entry": {
+      "sourceRoomId": 44272,
+      "sourceRoomIdHex": "0xACF0",
+      "endpoint": {
+        "roomId": 44315,
+        "roomIdHex": "0xAD1B",
+        "logicalRoomId": 102,
+        "nodeId": 1,
+        "nodeName": "Speed Booster Room Door (to Speed Booster Hall)",
+        "position": "right",
+        "orientation": "left",
+        "subtype": "blue",
+        "block": [
+          0,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "exit": {
+      "targetRoomId": 44272,
+      "targetRoomIdHex": "0xACF0",
+      "endpoint": {
+        "roomId": 44315,
+        "roomIdHex": "0xAD1B",
+        "logicalRoomId": 102,
+        "nodeId": 1,
+        "nodeName": "Speed Booster Room Door (to Speed Booster Hall)",
+        "position": "right",
+        "orientation": "left",
+        "subtype": "blue",
+        "block": [
+          0,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "staticPlan": {
+      "status": "planned_static",
+      "warning": "Air-cell connectivity only; jumps, physics, enemies, and dynamic blocks remain runtime work.",
+      "entryBlock": [
+        0,
+        7
+      ],
+      "objectiveBlock": [
+        11,
+        6
+      ],
+      "exitBlock": [
+        0,
+        7
+      ],
+      "pathBlocks": 11,
+      "waypointsBlocks": [
+        [
+          2,
+          7
+        ],
+        [
+          10,
+          7
+        ],
+        [
+          10,
+          6
+        ],
+        [
+          11,
+          6
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "entry_settle",
+      "buttons": [],
+      "frames": 25
+    },
+    {
+      "label": "select_beam",
+      "buttons": [
+        "SELECT"
+      ],
+      "frames": 1
+    },
+    {
+      "label": "weapon_settle",
+      "buttons": [],
+      "frames": 25
+    },
+    {
+      "label": "recover_entry",
+      "buttons": [
+        "UP"
+      ],
+      "frames": 8
+    },
+    {
+      "label": "approach_pillar",
+      "buttons": [
+        "RIGHT",
+        "B"
+      ],
+      "frames": 20
+    },
+    {
+      "label": "recover_pillar",
+      "buttons": [
+        "UP"
+      ],
+      "frames": 8
+    },
+    {
+      "label": "first_jump",
+      "buttons": [
+        "RIGHT",
+        "A",
+        "B"
+      ],
+      "frames": 20
+    },
+    {
+      "label": "platform_approach",
+      "buttons": [
+        "RIGHT",
+        "B"
+      ],
+      "frames": 50
+    },
+    {
+      "label": "recover_platform",
+      "buttons": [
+        "UP"
+      ],
+      "frames": 8
+    },
+    {
+      "label": "open_chozo",
+      "buttons": [
+        "RIGHT",
+        "X"
+      ],
+      "frames": 1
+    },
+    {
+      "label": "chozo_open_wait",
+      "buttons": [],
+      "frames": 60
+    },
+    {
+      "label": "collect_speed",
+      "buttons": [
+        "RIGHT",
+        "B"
+      ],
+      "frames": 10
+    },
+    {
+      "label": "item_fanfare_wait",
+      "buttons": [],
+      "frames": 360
+    },
+    {
+      "label": "return_left_platform",
+      "buttons": [
+        "LEFT",
+        "B"
+      ],
+      "frames": 50
+    },
+    {
+      "label": "return_jump",
+      "buttons": [
+        "LEFT",
+        "A",
+        "B"
+      ],
+      "frames": 20
+    },
+    {
+      "label": "return_recover",
+      "buttons": [
+        "UP"
+      ],
+      "frames": 8
+    },
+    {
+      "label": "return_door_approach",
+      "buttons": [
+        "LEFT",
+        "B"
+      ],
+      "frames": 30
+    },
+    {
+      "label": "door_exit_jump_1",
+      "buttons": [
+        "LEFT",
+        "A"
+      ],
+      "frames": 10
+    },
+    {
+      "label": "door_exit_release_1",
+      "buttons": [],
+      "frames": 5
+    },
+    {
+      "label": "door_exit_jump_2",
+      "buttons": [
+        "LEFT",
+        "A"
+      ],
+      "frames": 10
+    },
+    {
+      "label": "door_exit_release_2",
+      "buttons": [],
+      "frames": 5
+    },
+    {
+      "label": "door_exit_jump_3",
+      "buttons": [
+        "LEFT",
+        "A"
+      ],
+      "frames": 10
+    },
+    {
+      "label": "open_exit_door",
+      "buttons": [
+        "LEFT",
+        "X"
+      ],
+      "frames": 4
+    },
+    {
+      "label": "door_open_wait",
+      "buttons": [],
+      "frames": 40
+    },
+    {
+      "label": "enter_exit_door",
+      "buttons": [
+        "LEFT",
+        "B"
+      ],
+      "frames": 110
+    }
+  ],
+  "acceptanceWarning": "Generated scaffold only. It must cross and settle in emulator before its status can become verified_development_state (use run --promote or the promote command).",
+  "promotedAt": "2026-08-02T00:41:27.984254+00:00",
+  "promotion": {
+    "reportPath": "/home/v/01_projects/11_games/retro_rl/super_metroid/recordings/room_clears/room_ad1b_from_acf0_to_acf0.json",
+    "reportSha256": "e26357e6118fd20b6e0ccea27cae64a62c242061a27bd908d91327419ef031f1",
+    "stateSha256": "5482288dc68e72f64e57a186d1f53aafe0c88b8556c4c69aea1da0639552d28f",
+    "policySha256Before": "1fb637fd49f9c9c46d9236a8e7ee0b02c6bf58de4a21627b60f0fcf0b17a3a42"
+  }
+}

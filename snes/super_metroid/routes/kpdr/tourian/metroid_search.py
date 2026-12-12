@@ -1,0 +1,366 @@
+"""Tourian Metroid rooms (rows 316-319) as a live search: freeze, one Super, keep moving.
+
+The gray hatch of each room opens once every Metroid is dead, so the goal is the
+door transition with the kill count met. A Metroid is 500 HP: the Ice shot only
+freezes it, and one Super ends a frozen one. The search plays short button macros
+from the live snapshot and ranks them by kills, frozen targets, energy and ammo
+(drops included) and progress along a line through the room, so the kill order,
+the shots and the drop pickups come from the ROM. A Metroid that latches drains
+energy every frame, which is what keeps the paths away from it. Nothing writes
+RAM.
+"""
+
+from __future__ import annotations
+
+import math
+import multiprocessing
+import time
+from dataclasses import dataclass, replace
+from typing import Any
+
+import numpy as np
+
+from super_metroid.ram import SuperMetroidState
+from super_metroid.routes.controller_common import require_room, wait_ordinary_room
+from super_metroid.routes.runtime import ControllerSession
+from super_metroid.routes.skills.beam import chord
+
+METROID_ID = 0xDD7F
+ROOM_METROID_1 = 0xDAE1
+ROOM_METROID_2 = 0xDB31
+ROOM_METROID_3 = 0xDB7D
+ROOM_METROID_4 = 0xDBCD
+ROOM_HOPPER = 0xDC19
+
+
+@dataclass(frozen=True)
+class MetroidRoom:
+    room: int
+    dest: int
+    guide: tuple[tuple[int, int], ...]  # entry to the exit hatch
+    door_x: tuple[int, int]  # where the exit transition may start
+    door_y: tuple[int, int]
+    cap: tuple[int, int, int]  # (column, row, room width in blocks) of the hatch's shot cap
+    min_supers: int = 0  # Supers a clear must leave with
+    chunk: int = 8
+    width: int = 180
+    max_frames: int = 1600
+    settle: int = 4  # layers kept open after a new kill before slower paths are dropped
+    jobs: int = 0
+
+
+ROOMS = (
+    MetroidRoom(
+        ROOM_METROID_1, ROOM_METROID_2,
+        ((1496, 139), (1300, 170), (1100, 185), (900, 190), (700, 190), (450, 170), (250, 160),
+         (80, 139), (16, 139)),
+        (-16, 40), (90, 190), (1, 6, 96), min_supers=6,
+    ),
+    MetroidRoom(
+        ROOM_METROID_2, ROOM_METROID_3,
+        ((216, 139), (120, 160), (60, 230), (60, 300), (120, 310), (190, 330), (200, 390), (150, 430),
+         (200, 400), (252, 376)),
+        (222, 280), (330, 430), (14, 22, 16), min_supers=8, max_frames=480,
+    ),
+    MetroidRoom(
+        ROOM_METROID_3, ROOM_METROID_4,
+        ((40, 139), (250, 150), (500, 150), (700, 170), (850, 180), (1100, 160), (1300, 150),
+         (1480, 139), (1520, 139)),
+        (1495, 1560), (90, 190), (94, 6, 96), min_supers=8,
+    ),
+    MetroidRoom(
+        ROOM_METROID_4, ROOM_HOPPER,
+        ((40, 139), (180, 150), (200, 220), (130, 240), (60, 260), (60, 330), (150, 340), (200, 400),
+         (140, 430), (125, 460), (125, 500)),
+        (90, 170), (420, 540), (6, 30, 16), min_supers=9,
+    ),
+)
+
+# Held for a whole chunk.
+_HOLDS = ("-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A", "D")
+# (held, tapped on the second frame): shots on every aim line, then weapon changes.
+_AIMS = ("-", "L", "R", "L+r", "R+r", "L+l", "R+l", "U", "D", "L+B", "R+B", "A", "L+A", "R+A", "A+D")
+_TAPS = tuple((held, "X") for held in _AIMS) + tuple(
+    (held, "SE") for held in ("-", "L+B", "R+B")
+) + (("-", "Y"), ("L+B", "Y"), ("R+B", "Y"))
+
+
+def macros(length: int) -> list[np.ndarray]:
+    out = [np.repeat(chord(held)[None], length, axis=0) for held in _HOLDS]
+    for held, pressed in _TAPS:
+        body = np.repeat(chord(held)[None], length, axis=0)
+        body[1] = chord(pressed if held == "-" else f"{held}+{pressed}")
+        out.append(body)
+    return out
+
+
+def _u16(ram: Any, addr: int) -> int:
+    return int(ram[addr]) | int(ram[addr + 1]) << 8
+
+
+def _cap_open(ram: Any, spec: MetroidRoom) -> bool:
+    """The hatch's cap block has turned to air: the gray door was shot open."""
+    col, row, width = spec.cap
+    return _u16(ram, 0x10002 + 2 * (row * width + col)) >> 12 == 0
+
+
+def features(ram: Any, spec: MetroidRoom) -> dict[str, Any]:
+    foes = []
+    for slot in range(16):
+        base = 0x0F78 + 0x40 * slot
+        if _u16(ram, base) == METROID_ID and _u16(ram, base + 0x14):
+            foes.append((slot, _u16(ram, base + 0x14), _u16(ram, base + 2), _u16(ram, base + 6),
+                         _u16(ram, base + 0x26)))
+    return {
+        "x": _u16(ram, 0x0AF6), "y": _u16(ram, 0x0AFA), "pose": _u16(ram, 0x0A1C),
+        "vdir": _u16(ram, 0x0B36) & 0xFF, "gs": _u16(ram, 0x0998), "room": _u16(ram, 0x079B),
+        "E": _u16(ram, 0x09C2), "M": _u16(ram, 0x09C6), "S": _u16(ram, 0x09CA), "PB": _u16(ram, 0x09CE),
+        "selected": _u16(ram, 0x09D2), "killed": _u16(ram, 0x0E50), "need": _u16(ram, 0x0E52),
+        "foes": tuple(foes), "cap": _cap_open(ram, spec), "shots": _u16(ram, 0x0CCE),
+    }
+
+
+def _along(guide: tuple[tuple[int, int], ...], x: float, y: float) -> tuple[float, float]:
+    """Arc length of the nearest guide point to ``(x, y)`` and its distance."""
+    best, total = (math.inf, 0.0), 0.0
+    for (ax, ay), (bx, by) in zip(guide, guide[1:]):
+        dx, dy = bx - ax, by - ay
+        ln = math.hypot(dx, dy) or 1.0
+        t = max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / (ln * ln)))
+        dist = math.hypot(x - ax - t * dx, y - ay - t * dy)
+        if dist < best[0]:
+            best = (dist, total + t * ln)
+        total += ln
+    return best[1], best[0]
+
+
+def _aim_error(dx: int, dy: int) -> int:
+    """Pixels between a target and the nearest straight, diagonal or vertical shot line."""
+    error = min(abs(dy), abs(abs(dx) - abs(dy)))
+    return min(error, abs(dx))
+
+
+def score(spec: MetroidRoom, f: dict[str, Any], start: dict[str, Any]) -> float:
+    value = 5000.0 * f["killed"]
+    value += 9.0 * (f["E"] - start["E"])
+    value += 260.0 * (f["S"] - start["S"]) + 30.0 * (f["M"] - start["M"])
+    value -= 600.0 * max(0, spec.min_supers - f["S"])
+    for _slot, hp, _x, _y, frozen in f["foes"]:
+        value += 3.0 * (500 - hp)
+        if frozen:
+            value += 700.0 + min(frozen, 300)
+    here, off = _along(spec.guide, f["x"], f["y"])
+    if not f["foes"] or f["killed"] >= f["need"]:
+        end = spec.guide[-1]
+        # Guide progress cannot see a hatch open, so the shot cap earns its own points.
+        value += 2500.0 * f["cap"]
+        return value + 6000.0 + 4.0 * here - 1.0 * off - 0.5 * math.hypot(end[0] - f["x"], end[1] - f["y"])
+    # The Metroid met first on the way to the hatch is the one to deal with next.
+    ahead = min(f["foes"], key=lambda m: _along(spec.guide, m[2], m[3])[0])
+    _slot, _hp, mx, my, frozen = ahead
+    there = _along(spec.guide, mx, my)[0]
+    value += 3.0 * min(here, there)
+    dx, dy = mx - f["x"], my - (f["y"] - 6)
+    value -= 3.0 * max(0.0, math.hypot(dx, dy) - 90.0)
+    weapon = 2 if frozen else 0
+    if f["selected"] == weapon:
+        value += 120.0 + 3.0 * max(0, 40 - _aim_error(dx, dy))
+    return value
+
+
+# ---------------------------------------------------------------- worker side
+_WORKER: dict[str, Any] = {}
+
+
+def _init(spec: MetroidRoom, backend: str) -> None:
+    from super_metroid.dev.common import make_search_env
+
+    env = make_search_env(backend=backend)
+    env.reset()
+    _WORKER.update(env=env, spec=spec, macros=macros(spec.chunk))
+
+
+def _is_exit(spec: MetroidRoom, f: dict[str, Any]) -> bool:
+    return (
+        f["room"] == spec.room and f["gs"] in (9, 11) and f["killed"] >= f["need"]
+        and spec.door_x[0] <= f["x"] <= spec.door_x[1] and spec.door_y[0] <= f["y"] <= spec.door_y[1]
+        and f["S"] >= spec.min_supers
+    )
+
+
+def _expand(job: tuple[int, bytes, int | None]) -> tuple[int, bytes, list]:
+    key, blob, last = job
+    env, spec, table = _WORKER["env"], _WORKER["spec"], _WORKER["macros"]
+    em = env.em
+    em.set_state(blob)
+    if last is not None:
+        for action in table[last]:
+            em.set_button_mask(action, 0)
+            em.step()
+        blob = em.get_state()
+    children = []
+    for idx, macro in enumerate(table):
+        em.set_state(blob)
+        hit = None
+        for n, action in enumerate(macro, start=1):
+            em.set_button_mask(action, 0)
+            em.step()
+            # Each read of the block is a fresh copy of bank $7E.
+            ram = env.data.memory.blocks[0x7E0000]
+            gs = _u16(ram, 0x0998)
+            if gs != 8 or not _u16(ram, 0x09C2):
+                hit = n if gs in (9, 11) else -1
+                break
+        full = features(env.data.memory.blocks[0x7E0000], spec)
+        if hit is not None and hit > 0 and not _is_exit(spec, full):
+            hit = -1
+        children.append((idx, hit, full))
+    return key, blob, children
+
+
+# ---------------------------------------------------------------- parent side
+def search_room(start: bytes, spec: MetroidRoom, first: dict[str, Any], *, label: str) -> tuple[np.ndarray, dict[str, Any]]:
+    """Fastest macro path from ``start`` through the room's exit hatch."""
+    from super_metroid.dev.common import rollout_jobs, state_backend
+
+    backend = state_backend(start)
+    table = macros(spec.chunk)
+    frontier: list[tuple[bytes, int | None, tuple[int, ...]]] = [(start, None, ())]
+    best: tuple | None = None
+    clock = time.monotonic()
+    floor, newest, since = first["killed"], first["killed"], 0
+    jobs = rollout_jobs(backend, spec.jobs)
+    with multiprocessing.get_context("spawn").Pool(jobs, initializer=_init, initargs=(spec, backend)) as pool:
+        for depth in range(spec.max_frames // spec.chunk):
+            results = pool.map(_expand, [(i, n[0], n[1]) for i, n in enumerate(frontier)])
+            cands = []
+            for i, blob, children in results:
+                path = frontier[i][2]
+                for idx, hit, f in children:
+                    if hit is not None:
+                        if hit > 0:
+                            frames = depth * spec.chunk + hit
+                            rank = (frames, -score(spec, f, first))
+                            if best is None or rank < best[0]:
+                                best = (rank, path + (idx,), f)
+                        continue
+                    if f["room"] != spec.room:
+                        continue
+                    # With the room clear a shot at the hatch pays off later: keep it distinct.
+                    after = (f["shots"], f["cap"]) if f["killed"] >= f["need"] else ()
+                    key = (f["x"] // 10, f["y"] // 14, f["pose"], f["vdir"], f["selected"], f["killed"], after,
+                           f["S"], tuple((m[0], m[1] // 100, min(m[4], 1), m[2] // 24, m[3] // 24)
+                                         for m in f["foes"]))
+                    cands.append((score(spec, f, first), key, f["killed"], (blob, idx, path + (idx,)), f))
+            if best is not None:
+                break
+            top_kills = max((c[2] for c in cands), default=newest)
+            if top_kills > newest:
+                newest, since = top_kills, depth
+            if newest > floor and depth - since >= spec.settle:
+                floor = newest
+            cands = [c for c in cands if c[2] >= floor] or cands
+            cands.sort(key=lambda c: (c[2] < newest, -c[0]))
+            frontier, seen, share = [], set(), {}
+            for _score, key, killed, node, f in cands:
+                cell = (f["x"] // 40, f["y"] // 40, killed, f["cap"], f["shots"] > 0)
+                if key in seen or share.get(cell, 0) >= spec.width // 8:
+                    continue
+                seen.add(key)
+                share[cell] = share.get(cell, 0) + 1
+                frontier.append(node)
+                if len(frontier) >= spec.width:
+                    break
+            if not frontier:
+                break
+            if depth % 10 == 0:
+                top = cands[0][4]
+                left = " ".join(f"{hp}@{mx},{my}{'*' if frz else ''}" for _s, hp, mx, my, frz in top["foes"])
+                print(f"[{label}] f={(depth + 1) * spec.chunk} t={time.monotonic() - clock:.0f}s "
+                      f"killed={top['killed']}/{top['need']} xy={top['x']},{top['y']} "
+                      f"E,M,S={top['E']},{top['M']},{top['S']} left: {left}", flush=True)
+    if best is None:
+        raise TimeoutError(f"{label}: no clear within {spec.max_frames}f")
+    actions = np.concatenate([table[i] for i in best[1]])[: best[0][0]]
+    return actions, best[2]
+
+
+def play_metroid_room_searched(session: ControllerSession, spec: MetroidRoom) -> SuperMetroidState:
+    """Search one Metroid room from the live frame, play it and settle in the next."""
+    label = f"metroid_{spec.room:04X}"
+    require_room(session, spec.room, label)
+    env = getattr(session, "env", None)
+    if env is None:
+        raise RuntimeError(f"{label}: room search needs a session with an emulator (.env)")
+    start = env.em.get_state()
+    env.data.update_ram()
+    first = features(env.data.memory.blocks[0x7E0000], spec)
+    # Keep ROOM_METROID_4 at min_supers=9 (drops refill Supers) so MB1 always gets M+3*S>=38.
+    eff_min_s = spec.min_supers if spec.room == ROOM_METROID_4 else min(spec.min_supers, first["S"])
+    spec = replace(spec, min_supers=eff_min_s)
+    actions = last = None
+    win_delay = 0
+    from super_metroid.routes.controller_common import hold as _hold
+    for delay in (0, 4, 8):
+        env.em.set_state(start)
+        for _ in range(delay):
+            env.step(np.zeros(12, dtype=np.int8))
+        snap_d = env.em.get_state()
+        env.data.update_ram()
+        first_d = features(env.data.memory.blocks[0x7E0000], spec)
+        try:
+            actions, last = search_room(snap_d, spec, first_d, label=label)
+            win_delay = delay
+            break
+        except TimeoutError:
+            continue
+    env.em.set_state(start)
+    env.data.update_ram()
+    if actions is None or last is None:
+        from super_metroid.routes.kpdr.tourian.metroid_rooms import (
+            play_metroid_room_1, play_metroid_room_2, play_metroid_room_3, play_metroid_room_4,
+        )
+        fb = {
+            ROOM_METROID_1: play_metroid_room_1, ROOM_METROID_2: play_metroid_room_2,
+            ROOM_METROID_3: play_metroid_room_3, ROOM_METROID_4: play_metroid_room_4,
+        }[spec.room]
+        print(f"[{label}] search timed out; falling back to reactive {fb.__name__}", flush=True)
+        return fb(session)
+    if win_delay:
+        _hold(session, win_delay, reason=f"{label}_delay")
+    for action in actions:
+        session.step(action, label)
+    print(f"[{label}] {len(actions)}f to the hatch; E,M,S,PB={last['E']},{last['M']},{last['S']},{last['PB']}",
+          flush=True)
+    return wait_ordinary_room(session, spec.dest, settle_frames=340, label=label)
+
+
+def play_metroid_room_1_searched(session: ControllerSession) -> SuperMetroidState:
+    return play_metroid_room_searched(session, ROOMS[0])
+
+
+def play_metroid_room_2_searched(session: ControllerSession) -> SuperMetroidState:
+    return play_metroid_room_searched(session, ROOMS[1])
+
+
+def play_metroid_room_3_searched(session: ControllerSession) -> SuperMetroidState:
+    return play_metroid_room_searched(session, ROOMS[2])
+
+
+def play_metroid_room_4_searched(session: ControllerSession) -> SuperMetroidState:
+    return play_metroid_room_searched(session, ROOMS[3])
+
+
+def play_metroid_rooms_searched(session: ControllerSession) -> SuperMetroidState:
+    """Rows 316-319: all four rooms, each searched from the previous leave."""
+    for spec in ROOMS:
+        state = play_metroid_room_searched(session, spec)
+    return state
+
+
+__all__ = [
+    "METROID_ID", "ROOMS", "MetroidRoom", "features", "macros", "play_metroid_room_searched",
+    "play_metroid_room_1_searched", "play_metroid_room_2_searched",
+    "play_metroid_room_3_searched", "play_metroid_room_4_searched",
+    "play_metroid_rooms_searched", "score", "search_room",
+]

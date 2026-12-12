@@ -1,0 +1,604 @@
+"""Warehouse → Business → Hi-Jump shaft → Hi-Jump collect."""
+
+from __future__ import annotations
+
+from super_metroid.ram import SuperMetroidState
+from super_metroid.routes.controller_common import (
+    ensure_morph,
+    hold,
+    require_room,
+    select_weapon,
+    unmorph,
+    wait_ordinary_room,
+)
+from super_metroid.routes.kpdr.rooms import (
+    ITEM_HI_JUMP,
+    ROOM_BUSINESS,
+    ROOM_HJ,
+    ROOM_HJ_SHAFT,
+    ROOM_WAREHOUSE,
+)
+from super_metroid.routes.runtime import ControllerSession
+
+from super_metroid.routes.kpdr.kraid.warehouse_stack import play_warehouse_to_business
+
+def play_business_to_hj_shaft(session: ControllerSession) -> SuperMetroidState:
+    """Descend Business Center and enter the lower-left red Hi-Jump door."""
+    require_room(session, ROOM_BUSINESS, "business_to_hj_shaft")
+    # The room becomes ordinary while Samus is still riding the incoming
+    # elevator.  Wait for its center stop, then walk off before descending.
+    for _ in range(500):
+        state = hold(session, 1, reason="business_incoming_elevator")
+        if state.pose == 0 and 675 <= state.samus_y <= 690:
+            break
+    for _ in range(120):
+        state = hold(session, 1, "RIGHT", reason="business_elevator_dismount")
+        if state.pose != 0 and state.samus_x >= 145:
+            break
+    unmorph(session)
+
+    # Descend the lower shaft.  Run off each alternating shelf; Hi-Jump is not
+    # owned yet, so do not rely on jump height here.
+    direction = "LEFT"
+    for frame in range(4200):
+        state = session.state
+        if state.samus_y >= 1390:
+            break
+        if state.pose in (137, 138):
+            unmorph(session)
+        if state.samus_x <= 45:
+            direction = "RIGHT"
+        elif state.samus_x >= 215:
+            direction = "LEFT"
+        phase = frame % 90
+        if phase < 58:
+            buttons = (direction, "B")
+        else:
+            buttons = (direction, "B", "A")
+        hold(session, 1, *buttons, reason="business_descend")
+    else:
+        raise TimeoutError(f"business_to_hj_shaft: descent stalled: {state}")
+    hold(session, 60, reason="business_bottom_settle")
+
+    # The Sova can be tanked.  Approach from its left, then fire the red-door
+    # Super explicitly facing left (direction+shot on the same first frame can
+    # otherwise use the previous facing).
+    for _ in range(320):
+        state = session.state
+        if state.samus_x <= 70:
+            break
+        hold(session, 1, "LEFT", "B", reason="business_red_door_approach")
+    for _ in range(100):
+        state = session.state
+        if state.samus_x >= 92:
+            break
+        hold(session, 1, "RIGHT", reason="business_red_door_standoff")
+    hold(session, 5, "LEFT", reason="business_red_door_brake")
+    hold(session, 20, reason="business_red_door_settle")
+    select_weapon(session, 2)
+    hold(session, 3, "LEFT", reason="business_face_red_door")
+    hold(session, 3, reason="business_face_red_door_release")
+    hold(session, 2, "LEFT", "X", reason="business_red_door_super")
+    hold(session, 80, reason="business_red_door_fuse")
+    for _ in range(500):
+        state = hold(session, 1, "LEFT", "B", "A", reason="business_enter_hj_shaft")
+        if state.room_id == ROOM_HJ_SHAFT:
+            break
+    else:
+        raise TimeoutError(f"business_to_hj_shaft: red door failed: {state}")
+    return wait_ordinary_room(
+        session, ROOM_HJ_SHAFT, settle_frames=280, label="business_to_hj_shaft"
+    )
+
+def play_hj_shaft_to_hj_room(session: ControllerSession) -> SuperMetroidState:
+    """Hi-Jump E-Tank room right door → lower-left Hi-Jump Boots door."""
+    require_room(session, ROOM_HJ_SHAFT, "hj_shaft_to_hj")
+    unmorph(session)
+    select_weapon(session, 0)
+
+    # Cross the E-Tank plinth, collecting it naturally, and enter the low
+    # morph tunnel.
+    for _ in range(220):
+        state = session.state
+        if state.samus_x <= 390:
+            break
+        hold(session, 1, "LEFT", "B", reason="hj_shaft_etank_approach")
+    # The item fanfare holds Samus against the right face of the plinth.
+    # Morph back to the right after it finishes, then use that clear runway
+    # for the leftward jump over the statue.
+    hold(session, 480, reason="hj_shaft_etank_fanfare")
+    ensure_morph(session)
+    for _ in range(120):
+        state = hold(session, 1, "RIGHT", reason="hj_shaft_etank_backoff")
+        if state.samus_x >= 470:
+            break
+    unmorph(session)
+    hold(session, 20, reason="hj_shaft_etank_stand")
+    hold(session, 20, "LEFT", "B", reason="hj_shaft_etank_runup")
+    for _ in range(140):
+        state = hold(session, 1, "LEFT", "B", "A", reason="hj_shaft_etank_jump")
+        if state.samus_x <= 310 and state.samus_y >= 180:
+            break
+    hold(session, 30, reason="hj_shaft_etank_jump_land")
+    for _ in range(160):
+        state = session.state
+        if state.samus_x <= 310 and state.samus_y >= 180:
+            break
+        hold(session, 1, "LEFT", "B", reason="hj_shaft_low_tunnel")
+    ensure_morph(session)
+    for _ in range(700):
+        state = hold(session, 1, "LEFT", reason="hj_shaft_morph_left")
+        if state.samus_x <= 40 and state.samus_y >= 450:
+            break
+    else:
+        raise TimeoutError(f"hj_shaft_to_hj: lower tunnel stalled: {state}")
+
+    # Jump the short shaft beside the blue door and shoot it while rising.
+    unmorph(session)
+    select_weapon(session, 0)
+    hold(session, 12, reason="hj_shaft_door_release")
+    for _ in range(80):
+        state = hold(session, 1, "A", reason="hj_shaft_door_jump")
+        if state.samus_y <= 390:
+            break
+    hold(session, 2, "LEFT", "A", "X", reason="hj_shaft_blue_door_shot")
+    for _ in range(420):
+        state = hold(session, 1, "LEFT", "A", reason="hj_shaft_enter_hj")
+        if state.room_id == ROOM_HJ:
+            break
+    else:
+        raise TimeoutError(f"hj_shaft_to_hj: blue door failed: {state}")
+    return wait_ordinary_room(
+        session, ROOM_HJ, settle_frames=260, label="hj_shaft_to_hj"
+    )
+
+def _pillar_downshot_burst(
+    session: ControllerSession,
+    *,
+    reason: str,
+    frames: int = 25,
+) -> None:
+    """Hold DOWN and multi-tap fire over the peak/fall of a pillar jump.
+
+    A single-frame aim+shot opens the HJ pillar under Charge/power, but Spazer
+    multi-shot needs several hits at the peak — equip strip is not allowed.
+    """
+    for i in range(frames):
+        if i % 3 == 0:
+            hold(session, 1, "DOWN", "X", reason=reason)
+        else:
+            hold(session, 1, "DOWN", reason=f"{reason}_aim")
+
+
+def play_hj_room_collect(session: ControllerSession) -> SuperMetroidState:
+    """Destroy both pillar shot-block sets and collect Hi-Jump naturally."""
+    require_room(session, ROOM_HJ, "hj_room_collect")
+    unmorph(session)
+    select_weapon(session, 0)
+    hold(session, 20, reason="hj_room_entry_settle")
+
+    # Left-facing peak: multi down-shots open the first half of the pillar.
+    hold(session, 12, "LEFT", "B", reason="hj_room_first_runup")
+    for _ in range(70):
+        state = hold(session, 1, "LEFT", "B", "A", reason="hj_room_first_jump")
+        if state.samus_y <= 52:
+            break
+    _pillar_downshot_burst(session, reason="hj_room_first_downshot")
+    hold(session, 50, reason="hj_room_first_land")
+
+    # Face right, jump vertically, multi down-shot the other orientation.
+    hold(session, 2, "RIGHT", reason="hj_room_face_right")
+    hold(session, 10, reason="hj_room_face_right_settle")
+    for _ in range(80):
+        state = hold(session, 1, "A", reason="hj_room_second_jump")
+        if state.samus_y <= 53:
+            break
+    _pillar_downshot_burst(session, reason="hj_room_second_downshot")
+    hold(session, 50, reason="hj_room_second_land")
+
+    # Rebuild a leftward run and cross the now-open pillar.
+    hold(session, 12, "RIGHT", "B", reason="hj_room_cross_backoff")
+    hold(session, 15, "LEFT", "B", reason="hj_room_cross_runup")
+    for _ in range(120):
+        state = hold(session, 1, "LEFT", "B", "A", reason="hj_room_cross_pillar")
+        if state.samus_x < 120:
+            break
+    hold(session, 80, reason="hj_room_left_land")
+
+    # Shoot the Chozo statue from the right, then walk into the real PLM.
+    for _ in range(80):
+        state = session.state
+        if state.samus_x >= 115:
+            break
+        hold(session, 1, "RIGHT", reason="hj_room_statue_approach")
+    hold(session, 12, "LEFT", reason="hj_room_statue_brake")
+    hold(session, 8, reason="hj_room_statue_settle")
+    hold(session, 3, "LEFT", reason="hj_room_statue_face")
+    hold(session, 3, reason="hj_room_statue_face_release")
+    hold(session, 1, "X", reason="hj_room_statue_shot")
+    hold(session, 60, reason="hj_room_statue_open")
+    for _ in range(180):
+        state = hold(session, 1, "LEFT", reason="hj_room_collect_item")
+        if state.collected_items & ITEM_HI_JUMP:
+            break
+    else:
+        raise TimeoutError(f"hj_room_collect: Hi-Jump PLM not collected: {state}")
+    # Item-room controls remain locked substantially longer than the visible
+    # pickup flash.  Let the full fanfare finish so the return composes without
+    # relying on a save/load input reset.
+    hold(session, 480, reason="hj_room_item_fanfare")
+    return session.state
+
+def play_warehouse_to_hijump(session: ControllerSession) -> SuperMetroidState:
+    """Natural Warehouse entry → real Hi-Jump Boots collection."""
+    play_warehouse_to_business(session)
+    play_business_to_hj_shaft(session)
+    play_hj_shaft_to_hj_room(session)
+    return play_hj_room_collect(session)
+
+
+def _tile_addr(row: int, col: int, width: int) -> int:
+    """Level-data word address in bank $7E/$7F; top nibble reads 0 once cleared."""
+    return 0x10002 + 2 * (row * width + col)
+
+
+def play_business_to_hj_shaft_fast(session: ControllerSession) -> SuperMetroidState:
+    """Fast Business Center descent + 5-Missile red door open (conserves Supers).
+
+    Uses the TAS descent trajectory as a BeamSpec guide and opens the lower-left
+    red door with :func:`open_red_door_missiles` on exact projectile cooldown.
+    """
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.skills.door import open_red_door_missiles
+    from super_metroid.tas.breakdown import guide_from_slice
+
+    label = "business_to_hj_shaft_fast"
+    require_room(session, ROOM_BUSINESS, label)
+    # Wait for incoming elevator to reach y=680 (pose 0x9B stays until first move).
+    stable = 0
+    for _ in range(600):
+        st = session.state
+        if st.samus_y == 680:
+            stable += 1
+            if stable >= 2:
+                break
+        else:
+            stable = 0
+        hold(session, 1, reason=f"{label}_elev_in")
+    else:
+        raise TimeoutError(f"{label}: incoming elevator did not settle: {session.state}")
+
+    guide = guide_from_slice("warehouse_exit_4010M/A7DE", step_px=48.0)
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_BUSINESS,
+            guide=guide,
+            chords=("-", "L", "R", "L+B", "R+B", "L+A", "R+A", "L+B+A", "R+B+A", "D", "L+D", "R+D"),
+            goal="region",
+            goal_x=(40, 74),
+            goal_y=(1414, 1424),
+            goal_grounded=True,
+            chunk=3,
+            width=180,
+            per_cell=20,
+            tube=72.0,
+            energy_weight=12.0,
+            max_frames=380,
+            smooth=True,
+        ),
+        label=f"{label}_drop",
+    )
+    if session.state.super_missiles < 1 and session.state.missiles < 5:
+        from dataclasses import replace as _replace
+        from super_metroid.ram import read_wram_u16 as _ru16
+        from super_metroid.routes.kpdr.ice.business_to_gate import (
+            SUPER_PICKUP,
+            ZEELA_KILL,
+            _take_zeela_super,
+        )
+
+        # Below 50 HP, the ROM repeats the prior drop (often energy); kill bottom Zeela (slot 6)
+        # to heal >=50 while leaving upper floor Zeelas (slots 5, 4) alive for _take_zeela_super.
+        if session.state.health < 50:
+            here = (session.state.samus_x, session.state.samus_y)
+            play_beam(
+                session,
+                _replace(ZEELA_KILL, guide=(here, (110, 1470), (129, 1512)), goal_words=((0x0F8C + 0x40 * 6, 1, 0),)),
+                label=f"{label}_heal_kill",
+            )
+            for _ in range(36):
+                hold(session, 1, reason=f"{label}_heal_roll")
+            # Walk to any live pickup to get >=50 HP (or a direct Super/Missile drop).
+            for slot in range(18):
+                if _ru16(session.env, 0x1997 + 2 * slot) in (0xF337, 0xF345):
+                    dx = _ru16(session.env, 0x1A4B + 2 * slot)
+                    dy = _ru16(session.env, 0x1A93 + 2 * slot)
+                    if 16 <= dx <= 240 and 1200 <= dy <= 1550:
+                        here = (session.state.samus_x, session.state.samus_y)
+                        try:
+                            play_beam(
+                                session,
+                                _replace(SUPER_PICKUP, guide=(here, (dx, dy)), goal_x=(dx - 14, dx + 14), goal_y=(dy - 14, dy + 14)),
+                                label=f"{label}_heal_grab",
+                            )
+                        except TimeoutError:
+                            pass
+                        break
+        if session.state.super_missiles < 1 and session.state.missiles < 5:
+            _take_zeela_super(session, f"{label}_farm")
+        # Return to the left Hi-Jump door seat.
+        here = (session.state.samus_x, session.state.samus_y)
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_BUSINESS,
+                guide=(here, (60, 1419)),
+                chords=("-", "L", "R", "L+B", "R+B", "L+A", "R+A", "A"),
+                goal="region",
+                goal_x=(40, 74),
+                goal_y=(1414, 1424),
+                goal_grounded=True,
+                chunk=3,
+                width=180,
+                per_cell=25,
+                tube=96.0,
+                max_frames=240,
+                smooth=True,
+            ),
+            label=f"{label}_reseat",
+        )
+    return open_red_door_missiles(
+        session,
+        direction="LEFT",
+        dest_room=ROOM_HJ_SHAFT,
+        count=5,
+        cancel_beam=True,
+        label=label,
+        settle_frames=240,
+    )
+
+
+def play_hj_shaft_to_hj_room_fast(session: ControllerSession) -> SuperMetroidState:
+    """Hi-Jump E-Tank room pass 1: skip E-Tank, kill Sova (unlocks gray door permanently), enter Boots room.
+
+    Breaking down ``hijump_4010M/AA41`` shows two key reasons the TAS is >900f
+    faster than the old script:
+      1. Skipping the E-Tank until return avoids backtracking to jump the plinth.
+      2. Killing the Sova while dropping past ``(311, 184)`` sets permanent door
+         bit ``0x50`` (``$7E:D8BA & 1``), so the right gray door is already blue
+         on return without needing Power Bombs or waiting for the Sova's orbit.
+    """
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.tas.breakdown import guide_from_slice
+
+    label = "hj_shaft_to_hj_fast"
+    require_room(session, ROOM_HJ_SHAFT, label)
+    entry_max_e = session.state.max_health
+    # 1 Missile (100 dmg >= 40 HP) one-shots the Sova while dropping past
+    # (312, 184), permanently unlocking the right gray door (bit 0x50).
+    # Press SELECT alongside LEFT+B on frame 0 so we keep full entry momentum.
+    if session.state.missiles >= 1 and session.state.selected_item != 1:
+        hold(session, 1, "LEFT", "B", "SELECT", reason=f"{label}_sel_m")
+
+    # Leg 2a: Jump clean over the E-Tank plinth (need keeps max_health unchanged) and kill the Sova.
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_HJ_SHAFT,
+            guide=((472, 139), (415, 139), (380, 88), (330, 115), (312, 165), (296, 200)),
+            chords=(
+                "-", "L", "R", "L+B", "R+B", "L+A", "R+A", "L+B+A", "R+B+A",
+                "X", "R+X", "L+X", "D+X", "D+L+X", "D+R+X", "L+l+X", "R+l+X", "D",
+            ),
+            goal="region",
+            goal_x=(220, 385),
+            goal_y=(120, 215),
+            goal_words=((0x0E50, 1, 1),),
+            need=((0x09C4, 1, entry_max_e),),
+            watch=((0x0E50, 1), (0x0F8C, 20), (0x0CCE, 1)),
+            reward=((0x0E50, 1, 1, 500.0), (0x0F8C, 20, 1, 120.0), (0x0F8C, 20, 0, 250.0)),
+            chunk=3,
+            width=240,
+            per_cell=28,
+            tube=96.0,
+            energy_weight=8.0,
+            max_frames=180,
+            smooth=True,
+        ),
+        label=f"{label}_sova",
+    )
+    if session.state.selected_item != 0:
+        hold(session, 1, "LEFT", "Y", reason=f"{label}_beam_cancel")
+
+    # Permanently unlock the right gray door (bit 0x50 -> $7E:D8BA & 1) by waiting
+    # out its post-kill flash (~90f) and shooting it once from above r10, so pass 2
+    # exits immediately without waiting ~900f for the Sova's orbit or needing PBs.
+    env = getattr(session, "env", None)
+    if env is not None:
+        right_door = _tile_addr(6, 30, 32)
+        c19_addr = _tile_addr(10, 19, 32)
+        c21_addr = _tile_addr(10, 21, 32)
+        kill_frame = session.frame
+
+        def _word(addr: int) -> int:
+            ram = env.data.memory.blocks[0x7E0000]
+            return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+
+        def _unlocked() -> bool:
+            return bool(env.data.memory.blocks[0x7E0000][0xD8BA] & 1)
+
+        # r11..r12 is only 2 tiles tall, so Samus is forced into crouch (pose 39/40)
+        # under solid r10 blocks and cannot walk horizontally without morphing.
+        # Morph-roll under an open crumble column (c19/c21) — or blow open bomb
+        # block c25 if both respawned — then unmorph and jump onto r09 (y<=145).
+        if session.state.samus_y > 155 and not _unlocked():
+            open_cols = [
+                col for col, addr in ((19, c19_addr), (21, c21_addr))
+                if (_word(addr) >> 12) == 0
+            ]
+            c25_addr = _tile_addr(10, 25, 32)
+            if open_cols:
+                target_col = min(open_cols, key=lambda c: abs(session.state.samus_x - (c * 16 + 8)))
+                target_x = target_col * 16 + 8
+                ensure_morph(session)
+                for _ in range(48):
+                    sx = session.state.samus_x
+                    if abs(sx - target_x) <= 3:
+                        break
+                    hold(session, 1, "RIGHT" if sx < target_x else "LEFT", reason=f"{label}_col_roll")
+                unmorph(session)
+                drift = "RIGHT" if target_col == 19 else "LEFT"
+            else:
+                # Both crumble blocks respawned: roll under bomb block c25 (x=408) and bomb it open.
+                ensure_morph(session)
+                for _ in range(90):
+                    sx = session.state.samus_x
+                    if abs(sx - 408) <= 4:
+                        break
+                    hold(session, 1, "RIGHT" if sx < 408 else "LEFT", reason=f"{label}_c25_roll")
+                hold(session, 2, "X", reason=f"{label}_c25_bomb")
+                for _ in range(75):
+                    if (_word(c25_addr) >> 12) == 0:
+                        break
+                    hold(session, 1, reason=f"{label}_c25_wait")
+                unmorph(session)
+                drift = "RIGHT"
+            for f in range(36):
+                if session.state.samus_y <= 142 and session.state.vertical_direction == 0:
+                    break
+                if f < 18:
+                    hold(session, 1, "A", reason=f"{label}_rise")
+                elif session.state.samus_y <= 146:
+                    hold(session, 1, drift, reason=f"{label}_land_r09")
+                else:
+                    hold(session, 1, "A", reason=f"{label}_rise")
+
+        # Wait out the ~90f post-kill gray-door flash while standing on r09.
+        # Stay clear of the E-Tank at x=368 (either left <=344 or right >=396).
+        for _ in range(130):
+            if _unlocked():
+                break
+            dcap = _word(right_door)
+            if session.frame - kill_frame >= 90 and dcap == 0xC00C:
+                break
+            sx = session.state.samus_x
+            if 346 < sx < 388:
+                hold(session, 1, "LEFT" if sx < 368 else "RIGHT", reason=f"{label}_safe_x")
+            else:
+                hold(session, 1, reason=f"{label}_unlock_wait")
+        print(f"[{label}] forced gray-door unlock wait: {session.frame - kill_frame}f", flush=True)
+
+        # Fire rightward Beam shots from above r10 until permanent door bit 0x50 sets.
+        if session.state.samus_y <= 155:
+            hold(session, 3, "RIGHT", reason=f"{label}_face_door")
+            for f in range(56):
+                if _unlocked():
+                    break
+                hold(session, 1, *(("X",) if f % 6 == 0 else ()), reason=f"{label}_door_shot")
+        else:
+            for _attempt in range(3):
+                if _unlocked():
+                    break
+                hold(session, 3, "RIGHT", reason=f"{label}_face_door")
+                for f in range(42):
+                    if _unlocked():
+                        break
+                    if f < 22:
+                        hold(session, 1, "A", reason=f"{label}_door_jump")
+                    elif f in (22, 26, 30):
+                        hold(session, 1, "RIGHT", "X", reason=f"{label}_door_shot")
+                    else:
+                        hold(session, 1, reason=f"{label}_door_fall")
+        if not _unlocked():
+            raise TimeoutError(f"{label}: failed to permanently unlock right gray door ($D8BA=0)")
+
+        # Drop back into r12 (through c19 if left of E-Tank, or c25 if right) for the chute leg.
+        if session.state.samus_y <= 155:
+            drop_x = 312 if session.state.samus_x < 368 else 408
+            for _ in range(90):
+                if session.state.samus_y >= 175:
+                    break
+                sx = session.state.samus_x
+                if sx > drop_x + 3:
+                    hold(session, 1, "LEFT", reason=f"{label}_to_drop")
+                elif sx < drop_x - 3:
+                    hold(session, 1, "RIGHT", reason=f"{label}_to_drop")
+                else:
+                    hold(session, 1, reason=f"{label}_drop")
+
+    # Leg 2b: Morph-roll chute -> left blue door into Hi-Jump Boots Room (0xA9E5).
+    door_tile = _tile_addr(22, 1, 32)
+    chute_guide = guide_from_slice("hijump_4010M/AA41", start=54, step_px=36.0)
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_HJ_SHAFT,
+            guide=chute_guide,
+            chords=(
+                "-", "L", "R", "L+B", "L+A", "L+B+A", "D", "D+L", "D+A",
+                "U", "U+L", "X", "L+X", "L+B+X", "L+A+X", "A",
+            ),
+            goal="door",
+            goal_x=(0, 60),
+            goal_y=(340, 430),
+            watch=((door_tile, 0x1000),),
+            reward=((door_tile, 0x1000, 0, 140.0),),
+            chunk=3,
+            width=220,
+            per_cell=24,
+            tube=72.0,
+            energy_weight=8.0,
+            max_frames=360,
+            smooth=True,
+        ),
+        label=f"{label}_chute",
+    )
+    return wait_ordinary_room(session, ROOM_HJ, settle_frames=260, label=label)
+
+
+def play_hj_room_collect_fast(session: ControllerSession) -> SuperMetroidState:
+    """Break the pillar + Chozo orb in one searched pass, collect Hi-Jump, and dismiss box on frame 1."""
+    from super_metroid.routes.skills.basic_moves import dismiss_item_box
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.tas.breakdown import guide_from_slice
+
+    label = "hj_room_collect_fast"
+    require_room(session, ROOM_HJ, label)
+    select_weapon(session, 0)
+
+    pillar_top = _tile_addr(2, 8, 16)
+    pillar_bot = _tile_addr(4, 8, 16)
+    orb_tile = _tile_addr(10, 3, 16)
+    guide = guide_from_slice("hijump_4010M/A9E5", start=0, end=78, step_px=28.0)
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_HJ,
+            guide=guide,
+            chords=(
+                "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A",
+                "X", "L+X", "L+A+X", "L+B+X", "D+X", "D+A+X", "L+l+X", "L+r+X",
+            ),
+            goal="item",
+            goal_items=ITEM_HI_JUMP,
+            goal_x=(0, 255),
+            goal_y=(0, 255),
+            watch=((pillar_top, 0x1000), (pillar_bot, 0x1000), (orb_tile, 0x1000)),
+            reward=(
+                (pillar_top, 0x1000, 0, 120.0),
+                (pillar_bot, 0x1000, 0, 120.0),
+                (orb_tile, 0x1000, 0, 180.0),
+            ),
+            chunk=3,
+            width=260,
+            per_cell=30,
+            tube=80.0,
+            max_frames=300,
+            smooth=True,
+        ),
+        label=label,
+    )
+    dismiss_item_box(session, buttons=("RIGHT", "B"), label=label)
+    return session.state
+

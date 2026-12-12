@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 2,
+  "problemId": "room_affb_from_ae74_to_b026",
+  "status": "verified_development_state",
+  "description": "Doorway-natural starter for Spiky Acid Snakes Room (0xAFFB); entry just inside door, exit via LEFT.",
+  "entryContract": {
+    "schemaVersion": 1,
+    "kind": "doorway_natural",
+    "doorPtrHex": "0x968A",
+    "entrySourceRoomIdHex": "0xAE74",
+    "doorOrientation": "right",
+    "face": null,
+    "exitTravelDirection": "LEFT",
+    "sameDoorReturn": false,
+    "rngNote": "Re-roll enemy/door RNG by re-running doorway bootstrap with a different boot state or boot_idle_frames; door boundary stays fixed.",
+    "doorBlock": [
+      47,
+      7
+    ],
+    "doorPtr": 38538,
+    "entrySourceRoomId": 44660
+  },
+  "planning": {
+    "objective": "traverse_to_exit",
+    "entry": {
+      "sourceRoomId": 44660,
+      "sourceRoomIdHex": "0xAE74",
+      "endpoint": {
+        "roomId": 45051,
+        "roomIdHex": "0xAFFB",
+        "logicalRoomId": 112,
+        "nodeId": 2,
+        "nodeName": "Spiky Acid Snakes Tunnel Right Door (to Kronic Boost Room)",
+        "position": "left",
+        "orientation": "right",
+        "subtype": "blue",
+        "block": [
+          47,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "exit": {
+      "targetRoomId": 45094,
+      "targetRoomIdHex": "0xB026",
+      "endpoint": {
+        "roomId": 45051,
+        "roomIdHex": "0xAFFB",
+        "logicalRoomId": 112,
+        "nodeId": 1,
+        "nodeName": "Spiky Acid Snakes Tunnel Left Door (to Nutella Refill)",
+        "position": "right",
+        "orientation": "left",
+        "subtype": "blue",
+        "block": [
+          0,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "staticPlan": {
+      "status": "planned_static",
+      "warning": "Air-cell connectivity only; jumps, physics, enemies, and dynamic blocks remain runtime work.",
+      "entryBlock": [
+        47,
+        7
+      ],
+      "objectiveBlock": [
+        0,
+        7
+      ],
+      "exitBlock": [
+        0,
+        7
+      ],
+      "pathBlocks": 46,
+      "waypointsBlocks": [
+        [
+          47,
+          7
+        ],
+        [
+          2,
+          7
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "entry_settle",
+      "buttons": [],
+      "frames": 5
+    },
+    {
+      "label": "traverse_jump_run_cycles",
+      "repeat": 13,
+      "steps": [
+        {
+          "label": "jump_pulse",
+          "buttons": [
+            "LEFT",
+            "A",
+            "B",
+            "X"
+          ],
+          "frames": 35
+        },
+        {
+          "label": "run_pulse",
+          "buttons": [
+            "LEFT",
+            "B"
+          ],
+          "frames": 8
+        }
+      ]
+    },
+    {
+      "label": "open_exit_door",
+      "buttons": [
+        "LEFT",
+        "X"
+      ],
+      "frames": 10
+    },
+    {
+      "label": "door_open_wait",
+      "buttons": [],
+      "frames": 45
+    },
+    {
+      "label": "enter_exit_door",
+      "buttons": [
+        "LEFT",
+        "A",
+        "B"
+      ],
+      "frames": 180
+    }
+  ],
+  "acceptanceWarning": "Generated scaffold only. It must cross and settle in emulator before its status can become verified_development_state (use run --promote or the promote command).",
+  "promotedAt": "2026-08-02T03:57:38.701745+00:00",
+  "promotion": {
+    "reportPath": "/home/v/01_projects/11_games/retro_rl/super_metroid/recordings/room_clears/room_affb_from_ae74_to_b026.json",
+    "reportSha256": "08cf7b44d8b3eeb6f4ff173b6f1220a4cb5ec5e6160432992bcc3db067ec7936",
+    "stateSha256": "c9dbbda7526cb426323794c34eccd9b0e005a583680bd78bce7a7aadb3b5837b",
+    "policySha256Before": "2788fc09d35ce729691e1145434b68ab404029a29df81f3558cf9e3472401d69"
+  }
+}

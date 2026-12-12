@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 2,
+  "problemId": "room_b2da_from_b3a5_to_b6c1",
+  "status": "generated_unverified",
+  "description": "Doorway-natural starter for Fast Ripper Room (0xB2DA); entry just inside door, exit via LEFT.",
+  "entryContract": {
+    "schemaVersion": 1,
+    "kind": "doorway_natural",
+    "doorPtrHex": "0x9906",
+    "entrySourceRoomIdHex": "0xB3A5",
+    "doorOrientation": "right",
+    "face": null,
+    "exitTravelDirection": "LEFT",
+    "sameDoorReturn": false,
+    "rngNote": "Re-roll enemy/door RNG by re-running doorway bootstrap with a different boot state or boot_idle_frames; door boundary stays fixed.",
+    "doorBlock": [
+      63,
+      7
+    ],
+    "doorPtr": 39174,
+    "entrySourceRoomId": 45989
+  },
+  "planning": {
+    "objective": "traverse_to_exit",
+    "entry": {
+      "sourceRoomId": 45989,
+      "sourceRoomIdHex": "0xB3A5",
+      "endpoint": {
+        "roomId": 45786,
+        "roomIdHex": "0xB2DA",
+        "logicalRoomId": 153,
+        "nodeId": 2,
+        "nodeName": "Fast Rippers Right Door (to Fast Pillars Setup Room)",
+        "position": "left",
+        "orientation": "right",
+        "subtype": "blue",
+        "block": [
+          63,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "exit": {
+      "targetRoomId": 46785,
+      "targetRoomIdHex": "0xB6C1",
+      "endpoint": {
+        "roomId": 45786,
+        "roomIdHex": "0xB2DA",
+        "logicalRoomId": 153,
+        "nodeId": 1,
+        "nodeName": "Fast Rippers Left Door (to Screw Attack)",
+        "position": "right",
+        "orientation": "left",
+        "subtype": "blue",
+        "block": [
+          0,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "staticPlan": {
+      "status": "planned_static",
+      "warning": "Air-cell connectivity only; jumps, physics, enemies, and dynamic blocks remain runtime work.",
+      "entryBlock": [
+        63,
+        7
+      ],
+      "objectiveBlock": [
+        0,
+        7
+      ],
+      "exitBlock": [
+        0,
+        7
+      ],
+      "pathBlocks": 60,
+      "waypointsBlocks": [
+        [
+          61,
+          7
+        ],
+        [
+          2,
+          7
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "entry_settle",
+      "buttons": [],
+      "frames": 20
+    },
+    {
+      "label": "grounded_left_transit_with_knockback_recover",
+      "repeat": 16,
+      "steps": [
+        {
+          "label": "run_left_dash",
+          "buttons": [
+            "LEFT",
+            "B"
+          ],
+          "frames": 48
+        },
+        {
+          "label": "knockback_recover_hold_left",
+          "buttons": [
+            "LEFT"
+          ],
+          "frames": 16
+        }
+      ]
+    },
+    {
+      "label": "open_exit_door",
+      "buttons": [
+        "LEFT",
+        "X"
+      ],
+      "frames": 12
+    },
+    {
+      "label": "door_open_wait",
+      "buttons": [],
+      "frames": 45
+    },
+    {
+      "label": "enter_exit_door",
+      "buttons": [
+        "LEFT",
+        "B"
+      ],
+      "frames": 180
+    }
+  ],
+  "acceptanceWarning": "Generated scaffold only. It must cross and settle in emulator before its status can become verified_development_state (use run --promote or the promote command)."
+}

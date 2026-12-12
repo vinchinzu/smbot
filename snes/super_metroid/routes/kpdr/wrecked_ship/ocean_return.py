@@ -1,0 +1,375 @@
+"""Gravity Suit back to Red Brinstar (rows 150-154) as searched legs.
+
+Replaces the human tape slices from West Ocean to the Caterpillar Room's Hellway
+door. Each leg searches from its live snapshot
+(:mod:`~super_metroid.routes.skills.beam`); only room geometry is fixed here.
+Nothing writes RAM.
+"""
+
+from __future__ import annotations
+
+from dataclasses import replace
+
+from super_metroid.ram import SuperMetroidState, read_wram_u16
+from super_metroid.routes.controller_common import (
+    CROUCH_POSES,
+    MORPH_POSES,
+    hold,
+    require_room,
+    wait_ordinary_room,
+)
+from super_metroid.routes.kpdr.room_ids import (
+    ROOM_CATERPILLAR,
+    ROOM_CRATERIA_KIHUNTER,
+    ROOM_HELLWAY,
+    ROOM_RED_BRINSTAR_ELEVATOR,
+    ROOM_WEST_OCEAN,
+)
+from super_metroid.routes.runtime import ControllerSession
+from super_metroid.routes.skills.beam import (
+    BeamSpec,
+    beam_search,
+    play_beam,
+    play_door_leg,
+    smooth_actions,
+)
+
+ROOM_MOAT = 0x95FF
+ROOM_KIHUNTER = ROOM_CRATERIA_KIHUNTER
+ROOM_ELEVATOR = ROOM_RED_BRINSTAR_ELEVATOR
+_DOOR_SETTLE = 340
+_ITEM_POWER_BOMB = 3
+_ELEVATOR_STATUS = 0x0E18
+_ELEVATOR_POSE = 155
+_PARKED_Y = 650  # the Caterpillar elevator stops a little below this
+_STANDING_POSES = frozenset({1, 2})
+_PAD_X, _PAD_REACH = 128, 18
+_AT_REST = 3  # standing frames before the elevator accepts the press
+_POWER_BOMB_RADIUS = 0x0CEA
+_POWER_BOMB_FUSE = 0x0C86
+# Speed Booster and Gravity: dash works in the water; Down morphs or aims down.
+_WEST = ("-", "L", "L+B", "L+A", "L+A+B", "A", "R", "R+A", "D", "L+X", "L+A+X", "L+B+X", "X")
+
+
+def _word(width: int, col: int, row: int) -> int:
+    """Level-data word of one block; its high nibble reads 0 once it is air."""
+    return 0x10002 + 2 * (row * width + col)
+
+
+def _enter(session: ControllerSession, room: int, label: str) -> None:
+    require_room(session, room, label)
+    state = session.state
+    if state.game_state != 8 or state.door_transition:
+        raise RuntimeError(f"{label}: entry must have settled: {state}")
+
+
+def _select_running(session: ControllerSession, item: int, direction: str, label: str) -> None:
+    """Tap Select on alternate frames, without giving up the run, until ``item`` is chosen."""
+    for frame in range(24):
+        if session.state.selected_item == item:
+            return
+        hold(session, 1, direction, "B", *(("SELECT",) if frame % 2 == 0 else ()), reason=label)
+    raise RuntimeError(f"{label}: could not select item {item}: {session.state}")
+
+
+def _lay_power_bomb(session: ControllerSession, label: str) -> None:
+    """Morph where Samus is (in mid-air too) and lay one Power Bomb."""
+    bombs = session.state.power_bombs
+    if bombs < 1:
+        raise RuntimeError(f"{label}: the hatch needs one Power Bomb")
+    for frame in range(24):
+        if session.state.pose in MORPH_POSES:
+            break
+        hold(session, 1, *(() if frame % 3 == 2 else ("DOWN",)), reason=f"{label}_morph")
+    else:
+        raise RuntimeError(f"{label}: never morphed: {session.state}")
+    for frame in range(24):
+        if session.state.selected_item == _ITEM_POWER_BOMB:
+            break
+        hold(session, 1, *(("SELECT",) if frame % 2 == 0 else ()), reason=f"{label}_select")
+    for frame in range(24):
+        if session.state.power_bombs < bombs:
+            return
+        hold(session, 1, *(("X",) if frame % 3 == 0 else ()), reason=f"{label}_lay")
+    raise RuntimeError(f"{label}: the Power Bomb was not laid: {session.state}")
+
+
+def _runs_west(session: ControllerSession) -> bool:
+    """Whether Samus makes ground west from the settle: a hatch can close on her."""
+    start = session.state.samus_x
+    for _ in range(24):
+        state = hold(session, 1, "LEFT", "B", reason="door_leg_ready")
+    return state.samus_x <= start - 16
+
+
+# ------------------------------------------------------- West Ocean (row 150)
+_OCEAN_DOOR = dict(
+    room=ROOM_WEST_OCEAN, chords=_WEST, goal="door", goal_x=(-10, 30), goal_y=(1100, 1200),
+    chunk=4, width=300, per_cell=24, tube=120.0, energy_weight=8.0, max_damage=40,
+    max_frames=1100, smooth=True,
+)
+# High past the two pillars' feet, or along the sea floor like the human line.
+OCEAN_WEST = (
+    BeamSpec(guide=((1496, 907), (1420, 940), (1330, 1090), (1200, 1150), (1050, 1150), (880, 1140),
+                    (720, 1150), (560, 1170), (400, 1200), (250, 1180), (120, 1165), (20, 1163)),
+             **_OCEAN_DOOR),
+    BeamSpec(guide=((1496, 907), (1420, 940), (1370, 1100), (1300, 1360), (1190, 1450), (1000, 1455),
+                    (800, 1450), (680, 1440), (640, 1360), (520, 1270), (380, 1200), (220, 1180),
+                    (20, 1163)),
+             **_OCEAN_DOOR),
+)
+
+
+def play_west_ocean_to_moat(session: ControllerSession) -> SuperMetroidState:
+    """Row 150: from the Gravity Suit door down and across to the Moat."""
+    label = "ocean_return"
+    _enter(session, ROOM_WEST_OCEAN, label)
+    if session.state.selected_item:
+        hold(session, 1, "Y", reason=f"{label}_item_cancel")
+    return play_door_leg(session, OCEAN_WEST, ROOM_MOAT, label=label, settle_frames=_DOOR_SETTLE,
+                         ready=_runs_west)
+
+
+# ------------------------------------------------------------ Moat (row 151)
+# Over the Missile pedestal (touching the item costs its message box), down into
+# the west half and up the wall. A long jump straight to the west ledge settles
+# later (440f against 265f to the hatch).
+MOAT_WEST = (
+    BeamSpec(
+        room=ROOM_MOAT,
+        guide=((472, 139), (360, 100), (232, 90), (170, 180), (150, 300), (130, 330), (100, 260),
+               (80, 200), (45, 139), (20, 139)),
+        chords=_WEST, goal="door", goal_x=(-10, 30), goal_y=(90, 175), chunk=3, width=400,
+        per_cell=40, tube=90.0, max_frames=700, extra_frames=15, smooth=True,
+    ),
+)
+
+
+def play_moat_to_kihunter(session: ControllerSession) -> SuperMetroidState:
+    """Row 151: west over the Moat."""
+    label = "moat_return"
+    _enter(session, ROOM_MOAT, label)
+    return play_door_leg(session, MOAT_WEST, ROOM_KIHUNTER, label=label, settle_frames=_DOOR_SETTLE,
+                         ready=_runs_west)
+
+
+# ----------------------------------------------- Crateria Kihunter (row 152)
+_KIHUNTER_WIDTH = 48
+# The two-by-two shot block in the floor over the shaft, and the yellow cap of
+# the elevator hatch at the bottom.
+_SHAFT_BLOCK = _word(_KIHUNTER_WIDTH, 23, 13)
+_SHAFT_CAP = _word(_KIHUNTER_WIDTH, 22, 45)
+KIHUNTER_TO_SHAFT = BeamSpec(
+    room=ROOM_KIHUNTER, guide=((728, 139), (620, 165), (500, 180), (420, 175), (384, 160), (376, 230), (376, 290)),
+    chords=_WEST + ("D+X", "A+D+X", "L+A+D+X"), goal_x=(340, 420), goal_y=(262, 330),
+    chunk=3, width=300, per_cell=40, tube=60.0, max_frames=500, energy_weight=10.0,
+    watch=((_SHAFT_BLOCK, 0x1000),), reward=((_SHAFT_BLOCK, 0x1000, 0, 60.0),), smooth=True,
+)
+# Down to where a Power Bomb still reaches the elevator hatch: the blast opens it
+# from about 180 px above and not from 256.
+KIHUNTER_DESCENT = BeamSpec(
+    room=ROOM_KIHUNTER, guide=((376, 290), (340, 330), (360, 420), (330, 500), (400, 560), (390, 580)),
+    chords=("-", "L", "R", "L+A", "R+A", "L+B", "R+B", "D", "A"), goal_x=(340, 420), goal_y=(560, 620),
+    chunk=3, width=200, per_cell=40, tube=80.0, max_frames=240, energy_weight=10.0, smooth=True,
+)
+KIHUNTER_HATCH = BeamSpec(
+    room=ROOM_KIHUNTER, guide=((380, 500), (350, 560), (360, 640), (376, 690), (376, 750)),
+    chords=("-", "L", "R", "A", "L+A", "R+A", "D", "U", "L+B", "R+B"), goal="door",
+    goal_x=(340, 420), goal_y=(690, 780), chunk=3, width=250, per_cell=40, tube=90.0, max_frames=420,
+    energy_weight=6.0, watch=((_POWER_BOMB_RADIUS, 0x800), (_SHAFT_CAP, 0x1000), (_POWER_BOMB_FUSE, 8)),
+    reward=((_SHAFT_CAP, 0x1000, 0, 80.0),), smooth=True,
+)
+
+
+def play_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidState:
+    """Row 152: shoot into the shaft, lay a Power Bomb falling, drop out the bottom."""
+    label = "kihunter_return"
+    _enter(session, ROOM_KIHUNTER, label)
+    _select_running(session, _ITEM_POWER_BOMB, "LEFT", label)
+    play_beam(session, KIHUNTER_TO_SHAFT, label=f"{label}_shaft")
+    play_beam(session, KIHUNTER_DESCENT, label=f"{label}_descent")
+    _lay_power_bomb(session, label)
+    play_beam(session, KIHUNTER_HATCH, label=f"{label}_hatch")
+    return wait_ordinary_room(session, ROOM_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
+
+
+# PRKD reaches the Maridia Tube and Business Center needing two more Power Bombs than
+# it carries. The hatch bomb's blast kills both shaft crabs (0xD77F, 200 HP, drop
+# weights [1, 100, 0, 0, 0, 154]: mostly Power Bombs) about 105f after the lay, and
+# their drops wait above the hatch. Take both, then the hatch.
+_POWER_BOMBS = 0x09CE
+_DROP_SLOTS = 18
+_PB_DROP_LIST = (0xEDEB, 0xEDFF)  # pickup instruction lists of a Power Bomb drop
+# A pickup appears about 30f after its crab's death blast, and the roll depends on the
+# path Samus takes meanwhile. Up to the upper crab's ledge first (its drop is then a Power
+# Bomb), then down to whatever Power Bomb the lower crab left, never touching a crab (it
+# hits for 30). The counts are the goals.
+KIHUNTER_UPPER_DROP = BeamSpec(
+    room=ROOM_KIHUNTER, guide=((389, 563), (410, 520), (430, 465)),
+    chords=("-", "L", "R", "L+A", "R+A", "A", "L+B", "R+B", "U", "D"),
+    goal_x=(370, 470), goal_y=(420, 500), chunk=3, width=300, per_cell=40, tube=90.0,
+    max_frames=420, no_damage=True, smooth=True,
+)
+KIHUNTER_LOWER_DROP = replace(KIHUNTER_UPPER_DROP, goal_x=(0, 800), goal_y=(0, 800), max_frames=300)
+
+
+def _power_bomb_drops(session: ControllerSession) -> list[tuple[int, int]]:
+    """Power Bomb pickups lying in the room. Enemy drops are $F345, not $F337."""
+    ram = session.env.data.memory.blocks[0x7E0000]
+
+    def u16(addr: int) -> int:
+        return int(ram[addr]) | int(ram[addr + 1]) << 8
+
+    drops = [
+        (u16(0x1A4B + 2 * slot), u16(0x1A93 + 2 * slot)) for slot in range(_DROP_SLOTS)
+        if u16(0x1997 + 2 * slot) in (0xF337, 0xF345)
+        and _PB_DROP_LIST[0] <= u16(0x1B47 + 2 * slot) < _PB_DROP_LIST[1]
+    ]
+    return drops
+
+
+def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidState:
+    """KPDR's shaft, descent and hatch bomb, then the shaft crabs' Power Bomb drops."""
+    label = "prkd_kihunter_return"
+    _enter(session, ROOM_KIHUNTER, label)
+    _select_running(session, _ITEM_POWER_BOMB, "LEFT", label)
+    play_beam(session, KIHUNTER_TO_SHAFT, label=f"{label}_shaft")
+    play_beam(session, KIHUNTER_DESCENT, label=f"{label}_descent")
+    _lay_power_bomb(session, label)
+    left = session.state.power_bombs
+    if left < 3:
+        here = (session.state.samus_x, session.state.samus_y)
+        upper = replace(KIHUNTER_UPPER_DROP, guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
+                        goal_words=((_POWER_BOMBS, 1, left + 1),))
+        play_beam(session, upper, label=f"{label}_upper_drop")
+        for target in _power_bomb_drops(session)[:1]:
+            here = (session.state.samus_x, session.state.samus_y)
+            lower = replace(KIHUNTER_LOWER_DROP, guide=(here, target),
+                            goal_words=((_POWER_BOMBS, 1, left + 2),))
+            play_beam(session, lower, label=f"{label}_lower_drop")
+    elif session.state.health < 50:
+        # Below 30 HP the blast-killed crabs roll guaranteed energy drops; grab them so
+        # Below Spazer arrives >= 50 HP and rolls its natural Super drop for Hi-Jump.
+        here = (session.state.samus_x, session.state.samus_y)
+        target_bucket = (session.state.health + 20) // 20
+        upper_e = replace(KIHUNTER_UPPER_DROP, guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
+                          goal_words=((0x09C2, 20, target_bucket),))
+        play_beam(session, upper_e, label=f"{label}_upper_energy")
+        if session.state.health < 60:
+            here = (session.state.samus_x, session.state.samus_y)
+            lower_e = replace(KIHUNTER_LOWER_DROP, guide=(here, (380, 620)),
+                              goal_words=((0x09C2, 20, (session.state.health + 20) // 20),))
+            try:
+                play_beam(session, lower_e, label=f"{label}_lower_energy")
+            except TimeoutError:
+                pass
+    print(f"[{label}] After drops: E={session.state.health} PB={session.state.power_bombs}", flush=True)
+    here = (session.state.samus_x, session.state.samus_y)
+    play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
+    return wait_ordinary_room(session, ROOM_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
+
+
+# ------------------------------------------- Red Brinstar elevator (row 153)
+# Past the middle platform to the floor, then onto the elevator.
+ELEVATOR_PAD = BeamSpec(
+    room=ROOM_ELEVATOR, guide=((110, 90), (60, 100), (40, 140), (80, 160), (128, 170)),
+    chords=("-", "L", "R", "U", "A", "L+A", "R+A", "L+B", "R+B"), goal_x=(112, 144), goal_y=(150, 185),
+    goal_grounded=True, chunk=2, width=300, per_cell=40, tube=70.0, max_frames=300, smooth=True,
+)
+ELEVATOR_PAD_EAST = replace(ELEVATOR_PAD, guide=((110, 90), (200, 100), (216, 140), (170, 160), (128, 170)))
+
+
+def _ride_down(session: ControllerSession, dest: int, label: str) -> None:
+    """Stand on the elevator and press Down once; it takes only a Samus standing at rest."""
+    standing = 0
+    for frame in range(180):
+        state = session.state
+        if state.pose == _ELEVATOR_POSE or read_wram_u16(session.env, _ELEVATOR_STATUS):
+            break
+        standing = standing + 1 if state.pose in _STANDING_POSES else 0
+        if standing and abs(state.samus_x - _PAD_X) > _PAD_REACH:
+            hold(session, 4, "RIGHT" if state.samus_x < _PAD_X else "LEFT", reason=f"{label}_center")
+        elif standing > _AT_REST:
+            hold(session, 1, "DOWN", reason=f"{label}_board")
+            hold(session, 2, reason=f"{label}_board")
+            standing = 0
+        elif state.pose in MORPH_POSES or state.pose in CROUCH_POSES:
+            hold(session, 1, *(("UP",) if frame % 4 < 2 else ()), reason=f"{label}_stand")
+        else:  # still landing, braking or rising from a crouch
+            hold(session, 1, reason=f"{label}_settle")
+    else:
+        raise TimeoutError(f"{label}: the elevator never took Samus: {session.state}")
+    return wait_ordinary_room(session, dest, settle_frames=900, label=label)
+
+
+def play_elevator_to_caterpillar(session: ControllerSession) -> SuperMetroidState:
+    """Row 153: drop to the elevator and ride it down."""
+    label = "elevator_down"
+    _enter(session, ROOM_ELEVATOR, label)
+    for frame in range(24):  # the elevator takes a standing Samus, not a ball
+        if session.state.pose not in MORPH_POSES:
+            break
+        hold(session, 1, *(("UP",) if frame % 4 < 2 else ()), reason=f"{label}_unmorph")
+    start = session.env.em.get_state()
+    best = None
+    for number, spec in enumerate((ELEVATOR_PAD, ELEVATOR_PAD_EAST), start=1):
+        for hit in beam_search(start, spec, keep=1, log=lambda line, n=number: print(f"[{label}_{n}]{line}", flush=True)):
+            best = min(best, (hit.frames, number, spec, hit.actions), key=lambda b: b[:2]) if best else (
+                hit.frames, number, spec, hit.actions)
+    if best is None:
+        raise TimeoutError(f"{label}: no way to the pad from {session.state}")
+    _frames, number, spec, actions = best
+    for action in smooth_actions(session.env, start, spec, actions):
+        session.step(action, label)
+    return _ride_down(session, ROOM_CATERPILLAR, label)
+
+
+# ------------------------------------------------------ Caterpillar (row 154)
+_CATERPILLAR_WIDTH = 48
+_HELLWAY_CAP = _word(_CATERPILLAR_WIDTH, 1, 86)
+CATERPILLAR_DOWN = BeamSpec(
+    room=ROOM_CATERPILLAR,
+    guide=((128, 690), (60, 700), (60, 800), (100, 900), (100, 960), (70, 1080), (60, 1150), (75, 1230),
+           (70, 1300)),
+    chords=("-", "L", "R", "L+A", "R+A", "L+B", "R+B", "A", "D", "L+D+X", "D+X", "X"),
+    goal_x=(16, 110), goal_y=(1250, 1330), chunk=3, width=250, per_cell=40, tube=90.0, max_frames=420,
+    energy_weight=8.0, max_damage=40, smooth=True,
+)
+CATERPILLAR_HATCH = BeamSpec(
+    room=ROOM_CATERPILLAR, guide=((80, 1240), (80, 1340), (75, 1420), (40, 1430), (10, 1430)),
+    chords=("-", "L", "R", "L+A", "R+A", "A", "D", "U", "L+B", "L+X"), goal="door",
+    goal_x=(-10, 30), goal_y=(1370, 1450), chunk=3, width=250, per_cell=40, tube=90.0, max_frames=420,
+    energy_weight=6.0, watch=((_POWER_BOMB_RADIUS, 0x800), (_HELLWAY_CAP, 0x1000), (_POWER_BOMB_FUSE, 8)),
+    reward=((_HELLWAY_CAP, 0x1000, 0, 80.0),), smooth=True,
+)
+
+
+def play_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidState:
+    """Row 154: off the elevator, down the shaft, Power Bomb the Hellway hatch."""
+    label = "caterpillar_return"
+    require_room(session, ROOM_CATERPILLAR, label)
+    still, previous = 0, None
+    for _ in range(900):
+        state = session.state
+        if state.pose != _ELEVATOR_POSE:
+            break
+        still = still + 1 if state.samus_y == previous else 0
+        previous = state.samus_y
+        # Parked at the bottom, she keeps riding pose until a direction is pressed.
+        parked = still >= 2 and _PARKED_Y <= state.samus_y < 0x8000
+        hold(session, 1, *(("LEFT",) if parked else ()), reason=f"{label}_ride")
+    else:
+        raise TimeoutError(f"{label}: the elevator never stopped: {session.state}")
+    play_beam(session, CATERPILLAR_DOWN, label=f"{label}_down")
+    _lay_power_bomb(session, label)
+    play_beam(session, CATERPILLAR_HATCH, label=f"{label}_hatch")
+    return wait_ordinary_room(session, ROOM_HELLWAY, settle_frames=_DOOR_SETTLE, label=label)
+
+
+__all__ = [
+    "CATERPILLAR_DOWN", "CATERPILLAR_HATCH", "ELEVATOR_PAD", "KIHUNTER_DESCENT", "KIHUNTER_HATCH",
+    "KIHUNTER_TO_SHAFT", "MOAT_WEST", "OCEAN_WEST", "play_caterpillar_to_hellway",
+    "play_elevator_to_caterpillar", "play_kihunter_to_elevator", "play_moat_to_kihunter",
+    "play_prkd_kihunter_to_elevator",
+    "play_west_ocean_to_moat",
+]

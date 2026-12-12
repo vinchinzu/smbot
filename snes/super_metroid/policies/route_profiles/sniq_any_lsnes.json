@@ -1,0 +1,24 @@
+{
+  "policy_id": "sniq_any_lsnes",
+  "description": "Sniq's published #3653M inputs on lsnes/bsnes v085 Compatibility, organized by the Any% route plan.",
+  "route_variant": "sniq_any",
+  "leg_plan": {
+    "plan": "docs/routes/sniq_any_route.json",
+    "source_stem": "tas/ref/sniq_any_3653M.lsmv",
+    "source_sha256": "e53b1ce15b3f01516eb64c68a6db2911f91bd97197eb05960779561be5c7cbe9"
+  },
+  "rules": [
+    {
+      "rule_id": "brinstar_reserve_tank",
+      "name": "Brinstar Reserve Tank pickup and west exit",
+      "start_row": 36,
+      "end_row": 36,
+      "from_room": "0x9C07",
+      "to_room": "0x9BC8",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.early_supers:play_reserve_tank_to_early_supers",
+      "enabled": false,
+      "follow_rows": 1
+    }
+  ]
+}

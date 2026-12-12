@@ -1,0 +1,11 @@
+{
+  "policy_id": "sniq_100_lsnes",
+  "description": "Sniq's published #4010M inputs on lsnes/bsnes v085 Compatibility, organized by the 100% route plan.",
+  "route_variant": "sniq_100",
+  "leg_plan": {
+    "plan": "docs/routes/sniq_100_route.json",
+    "source_stem": "tas/ref/sniq_100_4010M.lsmv",
+    "source_sha256": "1bd065d89b70c16efb6f9276e82b1c07fd57ec40095f030cc6efe6663458929c"
+  },
+  "rules": []
+}

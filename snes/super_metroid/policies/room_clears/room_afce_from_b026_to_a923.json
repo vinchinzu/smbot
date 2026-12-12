@@ -1,0 +1,156 @@
+{
+  "schemaVersion": 2,
+  "problemId": "room_afce_from_b026_to_a923",
+  "status": "verified_development_state",
+  "description": "Doorway-natural starter for Acid Snakes Tunnel (0xAFCE); entry just inside door, exit via LEFT.",
+  "entryContract": {
+    "schemaVersion": 1,
+    "kind": "doorway_natural",
+    "doorPtrHex": "0x9786",
+    "entrySourceRoomIdHex": "0xB026",
+    "doorOrientation": "right",
+    "face": null,
+    "exitTravelDirection": "LEFT",
+    "sameDoorReturn": false,
+    "rngNote": "Re-roll enemy/door RNG by re-running doorway bootstrap with a different boot state or boot_idle_frames; door boundary stays fixed.",
+    "doorBlock": [
+      63,
+      7
+    ],
+    "doorPtr": 38790,
+    "entrySourceRoomId": 45094
+  },
+  "planning": {
+    "objective": "traverse_to_exit",
+    "entry": {
+      "sourceRoomId": 45094,
+      "sourceRoomIdHex": "0xB026",
+      "endpoint": {
+        "roomId": 45006,
+        "roomIdHex": "0xAFCE",
+        "logicalRoomId": 119,
+        "nodeId": 2,
+        "nodeName": "Acid Snakes Tunnel Right Door (to Nutella Refill)",
+        "position": "left",
+        "orientation": "right",
+        "subtype": "blue",
+        "block": [
+          63,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "exit": {
+      "targetRoomId": 43299,
+      "targetRoomIdHex": "0xA923",
+      "endpoint": {
+        "roomId": 45006,
+        "roomIdHex": "0xAFCE",
+        "logicalRoomId": 119,
+        "nodeId": 1,
+        "nodeName": "Acid Snakes Tunnel Left Door (to Crocomire Speedway)",
+        "position": "right",
+        "orientation": "left",
+        "subtype": "blue",
+        "block": [
+          0,
+          7
+        ],
+        "requires": [],
+        "localRequirements": [],
+        "impossibleExit": false
+      }
+    },
+    "staticPlan": {
+      "status": "planned_static",
+      "warning": "Air-cell connectivity only; jumps, physics, enemies, and dynamic blocks remain runtime work.",
+      "entryBlock": [
+        63,
+        7
+      ],
+      "objectiveBlock": [
+        0,
+        7
+      ],
+      "exitBlock": [
+        0,
+        7
+      ],
+      "pathBlocks": 60,
+      "waypointsBlocks": [
+        [
+          61,
+          7
+        ],
+        [
+          2,
+          7
+        ]
+      ]
+    }
+  },
+  "steps": [
+    {
+      "label": "entry_settle",
+      "buttons": [],
+      "frames": 20
+    },
+    {
+      "label": "traverse_jump_run_cycles",
+      "repeat": 12,
+      "steps": [
+        {
+          "label": "jump_pulse",
+          "buttons": [
+            "LEFT",
+            "A",
+            "B",
+            "X"
+          ],
+          "frames": 20
+        },
+        {
+          "label": "run_pulse",
+          "buttons": [
+            "LEFT",
+            "B"
+          ],
+          "frames": 20
+        }
+      ]
+    },
+    {
+      "label": "open_exit_door",
+      "buttons": [
+        "LEFT",
+        "X"
+      ],
+      "frames": 8
+    },
+    {
+      "label": "door_open_wait",
+      "buttons": [],
+      "frames": 45
+    },
+    {
+      "label": "enter_exit_door",
+      "buttons": [
+        "LEFT",
+        "A",
+        "B"
+      ],
+      "frames": 150
+    }
+  ],
+  "acceptanceWarning": "Generated scaffold only. It must cross and settle in emulator before its status can become verified_development_state (use run --promote or the promote command).",
+  "promotedAt": "2026-08-02T01:33:02.899544+00:00",
+  "promotion": {
+    "reportPath": "/home/v/01_projects/11_games/retro_rl/super_metroid/recordings/room_clears/room_afce_from_b026_to_a923.json",
+    "reportSha256": "0878f841d817fd475bd014aed4d2250cd4545c36ed5c76a7a99408a852ba05cb",
+    "stateSha256": "d715f231afd324be638dab0a50843ee3e1ac3aa4c4e33c78cc1dcea94e33ae32",
+    "policySha256Before": "7a997f79122949a11304b228904ae680e839f51ffc868f600f11e09daca9e7a4"
+  }
+}

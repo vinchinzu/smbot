@@ -1,0 +1,397 @@
+{
+  "slices": {
+    "moozooh_smtc4_full": {
+      "path": "slices/moozooh_smtc4_full.json",
+      "movie": "tas/ref/moozooh_smtc4.bk2",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "contest",
+        "short"
+      ],
+      "source": "moozooh SM TAS Contest Round 4 final BK2",
+      "notes": "Short contest segment (Wrecked Ship E-Tank start). Smoke-test size."
+    },
+    "sniq_100_ceres_open": {
+      "path": "slices/sniq_100_ceres_open.json",
+      "movie": "tas/ref/sniq_100p.bk2",
+      "start": 8640,
+      "end": 13237,
+      "tags": [
+        "100%",
+        "ceres",
+        "early"
+      ],
+      "source": "Sniq 100% BK2",
+      "notes": "First post-intro movement (aligned with any% open)."
+    },
+    "sniq_100_final_15k": {
+      "path": "slices/sniq_100_final_15k.json",
+      "movie": "tas/ref/sniq_100p.bk2",
+      "start": 207789,
+      "end": null,
+      "tags": [
+        "100%",
+        "escape",
+        "finish"
+      ],
+      "source": "Sniq 100% BK2",
+      "notes": "Last 15k \u2014 endgame finish reference."
+    },
+    "sniq_100_full": {
+      "path": "slices/sniq_100_full.json",
+      "movie": "tas/ref/sniq_100p.bk2",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "100%",
+        "full",
+        "finish"
+      ],
+      "source": "Sniq 100% BK2 (feos converter userfile #55928342467251616)",
+      "notes": "Full 100% button log. Prefer for item-route reference."
+    },
+    "sniq_100_late": {
+      "path": "slices/sniq_100_late.json",
+      "movie": "tas/ref/sniq_100p.bk2",
+      "start": 192789,
+      "end": null,
+      "tags": [
+        "100%",
+        "late",
+        "finish"
+      ],
+      "source": "Sniq 100% BK2",
+      "notes": "Last 30k frames \u2014 late item cleanup + Tourian/MB/escape."
+    },
+    "sniq_100_menu": {
+      "path": "slices/sniq_100_menu.json",
+      "movie": "tas/ref/sniq_100p.bk2",
+      "start": 0,
+      "end": 600,
+      "tags": [
+        "100%",
+        "menu"
+      ],
+      "source": "Sniq 100% BK2",
+      "notes": "Menu Start+A mash (matches any% timing)."
+    },
+    "sniq_any_ceres_open": {
+      "path": "slices/sniq_any_ceres_open.json",
+      "movie": "tas/ref/sniq_any_3653M.lsmv",
+      "start": 8639,
+      "end": 13235,
+      "tags": [
+        "any%",
+        "ceres",
+        "early"
+      ],
+      "source": "Sniq any% #3653M",
+      "notes": "First post-intro movement block (Ceres-ish open)."
+    },
+    "sniq_any_final_10k": {
+      "path": "slices/sniq_any_final_10k.json",
+      "movie": "tas/ref/sniq_any_3653M.lsmv",
+      "start": 119712,
+      "end": null,
+      "tags": [
+        "any%",
+        "escape",
+        "finish"
+      ],
+      "source": "Sniq any% #3653M",
+      "notes": "Last 10k frames \u2014 escape/ship polish reference."
+    },
+    "sniq_any_full": {
+      "path": "slices/sniq_any_full.json",
+      "movie": "tas/ref/sniq_any_3653M.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "any%",
+        "full",
+        "finish"
+      ],
+      "source": "Sniq any% #3653M LSMV (lsnes rr2)",
+      "notes": "Full power-on \u2192 credits inputs. Core desync risk on non-lsnes."
+    },
+    "sniq_any_late": {
+      "path": "slices/sniq_any_late.json",
+      "movie": "tas/ref/sniq_any_3653M.lsmv",
+      "start": 83933,
+      "end": 110526,
+      "tags": [
+        "any%",
+        "late",
+        "finish"
+      ],
+      "source": "Sniq any% #3653M",
+      "notes": "Long late block (pre-Tourian / bosses by position)."
+    },
+    "sniq_any_menu": {
+      "path": "slices/sniq_any_menu.json",
+      "movie": "tas/ref/sniq_any_3653M.lsmv",
+      "start": 0,
+      "end": 600,
+      "tags": [
+        "any%",
+        "menu"
+      ],
+      "source": "Sniq any% #3653M",
+      "notes": "Title/file menu Start+A mash (~first activity block)."
+    },
+    "sniq_any_tourian_escape": {
+      "path": "slices/sniq_any_tourian_escape.json",
+      "movie": "tas/ref/sniq_any_3653M.lsmv",
+      "start": 111291,
+      "end": null,
+      "tags": [
+        "any%",
+        "tourian",
+        "mb",
+        "escape",
+        "finish"
+      ],
+      "source": "Sniq any% #3653M",
+      "notes": "Tail: last two activity blocks through movie end (MB/escape/ship)."
+    },
+    "sniq_any_wip_full": {
+      "path": "slices/sniq_any_wip_full.json",
+      "movie": "tas/ref/sniq_any_wip.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "any%",
+        "wip",
+        "early"
+      ],
+      "source": "Sniq any% WIP userfile (to Red Brinstar 2nd visit)",
+      "notes": "Shorter early/mid route experiment; good parser + early slice tests."
+    },
+    "sniq_low_full": {
+      "path": "slices/sniq_low_full.json",
+      "movie": "tas/ref/sniq_low_3273M.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "low%",
+        "published",
+        "shinespark",
+        "full"
+      ],
+      "source": "Sniq low% #3273M (13%)",
+      "notes": "Shinespark-without-Gravity encyclopedia. Skill-dense low%."
+    },
+    "sniq_100_lsmv_full": {
+      "path": "slices/sniq_100_lsmv_full.json",
+      "movie": "tas/ref/sniq_100_4010M.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "100%",
+        "published",
+        "lsnes",
+        "full"
+      ],
+      "source": "Sniq 100% #4010M (native lsnes)",
+      "notes": "Authoring-core 100%. Pair with sniq_100p.bk2 for BizHawk."
+    },
+    "sniq_geg_full": {
+      "path": "slices/sniq_geg_full.json",
+      "movie": "tas/ref/sniq_geg_5238M.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "glitch",
+        "ace",
+        "published",
+        "full"
+      ],
+      "source": "Sniq & NobodyNada game-end-glitch #5238M",
+      "notes": "OOB + ACE ending. PAL ROM. Not a movement-skill source."
+    },
+    "sniq_any_3362_full": {
+      "path": "slices/sniq_any_3362_full.json",
+      "movie": "tas/ref/sniq_any_3362M.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "any%",
+        "obsolete",
+        "draygon",
+        "full"
+      ],
+      "source": "Sniq any% #3362M (obsolete)",
+      "notes": "Prior any%; includes the Draygon ammo glitch current any% dropped."
+    },
+    "total_13pct_full": {
+      "path": "slices/total_13pct_full.json",
+      "movie": "tas/ref/total_13pct_charge_speed.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "low%",
+        "wip",
+        "charge",
+        "speed",
+        "full"
+      ],
+      "source": "total 13% Charge/Speed route test (userfile)",
+      "notes": "Charge+Speed 13% route test. Alternate low% item path."
+    },
+    "hero_bubbleroom_full": {
+      "path": "slices/hero_bubbleroom_full.json",
+      "movie": "tas/ref/hero_bubbleroom.smv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "room",
+        "norfair",
+        "isolated",
+        "full"
+      ],
+      "source": "hero_of_the_day Norfair bubble-room alt (userfile)",
+      "notes": "Isolated vanilla room strategy. Convert to BK2 for BizHawk."
+    },
+    "hero_kraid_entry_full": {
+      "path": "slices/hero_kraid_entry_full.json",
+      "movie": "tas/ref/hero_kraid_entry.smv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "room",
+        "kraid",
+        "isolated",
+        "full"
+      ],
+      "source": "hero_of_the_day Kraid entry idea (userfile)",
+      "notes": "Isolated vanilla Kraid-entry idea. Convert to BK2 for BizHawk."
+    },
+    "saturn_rbo_full": {
+      "path": "slices/saturn_rbo_full.json",
+      "movie": "tas/ref/saturn_rbo_2078M.smv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "rbo",
+        "crystal-flash",
+        "suitless",
+        "full"
+      ],
+      "source": "Saturn Reverse Boss Order #2078M",
+      "notes": "Crystal flash, suitless heat/water, gravity-jump class tech."
+    },
+    "taco_kriole_any_full": {
+      "path": "slices/taco_kriole_any_full.json",
+      "movie": "tas/ref/taco_kriole_any_1368M.smv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "any%",
+        "obsolete",
+        "movement",
+        "full"
+      ],
+      "source": "Taco & Kriole any% #1368M",
+      "notes": "Classic realtime any% movement (CWJ, mockball era)."
+    },
+    "cpadolf_xray_full": {
+      "path": "slices/cpadolf_xray_full.json",
+      "movie": "tas/ref/cpadolf_xray_1978M.smv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "glitch",
+        "x-ray",
+        "climb",
+        "full"
+      ],
+      "source": "Cpadolf X-Ray glitch #1978M",
+      "notes": "X-ray climb / door-glitch encyclopedia. Convert to BK2."
+    },
+    "nymx_100map_full": {
+      "path": "slices/nymx_100map_full.json",
+      "movie": "tas/ref/nymx_ed_100map_5110S.bk2",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "100%",
+        "map",
+        "flash-suit",
+        "spike-spark",
+        "playground",
+        "full"
+      ],
+      "source": "nymx & EternisedDragon 100% map #5110S",
+      "notes": "Spike spark, flash suit, boomerang. Rooms any% never visits."
+    },
+    "sniq_geg_ntsc_full": {
+      "path": "slices/sniq_geg_ntsc_full.json",
+      "movie": "tas/ref/sniq_geg_3768M.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "glitch",
+        "ace",
+        "ntsc",
+        "full"
+      ],
+      "source": "Sniq game-end-glitch #3768M (NTSC, console-verified)",
+      "notes": "JU/NTSC ACE (5238M is PAL/EU). Better harness ROM match."
+    },
+    "saturn_low_ice_full": {
+      "path": "slices/saturn_low_ice_full.json",
+      "movie": "tas/ref/saturn_low_ice_2202M.smv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "low%",
+        "ice",
+        "full"
+      ],
+      "source": "Saturn low% Ice Beam #2202M",
+      "notes": "14% Ice route (no Speed). Frozen-enemy CWJ, ice-only bosses."
+    },
+    "namespoofer_low_speed_full": {
+      "path": "slices/namespoofer_low_speed_full.json",
+      "movie": "tas/ref/namespoofer_low_speed_2220M.smv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "low%",
+        "speed",
+        "full"
+      ],
+      "source": "NameSpoofer low% Speedbooster #2220M",
+      "notes": "14% Speed route (no Ice). Ancestor of 3273 Charge/Speed."
+    },
+    "cpadolf_gt_full": {
+      "path": "slices/cpadolf_gt_full.json",
+      "movie": "tas/ref/cpadolf_gt_2558M.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "glitch",
+        "gt-code",
+        "ace",
+        "full"
+      ],
+      "source": "amaurea, Cpadolf & total GT-code GEG #2558M",
+      "notes": "GT debug code + charged spacetime ACE. Best Glitch% lineage."
+    },
+    "nymx_sporespawn_full": {
+      "path": "slices/nymx_sporespawn_full.json",
+      "movie": "tas/ref/nymx_sniq_sporespawn_4481S.lsmv",
+      "start": 0,
+      "end": null,
+      "tags": [
+        "boss",
+        "spore-spawn",
+        "playground",
+        "full"
+      ],
+      "source": "nymx & Sniq Spore Spawn playground #4481S",
+      "notes": "Isolated Spore Spawn (skipped in any%/low%/100%). Walljump catalog."
+    }
+  }
+}
