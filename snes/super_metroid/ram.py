@@ -521,7 +521,9 @@ def _wram_mapped_address(address: int) -> int:
 
 def read_wram_u8(env: Any, address: int) -> int:
     """Read one WRAM byte without copying the full 128 KiB bank."""
-    mapped = _wram_mapped_address(address)
+    wram = getattr(env, "wram", None)
+    if wram is not None:
+        return int(wram[address])
     # stable-retro exposes bank $7E as a contiguous block; low addresses also
     # appear via get_ram(). Prefer direct block peeks for high WRAM.
     if address >= 0x2000:
@@ -533,6 +535,9 @@ def read_wram_u8(env: Any, address: int) -> int:
 
 def read_wram_u16(env: Any, address: int) -> int:
     """Read one little-endian WRAM word without a full-bank copy."""
+    wram = getattr(env, "wram", None)
+    if wram is not None:
+        return int(wram[address]) | (int(wram[address + 1]) << 8)
     lo = read_wram_u8(env, address)
     hi = read_wram_u8(env, address + 1)
     return lo | (hi << 8)
@@ -540,7 +545,9 @@ def read_wram_u16(env: Any, address: int) -> int:
 
 def credits_complete(env: Any) -> bool:
     """Recognize the final post-credits screen in the vanilla NTSC ROM."""
-    wram = env.get_ram()
+    wram = getattr(env, "wram", None)
+    if wram is None:
+        wram = env.get_ram()
 
     def word(address: int) -> int:
         return int.from_bytes(wram[address : address + 2], "little")
@@ -878,13 +885,17 @@ def parse_env_state(
     Hot controller paths should go through :class:`StateCache` or a session
     that already holds per-step state (see :class:`routes.runtime.RouteSession`).
     """
+    wram = getattr(env, "_wram_arr", None)
+    if wram is None:
+        raw = getattr(env, "wram", None)
+        wram = np.frombuffer(raw, dtype=np.uint8) if raw is not None else None
     if mode == "nav":
         _PARSE_COUNTS["nav"] = _PARSE_COUNTS.get("nav", 0) + 1
-        return parse_state(env.get_ram(), frame=frame)
+        return parse_state(wram[:0x2000] if wram is not None else env.get_ram(), frame=frame)
     if mode != "full":
         raise ValueError(f"unknown parse_env_state mode {mode!r} (use 'full' or 'nav')")
     _PARSE_COUNTS["full"] = _PARSE_COUNTS.get("full", 0) + 1
-    return parse_state(read_bank7e_wram(env), frame=frame)
+    return parse_state(wram if wram is not None else read_bank7e_wram(env), frame=frame)
 
 
 def probe_pin(state: SuperMetroidState) -> dict[str, object]:

@@ -6,7 +6,7 @@
 # and rebuilds with the profile. Check the result with
 # `python -m retro_harness.fastcore verify` before trusting it.
 #
-#   retro_harness/fastcore/build.sh            # -O3 -march=native, LTO
+#   retro_harness/fastcore/build.sh            # -O3 -march=native, LTO (incremental)
 #   retro_harness/fastcore/build.sh --pgo ROM STATE...  # plus profile-guided, trained on STATEs
 set -euo pipefail
 
@@ -17,7 +17,7 @@ BUILD=$ROOT/build/fastcore # outside the package: the clone carries Python files
 SRC=$BUILD/stable-retro
 OUT=$HERE/snes9x_fast_libretro.so
 CXX=${CXX:-g++}
-JOBS=${JOBS:-16}
+JOBS=${JOBS:-$(nproc 2>/dev/null || echo 16)}
 
 PGO=0
 TRAIN=()
@@ -36,9 +36,20 @@ if [ ! -d "$SRC/cores/snes" ]; then
 fi
 [ "$(git -C "$SRC" rev-parse HEAD)" = "$REV" ] || { echo "$SRC is not at $REV" >&2; exit 2; }
 
-# The wait-loop hook (idle_loop.patch) is the only change to snes9x itself.
-git -C "$SRC" checkout --quiet -- cores/snes
-git -C "$SRC" apply "$HERE/idle_loop.patch"
+# Only re-apply idle_loop.patch when the patch file changed, preserving mtimes
+# of untouched snes9x sources so incremental rebuilds stay near-instant.
+PATCH_HASH=$(sha256sum "$HERE/idle_loop.patch" | awk '{print $1}')
+STAMP=$BUILD/.patch.sha256
+if [ ! -f "$STAMP" ] || [ "$(cat "$STAMP")" != "$PATCH_HASH" ]; then
+  # Only revert files that are currently modified instead of touching all 42 sources.
+  CHANGED=$(git -C "$SRC" diff --name-only -- cores/snes)
+  if [ -n "$CHANGED" ]; then
+    printf '%s\n' "$CHANGED" | xargs -r git -C "$SRC" checkout --quiet --
+  fi
+  git -C "$SRC" apply "$HERE/idle_loop.patch"
+  printf '%s\n' "$PATCH_HASH" > "$STAMP"
+fi
+
 CORE=$SRC/cores/snes
 SOURCES=(
   apu/apu.cpp apu/bapu/dsp/sdsp.cpp apu/bapu/dsp/SPC_DSP.cpp apu/bapu/smp/smp.cpp apu/bapu/smp/smp_state.cpp
@@ -52,30 +63,77 @@ SOURCES=(
 DEFS=(-DLAGFIX -DNDEBUG -DRIGHTSHIFT_IS_SAR -D__LIBRETRO__ -DHAVE_STRINGS_H)
 INC=(-I"$CORE/libretro" -I"$CORE" -I"$CORE/apu" -I"$CORE/apu/bapu")
 # No fast-math and no FMA contraction: emulation must stay bit-exact.
-OPT=(-O3 -march=native -flto=auto -fno-plt -fno-semantic-interposition -ffp-contract=off -fomit-frame-pointer)
+IS_CLANG=0
+if "$CXX" --version 2>/dev/null | grep -qi clang; then
+  IS_CLANG=1
+  LTO_FLAG=-flto=thin
+  LD_FLAGS=()
+  if command -v ld.lld >/dev/null 2>&1; then
+    LD_FLAGS=(-fuse-ld=lld)
+  fi
+else
+  LTO_FLAG=-flto=auto
+  LD_FLAGS=()
+fi
+OPT=(-O3 -march=native "$LTO_FLAG" -fno-plt -fno-semantic-interposition -ffp-contract=off -fomit-frame-pointer)
 BASE=(-fPIC -fno-rtti -fno-exceptions -w)
 
-compile() { # $1 = object dir, rest = extra flags
-  local obj=$1
-  shift
+compile() { # $1 = object dir, $2 = incremental (0|1), rest = extra flags
+  local obj=$1 inc=$2
+  shift 2
   mkdir -p "$obj"
-  printf '%s\n' "${SOURCES[@]}" fastsnes | xargs -P "$JOBS" -I{} bash -c '
-    src={}; [ "$src" = fastsnes ] && in='"$HERE"'/fastsnes.cpp || in='"$CORE"'/$src
-    o='"$obj"'/$(echo "$src" | tr / _).o
-    exec '"$CXX"' '"${INC[*]} ${DEFS[*]} ${OPT[*]} ${BASE[*]}"' '"$*"' -c "$in" -o "$o"'
-  "$CXX" -shared -fPIC "${OPT[@]}" "$@" -Wl,-Bsymbolic -Wl,--version-script="$HERE/link.T" -o "$OUT.tmp" "$obj"/*.o -lm
+  local fkey="$CXX|${DEFS[*]}|${OPT[*]}|${BASE[*]}|$*"
+  if [ "$inc" = 0 ] || [ ! -f "$obj/.flags" ] || [ "$(cat "$obj/.flags")" != "$fkey" ]; then
+    rm -f "$obj"/*.o
+    printf '%s\n' "$fkey" > "$obj/.flags"
+  fi
+  local newest_hdr=0
+  if [ "$inc" = 1 ]; then
+    newest_hdr=$(find "$CORE" -type f \( -name '*.h' -o -name '*.hpp' -o -path '*/core/*.cpp' \) -printf '%T@\n' | sort -nr | head -n1 | cut -d. -f1)
+  fi
+  local to_build=()
+  for src in "${SOURCES[@]}" fastsnes; do
+    local in o
+    [ "$src" = fastsnes ] && in="$HERE/fastsnes.cpp" || in="$CORE/$src"
+    o="$obj/$(echo "$src" | tr / _).o"
+    if [ "$inc" = 0 ] || [ ! -f "$o" ] || [ "$in" -nt "$o" ]; then
+      to_build+=("$src")
+    else
+      local omt
+      omt=$(stat -c %Y "$o")
+      if [ "$omt" -lt "${newest_hdr:-0}" ]; then
+        to_build+=("$src")
+      fi
+    fi
+  done
+  if [ ${#to_build[@]} -gt 0 ]; then
+    printf '%s\n' "${to_build[@]}" | xargs -P "$JOBS" -I{} bash -c '
+      src={}; [ "$src" = fastsnes ] && in='"$HERE"'/fastsnes.cpp || in='"$CORE"'/$src
+      o='"$obj"'/$(echo "$src" | tr / _).o
+      exec '"$CXX"' '"${INC[*]} ${DEFS[*]} ${OPT[*]} ${BASE[*]}"' '"$*"' -c "$in" -o "$o"'
+  fi
+  "$CXX" -shared -fPIC "${OPT[@]}" "${LD_FLAGS[@]}" "$@" -Wl,-Bsymbolic -Wl,--version-script="$HERE/link.T" -o "$OUT.tmp" "$obj"/*.o -lm
   mv "$OUT.tmp" "$OUT"
 }
 
 if [ $PGO = 1 ]; then
   PROF=$BUILD/pgo
   rm -rf "$PROF" && mkdir -p "$PROF"
-  # One object dir for both passes: the profile files are named after the objects.
-  compile "$BUILD/obj-pgo" -fprofile-generate -fprofile-dir="$PROF"
-  PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" FASTCORE_LIB="$OUT" \
-    "${PYTHON:-python}" -m retro_harness.fastcore train --rom "${TRAIN[0]}" --idle-loop "${IDLE_LOOP:-0}" "${TRAIN[@]:1}"
-  compile "$BUILD/obj-pgo" -fprofile-use -fprofile-dir="$PROF" -fprofile-partial-training -Wno-missing-profile
+  if [ $IS_CLANG = 1 ]; then
+    compile "$BUILD/obj-pgo" 0 -fprofile-instr-generate="$PROF/default_%p.profraw"
+    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" FASTCORE_LIB="$OUT" \
+      "${PYTHON:-python}" -m retro_harness.fastcore train --rom "${TRAIN[0]}" --idle-loop "${IDLE_LOOP:-0}" "${TRAIN[@]:1}"
+    llvm-profdata merge -output="$PROF/merged.profdata" "$PROF"/*.profraw
+    compile "$BUILD/obj-pgo" 0 -fprofile-instr-use="$PROF/merged.profdata"
+  else
+    # One object dir for both passes: the profile files are named after the objects.
+    # Pass 1 skips LTO (-fno-lto) for ~2-3x faster PGO builds; Pass 2 builds with full LTO.
+    compile "$BUILD/obj-pgo" 0 -fno-lto -fprofile-generate -fprofile-dir="$PROF"
+    PYTHONPATH="$ROOT${PYTHONPATH:+:$PYTHONPATH}" FASTCORE_LIB="$OUT" \
+      "${PYTHON:-python}" -m retro_harness.fastcore train --rom "${TRAIN[0]}" --idle-loop "${IDLE_LOOP:-0}" "${TRAIN[@]:1}"
+    compile "$BUILD/obj-pgo" 0 -fprofile-use -fprofile-dir="$PROF" -fprofile-partial-training -Wno-missing-profile
+  fi
 else
-  compile "$BUILD/obj"
+  compile "$BUILD/obj" 1
 fi
 echo "built $OUT"

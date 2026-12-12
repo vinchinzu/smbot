@@ -467,7 +467,8 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
     seg_asc = True if not spec.segment_climbing else (asc_mask[seg] if seg < len(asc_mask) else False)
     children = []
     for idx, (act, cm) in enumerate(zip(chords, masks)):
-        restore(node)
+        if idx > 0:
+            restore(node)
         hit = None
         feat: dict[str, Any] = {}
         mine = footing

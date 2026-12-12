@@ -1,36 +1,7 @@
---- a/cores/snes/cpuexec.cpp
-+++ b/cores/snes/cpuexec.cpp
-@@ -210,6 +210,10 @@
- bool8 finishedFrame = false;
- #endif
- 
-+// fastsnes.cpp: exact fast-forward of a wait-for-interrupt spin loop.
-+extern uint32 fs_idle_pc, fs_ops;
-+void fs_idle_arrive (void);
-+
- void S9xMainLoop (void)
- {
- #ifdef LAGFIX
-@@ -290,6 +294,9 @@
- 		if (CPU.Flags & SCAN_KEYS_FLAG)
- 			break;
- 
-+		if (Registers.PBPC == fs_idle_pc)
-+			fs_idle_arrive();
-+
- 		uint8				Op;
- 		struct	SOpcodes	*Opcodes;
- 
-@@ -322,6 +329,7 @@
- #endif
- 		Registers.PCw++;
- 		(*Opcodes[Op].S9xOpcode)();
-+		fs_ops++;
- 
- 		if (Settings.SA1)
- 			S9xSA1MainLoop();
---- a/cores/snes/apu/apu.cpp
-+++ b/cores/snes/apu/apu.cpp
+diff --git i/cores/snes/apu/apu.cpp w/cores/snes/apu/apu.cpp
+index 7d934773..3628bce3 100644
+--- i/cores/snes/apu/apu.cpp
++++ w/cores/snes/apu/apu.cpp
 @@ -205,6 +205,8 @@
  #define APU_NUMERATOR_PAL			34176
  #define APU_DENOMINATOR_PAL			709379
@@ -40,7 +11,55 @@
  namespace SNES
  {
  #include "bapu/dsp/blargg_endian.h"
-@@ -668,6 +670,11 @@
+@@ -628,14 +630,14 @@ void S9xDeinitAPU (void)
+ 
+ static inline int S9xAPUGetClock (int32 cpucycles)
+ {
+-	return (spc::ratio_numerator * (cpucycles - spc::reference_time) + spc::remainder) /
+-			spc::ratio_denominator;
++	return (int)(((int64_t)spc::ratio_numerator * (int64_t)(cpucycles - spc::reference_time) + (int64_t)spc::remainder) /
++			(int64_t)spc::ratio_denominator);
+ }
+ 
+ static inline int S9xAPUGetClockRemainder (int32 cpucycles)
+ {
+-	return (spc::ratio_numerator * (cpucycles - spc::reference_time) + spc::remainder) %
+-			spc::ratio_denominator;
++	return (int)(((int64_t)spc::ratio_numerator * (int64_t)(cpucycles - spc::reference_time) + (int64_t)spc::remainder) %
++			(int64_t)spc::ratio_denominator);
+ }
+ 
+ uint8 S9xAPUReadPort (int port)
+@@ -655,23 +657,39 @@ void S9xAPUSetReferenceTime (int32 cpucycles)
+ 	spc::reference_time = cpucycles;
+ }
+ 
++void S9xAPUShiftReferenceTime (int32 delta)
++{
++	spc::reference_time -= delta;
++}
++
++void S9xAPUDropSamples (void)
++{
++	spc::sound_in_sync = TRUE;
++	SNES::dsp.spc_dsp.set_output((SNES::SPC_DSP::sample_t *) spc::landing_buffer, spc::buffer_size);
++}
++
+ void S9xAPUExecute (void)
+ {
+-	SNES::smp.clock -= S9xAPUGetClock (CPU.Cycles);
++	int64_t num = (int64_t)spc::ratio_numerator * (int64_t)(CPU.Cycles - spc::reference_time) + (int64_t)spc::remainder;
++	int64_t den = (int64_t)spc::ratio_denominator;
++	SNES::smp.clock -= (int)(num / den);
++	spc::remainder = (uint32)(num % den);
++	spc::reference_time = CPU.Cycles;
+ 	SNES::smp.enter ();
+-
+-	spc::remainder = S9xAPUGetClockRemainder(CPU.Cycles);
+-
+-	S9xAPUSetReferenceTime(CPU.Cycles);
+ }
+ 
  void S9xAPUEndScanline (void)
  {
  	S9xAPUExecute();
@@ -52,8 +71,134 @@
  	SNES::dsp.synchronize();
  
  	if (SNES::dsp.spc_dsp.sample_count() >= APU_MINIMUM_SAMPLE_BLOCK || !spc::sound_in_sync)
---- a/cores/snes/apu/bapu/dsp/sdsp.hpp
-+++ b/cores/snes/apu/bapu/dsp/sdsp.hpp
+-		S9xLandSamples();
++		S9xAPUDropSamples();
+ }
+ 
+ void S9xAPUTimingSetSpeedup (int ticks)
+@@ -753,6 +771,97 @@ void S9xAPULoadState (uint8 *block)
+ 	memcpy (SNES::cpu.registers, ptr, 4);
+ }
+ 
++struct FsApuFastState
++{
++	uint8				apuram[64 * 1024];
++	int					smp_clock;
++	unsigned			opcode_number;
++	unsigned			opcode_cycle;
++	uint16				rd, wr, dp, sp, ya, bit;
++	SNES::SMP::Regs		regs;
++	SNES::SMP::Status	status;
++	SNES::SMP::Timer<128> timer0;
++	SNES::SMP::Timer<128> timer1;
++	SNES::SMP::Timer<16>  timer2;
++	int32				reference_time;
++	uint32				remainder;
++	int32				dsp_clock;
++	uint8				cpu_regs[4];
++	uint8				has_dsp;
++	uint8				dsp_state[SNES::SPC_DSP::state_size];
++};
++
++size_t S9xAPUFastStateSize (void)
++{
++	return sizeof(FsApuFastState);
++}
++
++void S9xAPUFastSave (void *out, int skip_dsp)
++{
++	FsApuFastState *s = (FsApuFastState *) out;
++	SNES::smp.fs_flush_timers();
++	memcpy(s->apuram, SNES::smp.apuram, 64 * 1024);
++	s->smp_clock     = SNES::smp.clock;
++	s->opcode_number = SNES::smp.opcode_number;
++	s->opcode_cycle  = SNES::smp.opcode_cycle;
++	s->rd            = SNES::smp.rd;
++	s->wr            = SNES::smp.wr;
++	s->dp            = SNES::smp.dp;
++	s->sp            = SNES::smp.sp;
++	s->ya            = SNES::smp.ya;
++	s->bit           = SNES::smp.bit;
++	s->regs          = SNES::smp.regs;
++	s->status        = SNES::smp.status;
++	s->timer0        = SNES::smp.timer0;
++	s->timer1        = SNES::smp.timer1;
++	s->timer2        = SNES::smp.timer2;
++	s->reference_time = spc::reference_time;
++	s->remainder     = spc::remainder;
++	s->dsp_clock     = SNES::dsp.clock;
++	memcpy(s->cpu_regs, SNES::cpu.registers, 4);
++	if (!skip_dsp)
++	{
++		s->has_dsp = 1;
++		uint8 *p = s->dsp_state;
++		SNES::dsp.save_state(&p);
++	}
++	else
++	{
++		s->has_dsp = 0;
++	}
++}
++
++void S9xAPUFastLoad (const void *in, int skip_dsp)
++{
++	const FsApuFastState *s = (const FsApuFastState *) in;
++	SNES::smp.fs_timer_pending = 0;
++	memcpy(SNES::smp.apuram, s->apuram, 64 * 1024);
++	SNES::smp.clock         = s->smp_clock;
++	SNES::smp.opcode_number = s->opcode_number;
++	SNES::smp.opcode_cycle  = s->opcode_cycle;
++	SNES::smp.rd            = s->rd;
++	SNES::smp.wr            = s->wr;
++	SNES::smp.dp            = s->dp;
++	SNES::smp.sp            = s->sp;
++	SNES::smp.ya            = s->ya;
++	SNES::smp.bit           = s->bit;
++	SNES::smp.regs          = s->regs;
++	SNES::smp.status        = s->status;
++	SNES::smp.timer0        = s->timer0;
++	SNES::smp.timer1        = s->timer1;
++	SNES::smp.timer2        = s->timer2;
++	spc::reference_time     = s->reference_time;
++	spc::remainder          = s->remainder;
++	SNES::dsp.clock         = s->dsp_clock;
++	memcpy(SNES::cpu.registers, s->cpu_regs, 4);
++	if (!skip_dsp && s->has_dsp)
++	{
++		uint8 *p = const_cast<uint8 *>(s->dsp_state);
++		SNES::dsp.load_state(&p);
++	}
++	S9xAPUDropSamples();
++}
++
+ static void to_var_from_buf (uint8 **buf, void *var, size_t size)
+ {
+   memcpy(var, *buf, size);
+diff --git i/cores/snes/apu/apu.h w/cores/snes/apu/apu.h
+index ca0324b9..857c1827 100644
+--- i/cores/snes/apu/apu.h
++++ w/cores/snes/apu/apu.h
+@@ -204,11 +204,16 @@ void S9xAPUWritePort (int, uint8);
+ void S9xAPUExecute (void);
+ void S9xAPUEndScanline (void);
+ void S9xAPUSetReferenceTime (int32);
++void S9xAPUShiftReferenceTime (int32);
++void S9xAPUDropSamples (void);
+ void S9xAPUTimingSetSpeedup (int);
+ void S9xAPUAllowTimeOverflow (bool);
+ void S9xAPULoadState (uint8 *);
+ void S9xAPULoadBlarggState(uint8 *oldblock);
+ void S9xAPUSaveState (uint8 *);
++size_t S9xAPUFastStateSize (void);
++void S9xAPUFastSave (void *out, int skip_dsp);
++void S9xAPUFastLoad (const void *in, int skip_dsp);
+ void S9xDumpSPCSnapshot (void);
+ bool8 S9xSPCDump (const char *);
+ 
+diff --git i/cores/snes/apu/bapu/dsp/sdsp.hpp w/cores/snes/apu/bapu/dsp/sdsp.hpp
+index baf1e88b..ee32e1d1 100644
+--- i/cores/snes/apu/bapu/dsp/sdsp.hpp
++++ w/cores/snes/apu/bapu/dsp/sdsp.hpp
 @@ -1,9 +1,17 @@
  #include "SPC_DSP.h"
  #include <stdio.h>
@@ -72,7 +217,7 @@
      synchronize ();
      return spc_dsp.read(addr);
    }
-@@ -16,6 +24,11 @@
+@@ -16,6 +24,11 @@ public:
    }
  
    inline void write(uint8 addr, uint8 data) {
@@ -84,11 +229,657 @@
      synchronize ();
      spc_dsp.write(addr, data);
    }
---- a/cores/snes/apu/bapu/smp/smp.cpp
-+++ b/cores/snes/apu/bapu/smp/smp.cpp
-@@ -40,8 +40,91 @@
+diff --git i/cores/snes/apu/bapu/smp/core.cpp w/cores/snes/apu/bapu/smp/core.cpp
+index 5303bed7..d03aafa1 100644
+--- i/cores/snes/apu/bapu/smp/core.cpp
++++ w/cores/snes/apu/bapu/smp/core.cpp
+@@ -1,25 +1,28 @@
+ void SMP::tick() {
++#ifndef SNES9X
+   timer0.tick();
+   timer1.tick();
+   timer2.tick();
+-
+-#ifndef SNES9X
+   clock += cycle_step_cpu;
+   dsp.clock -= 24;
+   synchronize_dsp();
+ #else
+   clock++;
+-  dsp.clock++;
++  fs_timer_pending++;
  #endif
  }
+ 
+ void SMP::tick(unsigned clocks) {
++#ifndef SNES9X
+   timer0.tick(clocks);
+   timer1.tick(clocks);
+   timer2.tick(clocks);
+-
+   clock += clocks;
+   dsp.clock += clocks;
++#else
++  clock += clocks;
++  fs_timer_pending += clocks;
++#endif
+ }
+ 
+ void SMP::op_io() {
+diff --git i/cores/snes/apu/bapu/smp/core/oppseudo_mov.cpp w/cores/snes/apu/bapu/smp/core/oppseudo_mov.cpp
+index 7e214627..3ed8feca 100644
+--- i/cores/snes/apu/bapu/smp/core/oppseudo_mov.cpp
++++ w/cores/snes/apu/bapu/smp/core/oppseudo_mov.cpp
+@@ -69,7 +69,8 @@ case 0xe6: {
+   switch(++opcode_cycle) {
+   case 1:
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.a = op_readdp(regs.x);
+     regs.p.n = !!(regs.B.a & 0x80);
+@@ -84,7 +85,8 @@ case 0xbf: {
+   switch(++opcode_cycle) {
+   case 1:
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.a = op_readdp(regs.x++);
+     op_io();
+@@ -100,7 +102,8 @@ case 0xe4: {
+   switch(++opcode_cycle) {
+   case 1:
+     sp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.a = op_readdp(sp);
+     regs.p.n = !!(regs.B.a & 0x80);
+@@ -115,7 +118,8 @@ case 0xf8: {
+   switch(++opcode_cycle) {
+   case 1:
+     sp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.x = op_readdp(sp);
+     regs.p.n = !!(regs.x & 0x80);
+@@ -130,7 +134,8 @@ case 0xeb: {
+   switch(++opcode_cycle) {
+   case 1:
+     sp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.y = op_readdp(sp);
+     regs.p.n = !!(regs.B.y & 0x80);
+@@ -146,7 +151,8 @@ case 0xf4: {
+   case 1:
+     sp = op_readpc();
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.a = op_readdp(sp + regs.x);
+     regs.p.n = !!(regs.B.a & 0x80);
+@@ -162,7 +168,8 @@ case 0xf9: {
+   case 1:
+     sp = op_readpc();
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.x = op_readdp(sp + regs.B.y);
+     regs.p.n = !!(regs.x & 0x80);
+@@ -178,7 +185,8 @@ case 0xfb: {
+   case 1:
+     sp = op_readpc();
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.y = op_readdp(sp + regs.x);
+     regs.p.n = !!(regs.B.y & 0x80);
+@@ -193,10 +201,12 @@ case 0xe5: {
+   switch(++opcode_cycle) {
+   case 1:
+     sp  = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     sp |= op_readpc() << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     regs.B.a = op_readaddr(sp);
+     regs.p.n = !!(regs.B.a & 0x80);
+@@ -212,7 +222,8 @@ case 0xe9: {
+   case 1:
+     sp  = op_readpc();
+     sp |= op_readpc() << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.x = op_readaddr(sp);
+     regs.p.n = !!(regs.x & 0x80);
+@@ -228,7 +239,8 @@ case 0xec: {
+   case 1:
+     sp  = op_readpc();
+     sp |= op_readpc() << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.y = op_readaddr(sp);
+     regs.p.n = !!(regs.B.y & 0x80);
+@@ -245,7 +257,8 @@ case 0xf5: {
+     sp  = op_readpc();
+     sp |= op_readpc() << 8;
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.a = op_readaddr(sp + regs.x);
+     regs.p.n = !!(regs.B.a & 0x80);
+@@ -262,7 +275,8 @@ case 0xf6: {
+     sp  = op_readpc();
+     sp |= op_readpc() << 8;
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.a = op_readaddr(sp + regs.B.y);
+     regs.p.n = !!(regs.B.a & 0x80);
+@@ -278,13 +292,16 @@ case 0xe7: {
+   case 1:
+     dp = op_readpc() + regs.x;
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     sp  = op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     sp |= op_readdp(dp + 1) << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     regs.B.a = op_readaddr(sp);
+     regs.p.n = !!(regs.B.a & 0x80);
+@@ -300,13 +317,16 @@ case 0xf7: {
+   case 1:
+     dp = op_readpc();
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     sp  = op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     sp |= op_readdp(dp + 1) << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     regs.B.a = op_readaddr(sp + regs.B.y);
+     regs.p.n = !!(regs.B.a & 0x80);
+@@ -321,13 +341,16 @@ case 0xfa: {
+   switch(++opcode_cycle) {
+   case 1:
+     sp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     rd = op_readdp(sp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     dp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     op_writedp(dp, rd);
+     opcode_cycle = 0;
+@@ -341,10 +364,12 @@ case 0x8f: {
+   case 1:
+     rd = op_readpc();
+     dp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(dp, rd);
+     opcode_cycle = 0;
+@@ -357,10 +382,12 @@ case 0xc6: {
+   switch(++opcode_cycle) {
+   case 1:
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(regs.x);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(regs.x, regs.B.a);
+     opcode_cycle = 0;
+@@ -385,10 +412,12 @@ case 0xc4: {
+   switch(++opcode_cycle) {
+   case 1:
+     dp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(dp, regs.B.a);
+     opcode_cycle = 0;
+@@ -401,10 +430,12 @@ case 0xd8: {
+   switch(++opcode_cycle) {
+   case 1:
+     dp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(dp, regs.x);
+     opcode_cycle = 0;
+@@ -417,10 +448,12 @@ case 0xcb: {
+   switch(++opcode_cycle) {
+   case 1:
+     dp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(dp, regs.B.y);
+     opcode_cycle = 0;
+@@ -435,10 +468,12 @@ case 0xd4: {
+     dp  = op_readpc();
+     op_io();
+     dp += regs.x;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(dp, regs.B.a);
+     opcode_cycle = 0;
+@@ -453,10 +488,12 @@ case 0xd9: {
+     dp  = op_readpc();
+     op_io();
+     dp += regs.B.y;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(dp, regs.x);
+     opcode_cycle = 0;
+@@ -471,10 +508,12 @@ case 0xdb: {
+     dp  = op_readpc();
+     op_io();
+     dp += regs.x;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(dp, regs.B.y);
+     opcode_cycle = 0;
+@@ -487,13 +526,16 @@ case 0xc5: {
+   switch(++opcode_cycle) {
+   case 1:
+     dp  = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     dp |= op_readpc() << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_readaddr(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     op_writeaddr(dp, regs.B.a);
+     opcode_cycle = 0;
+@@ -506,13 +548,16 @@ case 0xc9: {
+   switch(++opcode_cycle) {
+   case 1:
+     dp  = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     dp |= op_readpc() << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_readaddr(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     op_writeaddr(dp, regs.x);
+     opcode_cycle = 0;
+@@ -525,13 +570,16 @@ case 0xcc: {
+   switch(++opcode_cycle) {
+   case 1:
+     dp  = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     dp |= op_readpc() << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_readaddr(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     op_writeaddr(dp, regs.B.y);
+     opcode_cycle = 0;
+@@ -547,10 +595,12 @@ case 0xd5: {
+     dp |= op_readpc() << 8;
+     op_io();
+     dp += regs.x;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readaddr(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writeaddr(dp, regs.B.a);
+     opcode_cycle = 0;
+@@ -566,10 +616,12 @@ case 0xd6: {
+     dp |= op_readpc() << 8;
+     op_io();
+     dp += regs.B.y;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readaddr(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writeaddr(dp, regs.B.a);
+     opcode_cycle = 0;
+@@ -584,16 +636,20 @@ case 0xc7: {
+     sp  = op_readpc();
+     op_io();
+     sp += regs.x;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     dp  = op_readdp(sp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     dp |= op_readdp(sp + 1) << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     op_readaddr(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 5:
+     op_writeaddr(dp, regs.B.a);
+     opcode_cycle = 0;
+@@ -606,18 +662,22 @@ case 0xd7: {
+   switch(++opcode_cycle) {
+   case 1:
+     sp  = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     dp  = op_readdp(sp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     dp |= op_readdp(sp + 1) << 8;
+     op_io();
+     dp += regs.B.y;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     op_readaddr(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 5:
+     op_writeaddr(dp, regs.B.a);
+     opcode_cycle = 0;
+@@ -630,11 +690,13 @@ case 0xba: {
+   switch(++opcode_cycle) {
+   case 1:
+     sp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     regs.B.a = op_readdp(sp);
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     regs.B.y = op_readdp(sp + 1);
+     regs.p.n = !!(regs.ya & 0x8000);
+@@ -649,13 +711,16 @@ case 0xda: {
+   switch(++opcode_cycle) {
+   case 1:
+     dp = op_readpc();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     op_readdp(dp);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writedp(dp,     regs.B.a);
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 4:
+     op_writedp(dp + 1, regs.B.y);
+     opcode_cycle = 0;
+@@ -669,7 +734,8 @@ case 0xaa: {
+   case 1:
+     sp  = op_readpc();
+     sp |= op_readpc() << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     bit = sp >> 13;
+     sp &= 0x1fff;
+@@ -686,7 +752,8 @@ case 0xca: {
+   case 1:
+     dp  = op_readpc();
+     dp |= op_readpc() << 8;
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 2:
+     bit = dp >> 13;
+     dp &= 0x1fff;
+@@ -694,7 +761,8 @@ case 0xca: {
+     if(regs.p.c)rd |=  (1 << bit);
+     else        rd &= ~(1 << bit);
+     op_io();
+-    break;
++    if (__builtin_expect(clock >= 0, 0)) break;
++    ++opcode_cycle;
+   case 3:
+     op_writeaddr(dp, rd);
+     opcode_cycle = 0;
+diff --git i/cores/snes/apu/bapu/smp/core/oppseudo_pc.cpp w/cores/snes/apu/bapu/smp/core/oppseudo_pc.cpp
+index 646b34d2..de955b2c 100644
+--- i/cores/snes/apu/bapu/smp/core/oppseudo_pc.cpp
++++ w/cores/snes/apu/bapu/smp/core/oppseudo_pc.cpp
+@@ -11,6 +11,7 @@ case 0xf0: {
+   if(!regs.p.z){ break; }
+   op_io(2);
+   regs.pc += (int8)rd;
++  if ((int8)rd < 0) fs_try_idle_skip();
+   break;
+ }
+ 
+diff --git i/cores/snes/apu/bapu/smp/memory.cpp w/cores/snes/apu/bapu/smp/memory.cpp
+index aecba720..2b22a3e6 100644
+--- i/cores/snes/apu/bapu/smp/memory.cpp
++++ w/cores/snes/apu/bapu/smp/memory.cpp
+@@ -13,6 +13,7 @@ unsigned SMP::mmio_read(unsigned addr) {
+     return status.dsp_addr;
+ 
+   case 0xf3:
++    fs_flush_timers();
+     return dsp.read(status.dsp_addr & 0x7f);
+ 
+   case 0xf4:
+@@ -29,18 +30,21 @@ unsigned SMP::mmio_read(unsigned addr) {
+     return status.ram00f9;
+ 
+   case 0xfd: {
++    fs_flush_timers();
+     unsigned result = timer0.stage3_ticks & 15;
+     timer0.stage3_ticks = 0;
+     return result;
+   }
+ 
+   case 0xfe: {
++    fs_flush_timers();
+     unsigned result = timer1.stage3_ticks & 15;
+     timer1.stage3_ticks = 0;
+     return result;
+   }
+ 
+   case 0xff: {
++    fs_flush_timers();
+     unsigned result = timer2.stage3_ticks & 15;
+     timer2.stage3_ticks = 0;
+     return result;
+@@ -55,6 +59,7 @@ void SMP::mmio_write(unsigned addr, unsigned data) {
+   switch(addr) {
+ 
+   case 0xf1:
++    fs_flush_timers();
+     status.iplrom_enable = data & 0x80;
+ 
+     if(data & 0x30) {
+@@ -95,6 +100,7 @@ void SMP::mmio_write(unsigned addr, unsigned data) {
+ 
+   case 0xf3:
+     if(status.dsp_addr & 0x80) break;
++    fs_flush_timers();
+     dsp.write(status.dsp_addr, data);
+     break;
+ 
+@@ -115,14 +121,17 @@ void SMP::mmio_write(unsigned addr, unsigned data) {
+     break;
+ 
+   case 0xfa:
++    fs_flush_timers();
+     timer0.target = data;
+     break;
+ 
+   case 0xfb:
++    fs_flush_timers();
+     timer1.target = data;
+     break;
+ 
+   case 0xfc:
++    fs_flush_timers();
+     timer2.target = data;
+     break;
+ 
+diff --git i/cores/snes/apu/bapu/smp/smp.cpp w/cores/snes/apu/bapu/smp/smp.cpp
+index d0b08cf8..275f8ff6 100644
+--- i/cores/snes/apu/bapu/smp/smp.cpp
++++ w/cores/snes/apu/bapu/smp/smp.cpp
+@@ -14,6 +14,97 @@ namespace SNES {
+   SMP smp;
+ #endif
  
 +extern "C" int fs_smp_idle_skip;
 +extern "C" uint64_t fs_smp_skipped;
@@ -120,62 +911,1195 @@
 +  }
 +}
 +
++void SMP::fs_flush_timers() {
++  uint32_t c = fs_timer_pending;
++  if (!c) return;
++  fs_timer_pending = 0;
++  fs_advance_timer(timer0, c);
++  fs_advance_timer(timer1, c);
++  fs_advance_timer(timer2, c);
++  dsp.clock += (int)c;
++}
++
 +// Exact fast-forward of SPC700 timer-wait loops:
 +//   EC FD/FE/FF 00 ; F0 FB   (MOV Y, !$00FD..FF ; BEQ -5, 8 cycles/pass)
 +//   E4/EB/F8 FD/FE/FF ; F0 FC (MOV A/Y/X, $FD..FF ; BEQ -4, 7 cycles/pass, direct page 0)
-+static inline void fs_try_smp_idle_skip(SMP &s) {
-+  if (!fs_smp_idle_skip || s.opcode_cycle != 0 || s.clock >= -8 || s.regs.pc >= 0xffbb)
++inline void SMP::fs_try_idle_skip() {
++  if (!fs_smp_idle_skip || opcode_cycle != 0 || clock >= -7 || regs.pc >= 0xffbb)
 +    return;
-+  const uint8 *p = s.apuram + s.regs.pc;
++  const uint8 *p = apuram + regs.pc;
 +  uint8 reg_op = p[0];
 +  uint8 lo = 0;
 +  uint32_t pass_cyc = 0;
 +  if (reg_op == 0xec && p[1] >= 0xfd && p[2] == 0x00 && p[3] == 0xf0 && p[4] == 0xfb) {
 +    lo = p[1];
 +    pass_cyc = 8;
-+  } else if ((reg_op == 0xe4 || reg_op == 0xeb || reg_op == 0xf8) && !s.regs.p.p
++  } else if ((reg_op == 0xe4 || reg_op == 0xeb || reg_op == 0xf8) && !regs.p.p
 +             && p[1] >= 0xfd && p[2] == 0xf0 && p[3] == 0xfc) {
 +    lo = p[1];
 +    pass_cyc = 7;
 +  } else {
 +    return;
 +  }
++  fs_flush_timers();
 +  uint32_t c_fire = 0;
 +  if (lo == 0xfd) {
-+    if (s.timer0.stage3_ticks) return;
-+    c_fire = fs_timer_cycles_to_fire(s.timer0);
++    if (timer0.stage3_ticks) return;
++    c_fire = fs_timer_cycles_to_fire(timer0);
 +  } else if (lo == 0xfe) {
-+    if (s.timer1.stage3_ticks) return;
-+    c_fire = fs_timer_cycles_to_fire(s.timer1);
++    if (timer1.stage3_ticks) return;
++    c_fire = fs_timer_cycles_to_fire(timer1);
 +  } else {
-+    if (s.timer2.stage3_ticks) return;
-+    c_fire = fs_timer_cycles_to_fire(s.timer2);
++    if (timer2.stage3_ticks) return;
++    c_fire = fs_timer_cycles_to_fire(timer2);
 +  }
-+  uint32_t max_clk = (uint32_t)(-s.clock - 1);
++  uint32_t max_clk = (uint32_t)(-clock - 1);
 +  uint32_t limit = (c_fire - 1u < max_clk) ? (c_fire - 1u) : max_clk;
 +  uint32_t passes = limit / pass_cyc;
 +  if (passes == 0) return;
 +  uint32_t delta = passes * pass_cyc;
-+  fs_advance_timer(s.timer0, delta);
-+  fs_advance_timer(s.timer1, delta);
-+  fs_advance_timer(s.timer2, delta);
-+  s.clock += (int)delta;
++  fs_advance_timer(timer0, delta);
++  fs_advance_timer(timer1, delta);
++  fs_advance_timer(timer2, delta);
++  clock += (int)delta;
 +  dsp.clock += (int)delta;
-+  s.opcode_number = 0xf0;
-+  s.opcode_cycle = 0;
-+  if (pass_cyc == 8) { s.sp = lo; s.rd = 0xfb; s.regs.B.y = 0; }
-+  else { s.dp = lo; s.rd = 0xfc; if (reg_op == 0xe4) s.regs.B.a = 0; else if (reg_op == 0xeb) s.regs.B.y = 0; else s.regs.x = 0; }
-+  s.regs.p.n = 0;
-+  s.regs.p.z = 1;
++  opcode_number = 0xf0;
++  opcode_cycle = 0;
++  if (pass_cyc == 8) { sp = lo; rd = 0xfb; regs.B.y = 0; }
++  else { dp = lo; rd = 0xfc; if (reg_op == 0xe4) regs.B.a = 0; else if (reg_op == 0xeb) regs.B.y = 0; else regs.x = 0; }
++  regs.p.n = 0;
++  regs.p.z = 1;
 +  fs_smp_skipped += passes;
 +}
 +
+ #include "algorithms.cpp"
+ #include "core.cpp"
+ #include "iplrom.cpp"
+@@ -41,7 +132,11 @@ void SMP::synchronize_dsp() {
+ }
+ 
  void SMP::enter() {
 -  while(clock < 0) op_step();
-+  while(clock < 0) {
-+    fs_try_smp_idle_skip(*this);
-+    op_step();
++  if (clock < 0) {
++    fs_try_idle_skip();
++    while(clock < 0) op_step();
++    fs_flush_timers();
 +  }
  }
  
  void SMP::power() {
+@@ -89,6 +184,7 @@ void SMP::reset() {
+   status.ram00f9 = 0x00;
+ 
+   //timers
++  fs_timer_pending = 0;
+   timer0.enable = timer1.enable = timer2.enable = false;
+   timer0.stage1_ticks = timer1.stage1_ticks = timer2.stage1_ticks = 0;
+   timer0.stage2_ticks = timer1.stage2_ticks = timer2.stage2_ticks = 0;
+@@ -149,6 +245,7 @@ void SMP::serialize(serializer &s) {
+ 
+ SMP::SMP() {
+   apuram = new uint8[64 * 1024];
++  fs_timer_pending = 0;
+ }
+ 
+ SMP::~SMP() {
+diff --git i/cores/snes/apu/bapu/smp/smp.hpp w/cores/snes/apu/bapu/smp/smp.hpp
+index cce64a69..d5fbb989 100644
+--- i/cores/snes/apu/bapu/smp/smp.hpp
++++ w/cores/snes/apu/bapu/smp/smp.hpp
+@@ -94,6 +94,10 @@ public:
+   Timer<128> timer0;
+   Timer<128> timer1;
+   Timer< 16> timer2;
++  uint32 fs_timer_pending;
++
++  void fs_flush_timers();
++  inline void fs_try_idle_skip();
+ 
+   inline void tick();
+   inline void tick(unsigned clocks);
+diff --git i/cores/snes/apu/bapu/smp/smp_state.cpp w/cores/snes/apu/bapu/smp/smp_state.cpp
+index 5fa99c40..e886bdb6 100644
+--- i/cores/snes/apu/bapu/smp/smp_state.cpp
++++ w/cores/snes/apu/bapu/smp/smp_state.cpp
+@@ -71,6 +71,7 @@ void SMP::save_spc (uint8 *block) {
+ 
+ 
+ void SMP::save_state(uint8 **block) {
++  fs_flush_timers();
+   uint8 *ptr = *block;
+   memcpy(ptr, apuram, 64 * 1024);
+   ptr += 64 * 1024;
+@@ -133,6 +134,7 @@ void SMP::save_state(uint8 **block) {
+ }
+ 
+ void SMP::load_state(uint8 **block) {
++  fs_timer_pending = 0;
+   uint8 *ptr = *block;
+   memcpy(apuram, ptr, 64 * 1024);
+   ptr += 64 * 1024;
+diff --git i/cores/snes/cpu.cpp w/cores/snes/cpu.cpp
+index b382c5bd..8cc70c58 100644
+--- i/cores/snes/cpu.cpp
++++ w/cores/snes/cpu.cpp
+@@ -215,6 +215,8 @@ static void S9xResetCPU (void)
+ 	ClearFlags(Decimal);
+ }
+ 
++extern "C" uint8 fs_reset_openbus = 0;
++
+ static void S9xSoftResetCPU (void)
+ {
+ 	CPU.Cycles = 182; // Or 188. This is the cycle count just after the jump to the Reset Vector.
+@@ -247,6 +249,7 @@ static void S9xSoftResetCPU (void)
+ 	Registers.PB = 0;
+ 	Registers.PCw = S9xGetWord(0xfffc);
+ 	OpenBus = Registers.PCh;
++	fs_reset_openbus = OpenBus;
+ 	Registers.D.W = 0;
+ 	Registers.DB = 0;
+ 	Registers.SH = 1;
+diff --git i/cores/snes/cpuexec.cpp w/cores/snes/cpuexec.cpp
+index cc52cc7a..6a8079e8 100644
+--- i/cores/snes/cpuexec.cpp
++++ w/cores/snes/cpuexec.cpp
+@@ -210,6 +210,54 @@ static inline void S9xReschedule (void);
+ bool8 finishedFrame = false;
+ #endif
+ 
++// fastsnes.cpp: exact fast-forward of a wait-for-interrupt spin loop.
++extern uint32 fs_idle_pc, fs_ops;
++extern "C" int fs_skip_dsp;
++void fs_idle_arrive (void);
++
++__attribute__((noinline))
++void S9xCheckInterruptsSlow (void)
++{
++	bool8	thisIRQ = PPU.HTimerEnabled || PPU.VTimerEnabled;
++
++	if (CPU.IRQLine && thisIRQ)
++		CPU.IRQTransition = TRUE;
++
++	if (PPU.HTimerEnabled)
++	{
++		int32	htimepos = PPU.HTimerPosition;
++		if (CPU.Cycles >= Timings.H_Max && htimepos < CPU.PrevCycles)
++			htimepos += Timings.H_Max;
++
++		if (CPU.PrevCycles >= htimepos || CPU.Cycles < htimepos)
++			thisIRQ = FALSE;
++	}
++
++	if (PPU.VTimerEnabled)
++	{
++		int32	vcounter = CPU.V_Counter;
++        if (CPU.Cycles >= Timings.H_Max && (!PPU.HTimerEnabled || PPU.HTimerPosition < CPU.PrevCycles)) {
++			vcounter++;
++            if(vcounter >= Timings.V_Max)
++                vcounter = 0;
++        }
++
++		if (vcounter != PPU.VTimerPosition)
++			thisIRQ = FALSE;
++	}
++
++	if (!CPU.IRQLastState && thisIRQ)
++	{
++#ifdef DEBUGGER
++		S9xTraceFormattedMessage("--- /IRQ High->Low  prev HC:%04d  curr HC:%04d  HTimer:%d Pos:%04d  VTimer:%d Pos:%03d",
++			CPU.PrevCycles, CPU.Cycles, PPU.HTimerEnabled, PPU.HTimerPosition, PPU.VTimerEnabled, PPU.VTimerPosition);
++#endif
++		CPU.IRQLine = TRUE;
++	}
++
++	CPU.IRQLastState = thisIRQ;
++}
++
+ void S9xMainLoop (void)
+ {
+ #ifdef LAGFIX
+@@ -218,7 +266,7 @@ void S9xMainLoop (void)
+ #endif
+ 	for (;;)
+ 	{
+-		if (CPU.NMILine)
++		if (__builtin_expect(CPU.NMILine, 0))
+ 		{
+ 			if (Timings.NMITriggerPos <= CPU.Cycles)
+ 			{
+@@ -237,7 +285,7 @@ void S9xMainLoop (void)
+ 			}
+ 		}
+ 
+-		if (CPU.IRQTransition || CPU.IRQExternal)
++		if (__builtin_expect(CPU.IRQTransition | CPU.IRQExternal, 0))
+ 		{
+ 			if (CPU.IRQPending)
+ 				CPU.IRQPending--;
+@@ -287,13 +335,16 @@ void S9xMainLoop (void)
+ 		}
+ 	#endif
+ 
+-		if (CPU.Flags & SCAN_KEYS_FLAG)
++		if (__builtin_expect(CPU.Flags & SCAN_KEYS_FLAG, 0))
+ 			break;
+ 
++		if (__builtin_expect(Registers.PBPC == fs_idle_pc, 0))
++			fs_idle_arrive();
++
+ 		uint8				Op;
+ 		struct	SOpcodes	*Opcodes;
+ 
+-		if (CPU.PCBase)
++		if (__builtin_expect(CPU.PCBase != NULL, 1))
+ 		{
+ 			Op = CPU.PCBase[Registers.PCw];
+ 			CPU.PrevCycles = CPU.Cycles;
+@@ -308,7 +359,8 @@ void S9xMainLoop (void)
+ 			Opcodes = S9xOpcodesSlow;
+ 		}
+ 
+-		if ((Registers.PCw & MEMMAP_MASK) + ICPU.S9xOpLengths[Op] >= MEMMAP_BLOCK_SIZE)
++		if (__builtin_expect((Registers.PCw & MEMMAP_MASK) >= MEMMAP_BLOCK_SIZE - 4, 0)
++		    && (Registers.PCw & MEMMAP_MASK) + ICPU.S9xOpLengths[Op] >= MEMMAP_BLOCK_SIZE)
+ 		{
+ 			uint8	*oldPCBase = CPU.PCBase;
+ 
+@@ -322,12 +374,13 @@ void S9xMainLoop (void)
+ #endif
+ 		Registers.PCw++;
+ 		(*Opcodes[Op].S9xOpcode)();
++		fs_ops++;
+ 
+-		if (Settings.SA1)
++		if (__builtin_expect(Settings.SA1, 0))
+ 			S9xSA1MainLoop();
+ 
+ #ifdef LAGFIX
+-		if (finishedFrame)
++		if (__builtin_expect(finishedFrame, 0))
+ 		break;
+ #endif
+ 	}
+@@ -372,8 +425,23 @@ static inline void S9xReschedule (void)
+ 			break;
+ 
+ 		case HC_HCOUNTER_MAX_EVENT:
+-			CPU.WhichEvent = HC_HDMA_INIT_EVENT;
+-			CPU.NextEvent  = Timings.HDMAInit;
++			// HC_HDMA_INIT_EVENT only acts on V_Counter == 0; also keep stock schedule
++			// once finishedFrame is set so saved CPU.WhichEvent/NextEvent matches stock.
++			if (CPU.V_Counter == 0 || CPU.V_Counter == PPU.ScreenHeight + FIRST_VISIBLE_LINE || finishedFrame)
++			{
++				CPU.WhichEvent = HC_HDMA_INIT_EVENT;
++				CPU.NextEvent  = Timings.HDMAInit;
++			}
++			else if (CPU.V_Counter > PPU.ScreenHeight)
++			{
++				CPU.WhichEvent = HC_WRAM_REFRESH_EVENT;
++				CPU.NextEvent  = Timings.WRAMRefreshPos;
++			}
++			else
++			{
++				CPU.WhichEvent = HC_RENDER_EVENT;
++				CPU.NextEvent  = Timings.RenderPos;
++			}
+ 			break;
+ 
+ 		case HC_HDMA_INIT_EVENT:
+@@ -387,8 +455,18 @@ static inline void S9xReschedule (void)
+ 			break;
+ 
+ 		case HC_WRAM_REFRESH_EVENT:
+-			CPU.WhichEvent = HC_HBLANK_START_EVENT;
+-			CPU.NextEvent  = Timings.HBlankStart;
++			// HC_HBLANK_START_EVENT is a pure no-op reschedule to HC_HDMA_START_EVENT;
++			// keep it once finishedFrame is set (e.g. multi-scanline VBlank DMA).
++			if (finishedFrame)
++			{
++				CPU.WhichEvent = HC_HBLANK_START_EVENT;
++				CPU.NextEvent  = Timings.HBlankStart;
++			}
++			else
++			{
++				CPU.WhichEvent = HC_HDMA_START_EVENT;
++				CPU.NextEvent  = Timings.HDMAStart;
++			}
+ 			break;
+ 	}
+ }
+@@ -441,10 +519,24 @@ void S9xDoHEventProcessing (void)
+ 				SuperFX.oneLineDone = FALSE;
+ 			}
+ 
+-			S9xAPUEndScanline();
+-			CPU.Cycles -= Timings.H_Max;
+-			CPU.PrevCycles -= Timings.H_Max;
+-			S9xAPUSetReferenceTime(CPU.Cycles);
++			{
++				bool flush_apu = !fs_skip_dsp
++					|| (CPU.V_Counter + 1 == PPU.ScreenHeight + FIRST_VISIBLE_LINE)
++					|| (CPU.V_Counter + 1 >= Timings.V_Max);
++				if (flush_apu)
++				{
++					S9xAPUEndScanline();
++					CPU.Cycles -= Timings.H_Max;
++					CPU.PrevCycles -= Timings.H_Max;
++					S9xAPUSetReferenceTime(CPU.Cycles);
++				}
++				else
++				{
++					CPU.Cycles -= Timings.H_Max;
++					CPU.PrevCycles -= Timings.H_Max;
++					S9xAPUShiftReferenceTime(Timings.H_Max);
++				}
++			}
+ 
+ 			if ((Timings.NMITriggerPos != 0xffff) && (Timings.NMITriggerPos >= Timings.H_Max))
+ 				Timings.NMITriggerPos -= Timings.H_Max;
+diff --git i/cores/snes/cpuexec.h w/cores/snes/cpuexec.h
+index 96c94b0b..5fdc3405 100644
+--- i/cores/snes/cpuexec.h
++++ w/cores/snes/cpuexec.h
+@@ -280,46 +280,19 @@ static inline void S9xFixCycles (void)
+ 	}
+ }
+ 
++void S9xCheckInterruptsSlow (void);
++
+ static inline void S9xCheckInterrupts (void)
+ {
+-	bool8	thisIRQ = PPU.HTimerEnabled || PPU.VTimerEnabled;
+-
+-	if (CPU.IRQLine && thisIRQ)
+-		CPU.IRQTransition = TRUE;
+-
+-	if (PPU.HTimerEnabled)
++	if (__builtin_expect(!(PPU.HTimerEnabled | PPU.VTimerEnabled), 0))
+ 	{
+-		int32	htimepos = PPU.HTimerPosition;
+-		if (CPU.Cycles >= Timings.H_Max && htimepos < CPU.PrevCycles)
+-			htimepos += Timings.H_Max;
+-
+-		if (CPU.PrevCycles >= htimepos || CPU.Cycles < htimepos)
+-			thisIRQ = FALSE;
++		CPU.IRQLastState = FALSE;
++		return;
+ 	}
+-
+-	if (PPU.VTimerEnabled)
+-	{
+-		int32	vcounter = CPU.V_Counter;
+-        if (CPU.Cycles >= Timings.H_Max && (!PPU.HTimerEnabled || PPU.HTimerPosition < CPU.PrevCycles)) {
+-			vcounter++;
+-            if(vcounter >= Timings.V_Max)
+-                vcounter = 0;
+-        }
+-
+-		if (vcounter != PPU.VTimerPosition)
+-			thisIRQ = FALSE;
+-	}
+-
+-	if (!CPU.IRQLastState && thisIRQ)
+-	{
+-#ifdef DEBUGGER
+-		S9xTraceFormattedMessage("--- /IRQ High->Low  prev HC:%04d  curr HC:%04d  HTimer:%d Pos:%04d  VTimer:%d Pos:%03d",
+-			CPU.PrevCycles, CPU.Cycles, PPU.HTimerEnabled, PPU.HTimerPosition, PPU.VTimerEnabled, PPU.VTimerPosition);
+-#endif
+-		CPU.IRQLine = TRUE;
+-	}
+-
+-	CPU.IRQLastState = thisIRQ;
++	if (__builtin_expect(!CPU.IRQLine && !CPU.IRQLastState && PPU.VTimerEnabled
++	                     && CPU.V_Counter != PPU.VTimerPosition && CPU.Cycles < Timings.H_Max, 1))
++		return;
++	S9xCheckInterruptsSlow();
+ }
+ 
+ #endif
+diff --git i/cores/snes/cpuops.cpp w/cores/snes/cpuops.cpp
+index 45aab999..b84b0125 100644
+--- i/cores/snes/cpuops.cpp
++++ w/cores/snes/cpuops.cpp
+@@ -200,7 +200,7 @@
+ #ifdef SA1_OPCODES
+ #define AddCycles(n)	{ SA1.Cycles += (n); }
+ #else
+-#define AddCycles(n)	{ CPU.PrevCycles = CPU.Cycles; CPU.Cycles += (n); S9xCheckInterrupts(); while (CPU.Cycles >= CPU.NextEvent) S9xDoHEventProcessing(); }
++#define AddCycles(n)	{ CPU.PrevCycles = CPU.Cycles; CPU.Cycles += (n); S9xCheckInterrupts(); if (__builtin_expect(CPU.Cycles >= CPU.NextEvent, 0)) do { S9xDoHEventProcessing(); } while (CPU.Cycles >= CPU.NextEvent); }
+ #endif
+ 
+ #include "cpuaddr.h"
+diff --git i/cores/snes/dma.cpp w/cores/snes/dma.cpp
+index c28bed3b..b50bfb56 100644
+--- i/cores/snes/dma.cpp
++++ w/cores/snes/dma.cpp
+@@ -204,16 +204,16 @@ extern SPC7110	s7emu;
+ static uint8	sdd1_decode_buffer[0x10000];
+ 
+ static inline bool8 addCyclesInDMA (uint8);
++static bool8 addCyclesInDMASlow (uint8);
+ static inline bool8 HDMAReadLineCount (int);
+ 
+-
+-static inline bool8 addCyclesInDMA (uint8 dma_channel)
++__attribute__((noinline))
++static bool8 addCyclesInDMASlow (uint8 dma_channel)
+ {
+-	// Add 8 cycles per byte, sync APU, and do HC related events.
+-	// If HDMA was done in S9xDoHEventProcessing(), check if it used the same channel as DMA.
+-	ADD_CYCLES(SLOW_ONE_CYCLE);
+-	while (CPU.Cycles >= CPU.NextEvent)
++	do
++	{
+ 		S9xDoHEventProcessing();
++	} while (CPU.Cycles >= CPU.NextEvent);
+ 
+ 	if (CPU.HDMARanInDMA & (1 << dma_channel))
+ 	{
+@@ -230,6 +230,16 @@ static inline bool8 addCyclesInDMA (uint8 dma_channel)
+ 	return (TRUE);
+ }
+ 
++static inline bool8 addCyclesInDMA (uint8 dma_channel)
++{
++	// Add 8 cycles per byte, sync APU, and do HC related events.
++	// If HDMA was done in S9xDoHEventProcessing(), check if it used the same channel as DMA.
++	ADD_CYCLES(SLOW_ONE_CYCLE);
++	if (__builtin_expect(CPU.Cycles < CPU.NextEvent, 1))
++		return (TRUE);
++	return addCyclesInDMASlow(dma_channel);
++}
++
+ bool8 S9xDoDMA (uint8 Channel)
+ {
+ 	CPU.InDMA = TRUE;
+@@ -807,12 +817,33 @@ bool8 S9xDoDMA (uint8 Channel)
+ 						case 0x80: // WMDATA
+ 							if (!CPU.InWRAMDMAorHDMA)
+ 							{
+-								do
++								if (inc == 1 && count > 1 && !(PPU.HTimerEnabled | PPU.VTimerEnabled))
++								{
++									int32 max_b = (CPU.NextEvent - 1 - CPU.Cycles) / SLOW_ONE_CYCLE;
++									int32 wram_rem = 0x20000 - (int32)PPU.WRAM;
++									int32 chunk = count;
++									if (chunk > max_b) chunk = max_b;
++									if (chunk > wram_rem) chunk = wram_rem;
++									if (chunk > 1)
++									{
++										memcpy(Memory.RAM + PPU.WRAM, base + p, chunk);
++										PPU.WRAM = (PPU.WRAM + chunk) & 0x1ffff;
++										p += chunk;
++										d->AAddress += chunk;
++										d->TransferBytes -= chunk;
++										count -= chunk;
++										CPU.Cycles += chunk * SLOW_ONE_CYCLE;
++										CPU.PrevCycles = CPU.Cycles - SLOW_ONE_CYCLE;
++										CPU.IRQLastState = FALSE;
++									}
++								}
++								while (count > 0)
+ 								{
+ 									Work = *(base + p);
+ 									REGISTER_2180(Work);
+ 									UPDATE_COUNTERS;
+-								} while (--count > 0);
++									count--;
++								}
+ 							}
+ 							else
+ 							{
+@@ -843,6 +874,37 @@ bool8 S9xDoDMA (uint8 Channel)
+ 						// VMDATAL
+ 						if (!PPU.VMA.FullGraphicCount)
+ 						{
++							if (!fs_render && b == 0 && inc == 1 && count > 1
++								&& PPU.VMA.Increment == 1 && PPU.VMA.High == 1
++								&& !(Settings.BlockInvalidVRAMAccess && !PPU.ForcedBlanking && CPU.V_Counter < PPU.ScreenHeight + FIRST_VISIBLE_LINE))
++							{
++								bool irq_noop = (!(PPU.HTimerEnabled | PPU.VTimerEnabled))
++									|| (!CPU.IRQLine && !CPU.IRQLastState && PPU.VTimerEnabled
++										&& CPU.V_Counter != PPU.VTimerPosition && CPU.NextEvent <= Timings.H_Max);
++								if (irq_noop)
++								{
++									int32 max_b = (CPU.NextEvent - 1 - CPU.Cycles) / SLOW_ONE_CYCLE;
++									int32 voff = (PPU.VMA.Address << 1) & 0xffff;
++									int32 vrem = 0x10000 - voff;
++									int32 chunk = count;
++									if (chunk > max_b) chunk = max_b;
++									if (chunk > vrem) chunk = vrem;
++									chunk &= ~1;
++									if (chunk >= 2)
++									{
++										memcpy(Memory.VRAM + voff, base + p, chunk);
++										PPU.VMA.Address = (uint16)(PPU.VMA.Address + (chunk >> 1));
++										p += chunk;
++										d->AAddress += chunk;
++										d->TransferBytes -= chunk;
++										count -= chunk;
++										CPU.Cycles += chunk * SLOW_ONE_CYCLE;
++										CPU.PrevCycles = CPU.Cycles - SLOW_ONE_CYCLE;
++										if (!(PPU.HTimerEnabled | PPU.VTimerEnabled))
++											CPU.IRQLastState = FALSE;
++									}
++								}
++							}
+ 							switch (b)
+ 							{
+ 								default:
+diff --git i/cores/snes/getset.h w/cores/snes/getset.h
+index baef1eac..437841c3 100644
+--- i/cores/snes/getset.h
++++ w/cores/snes/getset.h
+@@ -199,23 +199,23 @@
+ #include "msu1.h"
+ 
+ #define addCyclesInMemoryAccess \
+-	if (!CPU.InDMAorHDMA) \
++	if (__builtin_expect(!CPU.InDMAorHDMA, 1)) \
+ 	{ \
+ 		CPU.PrevCycles = CPU.Cycles; \
+ 		CPU.Cycles += speed; \
+ 		S9xCheckInterrupts(); \
+-		while (CPU.Cycles >= CPU.NextEvent) \
+-			S9xDoHEventProcessing(); \
++		if (__builtin_expect(CPU.Cycles >= CPU.NextEvent, 0)) \
++			do { S9xDoHEventProcessing(); } while (CPU.Cycles >= CPU.NextEvent); \
+ 	}
+ 
+ #define addCyclesInMemoryAccess_x2 \
+-	if (!CPU.InDMAorHDMA) \
++	if (__builtin_expect(!CPU.InDMAorHDMA, 1)) \
+ 	{ \
+ 		CPU.PrevCycles = CPU.Cycles; \
+ 		CPU.Cycles += speed << 1; \
+ 		S9xCheckInterrupts(); \
+-		while (CPU.Cycles >= CPU.NextEvent) \
+-			S9xDoHEventProcessing(); \
++		if (__builtin_expect(CPU.Cycles >= CPU.NextEvent, 0)) \
++			do { S9xDoHEventProcessing(); } while (CPU.Cycles >= CPU.NextEvent); \
+ 	}
+ 
+ extern uint8	OpenBus;
+@@ -239,19 +239,31 @@ static inline int32 memory_speed (uint32 address)
+ 	return (TWO_CYCLES);
+ }
+ 
++uint8 S9xGetByteSlow (uint32 Address, uint8 *GetAddress, int32 speed);
++uint16 S9xGetWordSlow (uint32 Address, enum s9xwrap_t w);
++void S9xSetByteSlow (uint8 Byte, uint32 Address, uint8 *SetAddress, int32 speed);
++void S9xSetWordSlow (uint16 Word, uint32 Address, enum s9xwrap_t w, enum s9xwriteorder_t o);
++
+ inline uint8 S9xGetByte (uint32 Address)
+ {
+ 	int		block = (Address & 0xffffff) >> MEMMAP_SHIFT;
+ 	uint8	*GetAddress = Memory.Map[block];
+ 	int32	speed = memory_speed(Address);
+-	uint8	byte;
+ 
+-	if (GetAddress >= (uint8 *) CMemory::MAP_LAST)
++	if (__builtin_expect(GetAddress >= (uint8 *) CMemory::MAP_LAST, 1))
+ 	{
+-		byte = *(GetAddress + (Address & 0xffff));
++		uint8 byte = *(GetAddress + (Address & 0xffff));
+ 		addCyclesInMemoryAccess;
+ 		return (byte);
+ 	}
++	return S9xGetByteSlow(Address, GetAddress, speed);
++}
++
++#ifdef FS_DEFINE_GETSET_SLOW
++__attribute__((noinline))
++uint8 S9xGetByteSlow (uint32 Address, uint8 *GetAddress, int32 speed)
++{
++	uint8	byte;
+ 
+ 	switch ((pint) GetAddress)
+ 	{
+@@ -341,8 +353,29 @@ inline uint8 S9xGetByte (uint32 Address)
+ 			return (byte);
+ 	}
+ }
++#endif
+ 
+ inline uint16 S9xGetWord (uint32 Address, enum s9xwrap_t w = WRAP_NONE)
++{
++	uint32	mask = MEMMAP_MASK & (w == WRAP_PAGE ? 0xff : (w == WRAP_BANK ? 0xffff : 0xffffff));
++	if (__builtin_expect((Address & mask) != mask, 1))
++	{
++		int		block = (Address & 0xffffff) >> MEMMAP_SHIFT;
++		uint8	*GetAddress = Memory.Map[block];
++		if (__builtin_expect(GetAddress >= (uint8 *) CMemory::MAP_LAST, 1))
++		{
++			int32	speed = memory_speed(Address);
++			uint16	word = READ_WORD(GetAddress + (Address & 0xffff));
++			addCyclesInMemoryAccess_x2;
++			return (word);
++		}
++	}
++	return S9xGetWordSlow(Address, w);
++}
++
++#ifdef FS_DEFINE_GETSET_SLOW
++__attribute__((noinline))
++uint16 S9xGetWordSlow (uint32 Address, enum s9xwrap_t w)
+ {
+ 	uint32	mask = MEMMAP_MASK & (w == WRAP_PAGE ? 0xff : (w == WRAP_BANK ? 0xffff : 0xffffff));
+ 	if ((Address & mask) == mask)
+@@ -374,13 +407,6 @@ inline uint16 S9xGetWord (uint32 Address, enum s9xwrap_t w = WRAP_NONE)
+ 	int32	speed = memory_speed(Address);
+ 	uint16	word;
+ 
+-	if (GetAddress >= (uint8 *) CMemory::MAP_LAST)
+-	{
+-		word = READ_WORD(GetAddress + (Address & 0xffff));
+-		addCyclesInMemoryAccess_x2;
+-		return (word);
+-	}
+-
+ 	switch ((pint) GetAddress)
+ 	{
+ 		case CMemory::MAP_CPU:
+@@ -500,6 +526,7 @@ inline uint16 S9xGetWord (uint32 Address, enum s9xwrap_t w = WRAP_NONE)
+ 			return (word);
+ 	}
+ }
++#endif
+ 
+ inline void S9xSetByte (uint8 Byte, uint32 Address)
+ {
+@@ -507,13 +534,19 @@ inline void S9xSetByte (uint8 Byte, uint32 Address)
+ 	uint8	*SetAddress = Memory.WriteMap[block];
+ 	int32	speed = memory_speed(Address);
+ 
+-	if (SetAddress >= (uint8 *) CMemory::MAP_LAST)
++	if (__builtin_expect(SetAddress >= (uint8 *) CMemory::MAP_LAST, 1))
+ 	{
+ 		*(SetAddress + (Address & 0xffff)) = Byte;
+ 		addCyclesInMemoryAccess;
+ 		return;
+ 	}
++	S9xSetByteSlow(Byte, Address, SetAddress, speed);
++}
+ 
++#ifdef FS_DEFINE_GETSET_SLOW
++__attribute__((noinline))
++void S9xSetByteSlow (uint8 Byte, uint32 Address, uint8 *SetAddress, int32 speed)
++{
+ 	switch ((pint) SetAddress)
+ 	{
+ 		case CMemory::MAP_CPU:
+@@ -606,8 +639,29 @@ inline void S9xSetByte (uint8 Byte, uint32 Address)
+ 			return;
+ 	}
+ }
++#endif
+ 
+ inline void S9xSetWord (uint16 Word, uint32 Address, enum s9xwrap_t w = WRAP_NONE, enum s9xwriteorder_t o = WRITE_01)
++{
++	uint32	mask = MEMMAP_MASK & (w == WRAP_PAGE ? 0xff : (w == WRAP_BANK ? 0xffff : 0xffffff));
++	if (__builtin_expect((Address & mask) != mask, 1))
++	{
++		int		block = (Address & 0xffffff) >> MEMMAP_SHIFT;
++		uint8	*SetAddress = Memory.WriteMap[block];
++		if (__builtin_expect(SetAddress >= (uint8 *) CMemory::MAP_LAST, 1))
++		{
++			int32	speed = memory_speed(Address);
++			WRITE_WORD(SetAddress + (Address & 0xffff), Word);
++			addCyclesInMemoryAccess_x2;
++			return;
++		}
++	}
++	S9xSetWordSlow(Word, Address, w, o);
++}
++
++#ifdef FS_DEFINE_GETSET_SLOW
++__attribute__((noinline))
++void S9xSetWordSlow (uint16 Word, uint32 Address, enum s9xwrap_t w, enum s9xwriteorder_t o)
+ {
+ 	uint32	mask = MEMMAP_MASK & (w == WRAP_PAGE ? 0xff : (w == WRAP_BANK ? 0xffff : 0xffffff));
+ 	if ((Address & mask) == mask)
+@@ -647,13 +701,6 @@ inline void S9xSetWord (uint16 Word, uint32 Address, enum s9xwrap_t w = WRAP_NON
+ 	uint8	*SetAddress = Memory.WriteMap[block];
+ 	int32	speed = memory_speed(Address);
+ 
+-	if (SetAddress >= (uint8 *) CMemory::MAP_LAST)
+-	{
+-		WRITE_WORD(SetAddress + (Address & 0xffff), Word);
+-		addCyclesInMemoryAccess_x2;
+-		return;
+-	}
+-
+ 	switch ((pint) SetAddress)
+ 	{
+ 		case CMemory::MAP_CPU:
+@@ -877,6 +924,7 @@ inline void S9xSetWord (uint16 Word, uint32 Address, enum s9xwrap_t w = WRAP_NON
+ 			return;
+ 	}
+ }
++#endif
+ 
+ inline void S9xSetPCBase (uint32 Address)
+ {
+diff --git i/cores/snes/memmap.cpp w/cores/snes/memmap.cpp
+index 4dfdd881..fe2aa1a4 100644
+--- i/cores/snes/memmap.cpp
++++ w/cores/snes/memmap.cpp
+@@ -201,6 +201,7 @@
+ #include <sys/stat.h>
+ 
+ #include "snes9x.h"
++#define FS_DEFINE_GETSET_SLOW
+ #include "memmap.h"
+ #include "apu/apu.h"
+ #include "fxemu.h"
+diff --git i/cores/snes/ppu.h w/cores/snes/ppu.h
+index 4b9bdc4a..b02919be 100644
+--- i/cores/snes/ppu.h
++++ w/cores/snes/ppu.h
+@@ -521,6 +521,8 @@ static inline void REGISTER_2104 (uint8 Byte)
+ 		return;
+ #endif
+ 
++extern "C" int fs_render;
++
+ static inline void REGISTER_2118 (uint8 Byte)
+ {
+ 	CHECK_INBLANK();
+@@ -536,17 +538,20 @@ static inline void REGISTER_2118 (uint8 Byte)
+ 	else
+ 		Memory.VRAM[address = (PPU.VMA.Address << 1) & 0xffff] = Byte;
+ 
+-	IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	if (__builtin_expect(fs_render, 0))
++	{
++		IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	}
+ 
+ 	if (!PPU.VMA.High)
+ 	{
+@@ -573,17 +578,20 @@ static inline void REGISTER_2119 (uint8 Byte)
+ 	else
+ 		Memory.VRAM[address = ((PPU.VMA.Address << 1) + 1) & 0xffff] = Byte;
+ 
+-	IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	if (__builtin_expect(fs_render, 0))
++	{
++		IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	}
+ 
+ 	if (PPU.VMA.High)
+ 	{
+@@ -604,17 +612,20 @@ static inline void REGISTER_2118_tile (uint8 Byte)
+ 
+ 	Memory.VRAM[address] = Byte;
+ 
+-	IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	if (__builtin_expect(fs_render, 0))
++	{
++		IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	}
+ 
+ 	if (!PPU.VMA.High)
+ 		PPU.VMA.Address += PPU.VMA.Increment;
+@@ -629,17 +640,20 @@ static inline void REGISTER_2119_tile (uint8 Byte)
+ 
+ 	Memory.VRAM[address] = Byte;
+ 
+-	IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	if (__builtin_expect(fs_render, 0))
++	{
++		IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	}
+ 
+ 	if (PPU.VMA.High)
+ 		PPU.VMA.Address += PPU.VMA.Increment;
+@@ -653,17 +667,20 @@ static inline void REGISTER_2118_linear (uint8 Byte)
+ 
+ 	Memory.VRAM[address = (PPU.VMA.Address << 1) & 0xffff] = Byte;
+ 
+-	IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	if (__builtin_expect(fs_render, 0))
++	{
++		IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	}
+ 
+ 	if (!PPU.VMA.High)
+ 		PPU.VMA.Address += PPU.VMA.Increment;
+@@ -677,17 +694,20 @@ static inline void REGISTER_2119_linear (uint8 Byte)
+ 
+ 	Memory.VRAM[address = ((PPU.VMA.Address << 1) + 1) & 0xffff] = Byte;
+ 
+-	IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
+-	IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
+-	IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	if (__builtin_expect(fs_render, 0))
++	{
++		IPPU.TileCached[TILE_2BIT][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_4BIT][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_8BIT][address >> 6] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_EVEN][((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [address >> 4] = FALSE;
++		IPPU.TileCached[TILE_2BIT_ODD] [((address >> 4) - 1) & (MAX_2BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_EVEN][((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [address >> 5] = FALSE;
++		IPPU.TileCached[TILE_4BIT_ODD] [((address >> 5) - 1) & (MAX_4BIT_TILES - 1)] = FALSE;
++	}
+ 
+ 	if (PPU.VMA.High)
+ 		PPU.VMA.Address += PPU.VMA.Increment;
+diff --git i/cores/snes/snapshot.cpp w/cores/snes/snapshot.cpp
+index 14a2f825..e5d768e4 100644
+--- i/cores/snes/snapshot.cpp
++++ w/cores/snes/snapshot.cpp
+@@ -1229,8 +1229,200 @@ bool8 S9xFreezeGame (const char *filename)
+ 	return (FALSE);
+ }
+ 
++extern "C" uint8 fs_reset_openbus;
++extern "C" int fs_render;
++
++static int fs_struct_size (FreezeData *fields, int num_fields, int version)
++{
++	int len = 0;
++	for (int i = 0; i < num_fields; i++)
++	{
++		if (version >= fields[i].debuted_in && version < fields[i].deleted_in)
++		{
++			switch (fields[i].type)
++			{
++				case uint32_ARRAY_V:
++				case uint32_INDIR_ARRAY_V:
++					len += fields[i].size * 4;
++					break;
++				case uint16_ARRAY_V:
++				case uint16_INDIR_ARRAY_V:
++					len += fields[i].size * 2;
++					break;
++				default:
++					len += fields[i].size;
++					break;
++			}
++		}
++	}
++	return len;
++}
++
++static bool fs_scan_block (const uint8 *buf, uint32 bufSize, uint32 &pos, const char *name,
++                           const uint8 *&out_ptr, int expected_len)
++{
++	if (pos + 11 > bufSize)
++		return false;
++	const uint8 *hdr = buf + pos;
++	if (hdr[0] != (uint8)name[0] || hdr[1] != (uint8)name[1] || hdr[2] != (uint8)name[2] || hdr[3] != ':')
++		return false;
++	int len = 0;
++	if (hdr[4] == '-')
++	{
++		len = ((int)hdr[6] << 24) | ((int)hdr[7] << 16) | ((int)hdr[8] << 8) | (int)hdr[9];
++	}
++	else
++	{
++		for (int k = 4; k < 10; k++)
++		{
++			if (hdr[k] < '0' || hdr[k] > '9')
++				return false;
++			len = len * 10 + (hdr[k] - '0');
++		}
++	}
++	if (hdr[10] != ':' || len <= 0)
++		return false;
++	if (expected_len > 0 && len != expected_len)
++		return false;
++	if (pos + 11 + (uint32)len > bufSize)
++		return false;
++	out_ptr = buf + pos + 11;
++	pos += 11 + (uint32)len;
++	return true;
++}
++
++static int fs_unfreeze_mem_fast (const uint8 *buf, uint32 bufSize)
++{
++	if (Settings.SuperFX || Settings.SA1 || Settings.DSP || Settings.C4 || Settings.SETA
++	    || Settings.OBC1 || Settings.SPC7110 || Settings.SRTC || Settings.BS || Settings.MSU1
++	    || Settings.SDD1)
++		return -1;
++
++	static const int magic_len = (int)strlen(SNAPSHOT_MAGIC);
++	const uint32 hdr_len = (uint32)(magic_len + 1 + 4 + 1);
++	if (bufSize < hdr_len)
++		return -1;
++	if (memcmp(buf, SNAPSHOT_MAGIC, magic_len) != 0)
++		return -1;
++	int version = atoi((const char *)(buf + magic_len + 1));
++	if (version != SNAPSHOT_VERSION)
++		return -1;
++
++	static int sz_cpu = 0, sz_reg = 0, sz_ppu = 0, sz_dma = 0, sz_ctl = 0, sz_tim = 0;
++	if (!sz_cpu)
++	{
++		sz_cpu = fs_struct_size(SnapCPU, COUNT(SnapCPU), SNAPSHOT_VERSION);
++		sz_reg = fs_struct_size(SnapRegisters, COUNT(SnapRegisters), SNAPSHOT_VERSION);
++		sz_ppu = fs_struct_size(SnapPPU, COUNT(SnapPPU), SNAPSHOT_VERSION);
++		sz_dma = fs_struct_size(SnapDMA, COUNT(SnapDMA), SNAPSHOT_VERSION);
++		sz_ctl = fs_struct_size(SnapControls, COUNT(SnapControls), SNAPSHOT_VERSION);
++		sz_tim = fs_struct_size(SnapTimings, COUNT(SnapTimings), SNAPSHOT_VERSION);
++	}
++
++	uint32 pos = hdr_len;
++	const uint8 *p_nam, *p_cpu, *p_reg, *p_ppu, *p_dma, *p_vra, *p_ram, *p_sra, *p_fil, *p_snd, *p_ctl, *p_tim;
++	if (!fs_scan_block(buf, bufSize, pos, "NAM", p_nam, 0)
++	    || !fs_scan_block(buf, bufSize, pos, "CPU", p_cpu, sz_cpu)
++	    || !fs_scan_block(buf, bufSize, pos, "REG", p_reg, sz_reg)
++	    || !fs_scan_block(buf, bufSize, pos, "PPU", p_ppu, sz_ppu)
++	    || !fs_scan_block(buf, bufSize, pos, "DMA", p_dma, sz_dma)
++	    || !fs_scan_block(buf, bufSize, pos, "VRA", p_vra, 0x10000)
++	    || !fs_scan_block(buf, bufSize, pos, "RAM", p_ram, 0x20000)
++	    || !fs_scan_block(buf, bufSize, pos, "SRA", p_sra, 0x20000)
++	    || !fs_scan_block(buf, bufSize, pos, "FIL", p_fil, 0x8000)
++	    || !fs_scan_block(buf, bufSize, pos, "SND", p_snd, SPC_SAVE_STATE_BLOCK_SIZE)
++	    || !fs_scan_block(buf, bufSize, pos, "CTL", p_ctl, sz_ctl)
++	    || !fs_scan_block(buf, bufSize, pos, "TIM", p_tim, sz_tim))
++		return -1;
++	if (pos != bufSize)
++		return -1;
++
++	uint32 old_flags = CPU.Flags;
++
++	// Reset only non-snapshot scalar fields instead of full S9xReset() (which memsets 300KB+).
++	S9xControlsReset();
++	S9xControlsSoftReset();
++	S9xResetDMA();
++	CPU.CurrentDMAorHDMAChannel = -1;
++	CPU.AutoSaveTimer = 0;
++	CPU.SRAMModified = FALSE;
++	OpenBus = fs_reset_openbus;
++	PPU.RangeTimeOver = 0;
++	IPPU.VRAMReadBuffer = 0;
++	IPPU.Interlace = FALSE;
++	IPPU.InterlaceOBJ = FALSE;
++	IPPU.PseudoHires = FALSE;
++	IPPU.DoubleWidthPixels = FALSE;
++	IPPU.DoubleHeightPixels = FALSE;
++	IPPU.CurrentLine = 0;
++	IPPU.PreviousLine = 0;
++	IPPU.MaxBrightness = 0;
++	IPPU.RenderedScreenWidth = SNES_WIDTH;
++	IPPU.RenderedScreenHeight = SNES_HEIGHT;
++	IPPU.FrameCount = 0;
++	IPPU.RenderedFramesCount = 0;
++	IPPU.DisplayedRenderedFrameCount = 0;
++	IPPU.SkippedFrames = 0;
++	IPPU.FrameSkip = 0;
++
++	UnfreezeStructFromCopy(&CPU, SnapCPU, COUNT(SnapCPU), (uint8 *)p_cpu, version);
++	UnfreezeStructFromCopy(&Registers, SnapRegisters, COUNT(SnapRegisters), (uint8 *)p_reg, version);
++	UnfreezeStructFromCopy(&PPU, SnapPPU, COUNT(SnapPPU), (uint8 *)p_ppu, version);
++	struct SDMASnapshot dma_snap;
++	UnfreezeStructFromCopy(&dma_snap, SnapDMA, COUNT(SnapDMA), (uint8 *)p_dma, version);
++
++	memcpy(Memory.VRAM, p_vra, 0x10000);
++	memcpy(Memory.RAM, p_ram, 0x20000);
++	memcpy(Memory.SRAM, p_sra, 0x20000);
++	memcpy(Memory.FillRAM, p_fil, 0x8000);
++
++	S9xAPULoadState((uint8 *)p_snd);
++	S9xAPUDropSamples();
++
++	struct SControlSnapshot ctl_snap;
++	UnfreezeStructFromCopy(&ctl_snap, SnapControls, COUNT(SnapControls), (uint8 *)p_ctl, version);
++	UnfreezeStructFromCopy(&Timings, SnapTimings, COUNT(SnapTimings), (uint8 *)p_tim, version);
++
++	CPU.Flags |= old_flags & (DEBUG_MODE_FLAG | TRACE_FLAG | SINGLE_STEP_FLAG | FRAME_ADVANCE_FLAG);
++	ICPU.ShiftedPB = Registers.PB << 16;
++	ICPU.ShiftedDB = Registers.DB << 16;
++	S9xSetPCBase(Registers.PBPC);
++	S9xUnpackStatus();
++	S9xFixCycles();
++
++	for (int d = 0; d < 8; d++)
++		DMA[d] = dma_snap.dma[d];
++	CPU.InDMA = CPU.InHDMA = FALSE;
++	CPU.InDMAorHDMA = CPU.InWRAMDMAorHDMA = FALSE;
++	CPU.HDMARanInDMA = 0;
++
++	if (fs_render)
++	{
++		memset(IPPU.TileCached[TILE_2BIT], 0, MAX_2BIT_TILES);
++		memset(IPPU.TileCached[TILE_4BIT], 0, MAX_4BIT_TILES);
++		memset(IPPU.TileCached[TILE_8BIT], 0, MAX_8BIT_TILES);
++		memset(IPPU.TileCached[TILE_2BIT_EVEN], 0, MAX_2BIT_TILES);
++		memset(IPPU.TileCached[TILE_2BIT_ODD], 0, MAX_2BIT_TILES);
++		memset(IPPU.TileCached[TILE_4BIT_EVEN], 0, MAX_4BIT_TILES);
++		memset(IPPU.TileCached[TILE_4BIT_ODD], 0, MAX_4BIT_TILES);
++		S9xFixColourBrightness();
++	}
++	IPPU.ColorsChanged = TRUE;
++	IPPU.OBJChanged = TRUE;
++	IPPU.RenderThisFrame = TRUE;
++
++	uint8 hdma_byte = Memory.FillRAM[0x420c];
++	S9xSetCPU(hdma_byte, 0x420c);
++	S9xControlPostLoadState(&ctl_snap);
++
++	return SUCCESS;
++}
++
+ int S9xUnfreezeGameMem (const uint8 *buf, uint32 bufSize)
+ {
++	int fast = fs_unfreeze_mem_fast(buf, bufSize);
++	if (fast == SUCCESS)
++		return SUCCESS;
+     memStream stream(buf, bufSize);
+ 	int result = S9xUnfreezeFromStream(&stream);
+ 
+@@ -1304,7 +1496,7 @@ bool8 S9xUnfreezeGame (const char *filename)
+ void S9xFreezeToStream (STREAM stream)
+ {
+ 	char	buffer[1024];
+-	uint8	*soundsnapshot = new uint8[SPC_SAVE_STATE_BLOCK_SIZE];
++	static uint8 soundsnapshot[SPC_SAVE_STATE_BLOCK_SIZE];
+ 
+         S9xPackStatus();
+ 
+@@ -1396,8 +1588,6 @@ void S9xFreezeToStream (STREAM stream)
+ 
+     if (Settings.MSU1)
+         FreezeStruct(stream, "MSU", &MSU1, SnapMSU1, COUNT(SnapMSU1));
+-
+-	delete [] soundsnapshot;
+ }
+ 
+ int S9xUnfreezeFromStream (STREAM stream)
+@@ -1859,7 +2049,8 @@ static void FreezeStruct (STREAM stream, const char *name, void *base, FreezeDat
+ 			len += FreezeSize(fields[i].size, fields[i].type);
+ 	}
+ 
+-	uint8	*block = new uint8[len];
++	uint8	stack_buf[8192];
++	uint8	*block = (len <= (int)sizeof(stack_buf)) ? stack_buf : new uint8[len];
+ 	uint8	*ptr = block;
+ 	uint8	*addr;
+ 	uint16	word;
+@@ -1961,7 +2152,8 @@ static void FreezeStruct (STREAM stream, const char *name, void *base, FreezeDat
+ 	}
+ 
+ 	FreezeBlock(stream, name, block, len);
+-	delete [] block;
++	if (block != stack_buf)
++		delete [] block;
+ }
+ 
+ static void FreezeBlock (STREAM stream, const char *name, uint8 *block, int size)

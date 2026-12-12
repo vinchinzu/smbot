@@ -1545,19 +1545,14 @@ AI_STEER_PEN: dict[int, float] = {
     **dict.fromkeys((0xB3EC, 0xB3F8), 2000.0),
 }
 
-_RIDLEY_WORKER_ENV: Any = None
-
-
-def _ridley_worker_init(rom_path: str | None = None) -> None:
-    global _RIDLEY_WORKER_ENV
-    _RIDLEY_WORKER_ENV = common.make_search_env(**({"rom_path": rom_path} if rom_path else {}))
-
-
 def _ridley_worker_expand(
     task: tuple[int, bytes, int, int, int, int, int],
 ) -> list[tuple[int, int, list[tuple[str, ...]], bytes, tuple[int, ...], bool]]:
+    from retro_harness.fastcore.pool import worker_env
+
     node_idx, state_bytes, chunk, super_floor, missile_floor, pb_floor, n_macros = task
-    env = _RIDLEY_WORKER_ENV
+    env = worker_env()
+    get_st = env.em.get_fast_state if hasattr(env.em, "get_fast_state") else env.em.get_state
     out = []
     for mid in range(n_macros):
         env.em.set_state(state_bytes)
@@ -1567,7 +1562,7 @@ def _ridley_worker_expand(
         if not alive:
             continue
         obs = _read_ridley_obs(env)
-        out.append((node_idx, mid, seq, env.em.get_state(), obs, killed))
+        out.append((node_idx, mid, seq, get_st(), obs, killed))
     return out
 
 
@@ -1598,10 +1593,15 @@ def _plan_ridley_fight(
         (_eval_ridley_obs(start_obs), start_state, [], start_obs),
     ]
     n_macros = 14
+    from retro_harness.fastcore.pool import get_pool
+
     resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
-    ctx = multiprocessing.get_context("spawn")
-    initargs = (resolved_rom,) if resolved_rom else ()
-    with ctx.Pool(processes=n_jobs, initializer=_ridley_worker_init, initargs=initargs) as pool:
+    pool, owned = get_pool(
+        ("snes9x", True, resolved_rom),
+        n_jobs,
+        common.SearchEnvFactory("snes9x", skip_dsp=True, rom_path=resolved_rom),
+    )
+    try:
         for step_idx in range(1, max_chunks + 1):
             tasks = [
                 (idx, st_bytes, chunk, super_floor, missile_floor, pb_floor, n_macros)
@@ -1678,6 +1678,10 @@ def _plan_ridley_fight(
                     f"min_rHP={b[12]:5d}(E={b[2]:3d}) max_E={hi[2]:3d}(rHP={hi[12]:5d}) S={b[4]} M={b[3]}",
                     flush=True,
                 )
+    finally:
+        if owned:
+            pool.close()
+            pool.join()
     b = beam[0][3]
     raise TimeoutError(f"ridley_search: beam did not kill Ridley in {max_chunks*chunk}f (best rHP={b[12]}, E={b[2]})")
 

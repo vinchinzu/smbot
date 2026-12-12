@@ -213,12 +213,13 @@ def _ram_u16(ram: Any, address: int) -> int:
 
 
 _VOLLEY_ENV: dict[str, Any] = {}
+_ORIG_GET_CONTEXT = multiprocessing.get_context
 
 
 def _volley_worker(backend: str, rom_path: str | None = None) -> None:
     from super_metroid.dev.common import make_search_env
 
-    kwargs: dict[str, Any] = {"backend": backend}
+    kwargs: dict[str, Any] = {"backend": backend, "skip_dsp": backend == "snes9x"}
     if rom_path:
         kwargs["rom_path"] = rom_path
     env = make_search_env(**kwargs)
@@ -235,8 +236,11 @@ def _try_volleys(
     it. A hit in a narrow window snaps the mouth back to half-open with a fresh
     timer, leaving room for the next shot; any other hit lets it close.
     """
+    from retro_harness.fastcore.pool import worker_env
+
     blob, target_hp, groups = job
-    env = _VOLLEY_ENV["env"]
+    env = _VOLLEY_ENV["env"] if "env" in _VOLLEY_ENV else worker_env()
+    get_fork = env.em.get_fast_state if hasattr(env.em, "get_fast_state") else env.em.get_state
     landed = []
     for (weapon, wait, jump), fires in groups:
         env.em.set_state(blob)
@@ -250,7 +254,7 @@ def _try_volleys(
             while frame < shot:
                 _action, ram = _volley_step(env, ram, frame, trunk)
                 frame += 1
-            fork, after = env.em.get_state(), ram
+            fork, after = get_fork(), ram
             for f in range(shot, shot + 45):
                 _action, after = _volley_step(env, after, f, volley)
                 if _ram_u16(after, 0x09C2) == 0 or (
@@ -288,7 +292,8 @@ def search_kraid_kill(
     resumes right after its shot leaves, so shots may overlap. Leaves the
     emulator where it started.
     """
-    from super_metroid.dev.common import rollout_jobs, state_backend
+    from retro_harness.fastcore.pool import get_pool
+    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
 
     start = env.em.get_state()
     charge = buttons("X")
@@ -326,8 +331,18 @@ def search_kraid_kill(
     # node: (blob, actions, hp left once shots in flight land, energy lost, shots)
     root = (env.em.get_state(), lead, KRAID_BODY_HP, 0, ())
     best: tuple | None = None  # (energy lost, kill frame, actions, shots)
-    initargs = (backend, rom_path) if rom_path else (backend,)
-    with multiprocessing.get_context("spawn").Pool(jobs, initializer=_volley_worker, initargs=initargs) as pool:
+    skip_dsp = backend == "snes9x"
+    if multiprocessing.get_context is not _ORIG_GET_CONTEXT:
+        initargs = (backend, rom_path) if rom_path else (backend,)
+        pool = multiprocessing.get_context("spawn").Pool(jobs, initializer=_volley_worker, initargs=initargs)
+        owned = True
+    else:
+        pool, owned = get_pool(
+            (backend, skip_dsp, rom_path),
+            jobs,
+            SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=rom_path),
+        )
+    try:
 
         def run(blob: bytes, target: int, volleys: list[Volley]) -> list[tuple]:
             nonlocal rollouts
@@ -415,6 +430,10 @@ def search_kraid_kill(
                     break
             if not nodes:
                 break
+    finally:
+        if owned:
+            pool.close()
+            pool.join()
     env.em.set_state(start)
     if best is None:
         raise RuntimeError(f"kraid: no volley sequence kills him ({rollouts} rollouts)")

@@ -10,18 +10,23 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
+#include <cstring>
 
 #include "libretro.h"
 #include "../snes9x.h"
 #include "../memmap.h"
 #include "../ppu.h"
+#include "../dma.h"
+#include "../controls.h"
+#include "../apu/apu.h"
+#include "../cpuexec.h"
 
 #define FS_API extern "C" __attribute__((visibility("default")))
 
 static uint16_t fs_buttons[2];
-static int fs_render = 1;
 static const char *fs_sysdir = ".";
 extern "C" {
+int fs_render = 1;
 int fs_smp_idle_skip = 1;
 int fs_skip_dsp = 0;
 uint64_t fs_smp_skipped = 0;
@@ -86,7 +91,22 @@ FS_API int fs_open(const void *rom, size_t size, const char *path)
    return 1;
 }
 
-FS_API void fs_set_render(int on) { fs_render = on; }
+FS_API void fs_set_render(int on)
+{
+   int v = on ? 1 : 0;
+   if (v && !fs_render)
+   {
+      memset(IPPU.TileCached[TILE_2BIT], 0, MAX_2BIT_TILES);
+      memset(IPPU.TileCached[TILE_4BIT], 0, MAX_4BIT_TILES);
+      memset(IPPU.TileCached[TILE_8BIT], 0, MAX_8BIT_TILES);
+      memset(IPPU.TileCached[TILE_2BIT_EVEN], 0, MAX_2BIT_TILES);
+      memset(IPPU.TileCached[TILE_2BIT_ODD], 0, MAX_2BIT_TILES);
+      memset(IPPU.TileCached[TILE_4BIT_EVEN], 0, MAX_4BIT_TILES);
+      memset(IPPU.TileCached[TILE_4BIT_ODD], 0, MAX_4BIT_TILES);
+      S9xFixColourBrightness();
+   }
+   fs_render = v;
+}
 FS_API void fs_set_smp_idle_skip(int on) { fs_smp_idle_skip = on ? 1 : 0; }
 FS_API void fs_set_skip_dsp(int on) { fs_skip_dsp = on ? 1 : 0; }
 FS_API uint64_t fs_smp_idle_skipped(void) { return fs_smp_skipped; }
@@ -209,12 +229,157 @@ FS_API void fs_set_idle_loop(uint32_t pc)
 
 FS_API uint64_t fs_idle_skipped(void) { return fs_skipped; }
 
+static constexpr uint64_t FS_RAW_MAGIC = 0x3130574152534621ULL; // "!FSRAW01"
+
+struct FsRawHeader
+{
+   uint64_t magic;
+   uint32_t flags;
+   uint32_t sram_size;
+   SCPUState cpu;
+   SRegisters regs;
+   SPPU ppu;
+   SDMA dma[8];
+   STimings timings;
+   SControlSnapshot ctl;
+   uint8 open_bus;
+   uint16 vram_read_buf;
+   bool8 interlace;
+   bool8 interlace_obj;
+   bool8 pseudo_hires;
+   int32 max_brightness;
+   uint32 icpu_frame;
+   uint8 do_interlace;
+   uint8 interlace_frame;
+};
+
+static inline bool fs_can_use_raw(void)
+{
+   return !Settings.SuperFX && !Settings.SA1 && !Settings.DSP && !Settings.C4
+      && !Settings.SETA && !Settings.OBC1 && !Settings.SPC7110 && !Settings.SRTC
+      && !Settings.BS && !Settings.MSU1 && !Settings.SDD1;
+}
+
+static inline uint32_t fs_actual_sram_size(void)
+{
+   uint32_t sz = Memory.SRAMSize ? (1u << (Memory.SRAMSize + 3)) * 128u : 0u;
+   return sz > 0x20000u ? 0x20000u : sz;
+}
+
+FS_API size_t fs_fast_state_size(void)
+{
+   if (!fs_can_use_raw())
+      return retro_serialize_size();
+   return sizeof(FsRawHeader) + 0x20000u + 0x10000u + 0x8000u + S9xAPUFastStateSize() + fs_actual_sram_size();
+}
+
+FS_API int fs_save_fast(void *out, size_t size)
+{
+   if (!fs_can_use_raw())
+      return retro_serialize(out, size);
+   size_t need = fs_fast_state_size();
+   if (size < need)
+      return 0;
+   S9xPackStatus();
+   uint8_t *p = static_cast<uint8_t *>(out);
+   FsRawHeader *h = reinterpret_cast<FsRawHeader *>(p);
+   h->magic = FS_RAW_MAGIC;
+   h->flags = fs_skip_dsp ? 0u : 1u;
+   h->sram_size = fs_actual_sram_size();
+   h->cpu = CPU;
+   h->regs = Registers;
+   h->ppu = PPU;
+   memcpy(h->dma, DMA, sizeof(h->dma));
+   h->timings = Timings;
+   S9xControlPreSaveState(&h->ctl);
+   h->open_bus = OpenBus;
+   h->vram_read_buf = IPPU.VRAMReadBuffer;
+   h->interlace = IPPU.Interlace;
+   h->interlace_obj = IPPU.InterlaceOBJ;
+   h->pseudo_hires = IPPU.PseudoHires;
+   h->max_brightness = IPPU.MaxBrightness;
+   h->icpu_frame = ICPU.Frame;
+   h->do_interlace = GFX.DoInterlace;
+   h->interlace_frame = GFX.InterlaceFrame;
+   p += sizeof(FsRawHeader);
+   memcpy(p, Memory.RAM, 0x20000u); p += 0x20000u;
+   memcpy(p, Memory.VRAM, 0x10000u); p += 0x10000u;
+   memcpy(p, Memory.FillRAM, 0x8000u); p += 0x8000u;
+   S9xAPUFastSave(p, fs_skip_dsp); p += S9xAPUFastStateSize();
+   if (h->sram_size)
+      memcpy(p, Memory.SRAM, h->sram_size);
+   return 1;
+}
+
+static int fs_restore_raw(const void *data, size_t size)
+{
+   size_t need = fs_fast_state_size();
+   if (size < need)
+      return 0;
+   const uint8_t *p = static_cast<const uint8_t *>(data);
+   const FsRawHeader *h = reinterpret_cast<const FsRawHeader *>(p);
+   if (h->sram_size != fs_actual_sram_size())
+      return 0;
+   uint32 old_flags = CPU.Flags;
+   CPU = h->cpu;
+   CPU.Flags |= old_flags & (DEBUG_MODE_FLAG | TRACE_FLAG | SINGLE_STEP_FLAG | FRAME_ADVANCE_FLAG);
+   Registers = h->regs;
+   PPU = h->ppu;
+   memcpy(DMA, h->dma, sizeof(h->dma));
+   Timings = h->timings;
+   OpenBus = h->open_bus;
+   IPPU.VRAMReadBuffer = h->vram_read_buf;
+   IPPU.Interlace = h->interlace;
+   IPPU.InterlaceOBJ = h->interlace_obj;
+   IPPU.PseudoHires = h->pseudo_hires;
+   IPPU.MaxBrightness = h->max_brightness;
+   ICPU.Frame = h->icpu_frame;
+   GFX.DoInterlace = h->do_interlace;
+   GFX.InterlaceFrame = h->interlace_frame;
+   p += sizeof(FsRawHeader);
+   memcpy(Memory.RAM, p, 0x20000u); p += 0x20000u;
+   memcpy(Memory.VRAM, p, 0x10000u); p += 0x10000u;
+   memcpy(Memory.FillRAM, p, 0x8000u); p += 0x8000u;
+   S9xAPUFastLoad(p, fs_skip_dsp); p += S9xAPUFastStateSize();
+   if (h->sram_size)
+      memcpy(Memory.SRAM, p, h->sram_size);
+
+   ICPU.ShiftedPB = Registers.PB << 16;
+   ICPU.ShiftedDB = Registers.DB << 16;
+   S9xSetPCBase(Registers.PBPC);
+   S9xUnpackStatus();
+   S9xFixCycles();
+   S9xControlPostLoadState(const_cast<SControlSnapshot *>(&h->ctl));
+   if (fs_render)
+   {
+      memset(IPPU.TileCached[TILE_2BIT], 0, MAX_2BIT_TILES);
+      memset(IPPU.TileCached[TILE_4BIT], 0, MAX_4BIT_TILES);
+      memset(IPPU.TileCached[TILE_8BIT], 0, MAX_8BIT_TILES);
+      memset(IPPU.TileCached[TILE_2BIT_EVEN], 0, MAX_2BIT_TILES);
+      memset(IPPU.TileCached[TILE_2BIT_ODD], 0, MAX_2BIT_TILES);
+      memset(IPPU.TileCached[TILE_4BIT_EVEN], 0, MAX_4BIT_TILES);
+      memset(IPPU.TileCached[TILE_4BIT_ODD], 0, MAX_4BIT_TILES);
+      S9xFixColourBrightness();
+   }
+   IPPU.ColorsChanged = TRUE;
+   IPPU.OBJChanged = TRUE;
+   IPPU.RenderThisFrame = TRUE;
+   fs_last_cycles = -1;
+   return 1;
+}
+
 FS_API size_t fs_state_size(void) { return retro_serialize_size(); }
 FS_API int fs_save(void *out, size_t size) { return retro_serialize(out, size); }
 FS_API int fs_restore(const void *data, size_t size)
 {
    fs_last_cycles = -1; // a restored frame has no pass history: measure two fresh passes
-
+   if (size >= sizeof(uint64_t))
+   {
+      uint64_t magic;
+      memcpy(&magic, data, sizeof(magic));
+      if (magic == FS_RAW_MAGIC)
+         return fs_restore_raw(data, size);
+   }
    return retro_unserialize(data, size);
 }
 
