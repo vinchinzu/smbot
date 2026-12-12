@@ -238,15 +238,56 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
     _lay_power_bomb(session, label)
     left = session.state.power_bombs
     if left < 3:
+        if int(session.state.selected_item) != 0:
+            hold(session, 1, "Y", reason=f"{label}_cancel_pb")
         here = (session.state.samus_x, session.state.samus_y)
-        upper = replace(KIHUNTER_UPPER_DROP, guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
-                        goal_words=((_POWER_BOMBS, 1, left + 1),))
-        play_beam(session, upper, label=f"{label}_upper_drop")
-        for target in _power_bomb_drops(session)[:1]:
+        # Fast path: grab the lower shaft crab's PB drop (~341, 568) when it spawns (~140f),
+        # then drop straight through the already-open yellow hatch.
+        try:
+            play_beam(
+                session,
+                replace(
+                    KIHUNTER_UPPER_DROP,
+                    guide=(here, (365, 568), (341, 568)),
+                    goal_x=(315, 420),
+                    goal_y=(520, 610),
+                    goal_words=((_POWER_BOMBS, 1, left + 1),),
+                    watch=((_POWER_BOMB_RADIUS, 0x800), (_POWER_BOMB_FUSE, 8), (_POWER_BOMBS, 1), (0x05B6, 6)),
+                    reward=((_POWER_BOMBS, 1, left + 1, 600.0),),
+                    max_frames=200,
+                    no_damage=True,
+                ),
+                label=f"{label}_lower_pb",
+            )
+            print(f"[{label}] Fast lower PB grab: E={session.state.health} PB={session.state.power_bombs}", flush=True)
             here = (session.state.samus_x, session.state.samus_y)
-            lower = replace(KIHUNTER_LOWER_DROP, guide=(here, target),
-                            goal_words=((_POWER_BOMBS, 1, left + 2),))
-            play_beam(session, lower, label=f"{label}_lower_drop")
+            play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
+            return wait_ordinary_room(session, ROOM_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
+        except TimeoutError:
+            pass
+        here = (session.state.samus_x, session.state.samus_y)
+        any_pb = replace(
+            KIHUNTER_UPPER_DROP,
+            guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
+            chords=KIHUNTER_UPPER_DROP.chords + ("X", "L+X", "R+X"),
+            goal_x=(330, 480),
+            goal_y=(400, 660),
+            max_frames=260,
+            watch=((_POWER_BOMB_RADIUS, 0x800), (0x05B6, 6), (0x05E5, 32)),
+            goal_words=((_POWER_BOMBS, 1, left + 1),),
+        )
+        try:
+            play_beam(session, any_pb, label=f"{label}_upper_drop")
+            for target in _power_bomb_drops(session)[:1]:
+                here = (session.state.samus_x, session.state.samus_y)
+                lower = replace(KIHUNTER_LOWER_DROP, guide=(here, target),
+                                goal_words=((_POWER_BOMBS, 1, left + 2),))
+                try:
+                    play_beam(session, lower, label=f"{label}_lower_drop")
+                except TimeoutError:
+                    pass
+        except TimeoutError:
+            print(f"[{label}] no PB drop rolled from shaft crabs (PB={session.state.power_bombs}); proceeding to hatch", flush=True)
     elif session.state.health < 50:
         # Below 30 HP the blast-killed crabs roll guaranteed energy drops; grab them so
         # Below Spazer arrives >= 50 HP and rolls its natural Super drop for Hi-Jump.

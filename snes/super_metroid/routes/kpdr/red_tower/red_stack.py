@@ -1065,6 +1065,11 @@ def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidStat
 
     label = "prkd_red_tower_to_skree"
     require_room(session, ROOM_RED_TOWER, label)
+    if session.state.power_bombs < 1:
+        print(f"[{label}] PB=0 entering Red Tower; farming 1 Geega PB for Maridia Tube", flush=True)
+        return play_red_tower_hellway_to_skree_maridia(
+            session, min_power_bombs=1, min_supers=0, min_exit_hp=0, farm=True
+        )
     if is_morph(session.state.pose):
         unmorph(session)
     if int(session.state.selected_item) != 0:
