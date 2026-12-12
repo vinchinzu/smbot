@@ -848,7 +848,7 @@ def play_spore_spawn_rollout(
     import multiprocessing
 
     from retro_harness.actions import buttons
-    from super_metroid.dev.common import state_backend
+    from super_metroid.dev.common import state_backend, supports_fork
     from super_metroid.ram import parse_env_state
 
     env = getattr(session, "env", None)
@@ -863,8 +863,9 @@ def play_spore_spawn_rollout(
         raise ValueError("Spore rollout requires a living, active boss and Samus")
     saved = env.em.get_state()
     backend = state_backend(saved)
-    context = multiprocessing.get_context("spawn" if backend == "lsnes" else "fork")
-    inherited = None if backend == "lsnes" else env
+    can_fork = supports_fork(backend)
+    context = multiprocessing.get_context("fork" if can_fork else "spawn")
+    inherited = env if can_fork else None
     # Start from the human ledge shortly before the next opening.
     class Prepare:
         def __init__(self):

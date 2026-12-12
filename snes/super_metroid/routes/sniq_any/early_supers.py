@@ -414,8 +414,10 @@ def play_early_supers_to_reserve(session: ControllerSession) -> SuperMetroidStat
     tau0 = min(range(min(45, len(ref.states))), key=lambda j: cost(m0, ref.states[j]))
     start = env.em.get_state()
     backend = state_backend(start)
+    from super_metroid.dev.common import supports_skip_dsp
+
     n_jobs = rollout_jobs(backend, 0)
-    skip_dsp = backend == "snes9x"
+    skip_dsp = supports_skip_dsp(backend)
     pool, owned = get_pool((backend, skip_dsp), n_jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
     hits: list[tuple] = []
     furthest = 0

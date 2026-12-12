@@ -52,7 +52,7 @@ def _door_accept(room: int, door: int, *, min_energy: int = 1, check=None):
 def play_r38_main_shaft_to_beetom(session: ControllerSession) -> SuperMetroidState:
     """Row 38: Green Brinstar Main Shaft SFS (Stored Fall Speed) clip through the y=1696 PB floor."""
     from retro_harness.fastcore.pool import SearchContext, get_pool
-    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
+    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend, supports_skip_dsp
     from super_metroid.routes.controller_common import require_room
     from super_metroid.routes.skills.beam import chord
     from super_metroid.routes.skills.tas_follow import Seed, _follow, _replay, _seeds_from
@@ -66,7 +66,7 @@ def play_r38_main_shaft_to_beetom(session: ControllerSession) -> SuperMetroidSta
     start = env.em.get_state()
     backend = state_backend(start)
     n_jobs = rollout_jobs(backend, 0)
-    skip_dsp = backend == "snes9x"
+    skip_dsp = supports_skip_dsp(backend)
     pool, owned = get_pool((backend, skip_dsp), n_jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
     clipped_actions: np.ndarray | None = None
     try:

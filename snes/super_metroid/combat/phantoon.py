@@ -1133,7 +1133,7 @@ def search_phantoon_fight(
         if plans:
             return plans
     macros = phantoon_search_macros(cfg.macro_frames)
-    default_jobs = 2 if backend == "lsnes" else rollout_jobs("phantoon_search", max(1, (os.cpu_count() or 4) - 2))
+    default_jobs = rollout_jobs(backend, 0 if backend == "lsnes" else max(1, (os.cpu_count() or 4) - 2))
     jobs = cfg.jobs or default_jobs
     beam: list[tuple[bytes, Any]] = [(start, None)]  # (snapshot, linked macro path)
     restores = best = 0

@@ -33,7 +33,8 @@ from pathlib import Path
 os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
 os.environ.setdefault("SDL_AUDIODRIVER", "dummy")
 
-from super_metroid.dev.common import BACKENDS, emulator_backend
+from retro_harness.cores import resolve_movie_backend
+from super_metroid.dev.common import available_backends, emulator_backend
 from super_metroid.ram import SuperMetroidState
 from super_metroid.tas.slice import SLICE_CATALOG
 from super_metroid.tas.trace import (
@@ -60,7 +61,11 @@ def build_parser() -> argparse.ArgumentParser:
     src.add_argument("--movie", type=Path, help="Path to .lsmv / .bk2")
     src.add_argument("--seed", type=Path, help="Path to snes12_rle JSON seed")
     src.add_argument("--tape", type=Path, help="Master tape stem (.json/.npz pair)")
-    p.add_argument("--backend", choices=BACKENDS)
+    p.add_argument(
+        "--backend",
+        choices=("auto", *available_backends()),
+        help="Emulator core ('auto' infers from --movie header)",
+    )
     p.add_argument("--checkpoint-out", type=Path, help="Save the final frame as a native checkpoint")
     p.add_argument("--list-slices", action="store_true", help="Print catalog and exit")
     p.add_argument("--start", type=int, default=None, help="Frame window start")
@@ -151,25 +156,34 @@ def main(argv: list[str] | None = None) -> int:
 
     t0 = time.perf_counter()
     try:
-        backend = args.backend or emulator_backend()
+        if args.backend == "auto":
+            if not args.movie:
+                raise ValueError("--backend auto requires --movie")
+            backend = resolve_movie_backend(args.movie)
+        else:
+            backend = args.backend or emulator_backend()
         native_movie = None
         tape = None
+        resets = None
         if args.tape:
             from super_metroid.tas.skill_windows import load_tape
 
             _, tape = load_tape(args.tape)
-        if backend == "lsnes" and args.movie and args.movie.suffix.lower() == ".lsmv":
+        if args.movie and args.movie.suffix.lower() == ".lsmv":
             has_state = args.state_path or (args.state or "").upper() not in ("", "NONE", "NULL")
-            if args.start and not has_state:
-                raise ValueError("a cropped LSMV needs a native entry checkpoint; omit --start to boot the movie")
-            if not has_state:
-                native_movie = args.movie
+            if backend == "lsnes":
+                if args.start and not has_state:
+                    raise ValueError("a cropped LSMV needs a native entry checkpoint; omit --start to boot the movie")
+                if not has_state:
+                    native_movie = args.movie
             from super_metroid.tas.lsmv import parse_lsmv
 
             parsed = parse_lsmv(args.movie)
-            if parsed.has_subframes or any(parsed.resets):
-                raise ValueError("this trace requires a single SNES-12 input per movie frame and no resets")
+            if backend == "lsnes" and parsed.has_subframes:
+                raise ValueError("lsnes replay requires a single SNES-12 input per movie frame")
             tape = parsed.frames
+            if any(parsed.resets):
+                resets = parsed.resets[args.start or 0 : args.end]
         frames, source = resolve_frames(
             frames=tape,
             movie=args.movie,
@@ -227,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         state_path=args.state_path,
         backend=backend,
         native_movie=native_movie,
+        resets=resets,
         checkpoint_out=args.checkpoint_out,
         max_frames=args.max_frames,
         series_stride=int(args.series_stride),

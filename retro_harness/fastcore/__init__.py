@@ -310,7 +310,10 @@ class StateSlots:
         return bank * self.count + index
 
     def put(self, slot: int, blob: bytes) -> int:
-        self.mm[slot * self.size : (slot + 1) * self.size] = blob
+        from retro_harness.cores import unwrap_state
+
+        _, raw = unwrap_state(blob)
+        self.mm[slot * self.size : (slot + 1) * self.size] = raw
         return slot
 
     def copy(self, src: int, dst: int) -> None:

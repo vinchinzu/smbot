@@ -283,13 +283,14 @@ def _follow_human(lab: _Lab, human: np.ndarray, where: np.ndarray, *, width: int
     its parent's exact frame.
     """
     import multiprocessing
-    from super_metroid.dev.common import state_backend
+    from super_metroid.dev.common import state_backend, supports_fork
 
     chunk = 4
     origin = lab.blob()
     backend = state_backend(origin)
-    context = multiprocessing.get_context("spawn" if backend == "lsnes" else "fork")
-    inherited = None if backend == "lsnes" else lab.env
+    can_fork = supports_fork(backend)
+    context = multiprocessing.get_context("fork" if can_fork else "spawn")
+    inherited = lab.env if can_fork else None
     spent_from = lab.state().missiles
     beam = [(0.0, origin, LEDGE_FRAME, [])]
     try:

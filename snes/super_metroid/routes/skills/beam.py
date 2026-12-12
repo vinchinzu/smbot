@@ -576,7 +576,13 @@ def beam_search(
     ``footing`` continues a climb from an earlier leg; each hit reports its own
     in ``features["footing"]``.
     """
-    from super_metroid.dev.common import rollout_jobs, state_backend
+    from super_metroid.dev.common import (
+        raw_state_size,
+        rollout_jobs,
+        state_backend,
+        supports_skip_dsp,
+        supports_state_slots,
+    )
 
     backend = state_backend(start)
     use_rom = rom_path if rom_path is not None else spec.rom_path
@@ -588,10 +594,14 @@ def beam_search(
     first_hit: int | None = None
     energy0: int | None = None
     depth = 0
-    skip_dsp = backend == "snes9x"
+    skip_dsp = supports_skip_dsp(backend)
     asc_mask = _guide_ascending(spec.guide) if spec.segment_climbing else ()
     custom_pool = multiprocessing.get_context is not _ORIG_GET_CONTEXT
-    slots = StateSlots.create(len(start), max(1, spec.width)) if backend == "snes9x" and not custom_pool else None
+    slots = (
+        StateSlots.create(raw_state_size(start), max(1, spec.width))
+        if supports_state_slots(backend) and not custom_pool
+        else None
+    )
     if custom_pool:
         pool = multiprocessing.get_context("spawn").Pool(jobs, initializer=_init, initargs=(spec, backend, use_rom))
         owned = True
@@ -998,10 +1008,18 @@ def sweep_drops(
         return 0
     best: tuple | None = None
     first_done = 0
+    from super_metroid.dev.common import (
+        raw_state_size,
+        rollout_jobs,
+        state_backend,
+        supports_skip_dsp,
+        supports_state_slots,
+    )
+
     backend = state_backend(start)
     n_jobs = rollout_jobs(backend, jobs)
-    skip_dsp = backend == "snes9x"
-    slots = StateSlots.create(len(start), max(1, width)) if backend == "snes9x" else None
+    skip_dsp = supports_skip_dsp(backend)
+    slots = StateSlots.create(raw_state_size(start), max(1, width)) if supports_state_slots(backend) else None
     pool, owned = get_pool(
         (backend, skip_dsp, use_rom),
         n_jobs,
@@ -1285,10 +1303,18 @@ def clear_room(
     best: tuple | None = None
     clock = time.monotonic()
     floor, newest, since = first["killed"], first["killed"], 0
+    from super_metroid.dev.common import (
+        raw_state_size,
+        rollout_jobs,
+        state_backend,
+        supports_skip_dsp,
+        supports_state_slots,
+    )
+
     backend = state_backend(start)
     n_jobs = rollout_jobs(backend, spec.jobs)
-    skip_dsp = backend == "snes9x"
-    slots = StateSlots.create(len(start), max(1, spec.width)) if backend == "snes9x" else None
+    skip_dsp = supports_skip_dsp(backend)
+    slots = StateSlots.create(raw_state_size(start), max(1, spec.width)) if supports_state_slots(backend) else None
     pool, owned = get_pool(
         (backend, skip_dsp, use_rom),
         n_jobs,

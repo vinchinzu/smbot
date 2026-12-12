@@ -583,10 +583,11 @@ def _clock_patch(clock: str, sub: str, width: int, height: int) -> np.ndarray:
     return np.asarray(image, dtype=np.uint8)
 
 
-def _format_clock(frame: int, fps: int) -> tuple[str, str]:
-    fps = fps if fps > 0 else 60
+def _format_clock(frame: int, fps: int | float) -> tuple[str, str]:
+    rate = float(fps) if fps > 0 else 60.0
     total = max(0, int(frame))
-    seconds, frac = divmod(total, fps)
+    seconds = int(total // rate)
+    frac = int(total - seconds * rate)
     hours, rem = divmod(seconds, 3600)
     minutes, secs = divmod(rem, 60)
     clock = f"{hours:02d}:{minutes:02d}:{secs:02d}"

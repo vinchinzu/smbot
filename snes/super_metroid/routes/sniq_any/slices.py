@@ -488,8 +488,10 @@ def follow_pickup_leg(
             stall=120,
             pickups=((goal_tau, pickup_addr, need),),
         )
+        from super_metroid.dev.common import supports_skip_dsp
+
         n_jobs = rollout_jobs(backend, 0)
-        skip_dsp = backend == "snes9x"
+        skip_dsp = supports_skip_dsp(backend)
         pool, owned = get_pool((backend, skip_dsp), n_jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
         hits: list[tuple] = []
         furthest = 0

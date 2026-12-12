@@ -27,7 +27,13 @@ import numpy as np
 from retro_harness.actions import SNES_ACTION_SIZE
 from retro_harness.controls import SNES_BUTTON_NAMES
 from retro_harness.env import make_env, state_path as named_state_path, write_state_bytes
-from super_metroid.dev.common import BACKENDS, emulator_backend, load_dev_state, make_dev_env
+from super_metroid.dev.common import (
+    core_spec,
+    emulator_backend,
+    input_lag_offset,
+    load_dev_state,
+    make_dev_env,
+)
 from super_metroid.paths import GAME, GAME_DIR, RECORDINGS_DIR
 from super_metroid.ram import SuperMetroidState, parse_env_state, probe_pin
 from super_metroid.room_timer import RoomTimer
@@ -275,6 +281,7 @@ def trace_frames(
     game_dir: Path | None = None,
     backend: str | None = None,
     native_movie: Path | None = None,
+    resets: Sequence[bool] | None = None,
     checkpoint_out: Path | None = None,
     max_frames: int | None = None,
     series_stride: int = 0,
@@ -326,14 +333,16 @@ def trace_frames(
         states_dir_p.mkdir(parents=True, exist_ok=True)
 
     backend = backend or emulator_backend()
-    if backend not in BACKENDS or (native_movie is not None and backend != "lsnes"):
-        raise ValueError(f"unsupported backend or native movie for {backend!r}")
-    if backend == "lsnes":
-        env = make_dev_env(backend=backend, movie=native_movie)
+    spec = core_spec(backend)
+    if native_movie is not None and spec.kind != "lsnes":
+        raise ValueError(f"native movie playback is only supported on lsnes, not {backend!r}")
+    if spec.kind != "stable_retro":
+        env = make_dev_env(backend=backend, movie=native_movie, render=False, audio=False)
         if env_state != "NONE":
             state_path = named_state_path(game_dir, GAME, env_state)
     else:
         env = make_env(GAME, env_state, game_dir, render_mode="rgb_array")
+    lag_offset = input_lag_offset(backend)
     try:
         env.reset()
         if state_path is not None:
@@ -347,6 +356,12 @@ def trace_frames(
         total = len(buttons)
 
         for i, fr in enumerate(buttons):
+            if resets is not None and i < len(resets) and resets[i]:
+                reset_fn = getattr(env.em, "reset", None)
+                if callable(reset_fn):
+                    reset_fn()
+                else:
+                    env.reset()
             # Critical: do NOT call sanitize_action — TAS uses L+R / angles.
             env.step(action_array(fr))
             frame_i = i + 1
@@ -360,8 +375,7 @@ def trace_frames(
             if keep_series and series_stride > 0 and (frame_i % series_stride == 0):
                 ram = env.get_ram()
                 pad = int(ram[0x8B]) | int(ram[0x8C]) << 8
-                # On lsnes, the game's latched pad reflects the previous input frame.
-                series.append(FrameSample.from_state(state, names, pad, int(backend == "lsnes")))
+                series.append(FrameSample.from_state(state, names, pad, lag_offset))
 
             should_dump = False
             dump_reason = ""
@@ -431,6 +445,16 @@ def trace_frames(
                 "dump_every": dump_every,
                 "game": GAME,
                 "backend": backend,
+                "core_kind": spec.kind,
+                "library_name": getattr(env, "library_name", spec.display_name),
+                "library_version": getattr(env, "library_version", ""),
+                "screen_rate": (
+                    float(env.em.get_screen_rate())
+                    if hasattr(env.em, "get_screen_rate")
+                    else spec.fps_float
+                ),
+                "boot_idle_frames": spec.boot_idle_frames,
+                "input_lag_offset": lag_offset,
             },
         )
     finally:
