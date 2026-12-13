@@ -1,0 +1,210 @@
+{
+  "route_id": "super_norfair_rbo_v1",
+  "category": "Super Norfair v1.1 HELL Mode RBO (Ridley -> Draygon -> Phantoon -> Kraid -> Mother Brain)",
+  "rom": {
+    "name": "Super Norfair v1.1",
+    "source_url": "https://github.com/kennycason/super_metroid_editor/blob/main/projects/Super%20Norfair/Super%20Norfair-v1.1.ips",
+    "author": "Kenny Cason (Kentroid)",
+    "sha1": "9ec74495819dd474f61481af55d3196433cd531c",
+    "heat_preset": "HELL",
+    "heat_preset_ram_addr": "0x09EC",
+    "heat_preset_ram_value": 7
+  },
+  "boss_order": ["ridley", "draygon", "phantoon", "kraid"],
+  "macro_acts": [
+    {"act": 0, "name": "Power-on Boot into HEAT: HELL (Landing Site 0x91F8; Ceres skipped)", "rows": [0, 0]},
+    {"act": 1, "name": "Crateria & Blue Brinstar HELL Opening (Morph, 1st Missile, Blue E-Tank, Bombs, Terminator E-Tank -> Green Brinstar)", "rows": [1, 24]},
+    {"act": 2, "name": "Brinstar Core & Early Power Bombs (Reserve, Early Supers, Etecoon E-Tank/Supers, Main Shaft PB, Charge, Alpha/Beta PB, Spazer, Warehouse E-Tank)", "rows": null},
+    {"act": 3, "name": "Upper Norfair Hell Run (Hi-Jump E-Tank/Boots, Ice, Speed Booster, Wave, Norfair Reserve, E-Tank/Super prep)", "rows": null},
+    {"act": 4, "name": "Boss #1: Ridley First (Lower Norfair 20 E/s heat, Crystal Flashes, Wasteland PB, Ridley, Ridley E-Tank)", "rows": null},
+    {"act": 5, "name": "Boss #2: Draygon (Suitless Maridia 15 E/s, Botwoon + E-Tank, Draygon, Space Jump, Plasma Beam)", "rows": null},
+    {"act": 6, "name": "Boss #3: Phantoon (Forgotten Highway, Wrecked Ship 12 E/s, Phantoon, WS E-Tank, Gravity Suit, Ship Refill)", "rows": null},
+    {"act": 7, "name": "Boss #4: Kraid Last (6 E/s, Plasma+Spazer Quick Kill, skip empty Varia room -> Statues)", "rows": null},
+    {"act": 8, "name": "Tourian, Mother Brain & Escape (20 E/s, Dust Torizo bonus E-Tank, custom Baby Metroid, Mother Brain, Escape -> Gunship)", "rows": null}
+  ],
+  "legs": [
+    {
+      "row": 0,
+      "from_room": "0x0000",
+      "to_room": "0x91F8",
+      "from_name": "Boot",
+      "to_name": "Landing Site",
+      "notes": "Power-on -> File Select -> Option Mode -> HEAT: HELL ($09EC=7) -> Landing Site first controllable frame."
+    },
+    {
+      "row": 1,
+      "from_room": "0x91F8",
+      "to_room": "0x92FD",
+      "from_name": "Landing Site",
+      "to_name": "Parlor and Alcatraz"
+    },
+    {
+      "row": 2,
+      "from_room": "0x92FD",
+      "to_room": "0x96BA",
+      "from_name": "Parlor and Alcatraz",
+      "to_name": "Climb"
+    },
+    {
+      "row": 3,
+      "from_room": "0x96BA",
+      "to_room": "0x975C",
+      "from_name": "Climb",
+      "to_name": "Pit Room"
+    },
+    {
+      "row": 4,
+      "from_room": "0x975C",
+      "to_room": "0x97B5",
+      "from_name": "Pit Room",
+      "to_name": "Blue Brinstar Elevator"
+    },
+    {
+      "row": 5,
+      "from_room": "0x97B5",
+      "to_room": "0x9E9F",
+      "from_name": "Blue Brinstar Elevator",
+      "to_name": "Morph Ball Room"
+    },
+    {
+      "row": 6,
+      "from_room": "0x9E9F",
+      "to_room": "0x9F11",
+      "from_name": "Morph Ball Room",
+      "to_name": "Construction Zone",
+      "require_items_mask": "0x0004"
+    },
+    {
+      "row": 7,
+      "from_room": "0x9F11",
+      "to_room": "0xA107",
+      "from_name": "Construction Zone",
+      "to_name": "First Missile Room"
+    },
+    {
+      "row": 8,
+      "from_room": "0xA107",
+      "to_room": "0x9F11",
+      "from_name": "First Missile Room",
+      "to_name": "Construction Zone",
+      "min_max_missiles": 5
+    },
+    {
+      "row": 9,
+      "from_room": "0x9F11",
+      "to_room": "0x9F64",
+      "from_name": "Construction Zone",
+      "to_name": "Blue Brinstar Energy Tank Room",
+      "notes": "Super Norfair HELL divergence: spend 5 Missiles on the east red door for Blue Brinstar E-Tank (+ full heal to 199 HP) and Energy Recharge access."
+    },
+    {
+      "row": 10,
+      "from_room": "0x9F64",
+      "to_room": "0x9F11",
+      "from_name": "Blue Brinstar Energy Tank Room",
+      "to_name": "Construction Zone",
+      "min_max_missiles": 10,
+      "notes": "Super Norfair HELL survival: grab Blue Brinstar Missile (10M) and use the hack's new Energy Recharge Station at (43,37) to refill to 99/99 HP before climbing back to Bomb Torizo."
+    },
+    {
+      "row": 11,
+      "from_room": "0x9F11",
+      "to_room": "0x9E9F",
+      "from_name": "Construction Zone",
+      "to_name": "Morph Ball Room"
+    },
+    {
+      "row": 12,
+      "from_room": "0x9E9F",
+      "to_room": "0x97B5",
+      "from_name": "Morph Ball Room",
+      "to_name": "Blue Brinstar Elevator"
+    },
+    {
+      "row": 13,
+      "from_room": "0x97B5",
+      "to_room": "0x975C",
+      "from_name": "Blue Brinstar Elevator",
+      "to_name": "Pit Room"
+    },
+    {
+      "row": 14,
+      "from_room": "0x975C",
+      "to_room": "0x96BA",
+      "from_name": "Pit Room",
+      "to_name": "Climb"
+    },
+    {
+      "row": 15,
+      "from_room": "0x96BA",
+      "to_room": "0x92FD",
+      "from_name": "Climb",
+      "to_name": "Parlor and Alcatraz"
+    },
+    {
+      "row": 16,
+      "from_room": "0x92FD",
+      "to_room": "0x9879",
+      "from_name": "Parlor and Alcatraz",
+      "to_name": "Flyway"
+    },
+    {
+      "row": 17,
+      "from_room": "0x9879",
+      "to_room": "0x9804",
+      "from_name": "Flyway",
+      "to_name": "Bomb Torizo Room"
+    },
+    {
+      "row": 18,
+      "from_room": "0x9804",
+      "to_room": "0x9879",
+      "from_name": "Bomb Torizo Room",
+      "to_name": "Flyway",
+      "require_items_mask": "0x1004"
+    },
+    {
+      "row": 19,
+      "from_room": "0x9879",
+      "to_room": "0x92FD",
+      "from_name": "Flyway",
+      "to_name": "Parlor and Alcatraz"
+    },
+    {
+      "row": 20,
+      "from_room": "0x92FD",
+      "to_room": "0x990D",
+      "from_name": "Parlor and Alcatraz",
+      "to_name": "Terminator Room"
+    },
+    {
+      "row": 21,
+      "from_room": "0x990D",
+      "to_room": "0x99BD",
+      "from_name": "Terminator Room",
+      "to_name": "Green Pirates Shaft",
+      "min_max_health": 199
+    },
+    {
+      "row": 22,
+      "from_room": "0x99BD",
+      "to_room": "0x9969",
+      "from_name": "Green Pirates Shaft",
+      "to_name": "Lower Mushrooms"
+    },
+    {
+      "row": 23,
+      "from_room": "0x9969",
+      "to_room": "0x9938",
+      "from_name": "Lower Mushrooms",
+      "to_name": "Elevator To Green Brinstar"
+    },
+    {
+      "row": 24,
+      "from_room": "0x9938",
+      "to_room": "0x9AD9",
+      "from_name": "Elevator To Green Brinstar",
+      "to_name": "Green Brinstar Main Shaft"
+    }
+  ]
+}

@@ -23,7 +23,7 @@ from typing import Any, Callable, Sequence
 import numpy as np
 
 from retro_harness.fastcore.pool import SearchContext, get_pool
-from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
+from super_metroid.dev.common import SearchEnvFactory, env_rom_path, rollout_jobs, state_backend
 from super_metroid.ram import SuperMetroidState
 from super_metroid.routes.controller_common import require_room
 from super_metroid.routes.runtime import ControllerSession
@@ -490,7 +490,13 @@ def follow_pickup_leg(
         )
         n_jobs = rollout_jobs(backend, 0)
         skip_dsp = backend == "snes9x"
-        pool, owned = get_pool((backend, skip_dsp), n_jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
+        rom_path = env_rom_path(env)
+        pool_key = (backend, skip_dsp) if rom_path is None else (backend, skip_dsp, rom_path)
+        pool, owned = get_pool(
+            pool_key,
+            n_jobs,
+            SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=rom_path),
+        )
         hits: list[tuple] = []
         furthest = 0
         try:

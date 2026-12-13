@@ -44,6 +44,11 @@ SHARED_PRACTICE_ROM_TINYSTATES = (
 # Practice-hack ROM integration (contractor / repertoire capture only).
 PRACTICE_GAME = "SuperMetroid-Practice-Snes"
 PRACTICE_INTEGRATION_DIR = GAME_DIR / "custom_integrations" / PRACTICE_GAME
+# Super Norfair ROM hack (kennycason/super_metroid_editor) — build via
+# scripts/setup_super_norfair_rom.py.
+SUPER_NORFAIR_GAME = "SuperMetroid-SuperNorfair-Snes"
+SUPER_NORFAIR_ROM = REPO_DIR / "roms" / "SuperMetroid_SuperNorfair.sfc"
+SUPER_NORFAIR_INTEGRATION_DIR = GAME_DIR / "custom_integrations" / SUPER_NORFAIR_GAME
 PRACTICE_PRESET_ADDR_PATH = MAPS_DIR / "practice_preset_addresses.json"
 # Full practice-hack preset menu/save repertoire (JSON catalog).
 PRACTICE_REPERTOIRE_PATH = MAPS_DIR / "practice_repertoire.json"

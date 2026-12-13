@@ -9,6 +9,12 @@ The V5–V9 working notes are archived in
 
 ## Start here next session
 
+### Super Norfair v1.1 — HELL Mode RBO (new route, 2026-12-12)
+
+- **Setup & verified ROM:** Downloaded Kenny Cason's (*Kentroid*'s) `Super Norfair-v1.1.ips` from `kennycason/super_metroid_editor`, patched `roms/SuperMetroid_SuperNorfair.sfc` (`sha1=9ec74495...`), wired `custom_integrations/SuperMetroid-SuperNorfair-Snes` + [setup_super_norfair_rom.py](../scripts/setup_super_norfair_rom.py), and propagated `env_rom_path` through `routes/skills/tas_follow.py` and `routes/sniq_any/slices.py`.
+- **Verified power-on Clean stem (rows 0–15, `11,404f` / `189.75s`):** `recordings/speed_benchmarks/super_norfair_rbo_v1/super_norfair_rbo_r015_clean.{npz,json}` — `0` RAM writes, `0` state loads, `0` illegal opposing D-pad, `HEAT: HELL ($09EC=7)` and strict RBO boss order (`Ridley -> Draygon -> Phantoon -> Kraid`) asserted on every row. Includes power-on Option Mode `HEAT: HELL` boot (Ceres skipped by hack), Moonwalk-ON Parlor/Climb moonfalls, Morph Ball, First Missiles, Construction Zone red door, Blue Brinstar Missile (`10M`) + custom Energy Recharge Station (`99/99 HP`), Pit 5/5 grey-door clear (`M=9/10`), and Climb return to Parlor (`0x92FD`).
+- **Next:** Replace 2,016f `play_climb_to_parlor` (R15) with a faster wall-jump/searched Climb ascent (and keep `E>=80` leaving Pit R14) so Samus arrives in Parlor with `E>=55`, add Parlor → Gunship refill (`99/99, 10/10`) → Flyway → Bomb Torizo (`play_sn_bomb_torizo`) → Terminator E-Tank (`199/199`) → Green Brinstar (`0x9AD9`), then continue Acts 2–8 ([ROUTE_SUPER_NORFAIR_RBO.md](routes/ROUTE_SUPER_NORFAIR_RBO.md); remember in Act 8 Tourian to **freeze Baby Metroid for free Baby Skip and never kill it**).
+
 ### PRKD v7 pass-1 proof — 44:54.75 PASS (2026-12-12)
 
 **44:54.75 Ceres→Ship (`161,685f` for R1–R202; `183,645f` power-on→credits), `−6,957f` (`−1:55.95`) faster than audited PRKD v6 (`46:50.70`), smashing the sub-45:00 gate with ZERO detours and ZERO illegal D-pad inputs.**

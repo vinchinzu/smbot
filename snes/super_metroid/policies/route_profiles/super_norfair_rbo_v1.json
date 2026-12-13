@@ -1,0 +1,282 @@
+{
+  "policy_id": "super_norfair_rbo_v1",
+  "description": "Super Norfair v1.1 HELL Mode RBO (Ridley -> Draygon -> Phantoon -> Kraid -> Mother Brain) Clean live-skill route on snes9x.",
+  "route_variant": "super_norfair_rbo",
+  "rules": [
+    {
+      "rule_id": "sn_rbo_boot_hell",
+      "name": "Power-on boot into HEAT: HELL (Landing Site)",
+      "start_row": 0,
+      "end_row": 0,
+      "from_room": "0x0000",
+      "to_room": "0x91F8",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.boot:play_boot_hell_mode",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_landing_to_parlor",
+      "name": "Landing Site to Parlor fast dash",
+      "start_row": 1,
+      "end_row": 1,
+      "from_room": "0x91F8",
+      "to_room": "0x92FD",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.early_spine:play_landing_to_parlor_fast",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_parlor_descent",
+      "name": "Parlor first descent (Moonwalk-ON moonfall)",
+      "start_row": 2,
+      "end_row": 2,
+      "from_room": "0x92FD",
+      "to_room": "0x96BA",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_parlor_descent",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_climb_descent",
+      "name": "Climb first descent (Moonwalk-ON searched moonfall)",
+      "start_row": 3,
+      "end_row": 3,
+      "from_room": "0x96BA",
+      "to_room": "0x975C",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_climb_descent",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_pit_to_elevator",
+      "name": "Pit Room to Blue Brinstar Elevator",
+      "start_row": 4,
+      "end_row": 4,
+      "from_room": "0x975C",
+      "to_room": "0x97B5",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_pit_to_elevator",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_elevator_to_morph",
+      "name": "Blue Brinstar Elevator down to Morph Ball Room",
+      "start_row": 5,
+      "end_row": 5,
+      "from_room": "0x97B5",
+      "to_room": "0x9E9F",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_elevator_to_morph",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_morph_pickup",
+      "name": "Morph Ball pickup and exit to Construction Zone",
+      "start_row": 6,
+      "end_row": 6,
+      "from_room": "0x9E9F",
+      "to_room": "0x9F11",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_morph_pickup",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_cz_to_first_missile",
+      "name": "Construction Zone down to First Missile Room",
+      "start_row": 7,
+      "end_row": 7,
+      "from_room": "0x9F11",
+      "to_room": "0xA107",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_cz_to_first_missile",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_first_missile",
+      "name": "First Missile pickup and exit to Construction Zone",
+      "start_row": 8,
+      "end_row": 8,
+      "from_room": "0xA107",
+      "to_room": "0x9F11",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_first_missile",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_cz_to_blue_etank",
+      "name": "Construction Zone east red door to Blue Brinstar E-Tank Room",
+      "start_row": 9,
+      "end_row": 9,
+      "from_room": "0x9F11",
+      "to_room": "0x9F64",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_cz_to_blue_etank",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_blue_etank_and_missile",
+      "name": "Blue Brinstar ceiling E-Tank (199 HP) + Missile (10M) and return",
+      "start_row": 10,
+      "end_row": 10,
+      "from_room": "0x9F64",
+      "to_room": "0x9F11",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_blue_etank_and_missile",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_cz_return",
+      "name": "Construction Zone climb back to Morph Ball Room",
+      "start_row": 11,
+      "end_row": 11,
+      "from_room": "0x9F11",
+      "to_room": "0x9E9F",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_cz_return",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_morph_return",
+      "name": "Morph Ball Room return to Blue Brinstar Elevator",
+      "start_row": 12,
+      "end_row": 12,
+      "from_room": "0x9E9F",
+      "to_room": "0x97B5",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_morph_return",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_elevator_to_pit",
+      "name": "Blue Brinstar Elevator up to Pit Room",
+      "start_row": 13,
+      "end_row": 13,
+      "from_room": "0x97B5",
+      "to_room": "0x975C",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_elevator_to_pit",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_pit_return",
+      "name": "Pit Room return to Climb",
+      "start_row": 14,
+      "end_row": 14,
+      "from_room": "0x975C",
+      "to_room": "0x96BA",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_pit_return",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_climb_return",
+      "name": "Climb return to Parlor",
+      "start_row": 15,
+      "end_row": 15,
+      "from_room": "0x96BA",
+      "to_room": "0x92FD",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_climb_return",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_parlor_to_flyway",
+      "name": "Parlor climb to Flyway",
+      "start_row": 16,
+      "end_row": 16,
+      "from_room": "0x92FD",
+      "to_room": "0x9879",
+      "mode": "skill",
+      "target": "crateria.parlor_climb_to_flyway_tas",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_flyway_to_bt",
+      "name": "Flyway to Bomb Torizo Room",
+      "start_row": 17,
+      "end_row": 17,
+      "from_room": "0x9879",
+      "to_room": "0x9804",
+      "mode": "skill",
+      "target": "super_metroid.combat.bomb_torizo:play_flyway_to_bomb_torizo_tas",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_bomb_torizo",
+      "name": "Bomb Torizo fight + Bombs pickup",
+      "start_row": 18,
+      "end_row": 18,
+      "from_room": "0x9804",
+      "to_room": "0x9879",
+      "mode": "skill",
+      "target": "super_metroid.routes.super_norfair_rbo.opening:play_sn_bomb_torizo",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_flyway_return",
+      "name": "Flyway return to Parlor",
+      "start_row": 19,
+      "end_row": 19,
+      "from_room": "0x9879",
+      "to_room": "0x92FD",
+      "mode": "skill",
+      "target": "crateria.flyway_to_parlor_fast",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_parlor_alcatraz",
+      "name": "Parlor Alcatraz exit to Terminator Room",
+      "start_row": 20,
+      "end_row": 20,
+      "from_room": "0x92FD",
+      "to_room": "0x990D",
+      "mode": "skill",
+      "target": "crateria.parlor_alcatraz_tas",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_terminator_etank",
+      "name": "Terminator E-Tank (299 HP) to Green Pirates Shaft",
+      "start_row": 21,
+      "end_row": 21,
+      "from_room": "0x990D",
+      "to_room": "0x99BD",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_terminator_tas",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_green_pirates",
+      "name": "Green Pirates Shaft descent to Lower Mushrooms",
+      "start_row": 22,
+      "end_row": 22,
+      "from_room": "0x99BD",
+      "to_room": "0x9969",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_green_pirates_tas",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_lower_mushrooms",
+      "name": "Lower Mushrooms to Green Brinstar Elevator",
+      "start_row": 23,
+      "end_row": 23,
+      "from_room": "0x9969",
+      "to_room": "0x9938",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_lower_mushrooms_tas",
+      "enabled": true
+    },
+    {
+      "rule_id": "sn_rbo_green_elevator",
+      "name": "Green Brinstar Elevator down to Main Shaft",
+      "start_row": 24,
+      "end_row": 24,
+      "from_room": "0x9938",
+      "to_room": "0x9AD9",
+      "mode": "skill",
+      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_green_elevator_tas",
+      "enabled": true
+    }
+  ]
+}

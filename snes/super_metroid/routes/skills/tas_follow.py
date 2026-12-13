@@ -603,7 +603,7 @@ def play_tas_room(
     zero when the next room does not follow the movie. ``join`` starts at the
     closest of that many opening trace entries, for a leg that begins mid-room.
     """
-    from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
+    from super_metroid.dev.common import SearchEnvFactory, env_rom_path, rollout_jobs, state_backend
 
     env = getattr(session, "env", None)
     if env is None:
@@ -631,7 +631,13 @@ def play_tas_room(
     doors: list[tuple] = []
     n_jobs = rollout_jobs(backend, jobs)
     skip_dsp = backend == "snes9x"
-    pool, owned = get_pool((backend, skip_dsp), n_jobs, SearchEnvFactory(backend, skip_dsp=skip_dsp))
+    rom_path = env_rom_path(env)
+    pool_key = (backend, skip_dsp) if rom_path is None else (backend, skip_dsp, rom_path)
+    pool, owned = get_pool(
+        pool_key,
+        n_jobs,
+        SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=rom_path),
+    )
     try:
         with SearchContext(ref) as (ctx_id, ctx_path):
             for number, step in enumerate(steps, start=1):
