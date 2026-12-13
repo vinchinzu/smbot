@@ -193,7 +193,7 @@ def play_business_ice_lip_to_cathedral(
     roll is a Super, and collects it on the way (+21f from the row-91 entry).
     """
     from super_metroid.routes.kpdr.wave.searched import block_addr, cap_open
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     label = "business_ice_lip_to_cathedral"
     require_room(session, ROOM_BUSINESS, label)
@@ -201,15 +201,18 @@ def play_business_ice_lip_to_cathedral(
     cap = cap_open(block_addr(232, 872, 16))
     supers = session.state.super_missiles
     farm = _lip_zeela_super(supers) if supers < 1 else {"watch": (), "reward": ()}
+    door_guide = (
+        (39, 907), (78, 865), (111, 837), (134, 845), (152, 843), (180, 873), (225, 907), (245, 907),
+    )
+    door_chords = with_pumps((
+        "-", "R", "L", "R+B", "R+A", "R+B+A", "X",
+        "R+X", "R+B+X", "R+A+X", "R+B+A+X",
+        *(("A", "L+A", "r", "r+X", "r+R+X", "r+A+X", "D+X", "l+X") if supers < 1 else ()),
+    ))
     door = BeamSpec(
         room=ROOM_BUSINESS,
-        guide=((39, 907), (78, 865), (111, 837), (134, 845), (152, 843), (180, 873), (225, 907),
-               (245, 907)),
-        chords=(
-            "-", "R", "L", "R+B", "R+A", "R+B+A", "X",
-            "R+X", "R+B+X", "R+A+X", "R+B+A+X",
-            *(("A", "L+A", "r", "r+X", "r+R+X", "r+A+X", "D+X", "l+X") if supers < 1 else ()),
-        ),
+        guide=door_guide,
+        chords=door_chords,
         goal="door",
         goal_x=(216, 255),
         goal_y=(875, 924),
@@ -217,9 +220,11 @@ def play_business_ice_lip_to_cathedral(
         chunk=2,
         width=280 if supers < 1 else 220,
         per_cell=24,
-        tube=72.0 if supers < 1 else 64.0,
-        max_frames=260 if supers < 1 else 180,
+        tube=72.0 if supers < 1 else 58.0,
+        speed_weight=6.0 if supers < 1 else 8.0,
+        max_frames=260 if supers < 1 else 160,
         no_damage=True,
+        smooth=True,
         watch=cap["watch"] + farm["watch"],
         reward=cap["reward"] + farm["reward"],
     )

@@ -740,7 +740,7 @@ _SEARCH_DOUBLE_TAPS = ("", "UP", "R")
 class PhantoonSearchConfig:
     """Beam size and scoring weights for :func:`search_phantoon_fight`."""
 
-    width: int = 128
+    width: int = 112
     intro_width: int = 48
     macro_frames: int = 8
     max_frames: int = 12_000
@@ -762,9 +762,9 @@ class PhantoonSearchConfig:
     quota_super: float = 0.14
     quota_min_hp: float = 0.25
     max_damage_level_share: float = 0.72
-    unbiased_kill_grace: int = 30
-    min_exit_energy: int = 135
-    min_exit_missiles: int = 9
+    unbiased_kill_grace: int = 45
+    min_exit_energy: int = 150
+    min_exit_missiles: int = 5
     boss_bit_grace_frames: int = 1_500
 
 
@@ -1181,9 +1181,9 @@ def _volleys(w: _Window, length: int) -> list[tuple[int, ...]]:
     if farm:
         for move in (0, _LEFT, _RIGHT, _RUN | _LEFT, _RUN | _RIGHT, _JUMP, _JUMP | _LEFT, _JUMP | _RIGHT):
             choices.append((move | (_CANCEL if n.selected else 0),) + (move,) * (length - 1))
-        for move in (0, _UP, _DIAG, _LEFT, _RIGHT, _JUMP | _UP, _JUMP | _DIAG):
+        for move in (0, _UP, _DIAG, _LEFT, _RIGHT, _RUN | _LEFT, _RUN | _RIGHT, _JUMP | _UP, _JUMP | _DIAG):
             choices.append(tuple(
-                move | (_CANCEL if i == 0 and n.selected else _FIRE if i % 6 == 1 else 0)
+                move | (_CANCEL if i == 0 and n.selected else _FIRE if i % 5 == 1 else 0)
                 for i in range(length)
             ))
         if want_charge and w.wait <= 70:
@@ -1207,6 +1207,9 @@ def _volleys(w: _Window, length: int) -> list[tuple[int, ...]]:
         if n.missiles == 0 or w.pending > 0 or w.bias != 0 or n.func == FUNC_FIG8_SETTLE or strong_beam:
             for move in (0, toward, _UP):
                 choices.append((move | _CANCEL,) + (move,) * (length - 1))
+            if n.missiles == 0 and n.boss_hp <= 240 and n.func in _BURST and length >= 3:
+                for move in (0, toward, _UP, _DIAG):
+                    choices.append((move | _CANCEL, move | _FIRE) + (move,) * (length - 2))
     elif n.selected == 2:
         for move in (0, toward, _RUN | toward):
             choices.append((move | _CANCEL,) + (move,) * (length - 1))
@@ -1223,8 +1226,12 @@ def _volleys(w: _Window, length: int) -> list[tuple[int, ...]]:
         adx = abs(w.tx - n.x)
         dy = n.y - w.ty
         if n.selected == 0:
-            aims = (0, _UP, _DIAG, toward, _JUMP | _UP, _JUMP | _DIAG)
-            times = (first,)
+            if n.boss_hp - 600 * n.supers <= 240 and n.missiles == 0 and n.func in _BURST:
+                aims = (0, toward, _UP, _DIAG, _JUMP | toward, _JUMP | _UP, _JUMP | _DIAG)
+                times = (first, first + 2)
+            else:
+                aims = (0, _UP, _DIAG, toward, _JUMP | _UP, _JUMP | _DIAG)
+                times = (first,)
         else:
             aim_list = [0, toward, _RUN | toward, _JUMP | toward]
             if dy > 16:
@@ -1340,7 +1347,9 @@ def _rank_window(w: _Window, target: tuple[int, int] | None) -> float:
     stock = n.missiles + 6 * n.supers + (w.shots if firing_burst else 0)
     super_bonus = min(n.supers, 2) * 130 if n.boss_hp > 600 else min(n.supers, 1) * 130
     score = (2500 - n.boss_hp) * 1.35 + min(stock, (n.boss_hp + 99) // 100) * 38 + stock * 6 + super_bonus
-    score += (115 if w.bias == 0 else 0) + min(n.health, 52) * 2.1 + min(n.health, 120) * 0.25
+    score += (140 if w.bias == 0 and n.health >= 30 else 0) + min(n.health, 52) * 2.1 + min(n.health, 120) * 0.25
+    if n.boss_hp <= 700 and (n.health >= 50 or (n.health >= 30 and w.bias == 0)):
+        score += 120
     score += w.loot * 8 + w.pending * 14 + (140 - w.distance) * 0.35
     if (w.beams & 0x1000) and (w.beams & 0x000F) and n.selected == 0:
         score += min(n.charge, CHARGE_FULL) * 1.4
@@ -1368,6 +1377,8 @@ def _rank_window(w: _Window, target: tuple[int, int] | None) -> float:
             if n.body_timer > 1:
                 elapsed = 360 - n.body_timer
                 score += 120 - max(0, elapsed - 45) * 3.5
+                if elapsed > 100:
+                    score -= (elapsed - 100) * 6.0
                 if w.cap_dmg >= 200 and n.missiles >= 4 and elapsed < 90:
                     score += min(170, abs(w.tx - n.x)) * 0.7
             else:
@@ -1386,7 +1397,13 @@ def _pick_windows(candidates: list, width: int) -> list:
     cells: Counter = Counter()
     seen = set()
 
+    def _stalled(c) -> bool:
+        n = c[2].node
+        return n.func == FUNC_SWOOP_OPAQUE and 1 < n.body_timer < 260
+
     def take(c, cap_override: int | None = None):
+        if len(chosen) >= width:
+            return
         w = c[2]
         n = w.node
         swoop_stage = 0 if n.func != FUNC_SWOOP_OPAQUE else (1 if n.body_timer > 1 else 2)
@@ -1404,51 +1421,60 @@ def _pick_windows(candidates: list, width: int) -> list:
             cells[cell] += 1
             chosen.append(c)
 
-    # Quota 0 (15% when low HP / biased): preserve surviving & healed branches so E=18 entries never wipe.
-    low_hp = any(c[2].node.health <= 40 or c[2].bias != 0 for c in ranked[: min(16, len(ranked))])
-    if low_hp:
-        safe = sorted(
-            ranked,
-            key=lambda c: (-(c[2].bias == 0), -(c[2].node.health >= 50), -c[2].node.health, -_rank_window(c[2], c[3])),
-        )
-        for c in safe:
-            if len(chosen) >= (width * 3) // 20:
-                break
-            take(c, max(5, width // 5))
+    non_stalled = [c for c in ranked if not _stalled(c)]
 
-    # Quota 1: Active burst windows (exclude stalled swoops >100f with bt>1)
-    burst = [
-        c for c in ranked
-        if c[2].node.func in _BURST
-        and not (c[2].node.func == FUNC_SWOOP_OPAQUE and 1 < c[2].node.body_timer < 260)
-    ]
-    q1_super = len(chosen) + (width * 3) // 20
+    # Quota 1: Active burst windows (Supers + Doppler stun-lock)
+    burst = [c for c in non_stalled if c[2].node.func in _BURST]
     for c in burst:
-        if len(chosen) >= q1_super:
+        if len(chosen) >= width // 5:
             break
         if c[2].node.selected == 2:
             take(c)
-    q1_end = len(chosen) + (width * 3) // 20
+    q1_end = len(chosen) + width // 5
     for c in burst:
         if len(chosen) >= q1_end:
             break
         take(c, max(5, width // 5))
 
     # Quota 2: Lowest boss HP (drives 1-round kill and high Round-1 damage)
-    by_hp = sorted(ranked, key=lambda c: (c[2].node.boss_hp, -_rank_window(c[2], c[3])))
+    by_hp = sorted(non_stalled, key=lambda c: (c[2].node.boss_hp, -_rank_window(c[2], c[3])))
     q2_end = len(chosen) + width // 5
     for c in by_hp:
         if len(chosen) >= q2_end:
             break
         take(c, max(5, width // 5))
 
+    # Protect unbiased (E>=30, b=0) branches after the first burst (hp<=1900) so
+    # Round-2 flame drops stay unbiased and the killing blow yields full death drops.
+    unb_fin = [c for c in non_stalled if c[2].node.boss_hp <= 1900 and _unbiased_death_ok(c[2])]
+    if unb_fin:
+        unb_fin.sort(key=lambda c: (c[2].wait > 260, c[2].node.boss_hp // 100, -_rank_window(c[2], c[3])))
+        qu_end = len(chosen) + width // 8
+        for c in unb_fin:
+            if len(chosen) >= qu_end:
+                break
+            take(c, max(5, width // 5))
+
+    # Quota 3: Closed-phase Fast-wait branches (wait<=260 -> Fast 60f Round 2!)
     closed = [c for c in ranked if c[2].node.func in _CLOSED]
-    closed.sort(key=lambda c: (c[2].node.boss_hp > 1500, c[2].wait, c[2].node.boss_hp // 200, -_rank_window(c[2], c[3])))
+    closed.sort(
+        key=lambda c: (
+            c[2].wait > 260,
+            c[2].node.boss_hp - 600 * c[2].node.supers > 1500,
+            c[2].wait // 20,
+            c[2].node.boss_hp // 200,
+            -_rank_window(c[2], c[3]),
+        )
+    )
     q3_end = len(chosen) + width // 5
     for c in closed:
         if len(chosen) >= q3_end:
             break
         take(c, max(6, width // 4))
+    for c in non_stalled:
+        if len(chosen) >= width:
+            break
+        take(c)
     for c in ranked:
         if len(chosen) >= width:
             break
@@ -1462,7 +1488,16 @@ def _unbiased_death_ok(w: _Window) -> bool:
 
 def _kill_rank(c: tuple) -> tuple:
     w, n = c[2], c[2].node
-    return (_unbiased_death_ok(w), 1 if 96 <= w.tx < 160 else 0, n.health >= 50, n.supers, n.missiles, n.health)
+    return (
+        _unbiased_death_ok(w),
+        n.health >= 95,
+        1 if 96 <= w.tx < 160 else 0,
+        n.health >= 50,
+        n.health // 15,
+        n.supers,
+        n.missiles,
+        n.health,
+    )
 
 
 def _drop_supply(ram: Any) -> tuple[int, int, int, int]:
@@ -1499,7 +1534,7 @@ def _death_wait_mask(ram: Any, f: int) -> int:
             px = _u16(ram, ADDR_PROJ_X + i)
             if 16 < px < 240 and (near_px is None or abs(px - sx) < abs(near_px - sx)):
                 near_px = px
-    if hp < 50 and near_px is not None and not has_flame and abs(near_px - sx) > 6:
+    if hp < 150 and near_px is not None and not has_flame and abs(near_px - sx) > 6:
         return (_RIGHT if near_px > sx else _LEFT) | _RUN
     if has_flame:
         return (_UP | _FIRE) if (f % 4) < 2 else _UP
@@ -1550,10 +1585,10 @@ def _search_doppler(
     try:
         slots.put(0, start)
         seq, w = pool.apply(_round_start, ((slots.path, cfg.max_frames),))
+        beam: list[tuple] = [(0, seq, seq, w, None)]
         if log:
             log(f"phantoon doppler start f={len(seq)} fn=0x{w.node.func:04x} w={w.wait} "
                 f"E={w.node.health} M={w.node.missiles} S={w.node.supers}")
-        beam = [(0, seq, seq, w, None)]
         frame, bank, restores = len(seq), 1, 1
         best = 2501
         biased_fallback: list[PhantoonPlan] = []
@@ -1561,9 +1596,22 @@ def _search_doppler(
         best_unbiased: tuple[tuple, list[PhantoonPlan], str] | None = None
         unbiased_frame: int | None = None
         while frame < cfg.max_frames:
-            all_long = all(b[3].wait > 70 for b in beam)
-            length = min(15 if all_long else 5, cfg.max_frames - frame)
-            width = max(48, cfg.intro_width) if all_long else cfg.width
+            if best_unbiased is None and frame >= 1060:
+                if all(
+                    (b[3].node.func in _CLOSED and frame + b[3].wait + 35 > cfg.max_frames)
+                    or (
+                        frame >= 1220
+                        and b[3].node.boss_hp
+                        > max(0, cfg.max_frames - frame - (b[3].wait if b[3].node.func in _CLOSED else 0)) * 12
+                        + 600 * (b[3].node.supers + 1)
+                    )
+                    for b in beam
+                ):
+                    break
+            all_very_long = all(b[3].node.func == FUNC_FIG8_MOVE and b[3].wait > 180 for b in beam)
+            all_mid = all(b[3].node.func in (_FADE, _HIDDEN, FUNC_FIG8_MOVE) and b[3].wait > 90 for b in beam)
+            length = min(15 if all_very_long else (8 if all_mid else 5), cfg.max_frames - frame)
+            width = max(48, cfg.intro_width) if all_very_long else cfg.width
             batch = [
                 (slots.path, src, last, slots.slot(bank, i), length, tgt)
                 for i, (src, last, _, _, tgt) in enumerate(beam)
@@ -1591,25 +1639,35 @@ def _search_doppler(
                 if unbiased:
                     pool_cands, seen_k = [], set()
                     for c in unbiased:
-                        k_sig = (c[2].node.rng, c[2].tx // 16, c[2].node.supers)
+                        k_sig = (c[2].node.rng, c[2].tx // 16, c[2].node.supers, c[2].node.health // 20)
                         if k_sig not in seen_k:
                             seen_k.add(k_sig)
                             pool_cands.append(c)
-                        if len(pool_cands) >= max(keep, 36):
+                        if len(pool_cands) >= max(keep, 48):
                             break
                     sjobs = [(slots.path, beam[i][0], beam[i][1], masks, cfg.min_exit_energy, cfg.min_exit_missiles)
                              for i, masks, _, _ in pool_cands]
                     dscores = pool.map(_scout_death_drops, sjobs, chunksize=1)
-                    ranked_kills = sorted(zip(dscores, pool_cands), key=lambda x: (x[0], _kill_rank(x[1])), reverse=True)
+                    def _dkey(ds_t: tuple[int, int, int, int, int]) -> tuple:
+                        s_v, pb_v, e_v, m_v, df_v = ds_t
+                        ok = int(s_v >= 4 and pb_v >= 3 and m_v >= 5 and e_v >= 140)
+                        return (ok, min(s_v, 4), min(pb_v, 3), min(m_v, 5), min(e_v, 150), s_v, pb_v, e_v, m_v, df_v)
+                    ranked_kills = sorted(zip(dscores, pool_cands), key=lambda x: (_dkey(x[0]), _kill_rank(x[1])), reverse=True)
                     picked = [c for _, c in ranked_kills[:keep]]
                     ds, bw = ranked_kills[0][0], picked[0][2]
                     plans = [PhantoonPlan(_buttons(beam[i][2] + masks), cw.node, restores) for i, masks, cw, _ in picked]
                     msg = (f"phantoon doppler KILL f={frame} E={bw.node.health} bias={bw.bias} M={bw.node.missiles} "
-                           f"S={bw.node.supers} px={bw.tx} drops(S={ds[0]} PB={ds[1]} E~={ds[2]} df={-ds[4]}) ({len(unbiased)} unbiased)")
+                           f"S={bw.node.supers} px={bw.tx} drops(S={ds[0]} PB={ds[1]} E~={ds[2]} M~={ds[3]} df={-ds[4]}) ({len(unbiased)} unbiased)")
                     unbiased_frame = frame if unbiased_frame is None else unbiased_frame
-                    if best_unbiased is None or ds[:4] > best_unbiased[0][:4]:
+                    if best_unbiased is None or _dkey(ds) > _dkey(best_unbiased[0]):
                         best_unbiased = (ds, plans, msg)
-                    if (ds[0] >= 4 and ds[1] >= 5 and ds[2] >= 115 and ds[3] >= 7) or frame - unbiased_frame >= 20:
+                    best_ok = (
+                        best_unbiased[0][0] >= 4
+                        and best_unbiased[0][1] >= 3
+                        and best_unbiased[0][2] >= 140
+                        and best_unbiased[0][3] >= 5
+                    )
+                    if best_ok or frame - unbiased_frame >= 60:
                         if out_drops is not None:
                             out_drops.append(best_unbiased[0])
                         if log:
@@ -1619,15 +1677,13 @@ def _search_doppler(
                     biased_kill_frame = frame
                     biased_fallback = [PhantoonPlan(_buttons(beam[i][2] + masks), cw.node, restores) for i, masks, cw, _ in kills[:keep]]
                     if log:
-                        log(f"phantoon doppler biased kill f={frame} E={kills[0][2].node.health}, checking {cfg.unbiased_kill_grace}f grace")
-                if best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 20:
+                        log(f"phantoon doppler biased kill f={frame} E={kills[0][2].node.health}, continuing for unbiased kill")
+                if best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 60:
                     if out_drops is not None:
                         out_drops.append(best_unbiased[0])
                     if log:
                         log(best_unbiased[2])
                     return best_unbiased[1]
-                if best_unbiased is None and biased_kill_frame is not None and frame - biased_kill_frame >= cfg.unbiased_kill_grace:
-                    return biased_fallback
                 candidates = [c for c in candidates if c[2].node.boss_hp > 0]
                 if not candidates:
                     if best_unbiased is not None:
@@ -1637,7 +1693,7 @@ def _search_doppler(
                             log(best_unbiased[2])
                         return best_unbiased[1]
                     return biased_fallback
-            elif best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 20:
+            elif best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 60:
                 if out_drops is not None:
                     out_drops.append(best_unbiased[0])
                 if log:
@@ -1656,6 +1712,12 @@ def _search_doppler(
                 log(f"f{frame} low{low} {n.func:04x} hp{n.boss_hp} E{n.health} b{fast_b[3].bias} "
                     f"M{n.missiles} S{n.supers} w{fast_b[3].wait} n={len(beam)}")
             best = min(best, low)
+        if best_unbiased is not None:
+            if out_drops is not None:
+                out_drops.append(best_unbiased[0])
+            if log:
+                log(best_unbiased[2])
+            return best_unbiased[1]
         return biased_fallback
     finally:
         slots.close()
@@ -1665,12 +1727,12 @@ def _search_doppler(
 
 
 def scout_phantoon_fast_entry(
-    start: bytes, *, max_frames: int = 1_550, rom_path: str | None = None,
+    start: bytes, *, max_frames: int = 1_460, width: int = 112, rom_path: str | None = None,
 ) -> tuple[int, tuple[int, int, int, int, int]] | None:
     """Check whether a candidate Phantoon entry achieves an unbiased 2-round kill within ``max_frames``."""
     drops: list[tuple[int, int, int, int, int]] = []
     plans = _search_doppler(
-        start, PhantoonSearchConfig(max_frames=max_frames), 1, None,
+        start, PhantoonSearchConfig(width=width, max_frames=max_frames), 1, None,
         rom_path=rom_path, out_drops=drops,
     )
     if not plans or not drops:
@@ -1714,7 +1776,7 @@ def _wait_death_and_position(
 _EXIT_CHORDS = (
     0, _LEFT, _LEFT | _RUN, _RIGHT, _RIGHT | _RUN, _JUMP,
     _LEFT | _JUMP, _LEFT | _JUMP | _RUN, _RIGHT | _JUMP, _RIGHT | _JUMP | _RUN,
-    _LEFT | _FIRE, _LEFT | _JUMP | _FIRE, _LEFT | _JUMP | _RUN | _FIRE,
+    _LEFT | _FIRE, _LEFT | _RUN | _FIRE, _LEFT | _JUMP | _FIRE, _LEFT | _JUMP | _RUN | _FIRE,
 )
 
 
@@ -1752,8 +1814,9 @@ def _exit_expand(job: tuple) -> tuple:
 
 
 def play_phantoon_fast_exit(
-    session: ControllerSession, *, min_energy: int = 125, min_missiles: int = 9,
-    width: int = 96, chunk: int = 4, max_frames: int = 440, jobs: int = 0,
+    session: ControllerSession, *, min_energy: int = 140, min_missiles: int = 5,
+    min_supers: int = 4, min_pbs: int = 3,
+    width: int = 96, chunk: int = 3, max_frames: int = 320, jobs: int = 0,
     rom_path: str | None = None,
 ) -> SuperMetroidState | None:
     """Joint beam search after ``boss_bit``: grab needed death drops & exit left door fast."""
@@ -1774,11 +1837,12 @@ def play_phantoon_fast_exit(
     have0 = tuple(_u16(ram0, a) for a in (0x09C2, 0x09C6, 0x09CA, 0x09CE))
     cap0 = tuple(_u16(ram0, a) for a in (0x09C4, 0x09C8, 0x09CC, 0x09D0))
     avail = _drop_supply(ram0)
+    avail_e = max(0, avail[0] - (5 if avail[0] >= 20 else 0))
     target = (
-        min(cap0[0], max(have0[0], min(min_energy, have0[0] + avail[0]))),
+        min(cap0[0], max(have0[0], min(min_energy, have0[0] + avail_e))),
         min(cap0[1], max(have0[1], min(min_missiles, have0[1] + avail[1]))),
-        min(cap0[2], have0[2] + avail[2]),
-        min(cap0[3], have0[3] + avail[3]),
+        min(cap0[2], max(have0[2], min(min_supers, have0[2] + avail[2]))),
+        min(cap0[3], max(have0[3], min(min_pbs, have0[3] + avail[3]))),
     )
     n_jobs = rollout_jobs("snes9x", jobs)
     resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)

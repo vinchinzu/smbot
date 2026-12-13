@@ -152,7 +152,7 @@ def _hatch_trial_worker(job: tuple[bytes, int, int, int, int, int]) -> tuple[boo
             elif not grounded:
                 mask |= _DN
                 down_held += 1
-                if pose in (23, 24, 45, 46) and down_held >= 1:
+                if pose in (23, 24, 45, 46):
                     mask |= _X
         env.em.step_mask(mask)
         seq.append(mask)
@@ -160,122 +160,134 @@ def _hatch_trial_worker(job: tuple[bytes, int, int, int, int, int]) -> tuple[boo
 
 
 def _play_ws_main_searched(session: ControllerSession, label: str) -> SuperMetroidState:
-    """Fast searched Main Shaft descent + PB pit + worker-raced Super floor hatch."""
+    """Fast searched Main Shaft descent + early r100 PB + beam-grate pit + mid-air Super hatch."""
     from retro_harness.fastcore.pool import get_pool
     from super_metroid.dev.common import SearchEnvFactory, rollout_jobs
+    from super_metroid.routes.kpdr.wrecked_ship.gravity_run import _blocks
 
     env = session.env
     st0 = session.state
     e0, s0, pb0 = int(st0.health), int(st0.super_missiles), int(st0.power_bombs)
 
-    # Leg 1a: Entry (1063, 907) -> mid-shaft (1045..1125, 1280..1365).
-    here = (int(st0.samus_x), int(st0.samus_y))
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_WS_MAIN,
-            guide=(here, (1152, 965), (1048, 1045), (1060, 1083), (1155, 1185), (1060, 1295)),
-            chords=_RUN_DESC_CHORDS,
-            goal_x=(1045, 1125),
-            goal_y=(1280, 1365),
-            chunk=3,
-            width=192,
-            per_cell=36,
-            tube=76.0,
-            no_damage=True,
-            max_frames=300,
-        ),
-        label=f"{label}_upper",
-    )
-
-    # Pre-select Power Bomb while starting the rightward run of Leg 1b (0 extra frames).
-    for i in range(8):
+    # Pre-select Power Bomb during the initial rightward run (0 extra frames).
+    for i in range(6):
         if int(session.state.selected_item) == _WEAPON_PB:
             break
         btns = ["RIGHT", "B"] + (["SELECT"] if i % 2 == 0 else [])
         hold(session, 1, *btns, reason=f"{label}_sel_pb")
 
-    # Leg 1b: Mid-shaft -> left grate top (1065..1105, 1655..1692).
+    # Leg 1: Continuous chunk=2 arm-pumped run descent all the way to the r100 slope PB zone.
     here = (int(session.state.samus_x), int(session.state.samus_y))
     play_beam(
         session,
         BeamSpec(
             room=ROOM_WS_MAIN,
-            guide=(here, (1195, 1429), (1239, 1475), (1202, 1547), (1070, 1605), (1085, 1682)),
-            chords=_MORPH_DESC_CHORDS,
-            goal_x=(1065, 1105),
-            goal_y=(1655, 1692),
-            chunk=3,
-            width=160,
-            per_cell=32,
-            tube=76.0,
+            guide=(
+                here,
+                (1152, 965),
+                (1048, 1045),
+                (1060, 1083),
+                (1155, 1185),
+                (1060, 1295),
+                (1195, 1429),
+                (1239, 1475),
+                (1202, 1547),
+                (1110, 1605),
+            ),
+            chords=_RUN_DESC_CHORDS,
+            goal_x=(1092, 1135),
+            goal_y=(1590, 1622),
+            chunk=2,
+            width=260,
+            per_cell=36,
+            tube=88.0,
+            speed_weight=6.0,
             no_damage=True,
-            max_frames=260,
+            lookahead_segs=2,
+            max_frames=400,
+            extra_frames=4,
         ),
-        label=f"{label}_lower",
+        label=f"{label}_descent",
     )
 
-    # Morph & lay 1 PB on left grate (y >= 1672), then item-cancel to beam.
-    for i in range(50):
+    # Morph & lay 1 early PB on the r100 slope (y >= 1606, x ~ 1100..1120) so its blast opens
+    # all 7 pit blocks (r106..r112) while Samus drops through r101 and shoots r106/r107.
+    for i in range(36):
         st = session.state
         if int(st.power_bombs) < pb0:
             break
-        dx = "LEFT" if st.samus_x > 1089 else ("RIGHT" if st.samus_x < 1080 else "")
-        btns = [dx] if dx else []
+        btns = ["LEFT"] if st.samus_x > 1105 else []
         if int(st.selected_item) != _WEAPON_PB and i % 2 == 0:
             btns.append("SELECT")
         if not is_morph(int(st.pose)) and i % 2 == 0:
             btns.append("DOWN")
-        elif is_morph(int(st.pose)) and int(st.selected_item) == _WEAPON_PB and int(st.samus_y) >= 1672 and i % 2 == 1:
+        elif is_morph(int(st.pose)) and int(st.selected_item) == _WEAPON_PB and int(st.samus_y) >= 1606 and i % 2 == 1:
             btns.append("X")
         hold(session, 1, *btns, reason=f"{label}_lay_pb")
     if int(session.state.power_bombs) >= pb0:
         raise RuntimeError(f"{label}: failed to lay Power Bomb: {session.state}")
     if int(session.state.selected_item) != 0:
-        hold(session, 1, "Y", reason=f"{label}_cancel_pb")
+        hold(session, 1, "LEFT", "Y", reason=f"{label}_cancel_pb")
 
-    # Reactive morphed drop through left hole -> tunnel -> right pit exit, pre-selecting Super.
-    for i in range(250):
-        st = session.state
-        if int(st.samus_y) >= 1830:
-            break
-        x, y = int(st.samus_x), int(st.samus_y)
-        btns = []
-        if not is_morph(int(st.pose)):
-            if i % 2 == 0:
-                btns.append("DOWN")
-        elif y < 1715:
-            if x > 1094:
-                btns.append("LEFT")
-            elif x < 1086:
-                btns.append("RIGHT")
-        elif y < 1775:
-            btns.append("RIGHT")
-        else:
-            if x < 1228:
-                btns.append("RIGHT")
-            elif x > 1236:
-                btns.append("LEFT")
-        if y >= 1745 and int(st.selected_item) != WEAPON_SUPER and i % 2 == 0:
-            btns.append("SELECT" if int(st.selected_item) < WEAPON_SUPER else "Y")
-        hold(session, 1, *btns, reason=f"{label}_pit")
-
-    # Leg 3a: Dodge Covern & position cleanly above green floor hatch (stay morphed past lip).
+    # Leg 2: Drop through r101, open r106/r107/r109 early while PB fuse burns, and exit pit.
+    pit_cells = ((67, 106), (67, 107), (68, 109), (74, 109), (74, 110), (76, 111), (75, 112))
+    pit_w, pit_r = _blocks(96, pit_cells, 80.0)
     here = (int(session.state.samus_x), int(session.state.samus_y))
     play_beam(
         session,
         BeamSpec(
             room=ROOM_WS_MAIN,
-            guide=(here, (1180, 1900), (1152, 1945)),
-            chords=("-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "U", "U+L", "U+L+B"),
-            goal_x=(1132, 1172),
-            goal_y=(1905, 1965),
-            chunk=3,
-            width=112,
-            per_cell=28,
-            tube=96.0,
+            guide=(here, (1070, 1630), (1085, 1689), (1085, 1748), (1150, 1752), (1228, 1756), (1228, 1835)),
+            chords=("-", "L", "R", "L+B", "R+B", "A", "U/-", "U+L/-", "U+R/-", "D/-", "D+R", "D+L", "D+X", "R+X", "D+R+X", "l+X"),
+            goal_x=(1185, 1255),
+            goal_y=(1810, 1885),
+            chunk=2,
+            width=260,
+            per_cell=36,
+            tube=80.0,
+            speed_weight=6.0,
             no_damage=True,
-            max_frames=120,
+            lookahead_segs=2,
+            max_drop=96,
+            max_frames=220,
+            extra_frames=4,
+            watch=((0x0CE6, 8), (0x0CEA, 16)) + pit_w,
+            reward=pit_r,
+        ),
+        label=f"{label}_pit",
+    )
+
+    # Cleanly unmorph & select Super while drifting left out of the pit.
+    for i in range(10):
+        st = session.state
+        unm_ok = not is_morph(int(st.pose)) and int(st.pose) not in (61, 62)
+        if unm_ok and int(st.selected_item) == WEAPON_SUPER:
+            break
+        btns = ["LEFT"]
+        if int(st.selected_item) != WEAPON_SUPER and i % 2 == 0:
+            btns.append("SELECT" if int(st.selected_item) < WEAPON_SUPER else "Y")
+        if not unm_ok and i % 2 == 0:
+            btns.append("UP")
+        hold(session, 1, *btns, reason=f"{label}_prep_super")
+
+    # Leg 3a: Dash unmorphed (no D) into the chute above the green floor hatch, dodging Covern.
+    here = (int(session.state.samus_x), int(session.state.samus_y))
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_WS_MAIN,
+            guide=(here, (1180, 1885), (1152, 1920)),
+            chords=with_pumps(("-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "U/-")),
+            goal_x=(1132, 1172),
+            goal_y=(1875, 1945),
+            chunk=2,
+            width=160,
+            per_cell=32,
+            tube=96.0,
+            speed_weight=6.0,
+            no_damage=True,
+            max_frames=100,
+            extra_frames=4,
         ),
         label=f"{label}_approach_hatch",
     )
@@ -290,8 +302,8 @@ def _play_ws_main_searched(session: ControllerSession, label: str) -> SuperMetro
     jobs = [
         (snap, e0, s0, xt, hl, wp)
         for xt in (1138, 1152, 1166)
-        for hl in (0, 6, 10, 14)
-        for wp in (0, 3, 6, 10)
+        for hl in (0, 4, 8, 12)
+        for wp in (0, 2, 5, 9)
     ]
     try:
         res = pool.map(_hatch_trial_worker, jobs, chunksize=4)

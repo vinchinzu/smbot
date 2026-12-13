@@ -119,14 +119,15 @@ def play_spazer_top_to_west(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_spazer_top_to_west_fast(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 74 (0xA408 -> 0xCF54): fast beam climb to r6 c8, bomb shaft drop, east exit."""
-    from super_metroid.routes.controller_common import ensure_beam_ready, ensure_morph
+    """PRKD Row 74 (0xA408 -> 0xCF54): fast beam climb to r6 c8, bomb shaft drop + mid-air unmorph, arm-pump exit."""
+    from super_metroid.routes.controller_common import ensure_beam_ready, is_morph
     from super_metroid.routes.kpdr.rooms import ROOM_WEST_TUNNEL
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     label = "spazer_top_to_west_fast"
     require_room(session, ROOM_BELOW_SPAZER, label)
-    unmorph(session)
+    if is_morph(session.state.pose):
+        unmorph(session)
     ensure_beam_ready(session, label=label)
 
     b_c9 = 0x10002 + 2 * (6 * 32 + 9)
@@ -149,23 +150,37 @@ def play_spazer_top_to_west_fast(session: ControllerSession) -> SuperMetroidStat
             width=220,
             per_cell=30,
             tube=110.0,
-            max_frames=240,
+            max_frames=200,
             watch=((b_c9, 0x1000),),
             reward=((b_c9, 0x1000, 0, 160.0),),
             no_damage=True,
-            smooth=True,
+            smooth=False,
         ),
         label=f"{label}_top",
     )
 
-    ensure_morph(session)
+    # Fast morph + align to r6 c8 (x=135..136) + lay bomb + unmorph mid-air during shaft fall!
+    dn_prev = False
+    up_prev = False
     bombed = False
     for f in range(220):
         st = session.state
-        if st.samus_y >= 340:
+        if st.samus_y >= 380 and st.vertical_direction == 0 and not is_morph(st.pose):
             break
         if st.samus_y < 140:
-            if st.samus_x > 136:
+            if not is_morph(st.pose):
+                if st.pose in (55, 56):
+                    hold(session, 1, reason=f"{label}_mwait")
+                    dn_prev = False
+                else:
+                    btns = [] if dn_prev else ["DOWN"]
+                    if not btns and st.samus_x > 137:
+                        btns = ["LEFT"]
+                    elif not btns and st.samus_x < 134:
+                        btns = ["RIGHT"]
+                    hold(session, 1, *btns, reason=f"{label}_morph")
+                    dn_prev = not dn_prev
+            elif st.samus_x > 136:
                 hold(session, 1, "LEFT", reason=f"{label}_align_l")
             elif st.samus_x < 135:
                 hold(session, 1, "RIGHT", reason=f"{label}_align_r")
@@ -174,32 +189,40 @@ def play_spazer_top_to_west_fast(session: ControllerSession) -> SuperMetroidStat
                 bombed = True
             else:
                 hold(session, 1, reason=f"{label}_wait_bomb")
+        elif st.samus_y >= 285 and (is_morph(st.pose) or st.pose in (39, 40, 55, 56)):
+            btns = ["UP"] if (not up_prev and st.pose not in (55, 56)) else []
+            up_prev = not up_prev
+            hold(session, 1, *btns, reason=f"{label}_unmorph_air")
         else:
-            hold(session, 1, reason=f"{label}_fall")
+            up_prev = False
+            hold(session, 1, *(("RIGHT", "B") if st.samus_y >= 340 and not is_morph(st.pose) else ()), reason=f"{label}_fall")
     if session.state.samus_y < 340:
         raise TimeoutError(f"{label}: shaft drop failed: {session.state}")
-    unmorph(session)
+    if is_morph(session.state.pose):
+        unmorph(session)
 
     st = session.state
     spec_exit = BeamSpec(
         room=ROOM_BELOW_SPAZER,
         guide=((st.samus_x, st.samus_y), (220, 395), (340, 395), (440, 395), (500, 395)),
-        chords=("-", "R", "R+B", "R+A", "R+B+A", "X", "R+X", "R+B+X", "R+A+X", "R+B+A+X"),
+        chords=with_pumps(("-", "R", "R+B", "R+A", "R+B+A", "X", "R+X", "R+B+X", "R+A+X", "R+B+A+X")),
         goal="door",
         goal_x=(470, 512),
         goal_y=(340, 420),
         chunk=3,
-        width=200,
+        width=240,
         per_cell=30,
         tube=120.0,
-        max_frames=260,
+        speed_weight=5.0,
+        max_frames=220,
+        extra_frames=4,
         watch=((b_east_door, 0x1000),),
-        reward=((b_east_door, 0x1000, 0, 140.0),),
+        reward=((b_east_door, 0x1000, 8, 60.0), (b_east_door, 0x1000, 0, 140.0)),
         max_damage=15,
         energy_weight=12.0,
-        smooth=True,
+        smooth=False,
     )
-    return play_door_leg(session, (spec_exit,), ROOM_WEST_TUNNEL, label=f"{label}_exit", settle_frames=320)
+    return play_door_leg(session, (spec_exit,), ROOM_WEST_TUNNEL, label=f"{label}_exit", keep=2, settle_frames=320)
 
 
 __all__ = [

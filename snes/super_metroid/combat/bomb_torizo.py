@@ -445,6 +445,22 @@ def _stand_or_face(state: SuperMetroidState, stand_x: int, dx: int, slack: int =
     return None
 
 
+def _fast_ram(env: Any) -> Any:
+    ram = getattr(env, "wram", None)
+    return env.get_ram() if ram is None else ram
+
+
+def _step_fast(env: Any, names: tuple[str, ...], cache: dict[tuple[str, ...], Any]) -> None:
+    act = cache.get(names)
+    if act is None:
+        act = snes_action(*names)
+        cache[names] = act
+    env.em.set_button_mask(act, 0)
+    env.em.step()
+    if getattr(env, "wram", None) is None:
+        env.data.update_ram()
+
+
 def _orb_harvest_rollout(
     env: Any,
     *,
@@ -452,80 +468,124 @@ def _orb_harvest_rollout(
     fire_mod: int,
     fire_phase: int,
     aim_up_only: bool,
+    jmp_t: int | None = None,
+    jmp_h: int = 16,
+    pre_shoot: bool = True,
     duration: int = 84,
-) -> tuple[tuple[int, int, int], tuple[tuple[int, int], ...], list[tuple[str, ...]]]:
-    """Run one short orb-shooting rollout to align $05E5 orb-death missile drops."""
+    cache: dict[tuple[str, ...], Any] | None = None,
+) -> tuple[tuple[int, int, int, int], tuple[tuple[int, int], ...], list[tuple[str, ...]]]:
+    """Run one short orb-shooting (or mid-air orb-catch) rollout to align $05E5 drops."""
+    if cache is None:
+        cache = {}
     actions: list[tuple[str, ...]] = []
     sel_cd, last_mf = 0, -99
     for t in range(duration):
-        st = parse_env_state(env, mode="nav")
-        ram = env.get_ram()
-        if st.enemy0_hp == 0 or st.health <= 0:
+        ram = _fast_ram(env)
+        e0hp = _u16(ram, 0x0F8C)
+        hp_s = _u16(ram, 0x09C2)
+        if e0hp == 0 or hp_s <= 0:
             break
-        orbs = [(ox, oy) for ox, oy in _read_torizo_orbs(ram) if 110 <= ox <= 205 and oy < 145]
-        dx = st.enemy0_x - st.samus_x
-        move = _stand_or_face(st, stand_x, dx, slack=4)
+        sx = _u16(ram, 0x0AF6)
+        sy = _u16(ram, 0x0AFA)
+        fac = int(ram[0x0A1E]) & 0xFF
+        m = _u16(ram, 0x09C6)
+        sel = _u16(ram, 0x09D2)
+        e0x = _u16(ram, 0x0F7A)
+        orbs = [(ox, oy) for ox, oy in _read_torizo_orbs(ram) if 110 <= ox <= 210 and oy < 150]
+        dx = e0x - sx
         names: list[str] = []
-        if move is not None:
-            names = move
+        if jmp_t is not None and jmp_t <= t < jmp_t + jmp_h:
+            names = ["A", "UP"]
+            if t % fire_mod == fire_phase:
+                names.append("X")
+        elif sx > stand_x + (2 if jmp_t is not None else 4):
+            names = ["LEFT", "B"] if jmp_t is not None else ["LEFT"]
+        elif sx < stand_x - (2 if jmp_t is not None else 4):
+            names = ["RIGHT", "B"] if jmp_t is not None else ["RIGHT"]
+        elif (fac == FACING_RIGHT) != (dx >= 0):
+            names = ["RIGHT" if dx >= 0 else "LEFT"]
         elif orbs:
-            if st.selected_item != 0:
+            if sel != 0:
                 if sel_cd == 0:
                     names, sel_cd = ["Y"], 2
             else:
-                ox, _ = min(orbs, key=lambda o: abs(o[0] - st.samus_x))
-                names = [_orb_aim_button(ox - st.samus_x, aim_up_only=aim_up_only)]
+                ox, _ = min(orbs, key=lambda o: abs(o[0] - sx))
+                names = [_orb_aim_button(ox - sx, aim_up_only=aim_up_only)]
                 if t % fire_mod == fire_phase:
                     names.append("X")
-        elif st.missiles > 0:
-            if st.selected_item != 1:
+        elif m > 0 and jmp_t is None:
+            if sel != 1:
                 if sel_cd == 0:
                     names, sel_cd = ["SELECT"], 2
             else:
                 names = ["R"]
-                if _missile_fire_ready(ram, dx, st.samus_y, t, last_mf):
+                if _missile_fire_ready(ram, dx, sy, t, last_mf):
                     names.append("X")
                     last_mf = t
-        elif st.selected_item != 0:
+        elif sel != 0:
             if sel_cd == 0:
                 names, sel_cd = ["Y"], 2
-        else:
+        elif pre_shoot:
             names = ["R", "X"] if t % 2 == 0 else ["R"]
+        else:
+            names = ["R"]
         if sel_cd > 0:
             sel_cd -= 1
         step_names = tuple(dict.fromkeys(names))
         actions.append(step_names)
-        env.step(snes_action(*step_names))
-    ram = env.get_ram()
-    st = parse_env_state(env, mode="nav")
+        _step_fast(env, step_names, cache)
+    ram = _fast_ram(env)
+    sx = _u16(ram, 0x0AF6)
+    m = _u16(ram, 0x09C6)
+    e0hp = _u16(ram, 0x0F8C)
     m_drops = tuple(
         sorted(
             (x, y)
             for k, x, y in _read_torizo_drops(ram)
-            if k == _DROP_KIND_MISSILE and 100 <= x <= 195 and 80 <= y <= 185
+            if k == _DROP_KIND_MISSILE and 95 <= x <= 215 and 75 <= y <= 190
         )
     )
     score = (
-        len(m_drops) + st.missiles // 2,
-        -st.enemy0_hp,
-        -sum(abs(x - st.samus_x) for x, _ in m_drops),
+        2 * len(m_drops) + m,
+        m,
+        -e0hp,
+        -sum(abs(x - sx) for x, _ in m_drops),
     )
     return score, m_drops, actions
 
 
 def _reactive_kill_rollout(
-    env: Any, *, stand_x: int, grab_cap: int, max_frames: int
+    env: Any,
+    *,
+    stand_x: int,
+    grab_cap: int,
+    max_frames: int,
+    lead_bonus: int = 0,
+    p2_hold_init: int = 0,
+    track_close: bool = False,
+    cache: dict[tuple[str, ...], Any] | None = None,
 ) -> tuple[int, int, int, list[tuple[str, ...]]]:
     """Reactive Missile + orb-farm + Phase-2 crumble controller until HP == 0."""
+    if cache is None:
+        cache = {}
     actions: list[tuple[str, ...]] = []
     last_mf, sel_cd, in_p2, p2_hold = -99, 0, False, 0
     for t in range(max_frames):
-        st = parse_env_state(env, mode="nav")
-        ram = env.get_ram()
-        if st.health <= 0:
+        ram = _fast_ram(env)
+        hp_s = _u16(ram, 0x09C2)
+        e0hp = _u16(ram, 0x0F8C)
+        if hp_s <= 0:
             return 9999, 800, 0, actions
-        if st.enemy0_hp == 0:
-            return t, 0, st.health, actions
+        if e0hp == 0:
+            return t, 0, hp_s, actions
+        sx = _u16(ram, 0x0AF6)
+        sy = _u16(ram, 0x0AFA)
+        vdir = int(ram[0x0B36]) & 0xFF
+        fac = int(ram[0x0A1E]) & 0xFF
+        m = _u16(ram, 0x09C6)
+        max_m = _u16(ram, 0x09C8)
+        sel = _u16(ram, 0x09D2)
+        e0x = _u16(ram, 0x0F7A)
         drops = _read_torizo_drops(ram)
         m_drops = [(x, y) for k, x, y in drops if k == _DROP_KIND_MISSILE]
         e_drops = [(x, y) for k, x, y in drops if k in _DROP_KINDS_ENERGY]
@@ -534,51 +594,77 @@ def _reactive_kill_rollout(
         if flash >= 20:
             in_p2 = True
         elif in_p2 and flash == 0:
-            in_p2, p2_hold = False, 8
+            in_p2, p2_hold = False, p2_hold_init
         elif p2_hold > 0:
             p2_hold -= 1
         p2_inv = in_p2 or p2_hold > 0
-        dx = st.enemy0_x - st.samus_x
+        dx = e0x - sx
         names: list[str] = []
 
-        need_m = st.missiles < st.max_missiles and st.enemy0_hp > max(40, 100 * st.missiles)
+        need_m = m < max_m and e0hp > max(40, 100 * m)
         want_grab = need_m and bool(m_drops) and (
-            st.missiles == 0 or p2_inv or (st.missiles <= grab_cap and len(m_drops) >= 2)
+            m == 0 or p2_inv or (m <= grab_cap and len(m_drops) >= 2)
         )
-        want_heal = st.health < 45 and bool(e_drops)
+        want_heal = hp_s < 45 and bool(e_drops)
 
-        if st.missiles > 0 and not want_grab and not want_heal and not p2_inv:
-            if st.selected_item != 1:
+        if m > 0 and not want_grab and not want_heal and not p2_inv:
+            if sel != 1:
                 if sel_cd == 0:
                     names, sel_cd = ["SELECT"], 2
             else:
-                move = _stand_or_face(st, stand_x, dx, slack=8)
-                if move is not None:
-                    names = move
+                tx_s = min(stand_x, e0x - 36) if track_close else stand_x
+                slack = 6 if track_close else 8
+                if sx > tx_s + slack:
+                    names = ["LEFT", "B"] if track_close else ["LEFT"]
+                elif sx < tx_s - slack:
+                    names = ["RIGHT", "B"] if track_close else ["RIGHT"]
+                elif (fac == FACING_RIGHT) != (dx >= 0):
+                    names = ["RIGHT" if dx >= 0 else "LEFT"]
                 else:
-                    if st.samus_y >= 175:
+                    if sy >= 175:
                         names.append("R")
-                    if _missile_fire_ready(ram, dx, st.samus_y, t, last_mf):
+                    lead = (
+                        max(0, (abs(dx) - 20) // 7 + lead_bonus)
+                        if lead_bonus
+                        else max(0, (abs(dx) - 24) // 8)
+                    )
+                    if (
+                        sy >= 152
+                        and flash <= lead
+                        and _active_samus_missiles(ram) == 0
+                        and t - last_mf >= 6
+                    ):
                         names.append("X")
                         last_mf = t
         elif want_grab or want_heal:
             pool = m_drops if want_grab else e_drops
-            tx, ty = min(pool, key=lambda d: abs(d[0] - st.samus_x) + abs(d[1] - st.samus_y))
-            names = _chase_drop_buttons(st, tx, ty)
-        elif st.selected_item != 0:
+            tx, ty = min(pool, key=lambda d: abs(d[0] - sx) + abs(d[1] - sy))
+            if sx > tx + 4:
+                names.append("LEFT")
+            elif sx < tx - 4:
+                names.append("RIGHT")
+            if ty < sy - 10 and (vdir == 0 or (vdir == 1 and sy > ty + 4)):
+                names.append("A")
+        elif p2_inv and m > 0 and sel != 1:
+            if sel_cd == 0:
+                names, sel_cd = ["SELECT"], 2
+        elif sel != 0 and not p2_inv:
             if sel_cd == 0:
                 names, sel_cd = ["Y"], 2
         else:
-            move = _stand_or_face(st, stand_x, dx, slack=4)
-            if move is not None:
-                names = move
-            elif orbs and st.missiles == 0:
-                ox, _ = min(orbs, key=lambda o: abs(o[0] - st.samus_x))
-                names = [_orb_aim_button(ox - st.samus_x, aim_up_only=False)]
+            if sx > stand_x + 4:
+                names = ["LEFT"]
+            elif sx < stand_x - 4:
+                names = ["RIGHT"]
+            elif (fac == FACING_RIGHT) != (dx >= 0):
+                names = ["RIGHT" if dx >= 0 else "LEFT"]
+            elif orbs and m == 0:
+                ox, _ = min(orbs, key=lambda o: abs(o[0] - sx))
+                names = [_orb_aim_button(ox - sx, aim_up_only=False)]
                 if t % 2 == 0:
                     names.append("X")
             else:
-                if st.samus_y >= 175:
+                if sy >= 175:
                     names.append("R")
                 if t % 2 == 0:
                     names.append("X")
@@ -586,9 +672,9 @@ def _reactive_kill_rollout(
             sel_cd -= 1
         step_names = tuple(dict.fromkeys(names))
         actions.append(step_names)
-        env.step(snes_action(*step_names))
-    st = parse_env_state(env, mode="nav")
-    return 9999, st.enemy0_hp, st.health, actions
+        _step_fast(env, step_names, cache)
+    ram = _fast_ram(env)
+    return 9999, _u16(ram, 0x0F8C), _u16(ram, 0x09C2), actions
 
 
 def _search_rng_adaptive_kill(session: ControllerSession) -> None:
@@ -598,53 +684,107 @@ def _search_rng_adaptive_kill(session: ControllerSession) -> None:
         return
     saved = env.em.get_state()
     best_actions: list[tuple[str, ...]] | None = None
+    cache: dict[tuple[str, ...], Any] = {}
     try:
-        stage3a: list[tuple[tuple[int, int, int], int, list[tuple[str, ...]]]] = []
-        seen_clouds: set[tuple[tuple[tuple[int, int], ...], int]] = set()
-        for stand_x in (148, 154, 160):
-            for fire_mod, fire_phase in ((2, 0), (2, 1), (3, 0), (3, 1), (3, 2)):
-                for aim_up_only in (False, True):
-                    env.em.set_state(saved)
-                    score, m_drops, acts = _orb_harvest_rollout(
-                        env, stand_x=stand_x, fire_mod=fire_mod,
-                        fire_phase=fire_phase, aim_up_only=aim_up_only,
-                    )
-                    cloud_key = (m_drops, score[1])
-                    if cloud_key not in seen_clouds:
-                        seen_clouds.add(cloud_key)
-                        stage3a.append((score, stand_x, acts))
-        stage3a.sort(key=lambda item: item[0], reverse=True)
+        # Stage 3a: mid-air orb-catch seeds first (fast ~206f kill across live $05E5 RNG).
+        jump_seeds: list[tuple[tuple[int, int, int, int], int, list[tuple[str, ...]]]] = []
+        seen_clouds: set[tuple[tuple[tuple[int, int], ...], int, int, int, bool]] = set()
+        for stand_x in (168, 170, 174):
+            for jmp_t in (10, 12, 16):
+                for fire_phase in (0, 1):
+                    for pre_shoot in (True, False):
+                        env.em.set_state(saved)
+                        if getattr(env, "wram", None) is None:
+                            env.data.update_ram()
+                        score, m_drops, acts = _orb_harvest_rollout(
+                            env, stand_x=stand_x, fire_mod=2, fire_phase=fire_phase,
+                            aim_up_only=True, jmp_t=jmp_t, jmp_h=16, pre_shoot=pre_shoot,
+                            duration=64, cache=cache,
+                        )
+                        ck = (m_drops, score[1], score[2], stand_x, True)
+                        if ck not in seen_clouds and score[0] >= 4:
+                            seen_clouds.add(ck)
+                            jump_seeds.append((score, stand_x, acts))
+        jump_seeds.sort(key=lambda item: item[0], reverse=True)
 
         best_tot, best_key = 380, None
-        for _, stand_x, acts3a in stage3a[:5]:
-            for cut in (36, 52, 68, 84):
+        # Evaluate top mid-air orb-catch seeds first (cuts best_tot down to ~206f immediately!).
+        for _, stand_x, acts3a in jump_seeds[:8]:
+            for cut in (24, 28, 34, 44):
                 cut_eff = min(cut, len(acts3a))
-                for grab_cap in (0, 2):
-                    budget = min(380, best_tot - cut_eff)
+                for lead_bonus in (3, 4, 0):
+                    budget = min(320, best_tot - cut_eff)
                     if budget <= 10:
                         continue
                     env.em.set_state(saved)
+                    if getattr(env, "wram", None) is None:
+                        env.data.update_ram()
                     for step_names in acts3a[:cut_eff]:
-                        env.step(snes_action(*step_names))
+                        _step_fast(env, step_names, cache)
                     tk, rem_hp, hp_s, acts3b = _reactive_kill_rollout(
-                        env, stand_x=stand_x, grab_cap=grab_cap, max_frames=budget
+                        env, stand_x=stand_x, grab_cap=0, max_frames=budget,
+                        lead_bonus=lead_bonus, p2_hold_init=0, track_close=True, cache=cache,
                     )
                     tot = cut_eff + tk if tk < 9999 else 9999
                     best_tot = min(best_tot, tot)
                     key = (tot, rem_hp, -hp_s)
                     if best_key is None or key < best_key:
                         best_key, best_actions = key, acts3a[:cut_eff] + acts3b
+
+        # Standing fallback seeds (only run if mid-air catch didn't find a fast <=235f kill).
+        if best_tot > 235:
+            stand_seeds: list[tuple[tuple[int, int, int, int], int, list[tuple[str, ...]]]] = []
+            for stand_x in (148, 154, 160):
+                for fire_mod, fire_phase in ((2, 0), (2, 1), (3, 0), (3, 1), (3, 2)):
+                    for aim_up_only in (False, True):
+                        env.em.set_state(saved)
+                        if getattr(env, "wram", None) is None:
+                            env.data.update_ram()
+                        score, m_drops, acts = _orb_harvest_rollout(
+                            env, stand_x=stand_x, fire_mod=fire_mod,
+                            fire_phase=fire_phase, aim_up_only=aim_up_only, cache=cache,
+                        )
+                        ck = (m_drops, score[1], score[2], stand_x, False)
+                        if ck not in seen_clouds:
+                            seen_clouds.add(ck)
+                            stand_seeds.append((score, stand_x, acts))
+            stand_seeds.sort(key=lambda item: item[0], reverse=True)
+            for _, stand_x, acts3a in stand_seeds[:4]:
+                for cut in (36, 52, 68, 84):
+                    cut_eff = min(cut, len(acts3a))
+                    for grab_cap in (0, 2):
+                        budget = min(380, best_tot - cut_eff)
+                        if budget <= 10:
+                            continue
+                        env.em.set_state(saved)
+                        if getattr(env, "wram", None) is None:
+                            env.data.update_ram()
+                        for step_names in acts3a[:cut_eff]:
+                            _step_fast(env, step_names, cache)
+                        tk, rem_hp, hp_s, acts3b = _reactive_kill_rollout(
+                            env, stand_x=stand_x, grab_cap=grab_cap, max_frames=budget,
+                            lead_bonus=0, p2_hold_init=8, track_close=False, cache=cache,
+                        )
+                        tot = cut_eff + tk if tk < 9999 else 9999
+                        best_tot = min(best_tot, tot)
+                        key = (tot, rem_hp, -hp_s)
+                        if best_key is None or key < best_key:
+                            best_key, best_actions = key, acts3a[:cut_eff] + acts3b
     finally:
         env.em.set_state(saved)
+        env.data.update_ram()
 
     for step_names in best_actions or ():
         hold(session, 1, *step_names, reason="bomb_torizo_rng_kill")
     if session.state.enemy0_hp > 0 and not bomb_torizo_boss_bit_set(env):
         cont_saved = env.em.get_state()
         try:
-            _, _, _, extra = _reactive_kill_rollout(env, stand_x=154, grab_cap=1, max_frames=2_400)
+            _, _, _, extra = _reactive_kill_rollout(
+                env, stand_x=154, grab_cap=1, max_frames=2_400, p2_hold_init=8, cache=cache,
+            )
         finally:
             env.em.set_state(cont_saved)
+            env.data.update_ram()
         for step_names in extra:
             hold(session, 1, *step_names, reason="bomb_torizo_reactive_finish")
             if session.state.enemy0_hp == 0 or bomb_torizo_boss_bit_set(env):
@@ -655,38 +795,162 @@ def _search_rng_adaptive_kill(session: ControllerSession) -> None:
         raise RuntimeError(f"Bomb Torizo fight timed out: {session.state}")
 
 
+def _rollout_fast_exit(
+    env: Any,
+    snap: bytes,
+    *,
+    wait_x: int,
+    pre_jmp: int,
+    need_m: int,
+    max_frames: int = 165,
+    cache: dict[tuple[str, ...], Any] | None = None,
+) -> tuple[int, int, int, list[tuple[str, ...]]] | None:
+    """From ~35f before boss=1, test positioning at wait_x + pre-jump sprint-exit."""
+    if cache is None:
+        cache = {}
+    env.em.set_state(snap)
+    if getattr(env, "wram", None) is None:
+        env.data.update_ram()
+    actions: list[tuple[str, ...]] = []
+    boss_f: int | None = None
+    cap_hit = False
+    for dt in range(max_frames):
+        ram = _fast_ram(env)
+        gs = _u16(ram, 0x0998)
+        m = _u16(ram, 0x09C6)
+        hp_s = _u16(ram, 0x09C2)
+        if gs != 8:
+            return (dt, m, hp_s, actions) if m >= need_m else None
+        sx = _u16(ram, 0x0AF6)
+        sy = _u16(ram, 0x0AFA)
+        vdir = int(ram[0x0B36]) & 0xFF
+        fac = int(ram[0x0A1E]) & 0xFF
+        sel = _u16(ram, 0x09D2)
+        plm = _u16(ram, _ADDR_BT_DOOR_PLM_IP)
+        if boss_f is None and bomb_torizo_boss_bit_set(env):
+            boss_f = dt
+        if boss_f is not None and plm >= 0xBAC0:
+            cap_hit = True
+        names: list[str] = []
+        if sel != 0:
+            names = ["Y"]
+        elif boss_f is None:
+            if pre_jmp and dt >= 35 - pre_jmp:
+                names = ["LEFT"]
+                if vdir == 0 or (vdir == 1 and sy > 134):
+                    names.append("A")
+            elif sx > wait_x + 3:
+                names = ["LEFT", "B"]
+            elif sx < wait_x - 3:
+                names = ["RIGHT", "B"]
+            elif fac == FACING_RIGHT:
+                names = ["LEFT"]
+        else:
+            if not cap_hit and sy >= 165 and sx >= 62:
+                names = ["LEFT", "B", "R", "X"] if dt % 2 == 0 else ["LEFT", "B", "R"]
+            else:
+                names = ["LEFT", "B"] if sx > 38 else ["LEFT"]
+                if sx <= 104 and (vdir == 0 or (vdir == 1 and sy > 134)):
+                    names.append("A")
+                if not cap_hit and dt % 2 == 0:
+                    names.append("X")
+        k = tuple(dict.fromkeys(names))
+        actions.append(k)
+        _step_fast(env, k, cache)
+    return None
+
+
 def _harvest_death_drops_and_exit(
     session: ControllerSession, *, min_exit_missiles: int | None = None
 ) -> SuperMetroidState:
-    """Wait out death explosion near drops, sweep exit missiles, and TAS-exit to Flyway."""
+    """Sweep leftover drops during death explosion, live-search fast boss=1 exit, and settle in Flyway."""
     env = session.env  # type: ignore[attr-defined]
-    wait_x = max(100, min(155, session.state.enemy0_x - 30))
     need_m = (
         min(5, session.state.max_missiles)
         if min_exit_missiles is None
         else min(min_exit_missiles, session.state.max_missiles)
     )
+    # Phase A: sweep leftover drops during the first 340f of Torizo's 375f death explosion
+    # and pre-position near x=88 facing left with Beam selected.
+    for tick in range(340):
+        st = session.state
+        if st.room_id == ROOM_FLYWAY and st.game_state == 8 and not st.door_transition:
+            return st
+        if bomb_torizo_boss_bit_set(env):
+            break
+        ram = env.get_ram()
+        drops = _read_torizo_drops(ram)
+        m_drops = [(x, y) for k, x, y in drops if k == _DROP_KIND_MISSILE]
+        names: list[str] = []
+        if st.missiles < need_m and m_drops:
+            tx, ty = min(m_drops, key=lambda d: abs(d[0] - st.samus_x) + abs(d[1] - st.samus_y))
+            names = _chase_drop_buttons(st, tx, ty)
+        elif st.selected_item != 0:
+            names = ["Y"]
+        else:
+            target_pre = 58 if st.missiles >= need_m else 92
+            if st.samus_x > target_pre + 4:
+                names = ["LEFT", "B"]
+            elif st.samus_x < target_pre - 4:
+                names = ["RIGHT", "B"]
+            elif st.facing == FACING_RIGHT:
+                names = ["LEFT"]
+        hold(session, 1, *names, reason="bomb_torizo_death_prepos")
+
+    # Phase B: short bounded live lookahead (~0.3s) over (wait_x, pre_jmp) to grab exit missiles
+    # in stride at boss=1 and shoot the raised west door on the first unlock frame!
+    if not bomb_torizo_boss_bit_set(env):
+        snap = env.em.get_state()
+        cache: dict[tuple[str, ...], Any] = {}
+        best_exit: tuple[int, int, list[tuple[str, ...]]] | None = None
+        try:
+            cands = (
+                (58, 14), (68, 14), (74, 14), (80, 12), (84, 14), (92, 12),
+                (96, 14), (104, 0), (108, 0), (108, 14), (116, 0), (120, 14),
+            )
+            for wait_x, pre_jmp in cands:
+                budget = best_exit[0] if best_exit is not None else 155
+                got = _rollout_fast_exit(
+                    env, snap, wait_x=wait_x, pre_jmp=pre_jmp,
+                    need_m=need_m, max_frames=budget, cache=cache,
+                )
+                if got is not None:
+                    dt, _m, hp_s, acts = got
+                    if best_exit is None or (dt, -hp_s) < (best_exit[0], -best_exit[1]):
+                        best_exit = (dt, hp_s, acts)
+        finally:
+            env.em.set_state(snap)
+            env.data.update_ram()
+        if best_exit is not None:
+            for step_names in best_exit[2]:
+                hold(session, 1, *step_names, reason="bomb_torizo_fast_flyway_exit")
+            for _ in range(280):
+                st = session.state
+                if st.room_id == ROOM_FLYWAY and st.game_state == 8 and not st.door_transition:
+                    return st
+                hold(session, 1, "LEFT", "B", reason="bomb_torizo_flyway_settle")
+            raise RuntimeError(f"Bomb Torizo missed settled Flyway: {session.state}")
+
+    # Phase C: reactive fallback if none of the sprint-exits collected need_m in stride.
     unlock_tick: int | None = None
-    for tick in range(900):
+    cap_hit = False
+    for tick in range(560):
         st = session.state
         if st.room_id == ROOM_FLYWAY and st.game_state == 8 and not st.door_transition:
             return st
         ram = env.get_ram()
+        plm = _u16(ram, _ADDR_BT_DOOR_PLM_IP)
         if unlock_tick is None and bomb_torizo_boss_bit_set(env):
             unlock_tick = tick
+        if unlock_tick is not None and plm >= 0xBAC0:
+            cap_hit = True
         drops = _read_torizo_drops(ram)
         m_drops = [(x, y) for k, x, y in drops if k == _DROP_KIND_MISSILE]
         e_drops = [(x, y) for k, x, y in drops if k in _DROP_KINDS_ENERGY]
-        names: list[str] = []
-
+        names = []
         if unlock_tick is None:
-            if st.missiles < need_m and m_drops:
-                tx, ty = min(m_drops, key=lambda d: abs(d[0] - st.samus_x) + abs(d[1] - st.samus_y))
-                names = _chase_drop_buttons(st, tx, ty)
-            else:
-                target_wait = 96 if st.missiles >= need_m and st.health >= 70 else max(100, min(132, wait_x))
-                names = _stand_or_face(st, target_wait, -1, slack=4) or []
-        elif st.missiles < need_m and m_drops and (tick - unlock_tick) < 135:
+            names = ["Y"] if st.selected_item != 0 else []
+        elif st.missiles < need_m and m_drops and (tick - unlock_tick) < 120:
             tx, ty = min(
                 m_drops,
                 key=lambda d: (
@@ -696,27 +960,24 @@ def _harvest_death_drops_and_exit(
                 ),
             )
             names = _chase_drop_buttons(st, tx, ty)
-        elif st.health < 70 and e_drops and (tick - unlock_tick) < 90:
+            if "LEFT" in names or "RIGHT" in names:
+                names.append("B")
+        elif st.health < 55 and e_drops and (tick - unlock_tick) < 60:
             tx, ty = min(e_drops, key=lambda d: abs(d[0] - st.samus_x) + abs(d[1] - st.samus_y))
             names = _chase_drop_buttons(st, tx, ty)
         elif st.selected_item != 0:
             names = ["Y"]
+        elif not cap_hit and st.samus_y >= 165 and st.samus_x >= 62:
+            names = ["LEFT", "B", "R", "X"] if tick % 2 == 0 else ["LEFT", "B", "R"]
         else:
-            names = ["LEFT"]
-            if st.samus_x > 46:
-                names.append("B")
-            if st.samus_x <= 102 and (
+            names = ["LEFT", "B"] if st.samus_x > 38 else ["LEFT"]
+            if st.samus_x <= 104 and (
                 st.vertical_direction == 0
                 or (st.vertical_direction == 1 and st.samus_y > 134)
             ):
                 names.append("A")
-            if 55 <= st.samus_x <= 125 and st.samus_y >= 165 and tick % 4 == 0:
-                # Angle-up shot (R = aim up) while running left pre-opens the raised west grey door!
-                names.extend(["R", "X"])
-            elif st.samus_x <= 105 and st.samus_y < 165 and tick % 2 == 0:
+            if not cap_hit and tick % 2 == 0:
                 names.append("X")
-            elif st.samus_x > 125 and tick % 2 == 1 and st.samus_y >= 187:
-                names.append("L")
         hold(session, 1, *names, reason="bomb_torizo_fast_flyway_exit")
     raise RuntimeError(f"Bomb Torizo missed settled Flyway: {session.state}")
 

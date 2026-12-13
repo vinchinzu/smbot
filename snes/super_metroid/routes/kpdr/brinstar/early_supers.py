@@ -337,11 +337,30 @@ def _farm_door_ammo(lab: _Lab) -> None:
 
 def _mockball(lab: _Lab) -> None:
     """Jump out of the entrance pocket and roll under the three gates."""
-    _hold(lab, 10)
-    for count, keys in (
+    from super_metroid.ram import parse_env_state
+
+    pocket_snap = lab.env.em.get_state()
+    pocket_seq = (
         (4, ("RIGHT",)), (4, ("RIGHT", "DOWN")), (8, ("LEFT",)),
         (4, ("RIGHT", "A")), (20, ("A",)), (4, ()),
-    ):
+    )
+    picked_idle: int | None = None
+    for idle_w in (10, 7, 4, 2, 0, 8, 6, 3, 1, 12, 14):
+        lab.env.em.set_state(pocket_snap)
+        lab.env.data.update_ram()
+        for _ in range(idle_w):
+            lab.env.step(_IDLE)
+        for count, keys in pocket_seq:
+            act = _act(*keys) if keys else _IDLE
+            for _ in range(count):
+                lab.env.step(act)
+        if 78 <= parse_env_state(lab.env, mode="nav").samus_x <= 95:
+            picked_idle = idle_w
+            break
+    lab.env.em.set_state(pocket_snap)
+    lab.env.data.update_ram()
+    _hold(lab, 10 if picked_idle is None else picked_idle)
+    for count, keys in pocket_seq:
         _hold(lab, count, *keys)
     if not 78 <= lab.state().samus_x <= 95:
         raise RuntimeError(f"Early Supers: missed the entrance runway at x={lab.state().samus_x}")
@@ -617,7 +636,7 @@ def _fast_stocked_early_supers_entry(lab: _Lab) -> bool:
         st = lab.state()
         if st.room_id != ROOM_MAIN_SHAFT:
             return False
-        if st.samus_y >= 1150 and st.vertical_direction == 0 and st.samus_x >= 180:
+        if st.samus_y >= 1135 and st.samus_x >= 175:
             break
         if st.samus_y < 690:
             btns: tuple[str, ...] = ("RIGHT", "B")
@@ -631,7 +650,7 @@ def _fast_stocked_early_supers_entry(lab: _Lab) -> bool:
     else:
         return False
 
-    # 3. Fire 5 Missiles into the red cap and carry speed into 0x9BC8.
+    # 3. Fire 5 Missiles on the first ready rising edge (f % 2 == 0) and enter 0x9BC8.
     before_m = lab.state().missiles
     for f in range(360):
         st = lab.state()
@@ -643,7 +662,7 @@ def _fast_stocked_early_supers_entry(lab: _Lab) -> bool:
         if st.selected_item != 1 and st.missiles > before_m - DOOR_MISSILES:
             _hold(lab, 1, "RIGHT", "B", "SELECT")
             continue
-        want_shot = st.samus_x >= 185 and st.missiles > before_m - DOOR_MISSILES and (f % 8 == 0)
+        want_shot = st.samus_x >= 175 and st.samus_y >= 1135 and st.missiles > before_m - DOOR_MISSILES and (f % 2 == 0)
         # Walk (without B) once all 5 missiles are fired so 0x9BC8 enters at the same speed as _open_door.
         if st.missiles <= before_m - DOOR_MISSILES:
             _hold(lab, 1, "RIGHT")
@@ -738,21 +757,22 @@ def play_supers_only_to_main_shaft(session: ControllerSession) -> SimpleNamespac
                 goal="region", goal_x=(600, 672), goal_y=(115, 130), goal_grounded=True,
                 chunk=2, width=320, per_cell=28, tube=72.0, speed_weight=8.0,
                 max_frames=180, extra_frames=4, max_drop=48, miss_cost=16.0, footing_quota=0.3,
+                no_damage=True,
                 watch=((chute_blk, 0x1000), (0x0CCE, 1)),
                 reward=((chute_blk, 0x1000, 0, 120.0), (0x0CCE, 1, 1, 15.0)),
             ), label="early_supers_climb")
             st_top = cap.state
             play_beam(cap, BeamSpec(
                 room=ROOM_EARLY_SUPERS,
-                guide=((st_top.samus_x, st_top.samus_y), (500, 123), (350, 123), (247, 108), (188, 108), (134, 91), (81, 91)),
+                guide=((st_top.samus_x, st_top.samus_y), (500, 123), (350, 123), (247, 108), (188, 108), (134, 91), (80, 91)),
                 chords=("L+B", "L+B/L+B+l", "L+B+l/L+B", "L+B+A", "L+B+X", "L+A", "L+X", "L", "A", "-"),
-                goal="region", goal_x=(65, 100), goal_y=(75, 110),
+                goal="region", goal_x=(68, 86), goal_y=(74, 96),
                 goal_words=((0x09CC, 1, st_top.max_super_missiles + 5),),
                 chunk=2, width=300, per_cell=26, tube=80.0, speed_weight=10.0,
-                max_frames=240, extra_frames=4,
-                watch=((0x0CCE, 1), (0x18A8, 8)), reward=((0x0CCE, 1, 1, 10.0),),
+                max_frames=260, extra_frames=4, no_damage=True,
+                watch=((0x0CCE, 1),), reward=((0x0CCE, 1, 1, 10.0),),
             ), label="early_supers_get")
-            wait_message(cap, label="early_supers_msg", held=("LEFT", "DOWN"))
+            wait_message(cap, label="early_supers_msg", held=("LEFT",))
             st2 = cap.state
             play_door_leg(cap, (BeamSpec(
                 room=ROOM_EARLY_SUPERS,
@@ -760,7 +780,7 @@ def play_supers_only_to_main_shaft(session: ControllerSession) -> SimpleNamespac
                 chords=("D", "D+X", "L", "R", "L+B", "L+B/L+B+l", "L+B+X", "L+X", "L+A", "L+B+A", "U", "A", "X", "-"),
                 goal="door", goal_x=(0, 42), goal_y=(370, 415),
                 chunk=2, width=300, per_cell=28, tube=72.0, speed_weight=8.0,
-                max_frames=220, extra_frames=8,
+                max_frames=180, extra_frames=6, no_damage=True,
                 watch=((0x0CCE, 1), (0x0A1C, 1)), reward=((0x0CCE, 1, 1, 15.0),),
             ),), ROOM_MAIN_SHAFT, label="early_supers_chute_exit", keep=8, settle_frames=260)
             all_acts = mockball_acts + cap.actions
@@ -824,14 +844,71 @@ def play_reserve_tank_to_early_supers(session: ControllerSession) -> SuperMetroi
 
 
 def play_main_shaft_to_dachora_with_super(session: ControllerSession) -> SimpleNamespace:
-    """Drop to the Dachora door via fast beam search and open it with one Super Missile."""
+    """Drop straight down the col-4 shaft tube to Dachora and open it with one Super."""
     from super_metroid.routes.controller_common import hold as ctrl_hold
     from super_metroid.routes.skills.beam import BeamSpec, play_beam
 
     if session.state.room_id != ROOM_MAIN_SHAFT:
         raise ValueError("Dachora requires the Main Shaft entry")
-    fast_select_weapon(session, 2, label="dachora")
     env = getattr(session, "env", None)
+    if env is not None and session.state.super_missiles >= 1:
+        snap = env.em.get_state()
+        try:
+            from super_metroid.routes.skills.race import RolloutSession
+
+            class _Cap(RolloutSession):
+                def __init__(self, e: Any) -> None:
+                    super().__init__(e)
+                    self.actions: list[np.ndarray] = []
+
+                def step(self, action: np.ndarray, reason: str = "") -> Any:
+                    self.actions.append(np.asarray(action, dtype=np.int8).copy())
+                    return super().step(action, reason)
+
+            cap = _Cap(env)
+            energy0 = cap.state.health
+            supers0 = cap.state.super_missiles
+            fired = False
+            for f in range(470):
+                st = cap.state
+                if st.room_id == ROOM_DACHORA and st.game_state == 8 and not st.door_transition:
+                    if st.health >= energy0 and st.super_missiles == supers0 - 1:
+                        acts = cap.actions
+                        env.em.set_state(snap)
+                        env.data.update_ram()
+                        for act in acts:
+                            session.step(act, "dachora_col4_drop")
+                        return SimpleNamespace(fight=SimpleNamespace(rollout_restores=0))
+                    break
+                if st.room_id != ROOM_MAIN_SHAFT or st.game_state != 8 or st.door_transition:
+                    ctrl_hold(cap, 1, "RIGHT", "B", reason="dachora_door_ride")
+                    continue
+                x, y = st.samus_x, st.samus_y
+                if y >= 1588:
+                    if not fired and st.super_missiles == supers0 and st.selected_item == 2 and y >= 1656 and st.facing_right and f % 2 == 0:
+                        ctrl_hold(cap, 1, "RIGHT", "B", "X", reason="dachora_fire_super")
+                        if cap.state.super_missiles < supers0:
+                            fired = True
+                    else:
+                        btns = ["RIGHT", "B"]
+                        if f % 3 == 1:
+                            btns.append("L")
+                        ctrl_hold(cap, 1, *btns, reason="dachora_dash_in")
+                    continue
+                tx = 96 if y < 1205 else 72
+                btns = []
+                if x > tx + 3:
+                    btns.extend(["LEFT", "B"])
+                elif x < tx - 3:
+                    btns.extend(["RIGHT", "B"])
+                if st.selected_item != 2 and f % 2 == 0:
+                    btns.append("SELECT")
+                ctrl_hold(cap, 1, *btns, reason="dachora_col4")
+        finally:
+            if session.state.room_id != ROOM_DACHORA:
+                env.em.set_state(snap)
+                env.data.update_ram()
+    fast_select_weapon(session, 2, label="dachora")
     if env is not None and session.state.super_missiles >= 1:
         st = session.state
         spec = BeamSpec(

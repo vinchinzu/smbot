@@ -629,6 +629,11 @@ def _through(max_frames: int, door_y: int | None = None) -> tuple:
 
 def play_tourian_escape_one_tas(session: ControllerSession) -> object:
     """Escape Room 1: arm-pumped dash and the drop through the floor hatch."""
+    if not (session.state.equipped_items & SPACE_JUMP_ITEM):
+        return _play_any_escape(
+            session, ROOM_ESCAPE_1, ROOM_ESCAPE_2, "escape_room1_any", play_tourian_escape_one,
+            max_frames=360,
+        )
     return _play_tas_escape(
         session, ROOM_ESCAPE_1, ROOM_ESCAPE_2, _through(520), "escape_room1_tas",
         play_tourian_escape_one,
@@ -637,6 +642,11 @@ def play_tourian_escape_one_tas(session: ControllerSession) -> object:
 
 def play_tourian_escape_two_tas(session: ControllerSession) -> object:
     """Escape Room 2: fall to the hatch with the movie's line."""
+    if not (session.state.equipped_items & SPACE_JUMP_ITEM):
+        return _play_any_escape(
+            session, ROOM_ESCAPE_2, ROOM_ESCAPE_3, "escape_room2_any", play_tourian_escape_two,
+            max_frames=360,
+        )
     return _play_tas_escape(
         session, ROOM_ESCAPE_2, ROOM_ESCAPE_3, _through(520), "escape_room2_tas",
         play_tourian_escape_two,
@@ -940,7 +950,7 @@ _ANY_R199_DOOR_CHORDS = (
 )
 _ANY_PARLOR_CORR_CHORDS = (
     "-", "R", "R+B", "R+B/R+B+l", "R+B/R+B+r", "R+A", "R+B+A",
-    "R+B+X", "R+X", "A", "D+A", "L",
+    "R+B+X", "R+X", "A", "D", "D+R", "D+R+B", "D+A", "U", "U+R+B", "L",
 )
 
 
@@ -1021,11 +1031,33 @@ def play_tourian_escape_three_any(session: ControllerSession) -> object:
     )
 
 
-def _escape_four_any_steps() -> tuple:
-    """Staged Room 4 any% follow (with Replay on corridor & moonfall) + legal Finish climb/dash."""
+def _escape_four_any_steps(*, follow_right_shaft: bool = True) -> tuple:
+    """Staged Room 4 any% follow (with Replay on corridor & moonfall) + legal Finish dash."""
     from super_metroid.routes.skills.beam import BeamSpec
     from super_metroid.routes.skills.tas_follow import Finish, Follow, Replay
 
+    leg_d = BeamSpec(
+        room=ROOM_ESCAPE_4, chords=_ANY_R199_DOOR_CHORDS, chunk=2, width=180, per_cell=22,
+        tube=90.0, max_frames=130, extra_frames=12, energy_weight=3.0, speed_weight=30.0,
+        guide=((340, 396), (500, 396), (640, 396), (760, 396)),
+        goal="door", goal_x=(700, 790), goal_y=(360, 415),
+    )
+    prefix = (
+        Follow(goal=215, near=16.0, max_frames=280, width=84, per_cell=12, shifts=_ANY_SHIFTS,
+               chords=_ANY_FOLLOW_CHORDS, retries=((24.0, 140, 16),)),
+        Replay(370, near=14.0),
+        Follow(goal=425, near=12.0, max_frames=120, width=140, per_cell=16, shifts=_ANY_SHIFTS,
+               chords=_ANY_FOLLOW_CHORDS, retries=((20.0, 220, 20),)),
+        Replay(515, near=18.0),
+        Follow(goal=630, near=20.0, max_frames=180, width=90, per_cell=12, shifts=_ANY_SHIFTS,
+               chords=_ANY_FOLLOW_CHORDS, retries=((28.0, 160, 16),)),
+    )
+    if follow_right_shaft:
+        return prefix + (
+            Follow(goal=760, near=26.0, max_frames=180, width=104, per_cell=14, shifts=_ANY_SHIFTS,
+                   chords=_ANY_FOLLOW_CHORDS, retries=((38.0, 160, 16),)),
+            Finish((leg_d,), seeds=2, kept=2),
+        )
     leg_a = BeamSpec(
         room=ROOM_ESCAPE_4, chords=_ANY_R199_CLIMB_CHORDS, chunk=2, width=240, per_cell=26,
         tube=140.0, max_frames=120, extra_frames=10, energy_weight=3.0,
@@ -1047,31 +1079,28 @@ def _escape_four_any_steps() -> tuple:
         guide=((280, 524), (295, 524), (305, 455), (330, 410), (360, 396), (430, 396)),
         goal="region", goal_x=(340, 470), goal_y=(380, 405), goal_grounded=True,
     )
-    leg_d = BeamSpec(
-        room=ROOM_ESCAPE_4, chords=_ANY_R199_DOOR_CHORDS, chunk=3, width=200, per_cell=25,
-        tube=90.0, max_frames=140, extra_frames=15, energy_weight=3.0, speed_weight=25.0,
-        guide=((345, 396), (500, 396), (640, 396), (760, 396)),
-        goal="door", goal_x=(700, 790), goal_y=(360, 415),
-    )
-    return (
-        Follow(goal=215, near=16.0, max_frames=280, width=84, per_cell=12, shifts=_ANY_SHIFTS,
-               chords=_ANY_FOLLOW_CHORDS, retries=((24.0, 140, 16),)),
-        Replay(370, near=14.0),
-        Follow(goal=425, near=12.0, max_frames=120, width=140, per_cell=16, shifts=_ANY_SHIFTS,
-               chords=_ANY_FOLLOW_CHORDS, retries=((20.0, 220, 20),)),
-        Replay(515, near=18.0),
-        Follow(goal=630, near=20.0, max_frames=180, width=90, per_cell=12, shifts=_ANY_SHIFTS,
-               chords=_ANY_FOLLOW_CHORDS, retries=((28.0, 160, 16),)),
-        Finish((leg_a, leg_b, leg_c, leg_d), seeds=1, kept=2),
-    )
+    return prefix + (Finish((leg_a, leg_b, leg_c, leg_d), seeds=1, kept=2),)
 
 
 def play_tourian_escape_four_any(session: ControllerSession) -> object:
-    """Escape Room 4: single-wall climbs, corner cut, moonfall, and legal Finish exit."""
-    return _play_any_escape(
-        session, ROOM_ESCAPE_4, ROOM_CLIMB, "escape_room4_any", _play_tourian_escape_four_nosj_beam,
-        steps=_escape_four_any_steps(), gap_weight=0.5, door_limit=96,
-    )
+    """Escape Room 4: single-wall climbs, corner cut, moonfall, and fast right-shaft follow."""
+    from super_metroid.routes.skills.tas_follow import play_tas_room
+
+    if session.state.room_id != ROOM_ESCAPE_4 or session.state.timer_type not in ACTIVE_ESCAPE_TIMER_STATES:
+        raise RuntimeError("escape_room4_any requires Escape Room 4 with the timer running")
+    ref = _load_clean_any_room(ROOM_ESCAPE_4)
+    for follow_rs in (True, False):
+        try:
+            return play_tas_room(
+                session, ref, _escape_four_any_steps(follow_right_shaft=follow_rs),
+                dest=ROOM_CLIMB, label="escape_room4_any", gap_weight=0.5, door_limit=96,
+            )
+        except TimeoutError as error:
+            if follow_rs:
+                print(f"[escape_room4_any] {error}; retrying beam right shaft", flush=True)
+                continue
+            print(f"[escape_room4_any] {error}; falling back", flush=True)
+    return _play_tourian_escape_four_nosj_beam(session)
 
 
 def _has_parlor_left_momentum(env: Any) -> bool:
@@ -1118,11 +1147,11 @@ def _escape_parlor_any_steps(*, split_entry: bool) -> tuple:
     from super_metroid.routes.skills.tas_follow import Finish, Follow
 
     corr_leg = BeamSpec(
-        room=ROOM_PARLOR, chords=_ANY_PARLOR_CORR_CHORDS, chunk=2, width=260, per_cell=24,
-        tube=130.0, max_frames=240, extra_frames=14, energy_weight=3.0, speed_weight=10.0,
+        room=ROOM_PARLOR, chords=_ANY_PARLOR_CORR_CHORDS, chunk=2, width=280, per_cell=26,
+        tube=130.0, max_frames=220, extra_frames=12, energy_weight=3.0, speed_weight=30.0,
         guide=(
-            (412, 172), (480, 140), (550, 148), (640, 172),
-            (740, 172), (835, 92), (995, 108), (1120, 155), (1265, 140),
+            (400, 172), (470, 154), (575, 156), (709, 185),
+            (827, 90), (925, 106), (1065, 147), (1141, 155), (1265, 140),
         ),
         goal="door", goal_x=(1220, 1300), goal_y=(90, 180),
     )
@@ -1130,8 +1159,8 @@ def _escape_parlor_any_steps(*, split_entry: bool) -> tuple:
         return (
             Follow(goal=30, near=16.0, chunk=1, max_frames=55, width=96, per_cell=14,
                    shifts=_ANY_SHIFTS, chords=_ANY_FOLLOW_CHORDS, retries=((24.0, 160, 18),)),
-            Follow(goal=245, near=22.0, chunk=2, max_frames=290, width=96, per_cell=14,
-                   shifts=_ANY_SHIFTS, chords=_ANY_FOLLOW_CHORDS, retries=((32.0, 180, 18),)),
+            Follow(goal=300, near=24.0, chunk=2, max_frames=340, width=96, per_cell=14,
+                   shifts=_ANY_SHIFTS, chords=_ANY_FOLLOW_CHORDS, retries=((34.0, 180, 18),)),
             Finish((corr_leg,), seeds=2, kept=2),
         )
     return (
@@ -1196,52 +1225,84 @@ def _play_ship_launch_beam_fallback(session: ControllerSession) -> SuperMetroidS
 
 
 def _play_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
-    """Arm-pumped blue run with steam-dodge/i-frame hop search to x>=826, then short board beam."""
+    """Arm-pumped blue run with steam-dodge/i-frame hop search to x>=805, then short board beam."""
     from super_metroid.routes.skills.beam import BeamSpec, beam_search, chord, smooth_actions
 
     env = session.env
+    # Stand up on a rising UP edge if Parlor delivered Samus crouched/landing-crouched (e.g. pose 62 -> 40).
+    c_u, c_r = chord("U"), chord("R")
+    for k in range(16):
+        st0 = session.state
+        if st0.pose not in (39, 40, 61, 62):
+            break
+        session.step(c_u if (st0.pose in (39, 40) and (k % 2 == 1)) else c_r, "ship_blue_stand_right")
     root = env.em.get_state()
     c_rb = chord("R+B")
     c_rbl = chord("R+B+l")
+    c_rbr = chord("R+B+r")
     c_rba = chord("R+B+A")
-    best: tuple[float, int, int, int, int] | None = None
+    best: tuple[float, int, int, int, int, int, int, int] | None = None
+    best_spd = 0
     cands = [
-        (s, j, phase)
+        (p_idx, phase, s, j, -1, 0)
+        for p_idx in (0, 1)
         for phase in (0, 1)
-        for s, j in ([(0, 0)] + [(s, j) for s in range(0, 72, 2) for j in (1, 2, 4, 6)])
+        for s, j in ([(0, 0)] + [(s, j) for s in range(0, 88, 2) for j in (1, 2, 4, 6)])
     ]
+    pumps = (c_rbl, c_rbr)
+
+    def _eval_hop(cand: tuple[int, int, int, int, int, int]) -> tuple[float, int, int] | None:
+        p_idx, phase, s1, j1, s2, j2 = cand
+        c_p = pumps[p_idx]
+        env.em.set_state(root)
+        for frame in range(180):
+            in_j = (s1 <= frame < s1 + j1) or (s2 >= 0 and s2 <= frame < s2 + j2)
+            action = c_rba if in_j else (c_p if ((frame & 1) == phase) else c_rb)
+            env.em.set_button_mask(action, 0)
+            env.em.step()
+            env.data.update_ram()
+            ram = getattr(env, "wram", None)
+            if ram is None:
+                ram = env.data.memory.blocks[0x7E0000]
+            x = int(ram[0x0AF6]) | (int(ram[0x0AF7]) << 8)
+            spd = int(ram[0x0B3F])
+            if x >= (805 if spd >= 4 else 885):
+                vx = (int(ram[0x0B42]) | (int(ram[0x0B43]) << 8)) + (
+                    int(ram[0x0B44]) | (int(ram[0x0B45]) << 8)
+                ) / 65536.0
+                score = frame + 1 - 12.0 * spd - 1.5 * vx - 0.12 * (x - 805)
+                return (score, frame + 1, spd)
+        return None
+
     try:
-        for s_start, j_len, phase in cands:
-            env.em.set_state(root)
-            for frame in range(185):
-                action = c_rba if s_start <= frame < s_start + j_len else (
-                    c_rbl if ((frame & 1) == phase) else c_rb
-                )
-                env.em.set_button_mask(action, 0)
-                env.em.step()
-                env.data.update_ram()
-                ram = getattr(env, "wram", None)
-                if ram is None:
-                    ram = env.data.memory.blocks[0x7E0000]
-                x = int(ram[0x0AF6]) | (int(ram[0x0AF7]) << 8)
-                spd = int(ram[0x0B3F])
-                if x >= (836 if spd >= 4 else 892):
-                    vx = (int(ram[0x0B42]) | (int(ram[0x0B43]) << 8)) + (
-                        int(ram[0x0B44]) | (int(ram[0x0B45]) << 8)
-                    ) / 65536.0
-                    score = frame + 1 - 6.0 * spd - 1.5 * vx - 0.12 * (x - 836)
-                    if best is None or score < best[0]:
-                        best = (score, frame + 1, s_start, j_len, phase)
-                    break
+        for cand in cands:
+            res = _eval_hop(cand)
+            if res is not None:
+                score, r_frames, spd = res
+                if spd > best_spd:
+                    best_spd = spd
+                if best is None or score < best[0]:
+                    best = (score, r_frames, *cand)
+        # If 1-hop couldn't preserve Speed Booster (e.g. shifted steam jets), try 2 short hops.
+        if best is None or best_spd < 4:
+            for p_idx in (0, 1):
+                for s1 in range(2, 44, 4):
+                    for s2 in range(s1 + 24, 92, 6):
+                        for j1, j2 in ((2, 2), (4, 2), (2, 4), (4, 4)):
+                            cand = (p_idx, 0, s1, j1, s2, j2)
+                            res = _eval_hop(cand)
+                            if res is not None and (best is None or res[0] < best[0]):
+                                best = (res[0], res[1], *cand)
     finally:
         env.em.set_state(root)
         env.data.update_ram()
     if best is None:
-        raise TimeoutError("ship blue-hop search did not reach x>=826")
-    _, run_frames, s_start, j_len, phase = best
+        raise TimeoutError("ship blue-hop search did not reach x>=805")
+    _, run_frames, p_idx, phase, s1, j1, s2, j2 = best
+    c_p = pumps[p_idx]
     run_actions = [
-        c_rba if s_start <= frame < s_start + j_len else (
-            c_rbl if ((frame & 1) == phase) else c_rb
+        c_rba if ((s1 <= frame < s1 + j1) or (s2 >= 0 and s2 <= frame < s2 + j2)) else (
+            c_p if ((frame & 1) == phase) else c_rb
         )
         for frame in range(run_frames)
     ]
@@ -1258,8 +1319,8 @@ def _play_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
 
     board_spec = BeamSpec(
         room=ROOM_LANDING_SITE,
-        guide=((bx, by), (940, 1085), (1050, 1068), (1152, 1091)),
-        chords=("-", "R", "R+B", "R+A", "R+B+A", "A", "B", "L", "L+A", "D", "U"),
+        guide=((bx, by), (920, 1095), (1040, 1072), (1152, 1091)),
+        chords=("-", "R", "R+B", "R+A", "R+B+A", "A", "B", "L", "L+B", "L+A", "D", "U"),
         goal="region", goal_x=(1100, 1200), goal_y=(1070, 1110),
         goal_words=((0x0A1C, 1, _SHIP_POSE),), chunk=2, width=220, per_cell=28,
         tube=160.0, max_frames=120, extra_frames=8, energy_weight=2.0,

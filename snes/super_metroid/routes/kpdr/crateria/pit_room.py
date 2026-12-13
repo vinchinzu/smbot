@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from super_metroid.ram import SuperMetroidState
+from retro_harness.actions import snes_action
+from super_metroid.ram import SuperMetroidState, read_wram_u16
 from super_metroid.routes.controller_common import require_room, wait_ordinary_room
 from super_metroid.routes.kpdr.room_ids import ROOM_BLUE_BRINSTAR_ELEVATOR, ROOM_PIT
 from super_metroid.routes.runtime import ControllerSession
@@ -35,12 +36,113 @@ _EAST_DOOR_CAP = 0x1029E
 _FAST_DOOR_FRAMES = 279
 
 
+_STAGE_TARGETS: tuple[tuple[int, bool, tuple[tuple[int, int], ...]], ...] = (
+    (260, False, ((139, 6), (139, 8), (139, 10), (136, 12), (133, 14), (130, 16))),
+    (380, False, ((263, 8), (266, 8), (269, 8), (263, 10), (266, 12), (260, 14))),
+    (510, False, ((395, 8), (392, 8), (398, 8), (395, 10), (392, 12), (388, 14))),
+    (620, False, ((524, 6), (526, 6), (524, 8), (528, 8), (522, 10), (526, 12))),
+    (750, True, ((628, 6), (626, 8), (630, 8), (624, 10), (632, 10), (628, 12), (622, 14))),
+)
+
+
+def _rollout_pit_stage(
+    env,
+    snapshot: bytes,
+    target_x: int,
+    jx: int,
+    jh: int,
+    *,
+    entry_hp: int,
+    shoot_door: bool,
+    max_frames: int = 85,
+) -> tuple[list, bytes] | None:
+    """Run one hop stage from ``snapshot`` until landing past ``target_x`` or touching the east door."""
+    env.em.set_state(snapshot)
+    env.data.update_ram()
+    actions: list = []
+    hop_start: int | None = None
+    for tick in range(max_frames):
+        ram = env.get_ram()
+        gs = int(ram[0x0998]) | (int(ram[0x0999]) << 8)
+        if shoot_door and gs != 8:
+            return actions, env.em.get_state()
+        sx = int(ram[0x0AF6]) | (int(ram[0x0AF7]) << 8)
+        sy = int(ram[0x0AFA]) | (int(ram[0x0AFB]) << 8)
+        vdir = int(ram[0x0B36]) & 0xFF
+        hp = int(ram[0x09C2]) | (int(ram[0x09C3]) << 8)
+        if sy > 162 or hp < entry_hp:
+            return None
+        if not shoot_door and sx >= target_x and vdir == 0 and sy <= 145:
+            return actions, env.em.get_state()
+        names: list[str] = ["RIGHT", "B"]
+        if hop_start is None and sx >= jx and vdir == 0:
+            hop_start = tick
+        if hop_start is not None and tick - hop_start < jh:
+            names.append("A")
+        else:
+            cap_closed = shoot_door and (read_wram_u16(env, _EAST_DOOR_CAP) >> 12) == 0xC
+            if cap_closed and sx >= 615 and tick % 4 == 0:
+                names.append("X")
+            elif vdir == 0 and tick % 2 == 1:
+                names.append("L")
+        act = snes_action(*tuple(dict.fromkeys(names)))
+        env.em.set_button_mask(act, 0)
+        env.em.step()
+        env.data.update_ram()
+        actions.append(act)
+    return None
+
+
+def _search_pit_hops(env, snapshot: bytes, *, entry_hp: int) -> list | None:
+    """Live 5-stage hop lookahead across Pit Room (~415-425f, <1s, zero damage)."""
+    frontier: list[tuple[list, bytes]] = [([], snapshot)]
+    for target_x, shoot_door, cands in _STAGE_TARGETS:
+        next_front: list[tuple[list, bytes]] = []
+        best_len = 280
+        for prefix, snap in frontier[:3]:
+            for jx, jh in cands:
+                budget = min(85, best_len - len(prefix))
+                if budget <= 4:
+                    continue
+                res = _rollout_pit_stage(
+                    env, snap, target_x, jx, jh,
+                    entry_hp=entry_hp, shoot_door=shoot_door, max_frames=budget,
+                )
+                if res is not None:
+                    seg_acts, end_snap = res
+                    full_acts = prefix + seg_acts
+                    if shoot_door and len(full_acts) < best_len:
+                        best_len = len(full_acts)
+                    next_front.append((full_acts, end_snap))
+        if not next_front:
+            return None
+        next_front.sort(key=lambda item: len(item[0]))
+        frontier = next_front[:3]
+    return frontier[0][0]
+
+
 def play_pit_to_elevator(session: ControllerSession) -> SuperMetroidState:
     """Find a crossing from Samus's current pose and carry it through the hatch."""
     label = "pit_to_elevator"
     require_room(session, ROOM_PIT, label)
     entry = session.state
-    snapshot = session.env.em.get_state()
+    env = session.env
+    snapshot = env.em.get_state()
+
+    best_hops: list | None = None
+    try:
+        best_hops = _search_pit_hops(env, snapshot, entry_hp=entry.health)
+    finally:
+        env.em.set_state(snapshot)
+        env.data.update_ram()
+
+    if best_hops is not None:
+        for action in best_hops:
+            session.step(action, label)
+        return wait_ordinary_room(
+            session, ROOM_BLUE_BRINSTAR_ELEVATOR, settle_frames=220, label=label,
+        )
+
     best = None
     for line, width, max_frames in (
         (_FAST_LINE, 220, _FAST_DOOR_FRAMES),

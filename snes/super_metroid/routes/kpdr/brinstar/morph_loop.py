@@ -213,12 +213,12 @@ def play_prkd_cz_to_first_missile(session: ControllerSession) -> SuperMetroidSta
     st = session.state
     play_beam(session, BeamSpec(
         room=ROOM_CONSTRUCTION,
-        guide=((st.samus_x, st.samus_y), (74, 145), (84, 175), (108, 215)),
+        guide=((st.samus_x, st.samus_y), (62, 107), (96, 108), (108, 148), (112, 200)),
         chords=(
             "R+B", "R+B+A", "R+A", "R", "L", "D", "D+R", "D+A",
-            "R+X+l", "D+R+X", "D+X", "D+A+X", "R+X", "A+l", "-",
+            "R+X+l", "R+B+X", "R+B+A+X", "D+R+X", "D+X", "D+A+X", "R+X", "A+l", "-",
         ),
-        goal_x=(60, 145),
+        goal_x=(80, 145),
         goal_y=(175, 250),
         chunk=2,
         width=280,
@@ -228,9 +228,10 @@ def play_prkd_cz_to_first_missile(session: ControllerSession) -> SuperMetroidSta
         extra_frames=4,
         watch=(_cz_block(10, 4), _cz_block(10, 5), _cz_block(10, 6), _cz_block(8, 6), (0x0CCE, 1)),
         reward=(
+            (*_cz_block(8, 6), 0, 60.0),
             (*_cz_block(10, 4), 0, 50.0),
             (*_cz_block(10, 5), 0, 50.0),
-            (*_cz_block(10, 6), 0, 45.0),
+            (*_cz_block(10, 6), 0, 75.0),
             (0x0CCE, 1, 1, 12.0),
         ),
     ), label=f"{label}_drop")
@@ -446,40 +447,60 @@ def play_prkd_morph_return(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_elevator_to_pit(session: ControllerSession) -> SuperMetroidState:
-    """R22: Blue Brinstar Elevator (0x97B5 -> 0x975C): finish the ride up, then dash west into Pit."""
+    """R22: Blue Brinstar Elevator (0x97B5 -> 0x975C): finish the ride up, then hop-cancel dash west into Pit."""
     label = "prkd_elevator_to_pit"
     require_room(session, ROOM_BLUE_BRINSTAR_ELEVATOR, label)
-    # The ride is fixed; hand control to the search once the pad is at the top.
-    # Samus keeps the elevator pose there until a direction is pressed.
+    # Wait for the elevator ride to release Samus at the top pad (y<=136, $0E16==0).
     for _ in range(400):
         st = session.state
-        if st.game_state == 8 and not st.door_transition and st.samus_y <= 140:
+        if (
+            st.game_state == 8
+            and not st.door_transition
+            and st.samus_y <= 136
+            and (int(session.env.get_ram()[0x0E16]) == 0 or st.pose != 0)
+        ):
             break
         hold(session, 1, reason=f"{label}_ride")
     else:
         raise TimeoutError(f"{label}: elevator never reached the top: {session.state}")
-    st = session.state
-    spec = BeamSpec(
-        room=ROOM_BLUE_BRINSTAR_ELEVATOR,
-        guide=((st.samus_x, st.samus_y), (80, 139), (40, 139), (10, 139)),
-        chords=(
-            "L+B", "L+B/L+B+l", "L+B+l/L+B", "L+B+X", "L+X", "L+B+l+X",
-            "L+B+A", "L+A", "L", "-",
-        ),
-        goal="door",
-        goal_x=(0, 30),
-        goal_y=(120, 160),
-        chunk=2,
-        width=200,
-        per_cell=24,
-        tube=48.0,
-        max_frames=120,
-        extra_frames=6,
-        no_damage=True,
-        **cap_open(_ELEVATOR_WEST_CAP),
-    )
-    play_door_leg(session, [spec], ROOM_PIT, label=label, keep=4, settle_frames=320)
-    return session.state
+
+    # 2-frame short-hop breaks out of elevator pose=0 without the 6f standing turn;
+    # 1f L unspins mid-air so the horizontal cap shot fires immediately and opens the
+    # door at f=140 before Samus arrives (359f vs 400f beam, -41f!).
+    if session.state.selected_item != 0:
+        hold(session, 1, "Y", reason=f"{label}_select_beam")
+    if session.state.pose == 0:
+        hold(session, 2, "LEFT", "B", "A", reason=f"{label}_turn_cancel_hop")
+        hold(session, 1, "LEFT", "B", "L", reason=f"{label}_unspin")
+        hold(session, 1, "LEFT", "B", reason=f"{label}_aim_horiz")
+        hold(session, 1, "LEFT", "B", "X", reason=f"{label}_preopen_shot")
+    else:
+        hold(session, 1, "LEFT", "B", "X", reason=f"{label}_preopen_shot")
+
+    for tick in range(90):
+        st = session.state
+        if st.room_id == ROOM_PIT:
+            if st.game_state == 8 and not st.door_transition:
+                return st
+            hold(session, 1, "LEFT", "B", reason=f"{label}_settle")
+            continue
+        if st.game_state != 8:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_door")
+            continue
+        cap_type = read_wram_u16(session.env, _ELEVATOR_WEST_CAP) >> 12
+        if cap_type == 0xC and tick >= 14 and tick % 6 == 0:
+            hold(session, 1, "LEFT", "B", "X", reason=f"{label}_retry_shot")
+        elif tick % 2 == 0:
+            hold(session, 1, "LEFT", "B", "L", reason=f"{label}_pump")
+        else:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_dash")
+
+    for _ in range(320):
+        st = session.state
+        if st.room_id == ROOM_PIT and st.game_state == 8 and not st.door_transition:
+            return st
+        hold(session, 1, "LEFT", "B", reason=f"{label}_door_settle")
+    raise TimeoutError(f"{label}: missed Pit door: {session.state}")
 
 
 __all__ = [

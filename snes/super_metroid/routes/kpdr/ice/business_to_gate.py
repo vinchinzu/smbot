@@ -205,23 +205,32 @@ def _open_ice_super_and_enter(
         supers_before = int(session.state.super_missiles)
         fired = False
         since_fire = 0
-        for _ in range(SUPER_PRESSURE_FRAMES):
+        prev_x = False
+        for f in range(SUPER_PRESSURE_FRAMES):
             state = session.state
             if state.room_id == ROOM_ICE_GATE or state.game_state != 8 or state.door_transition:
                 return
             if not fired:
                 if int(state.samus_x) < 56:
                     hold(session, 1, "RIGHT", reason=f"{label}_step_clear")
+                    prev_x = False
                     continue
                 if int(state.samus_y) > 912:
                     # On the lower y=923 lip, a horizontal shot clips the 1-tile step below the door;
                     # hop up to door height (y<=912) before firing.
                     hold(session, 1, "LEFT", "A", reason=f"{label}_hop_door_y")
+                    prev_x = False
                     continue
                 if int(state.facing) != 4:
                     hold(session, 1, "LEFT", reason=f"{label}_face_left")
+                    prev_x = False
                     continue
-                hold(session, 1, "LEFT", "X", reason=f"{label}_super_one")
+                if prev_x:
+                    hold(session, 1, "LEFT", reason=f"{label}_super_rel")
+                    prev_x = False
+                else:
+                    hold(session, 1, "LEFT", "X", reason=f"{label}_super_one")
+                    prev_x = True
                 if int(session.state.super_missiles) < supers_before:
                     fired = True
                     since_fire = 0
@@ -231,8 +240,13 @@ def _open_ice_super_and_enter(
             if since_fire >= 75 and int(state.super_missiles) > 0:
                 supers_before = int(state.super_missiles)
                 fired = False
+                prev_x = False
                 continue
-            hold(session, 1, "LEFT", "B", reason=f"{label}_enter_left")
+            if int(state.selected_item) != 0:
+                hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_cancel_beam")
+                continue
+            btns = ("LEFT", "B", "L") if f % 2 == 0 else ("LEFT", "B")
+            hold(session, 1, *btns, reason=f"{label}_enter_left")
         return
     hold(session, 4, reason=f"{label}_super_ready")
 
@@ -545,6 +559,7 @@ _FLOOR_TO_LIP_GUIDE = (
 _FLOOR_TO_LIP_CHORDS = (
     "L+B", "L+B+A", "L+A", "L", "A", "-", "R+A", "R+B+A", "R", "R+B", "U+A", "L+U+A",
 )
+_ICE_GATE_DOOR_TILE = 0x10002 + 2 * (54 * 16 + 1)  # r54, c1 green Super door
 
 
 def play_business_floor_to_ice_gate_search(
@@ -552,11 +567,13 @@ def play_business_floor_to_ice_gate_search(
     *,
     single_super: bool = False,
 ) -> SuperMetroidState:
-    """Business Center floor → Ice Gate: Super pre-selected on the run, beam to the lip.
+    """Business Center floor → Ice Gate: Super pre-selected on the run, beam to door.
 
-    Replaces the floor-to-elevator climb and drop (3,786f on the V10 r110 leave)
-    with a search from the live state along the human line. Above the lip it
-    defers to the elevator path in :func:`play_business_to_ice_gate`.
+    When ``single_super`` is set and a Super is available, searches a single
+    seamless Hi-Jump climb straight into the opening green Ice Gate door
+    (firing 1 Super mid-air or on arrival and cancelling to Beam). Falls back
+    to the two-stage lip + open sequence if needed, or to the elevator path
+    when starting above the lip.
     """
     from super_metroid.routes.skills.beam import BeamSpec, play_beam
 
@@ -566,17 +583,64 @@ def play_business_floor_to_ice_gate_search(
         return play_business_to_ice_gate(session)
     if not on_ice_super_lip(session.state):
         unmorph(session)
-        # SELECT is edge-triggered: tap on alternate frames while starting the run.
+        # SELECT is edge-triggered: tap while moving into the shaft (RIGHT if at left door).
+        run_dir = "RIGHT" if int(session.state.samus_x) < 96 else "LEFT"
         for frame in range(12):
             if int(session.state.selected_item) == 2:
                 break
             extra = ("SELECT",) if frame % 2 == 0 else ()
-            hold(session, 1, "LEFT", "B", *extra, reason=f"{label}_preselect")
+            hold(session, 1, run_dir, "B", *extra, reason=f"{label}_preselect")
+
+        if single_super and int(session.state.super_missiles) >= 1 and int(session.state.selected_item) == 2:
+            here = (int(session.state.samus_x), int(session.state.samus_y))
+            direct_guide = (
+                (here, (96, 1340), (112, 1255), (72, 1165), (78, 1075), (104, 980), (68, 908))
+                if here[0] < 120
+                else (here, *_FLOOR_TO_LIP_GUIDE[1:])
+            )
+            try:
+                play_beam(
+                    session,
+                    BeamSpec(
+                        room=ROOM_BUSINESS,
+                        guide=direct_guide,
+                        chords=(
+                            "L+B", "L+B+A", "L+A", "L", "A", "-", "R+A", "R+B+A", "R", "R+B",
+                        ),
+                        goal="region",
+                        goal_x=(56, 92),
+                        goal_y=(882, 912),
+                        goal_grounded=False,
+                        chunk=2,
+                        width=240,
+                        per_cell=30,
+                        tube=72.0,
+                        max_drop=64,
+                        miss_cost=10.0,
+                        footing_quota=0.25,
+                        segment_climbing=True,
+                        energy_weight=6.0,
+                        max_frames=190,
+                        smooth=True,
+                    ),
+                    label=f"{label}_climb",
+                )
+                _open_ice_super_and_enter(session, label, single_super=True)
+                return wait_ordinary_room(
+                    session, ROOM_ICE_GATE, settle_frames=ICE_GATE_SETTLE_FRAMES, label=label
+                )
+            except TimeoutError:
+                pass
+
+        here = (int(session.state.samus_x), int(session.state.samus_y))
+        guide = (here, *_FLOOR_TO_LIP_GUIDE[1:]) if here[0] >= 120 else (
+            here, (96, 1340), (112, 1255), (72, 1165), (78, 1075), (104, 980), (68, 923),
+        )
         play_beam(
             session,
             BeamSpec(
                 room=ROOM_BUSINESS,
-                guide=_FLOOR_TO_LIP_GUIDE,
+                guide=guide,
                 chords=_FLOOR_TO_LIP_CHORDS,
                 goal="region",
                 goal_x=(ICE_SUPER_DOOR_X, ICE_SUPER_LIP_X_MAX),

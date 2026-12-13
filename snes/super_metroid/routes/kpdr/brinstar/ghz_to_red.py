@@ -357,7 +357,10 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
             play_beam(session, replace(
                 _NOOB_ENTRY,
                 guide=((43, 144), (160, 171), (200, 171)),
-                chords=("R+B", "R", "R+B+X", "R+X", "X", "D", "D+X", "l+X", "L", "L+X", "A", "R+A", "R+B+A", "-"),
+                chords=(
+                    "R+B", "R+B/R+B+l", "R", "R+B+X", "R+X", "X",
+                    "D", "D+X", "l+X", "L", "L+X", "A", "R+A", "R+B+A", "-",
+                ),
                 goal="region", goal_x=(80, 260), goal_y=(120, 200),
                 goal_words=((0x0F78 + 0x40 * first, 1, 0),),
                 chunk=2, width=260, per_cell=26, speed_weight=4.0,
@@ -365,47 +368,111 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
                 reward=_shot_rewards(first, 200.0),
                 max_frames=160,
             ), label=f"{label}_entry_kill")
-            try:
-                play_beam(session, replace(
-                    _NOOB_ENTRY,
-                    guide=((165, 171), (210, 171), (240, 100), (290, 75)),
-                    chords=("R+B", "R", "L+B", "L", "A", "R+A", "R+B+A", "L+A", "-"),
-                    goal_words=((_SUPERS, 1, want1),),
-                    chunk=2, width=320, per_cell=28, speed_weight=0.0,
-                    watch=((_SUPERS, 1), (_FRAME, 4)),
-                    reward=((_SUPERS, 1, want1, 900.0),),
-                    max_frames=160,
-                ), label=f"{label}_entry_pick_mount")
-            except TimeoutError:
-                play_beam(session, replace(
-                    _NOOB_ENTRY,
-                    guide=((155, 171), (195, 171)),
-                    goal="region", goal_x=(120, 235), goal_y=(140, 185),
-                    goal_grounded=False,
-                    goal_words=((_SUPERS, 1, want1),),
-                    watch=((_FRAME, 6), (_SUPERS, 1)),
-                    reward=((_SUPERS, 1, want1, 600.0),),
-                    max_frames=120,
-                ), label=f"{label}_entry_pickup")
-                play_beam(session, replace(
-                    _NOOB_ENTRY,
-                    guide=((189, 171), (226, 171), (240, 100), (290, 75)),
-                    max_frames=180,
-                ), label=f"{label}_entry_mount")
+            play_beam(session, replace(
+                _NOOB_ENTRY,
+                guide=((155, 171), (195, 171)),
+                goal="region", goal_x=(120, 235), goal_y=(140, 185),
+                goal_grounded=False,
+                goal_words=((_SUPERS, 1, want1),),
+                chunk=2, width=220, per_cell=22, speed_weight=0.0,
+                watch=((_FRAME, 6), (_SUPERS, 1)),
+                reward=((_SUPERS, 1, want1, 600.0),),
+                max_frames=120,
+            ), label=f"{label}_entry_pickup")
+            play_beam(session, replace(
+                _NOOB_ENTRY,
+                guide=((session.state.samus_x, session.state.samus_y), (226, 171), (240, 100), (290, 75)),
+                chords=("R+B", "R+B/R+B+l", "R", "R+B+A", "R+A", "A", "L", "L+B", "-"),
+                goal_x=(260, 335), goal_y=(60, 80), goal_grounded=True,
+                chunk=2, width=220, per_cell=22, speed_weight=8.0,
+                max_frames=120,
+            ), label=f"{label}_entry_mount")
         else:
             play_beam(session, _NOOB_ENTRY, label=f"{label}_entry")
         if want2 > int(session.state.super_missiles):
             kill = ((_hp_word(last), 10),)
             play_beam(session, replace(
                 _NOOB_EXIT_KILL,
+                guide=((session.state.samus_x, session.state.samus_y), (1150, 75), (1230, 171), (1392, 171), (1462, 139)),
                 chords=(
                     "R+B", "R+B/R+B+l", "R+B+l/R+B", "R", "R+B+X", "R+X", "X",
                     "D", "D+X", "R+B+A", "R+A", "A", "L", "L+X", "-",
                 ),
                 goal_words=((0x0F78 + 0x40 * last, 1, 0),),
-                chunk=2, width=320, per_cell=28, speed_weight=6.0, max_frames=400,
+                chunk=2, width=320, per_cell=28, speed_weight=8.0, max_frames=380,
                 watch=((_CHARGE, 8), *kill, *_SHOTS), reward=_shot_rewards(last, 200.0),
             ), label=f"{label}_kill")
+            env = getattr(session, "env", None)
+            if env is not None and int(session.state.super_missiles) >= 1:
+                snap_k2 = env.em.get_state()
+                try:
+                    import numpy as np
+                    from super_metroid.routes.skills.race import RolloutSession
+
+                    class _Cap(RolloutSession):
+                        def __init__(self, e: object) -> None:
+                            super().__init__(e)
+                            self.actions: list[np.ndarray] = []
+
+                        def step(self, action: np.ndarray, reason: str = "") -> Any:
+                            self.actions.append(np.asarray(action, dtype=np.int8).copy())
+                            return super().step(action, reason)
+
+                    cap = _Cap(env)
+                    kill_x = int(cap.state.samus_x)
+                    s_want = int(cap.state.super_missiles)
+                    for _ in range(8):
+                        if cap.state.selected_item == 2:
+                            break
+                        hold(cap, 1, "SELECT", reason=f"{label}_pre_sel")
+                        if cap.state.selected_item == 2:
+                            break
+                        hold(cap, 1, reason=f"{label}_pre_sel_g")
+                    for f in range(25):
+                        st_p = cap.state
+                        if st_p.super_missiles < s_want:
+                            break
+                        if st_p.samus_y <= 145:
+                            hold(cap, 1, "RIGHT", "X" if f % 2 == 0 else "B", reason=f"{label}_pre_super")
+                        else:
+                            hold(cap, 1, "A", reason=f"{label}_pre_hop")
+                    if cap.state.super_missiles < s_want:
+                        hold(cap, 1, "Y", reason=f"{label}_pre_cancel")
+                        st2 = cap.state
+                        drop_x = min(kill_x, int(st2.samus_x))
+                        leg_door = BeamSpec(
+                            room=ROOM_NOOB,
+                            guide=((st2.samus_x, st2.samus_y), (drop_x, 171), (1415, 171), (1468, 139), (1522, 139)),
+                            chords=("R+B", "R+B/R+B+l", "R+B+A", "R+A", "R", "L+B", "L", "L+A", "A", "-"),
+                            goal="door",
+                            goal_x=(1495, 1536),
+                            goal_y=(115, 155),
+                            goal_words=((_SUPERS, 1, s_want),),
+                            chunk=2,
+                            width=300,
+                            per_cell=30,
+                            tube=110.0,
+                            speed_weight=0.0,
+                            energy_weight=40.0,
+                            max_frames=120,
+                            extra_frames=6,
+                            watch=((_FRAME, 4), (_SUPERS, 1)),
+                            reward=((_SUPERS, 1, s_want, 1200.0),),
+                        )
+                        leave = play_door_leg(cap, (leg_door,), ROOM_RED_TOWER, label=f"{label}_pre_door", keep=6, settle_frames=260)
+                        if leave.super_missiles >= s_want:
+                            acts = cap.actions
+                            env.em.set_state(snap_k2)
+                            env.data.update_ram()
+                            for act in acts:
+                                session.step(act, label)
+                            return session.state
+                    env.em.set_state(snap_k2)
+                    env.data.update_ram()
+                except TimeoutError as exc:
+                    print(f"[{label}] pre-super door fallback: {exc}", flush=True)
+                    env.em.set_state(snap_k2)
+                    env.data.update_ram()
             try:
                 play_beam(session, replace(
                     _NOOB_EXIT_SILL,

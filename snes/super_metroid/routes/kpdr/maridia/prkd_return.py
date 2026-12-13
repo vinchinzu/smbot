@@ -17,7 +17,7 @@ from super_metroid.routes.controller_common import (
     wait_ordinary_room,
 )
 from super_metroid.routes.runtime import ControllerSession
-from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
 ROOM_PRECIOUS = 0xD78F
 ROOM_COLOSSEUM = 0xD72A
@@ -48,44 +48,20 @@ def play_prkd_precious_return(session: ControllerSession) -> SuperMetroidState:
     play_beam(
         session,
         BeamSpec(
-            room=ROOM_PRECIOUS,
-            guide=((st.samus_x, st.samus_y), (110, 620), (140, 500), (110, 400), (128, 347)),
-            chords=_WEST_CLIMB,
-            goal_x=(92, 164),
-            goal_y=(332, 360),
-            goal_grounded=True,
-            chunk=3,
-            width=260,
-            per_cell=35,
-            tube=130.0,
-            max_frames=450,
-            max_drop=64,
-            miss_cost=30.0,
-            footing_quota=0.25,
-            no_damage=True,
-            smooth=True,
+            room=ROOM_PRECIOUS, guide=((st.samus_x, st.samus_y), (110, 620), (140, 500), (110, 400), (128, 347)),
+            chords=_WEST_CLIMB, goal_x=(92, 164), goal_y=(332, 360), goal_grounded=True,
+            chunk=3, width=260, per_cell=35, tube=130.0, max_frames=450,
+            max_drop=64, miss_cost=30.0, footing_quota=0.25, no_damage=True, smooth=True,
         ),
         label=f"{label}_mid",
     )
     # Leg 2: climb through r=14 gap up to top-left Colosseum blue door (x=8, y=139).
     st = session.state
     spec = BeamSpec(
-        room=ROOM_PRECIOUS,
-        guide=((st.samus_x, st.samus_y), (80, 290), (80, 210), (75, 139), (12, 139)),
-        chords=_WEST_CLIMB,
-        goal="door",
-        goal_x=(0, 38),
-        goal_y=(90, 175),
-        chunk=3,
-        width=280,
-        per_cell=35,
-        tube=120.0,
-        max_frames=500,
-        max_drop=64,
-        miss_cost=30.0,
-        footing_quota=0.25,
-        no_damage=True,
-        smooth=True,
+        room=ROOM_PRECIOUS, guide=((st.samus_x, st.samus_y), (80, 290), (80, 210), (75, 139), (12, 139)),
+        chords=_WEST_CLIMB, goal="door", goal_x=(0, 38), goal_y=(90, 175),
+        chunk=3, width=280, per_cell=35, tube=120.0, max_frames=500,
+        max_drop=64, miss_cost=30.0, footing_quota=0.25, no_damage=True, smooth=True,
     )
     return play_door_leg(session, (spec,), ROOM_COLOSSEUM, label=label, settle_frames=320)
 
@@ -176,7 +152,8 @@ def play_prkd_colosseum_return(session: ControllerSession) -> SuperMetroidState:
         )
 
     # 2. Fast P2 -> c34 via c54 spike-boost UNDER P3 into c35..42 shaft (~215f vs 273f over P3!).
-    # Only taken when E >= 90 so even a second boost at c26 still leaves E >= 75 into Mt. Everest.
+    # Keeps E = 93 at c34; c34 -> door then runs zero-damage under_p4 so we exit Colosseum with E = 93
+    # (which unlocks the 430f R172 Crab-Shaft horizontal shinespark, saving -245f downstream!).
     at_c34 = False
     if session.state.health >= 90:
         try:
@@ -189,9 +166,9 @@ def play_prkd_colosseum_return(session: ControllerSession) -> SuperMetroidState:
             )
             _col_beam(
                 "shaft_to_c34",
-                ((600, 250), (600, 150), (548, 139)),
-                (536, 562), (105, 154), 160, 120, 170.0,
-                width=260, chords=shoot_chords, grounded=True, chunk=2,
+                ((600, 250), (600, 150), (540, 132)),
+                (520, 562), (95, 150), 160, 120, 170.0,
+                width=260, chords=shoot_chords, grounded=False, chunk=2,
                 watch=((0x0FDE, 64),), no_damage=True,
             )
             at_c34 = True
@@ -221,7 +198,8 @@ def play_prkd_colosseum_return(session: ControllerSession) -> SuperMetroidState:
                 width=200, watch=((0x0FDE, 64),), no_damage=True, chunk=2,
             )
         boosted_chim = False
-        if session.state.health >= 65:
+        # Keep E >= 93 exiting Colosseum so R172 Mt. Everest can run the 430f Crab-Shaft horizontal shinespark!
+        if session.state.health >= 108:
             try:
                 _col_beam(
                     "c34_boost_chim",
@@ -235,10 +213,9 @@ def play_prkd_colosseum_return(session: ControllerSession) -> SuperMetroidState:
                 boosted_chim = False
         if not boosted_chim:
             _col_beam(
-                "under_p4",
-                ((440, 175), (320, 340), (240, 355), (140, 320)),
-                (72, 184), (200, 385), 220, 0, 230.0,
-                width=240, chords=wj_chords, grounded=False, no_damage=True, chunk=3,
+                "under_p4", ((440, 175), (320, 330), (220, 340), (125, 305)),
+                (72, 148), (200, 365), 260, 0, 230.0,
+                width=280, chords=shoot_chords, grounded=False, no_damage=True, chunk=2, watch=((0x111E, 64),),
             )
         st = session.state
         chim_door = BeamSpec(
@@ -296,33 +273,12 @@ def play_prkd_halfie_to_botwoon_etank(session: ControllerSession) -> SuperMetroi
     st = session.state
     spec = BeamSpec(
         room=ROOM_HALFIE_CLIMB,
-        guide=(
-            (st.samus_x, st.samus_y),
-            (150, 170),
-            (115, 290),
-            (115, 440),
-            (115, 580),
-            (80, 651),
-            (12, 651),
-        ),
-        chords=_WEST_CLIMB,
-        goal="door",
-        goal_x=(0, 38),
-        goal_y=(600, 690),
-        chunk=3,
-        width=240,
-        per_cell=35,
-        tube=130.0,
-        max_frames=400,
-        no_damage=True,
-        smooth=True,
+        guide=((st.samus_x, st.samus_y), (150, 170), (115, 290), (115, 440), (115, 580), (80, 651), (12, 651)),
+        chords=_WEST_CLIMB, goal="door", goal_x=(0, 38), goal_y=(600, 690), goal_grounded=True,
+        chunk=3, width=240, per_cell=35, tube=130.0, max_frames=400, no_damage=True, smooth=True,
     )
     return play_door_leg(
-        session,
-        (spec,),
-        ROOM_BOTWOON_ETANK,
-        label=label,
-        settle_frames=320,
+        session, (spec,), ROOM_BOTWOON_ETANK, label=label, settle_frames=320,
         exit_bonus=lambda s: 60.0 if (s.vertical_direction == 0 and s.facing_left and s.momentum_x >= 1) else 0.0,
     )
 
@@ -337,60 +293,108 @@ def play_prkd_botwoon_etank_return(session: ControllerSession) -> SuperMetroidSt
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
 
-    # Fast path: probe whether continuous LEFT+B (with optional 0..9f LEFT walk phase align) clears x~1349 speed blocks.
+    # Fast path: probe whether continuous LEFT+B (with optional idle/walk phase align) clears x~1349 speed blocks.
     env = session.env
     snap0 = env.em.get_state()
-    best_direct: tuple[int, int, bool] | None = None
+    best_direct: tuple[int, int, int, bool] | None = None
     try:
-        for use_x in (True, False):
-            for pre_l in range(0, 10):
-                env.em.set_state(snap0)
-                env.data.update_ram()
-                p = RolloutSession(env)
-                for f_p in range(130):
-                    st_p = p.state
-                    if st_p.samus_x <= 1250:
-                        cand = (p.frame, pre_l, use_x)
-                        if best_direct is None or cand < best_direct:
-                            best_direct = cand
-                        break
-                    if st_p.vertical_direction == 0 and not st_p.facing_left:
-                        hold(p, 1, "LEFT", reason="p")
-                    elif f_p < pre_l:
-                        hold(p, 1, "LEFT", *(("X",) if use_x else ()), reason="p")
-                    else:
-                        hold(p, 1, "LEFT", "B", *(("X",) if use_x else ()), reason="p")
-            if best_direct is not None and best_direct[1] <= 2:
+        for idle0 in (0, 1, 2):
+            for use_x in (True, False):
+                for pre_l in range(0, 12):
+                    env.em.set_state(snap0)
+                    env.data.update_ram()
+                    p = RolloutSession(env)
+                    if idle0:
+                        hold(p, idle0, reason="p")
+                    for f_p in range(135):
+                        st_p = p.state
+                        if st_p.samus_x <= 1250:
+                            cand = (p.frame, idle0, pre_l, use_x)
+                            if best_direct is None or cand < best_direct:
+                                best_direct = cand
+                            break
+                        if st_p.vertical_direction == 0 and not st_p.facing_left:
+                            hold(p, 1, "LEFT", reason="p")
+                        elif f_p < pre_l:
+                            hold(p, 1, "LEFT", *(("X",) if use_x else ()), reason="p")
+                        else:
+                            hold(p, 1, "LEFT", "B", *(("X",) if use_x else ()), reason="p")
+            if best_direct is not None and best_direct[0] <= 105:
                 break
     finally:
         env.em.set_state(snap0)
         env.data.update_ram()
 
+    def _finish_blue_to_door(sess: ControllerSession, use_x_init: bool) -> SuperMetroidState:
+        """From x<=420 at blue speed, probe fastest (shot_x, hop_x, jh) directly into open west door."""
+        snap_d = env.em.get_state()
+        best_d: tuple[int, int, int, int, int] = (999, 999, 380, 115, 4)
+
+        def _run_end(rs: ControllerSession, shot_x: int, hop_x: int, jh: int, limit: int) -> bool:
+            hopped = False
+            fired = False
+            released = not use_x_init
+            for f_e in range(limit):
+                st_e = rs.state
+                if st_e.room_id == ROOM_BOTWOON or st_e.door_transition:
+                    return True
+                if not hopped and st_e.samus_x <= hop_x and st_e.samus_y > 145 and st_e.vertical_direction == 0:
+                    hold(rs, jh, "LEFT", "B", "A", reason=f"{label}_hop_door")
+                    hopped = True
+                elif not released and st_e.samus_x <= shot_x:
+                    hold(rs, 1, "LEFT", "B", reason=f"{label}_release_charge")
+                    released = True
+                    fired = True
+                elif not fired and st_e.samus_x <= shot_x:
+                    hold(rs, 1, "LEFT", "B", "X", reason=f"{label}_shoot_door")
+                    fired = True
+                elif not hopped and st_e.samus_x <= 155 and f_e % 6 == 0:
+                    hold(rs, 1, "LEFT", "B", "X", reason=f"{label}_shoot_door2")
+                elif hopped and st_e.samus_x <= 115 and st_e.samus_y > 145 and st_e.vertical_direction == 0:
+                    hold(rs, 10, "LEFT", "B", "A", reason=f"{label}_hop_fb")
+                else:
+                    hold(rs, 1, "LEFT", "B", *(("X",) if not released else ()), reason=f"{label}_sprint")
+            return False
+
+        try:
+            for shot_x in (400, 360, 300):
+                for hop_x in (115, 105, 100, 125):
+                    for jh in (3, 4, 5):
+                        env.em.set_state(snap_d)
+                        env.data.update_ram()
+                        rp = RolloutSession(env)
+                        if _run_end(rp, shot_x, hop_x, jh, 95):
+                            # Prefer blue spin-jump (sc>=4, pose 25..28) into R168 -> 255f (-55f in R168!).
+                            st_r = rp.state
+                            bonus = 80 if (st_r.speed_counter >= 4 and st_r.pose in (25, 26, 27, 28)) else (20 if st_r.speed_counter >= 4 else 0)
+                            cand = (rp.frame - bonus, rp.frame, shot_x, hop_x, jh)
+                            if cand < best_d:
+                                best_d = cand
+        finally:
+            env.em.set_state(snap_d)
+            env.data.update_ram()
+        _, _, sx_w, hx_w, jh_w = best_d
+        if _run_end(sess, sx_w, hx_w, jh_w, 220):
+            return wait_ordinary_room(sess, ROOM_BOTWOON, settle_frames=320, label=label)
+        raise TimeoutError(f"{label}: blue sprint failed to reach Botwoon: {sess.state}")
+
     if best_direct is not None:
-        _, pre_l, use_x = best_direct
-        hopped = False
-        released = not use_x
-        for f in range(360):
+        _, idle0, pre_l, use_x = best_direct
+        if idle0:
+            hold(session, idle0, reason=f"{label}_idle0")
+        for f in range(280):
             st = session.state
             if st.room_id == ROOM_BOTWOON or st.door_transition:
                 return wait_ordinary_room(session, ROOM_BOTWOON, settle_frames=320, label=label)
+            if st.samus_x <= 425:
+                return _finish_blue_to_door(session, use_x)
             if st.vertical_direction == 0 and not st.facing_left:
                 hold(session, 1, "LEFT", reason=f"{label}_turn")
-                continue
-            if f < pre_l:
+            elif f < pre_l:
                 hold(session, 1, "LEFT", *(("X",) if use_x else ()), reason=f"{label}_align")
-                continue
-            if st.samus_x <= 115 and st.samus_y > 145 and st.vertical_direction == 0:
-                hold(session, 4 if not hopped else 12, "LEFT", "B", "A", reason=f"{label}_hop_door")
-                hopped = True
-                continue
-            if not released and st.samus_x <= 420:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_release_charge")
-                released = True
-                continue
-            shoot = (not released) or (160 <= st.samus_x <= 320 and f % 6 == 0) or (st.samus_x <= 150 and f % 7 == 0)
-            hold(session, 1, "LEFT", "B", *(("X",) if shoot else ()), reason=f"{label}_sprint")
-        raise TimeoutError(f"{label}: direct blue sprint failed to reach Botwoon: {session.state}")
+            else:
+                hold(session, 1, "LEFT", "B", *(("X",) if use_x else ()), reason=f"{label}_sprint")
+        raise TimeoutError(f"{label}: direct blue sprint failed to reach x<=425: {session.state}")
 
     # Fallback: short-charge search from live standing/braked entry (handles idle-offset entries).
     for _ in range(30):
@@ -433,20 +437,16 @@ def play_prkd_botwoon_etank_return(session: ControllerSession) -> SuperMetroidSt
         hold(session, brake, reason=f"{label}_brake")
     for names in short_charge_plan(direction="LEFT", stutter=stutter):
         hold(session, 1, *names, reason=f"{label}_sc")
-    hopped = False
-    released = False
     for f in range(420):
         st = session.state
         if st.room_id == ROOM_BOTWOON or st.door_transition:
             return wait_ordinary_room(session, ROOM_BOTWOON, settle_frames=320, label=label)
+        if st.samus_x <= 425 and st.speed_counter >= 4:
+            return _finish_blue_to_door(session, True)
         if st.samus_x <= 115 and st.samus_y > 145 and st.vertical_direction == 0:
-            hold(session, 4 if not hopped else 12, "LEFT", "B", "A", reason=f"{label}_hop_door")
-            hopped = True
-        elif not released and st.samus_x <= 420:
-            hold(session, 1, "LEFT", "B", reason=f"{label}_release_charge")
-            released = True
+            hold(session, 4, "LEFT", "B", "A", reason=f"{label}_hop_door")
         else:
-            shoot = (not released) or (160 <= st.samus_x <= 320 and f % 6 == 0) or (st.samus_x <= 150 and f % 7 == 0)
+            shoot = (st.samus_x > 420) or (160 <= st.samus_x <= 320 and f % 6 == 0)
             hold(session, 1, "LEFT", "B", *(("X",) if shoot else ()), reason=f"{label}_sprint")
     raise TimeoutError(f"{label}: failed to reach Botwoon room: {session.state}")
 
@@ -460,7 +460,8 @@ def play_prkd_botwoon_room_return(session: ControllerSession) -> SuperMetroidSta
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
 
-    def _run(sess: ControllerSession, pump: bool, hop_x: int, jh: int, limit: int) -> bool:
+    def _run(sess: ControllerSession, pump: bool, hop_x: int, jh: int, j1_x: int, j1_h: int, limit: int) -> bool:
+        j1_done = j1_x <= 0
         hopped = False
         fired = False
         for f in range(limit):
@@ -469,13 +470,16 @@ def play_prkd_botwoon_room_return(session: ControllerSession) -> SuperMetroidSta
                 return True
             if st.vertical_direction == 0 and not st.facing_left:
                 hold(sess, 1, "LEFT", reason=f"{label}_turn")
+            elif not j1_done and st.samus_x <= j1_x and st.vertical_direction == 0:
+                hold(sess, j1_h, "LEFT", "B", "A", reason=f"{label}_jump_stairs")
+                j1_done = True
             elif st.samus_x <= hop_x and st.samus_y > 145 and st.vertical_direction == 0:
                 hold(sess, jh if not hopped else 12, "LEFT", "B", "A", reason=f"{label}_hop_west")
                 hopped = True
-            elif not fired and st.samus_x <= 340:
+            elif not fired and st.samus_x <= 340 and st.samus_y <= 160:
                 hold(sess, 1, "LEFT", "B", "X", reason=f"{label}_shoot_early")
                 fired = True
-            elif st.samus_x <= 150 and f % 7 == 0:
+            elif st.samus_x <= 180 and f % 6 == 0:
                 hold(sess, 1, "LEFT", "B", "X", reason=f"{label}_shoot_door")
             else:
                 hold(sess, 1, "LEFT", "B", *(("L",) if (pump and f % 2 == 0) else ()), reason=f"{label}_sprint")
@@ -483,22 +487,30 @@ def play_prkd_botwoon_room_return(session: ControllerSession) -> SuperMetroidSta
 
     env = session.env
     snap = env.em.get_state()
-    best: tuple[int, bool, int, int] = (999, False, 100, 8)
+    best: tuple[int, int, bool, int, int, int, int] = (999, 999, False, 100, 8, 0, 0)
+    # Probe both straight blue-sprint (j1_x=0, ~85f if sc>=4) and 2-jump stair-clear (~134f grounded exit!).
+    cands = [
+        (pump, hx, jh, 0, 0) for pump in (True, False) for hx in (80, 90, 95, 105) for jh in (4, 6, 8, 10)
+    ] + [
+        (True, hx, jh, j1x, j1h) for j1x in (460, 452) for j1h in (16, 18) for hx in (165, 150) for jh in (14, 16)
+    ]
     try:
-        for pump in (True, False):
-            for hop_x in (85, 95, 105):
-                for jh in (6, 8, 10):
-                    env.em.set_state(snap)
-                    env.data.update_ram()
-                    p = RolloutSession(env)
-                    if _run(p, pump, hop_x, jh, min(220, best[0])):
-                        best = (p.frame, pump, hop_x, jh)
+        for pump, hop_x, jh, j1_x, j1_h in cands:
+            env.em.set_state(snap)
+            env.data.update_ram()
+            p = RolloutSession(env)
+            if _run(p, pump, hop_x, jh, j1_x, j1_h, min(200, best[1] + 15)):
+                # Prefer grounded exit (vd==0 saves ~30f in R169 drop_c44!).
+                sc = p.frame - (18 if p.state.vertical_direction == 0 else 0)
+                cand = (sc, p.frame, pump, hop_x, jh, j1_x, j1_h)
+                if cand < best:
+                    best = cand
     finally:
         env.em.set_state(snap)
         env.data.update_ram()
 
-    _, pump, hop_x, jh = best
-    if _run(session, pump, hop_x, jh, 360):
+    _, _, pump, hop_x, jh, j1_x, j1_h = best
+    if _run(session, pump, hop_x, jh, j1_x, j1_h, 360):
         return wait_ordinary_room(session, ROOM_BOTWOON_HALLWAY, settle_frames=320, label=label)
     raise TimeoutError(f"{label}: failed to reach Botwoon Hallway: {session.state}")
 
@@ -510,99 +522,144 @@ def play_prkd_botwoon_hallway_return(session: ControllerSession) -> SuperMetroid
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
     # 1. Beam-hop over c54..57 pit, shoot c48 shot blocks, and drop through r10 c44..47 crumble blocks to (728, 203).
+    ch_w = with_pumps(_WEST_CLIMB)
     st = session.state
     play_beam(
         session,
         BeamSpec(
-            room=ROOM_BOTWOON_HALLWAY,
-            guide=((st.samus_x, st.samus_y), (890, 136), (800, 139), (728, 139), (728, 203)),
-            chords=_WEST_CLIMB,
-            goal_x=(696, 760),
-            goal_y=(185, 212),
-            goal_grounded=True,
-            chunk=3,
-            width=220,
-            per_cell=30,
-            tube=100.0,
-            max_frames=240,
-            no_damage=True,
-            smooth=True,
+            room=ROOM_BOTWOON_HALLWAY, guide=((st.samus_x, st.samus_y), (890, 136), (800, 139), (736, 139), (736, 203)),
+            chords=ch_w, goal_x=(720, 760), goal_y=(185, 212), goal_grounded=True,
+            chunk=2, width=220, per_cell=30, tube=100.0, max_frames=190, no_damage=True, smooth=True,
         ),
         label=f"{label}_drop_c44",
     )
-    # 2. Sprint west from c44 (x~728) through c36/c25 shot blocks and c15 speed blocks!
-    for f in range(280):
-        st = session.state
-        if st.samus_x <= 225:
+    # 2. Sprint west from c44 (x~736) through c36/c25 shot blocks and c15 speed blocks (retry from x>=720 if bonked)!
+    for attempt in range(2):
+        for f in range(200):
+            st = session.state
+            if st.samus_x <= 225:
+                break
+            if attempt == 0 and f > 120 and st.samus_x <= 275 and st.speed_counter == 0:
+                break
+            hold(session, 1, "LEFT", "B", *(("X",) if f % 6 == 2 else ()), reason=f"{label}_boost_west")
+        if session.state.samus_x <= 225:
             break
-        hold(session, 1, "LEFT", "B", *(("X",) if f % 6 == 2 else ()), reason=f"{label}_boost_west")
+        for _ in range(140):
+            if session.state.samus_x >= 728 and session.state.vertical_direction == 0:
+                break
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_boost_reset")
     else:
         raise TimeoutError(f"{label}: failed to break c15 speed blocks: {session.state}")
-    # 3. Leg A: shoot r10 c11..14 + r7..9 c10 and cross west over c10 into the c6..9 shaft (x<=152, y<=170).
+    # 3. Cross over c10, shoot floor hatch r13 c6..9 (BHHH), and drop straight into Aqueduct (0xD5A7)!
     st = session.state
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_BOTWOON_HALLWAY,
-            guide=((st.samus_x, st.samus_y), (200, 140), (132, 135)),
-            chords=_WEST_CLIMB + ("U", "U+X", "U+A+X"),
-            goal_x=(105, 152),
-            goal_y=(90, 185),
-            chunk=3,
-            width=260,
-            per_cell=35,
-            tube=120.0,
-            max_frames=240,
-            watch=((0x10002 + 2 * (10 * 64 + 11), 0x1000), (0x10002 + 2 * (8 * 64 + 10), 0x1000)),
-            reward=(
-                (0x10002 + 2 * (10 * 64 + 11), 0x1000, 0, 100.0),
-                (0x10002 + 2 * (8 * 64 + 10), 0x1000, 0, 120.0),
-            ),
-            no_damage=True,
-            smooth=True,
-        ),
-        label=f"{label}_over_c10",
+    hatch_spec = BeamSpec(
+        room=ROOM_BOTWOON_HALLWAY, guide=((st.samus_x, st.samus_y), (200, 140), (120, 135), (108, 203)),
+        chords=ch_w + ("U", "U+X", "U+A+X", "D", "D+X", "L+D", "L+D+X"),
+        goal="door", goal_x=(96, 159), goal_y=(185, 230),
+        chunk=2, width=260, per_cell=35, tube=130.0, max_frames=170,
+        watch=((0x10002 + 2 * (10 * 64 + 11), 0x1000), (0x10002 + 2 * (8 * 64 + 10), 0x1000), (0x10002 + 2 * (13 * 64 + 6), 0x1000)),
+        reward=((0x10002 + 2 * (10 * 64 + 11), 0x1000, 0, 100.0), (0x10002 + 2 * (8 * 64 + 10), 0x1000, 0, 120.0), (0x10002 + 2 * (13 * 64 + 6), 0x1000, 0, 150.0)),
+        no_damage=True, smooth=True,
     )
-    # 4. Shoot floor hatch r13 c6..9 (BHHH) and drop straight into Aqueduct (0xD5A7).
-    for f in range(180):
+    try:
+        return play_door_leg(
+            session, (hatch_spec,), ROOM_AQUEDUCT, label=label, settle_frames=320,
+            exit_bonus=lambda s: (30.0 if s.samus_x <= 112 else 0.0) + (15.0 if s.facing_left else 0.0),
+        )
+    except TimeoutError:
         st = session.state
-        if st.room_id == ROOM_AQUEDUCT or st.door_transition:
-            return wait_ordinary_room(session, ROOM_AQUEDUCT, settle_frames=320, label=label)
-        if st.samus_x > 142:
-            hold(session, 1, "LEFT", reason=f"{label}_hl")
-        elif st.samus_x < 114:
-            hold(session, 1, "RIGHT", reason=f"{label}_hr")
-        elif read_room_tile_type(session.env, 13, 6) == 0:
-            hold(session, 1, "DOWN", reason=f"{label}_drop")
-        elif st.vertical_direction == 0:
-            hold(session, 10, "A", reason=f"{label}_hop_h")
-        else:
-            hold(session, 1, "DOWN", *(("X",) if f % 4 == 0 else ()), reason=f"{label}_shoot_h")
-    raise TimeoutError(f"{label}: failed to drop into Aqueduct: {session.state}")
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_BOTWOON_HALLWAY, guide=((st.samus_x, st.samus_y), (200, 140), (132, 135)),
+                chords=_WEST_CLIMB + ("U", "U+X", "U+A+X"), goal_x=(105, 152), goal_y=(90, 185),
+                chunk=3, width=260, per_cell=35, tube=120.0, max_frames=240,
+                watch=((0x10002 + 2 * (10 * 64 + 11), 0x1000), (0x10002 + 2 * (8 * 64 + 10), 0x1000)),
+                reward=((0x10002 + 2 * (10 * 64 + 11), 0x1000, 0, 100.0), (0x10002 + 2 * (8 * 64 + 10), 0x1000, 0, 120.0)),
+                no_damage=True, smooth=True,
+            ),
+            label=f"{label}_over_c10",
+        )
+        for f in range(180):
+            st = session.state
+            if st.room_id == ROOM_AQUEDUCT or st.door_transition:
+                return wait_ordinary_room(session, ROOM_AQUEDUCT, settle_frames=320, label=label)
+            if st.samus_x > 142:
+                hold(session, 1, "LEFT", reason=f"{label}_hl")
+            elif st.samus_x < 114:
+                hold(session, 1, "RIGHT", reason=f"{label}_hr")
+            elif read_room_tile_type(session.env, 13, 6) == 0:
+                hold(session, 1, "DOWN", reason=f"{label}_drop")
+            elif st.vertical_direction == 0:
+                hold(session, 10, "A", reason=f"{label}_hop_h")
+            else:
+                hold(session, 1, "DOWN", *(("X",) if f % 4 == 0 else ()), reason=f"{label}_shoot_h")
+        raise TimeoutError(f"{label}: failed to drop into Aqueduct: {session.state}")
 
 
 def play_prkd_aqueduct_return(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 170 (0xD5A7 -> 0xD1A3): tight hop onto r7, 1-bomb dodge, standing-unmorph drop to Crab Shaft."""
+    """PRKD Row 170 (0xD5A7 -> 0xD1A3): probed hop+air-morph onto r7, 1-bomb dodge, beam drop to Crab Shaft."""
+    from retro_harness.actions import buttons as _btns
+    from super_metroid.ram import parse_env_state
     from super_metroid.routes.controller_common import is_morph
 
     label = "prkd_aqueduct_return"
     require_room(session, ROOM_AQUEDUCT, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
-    # 1. Tight hop LEFT on r=8 landing straight onto r7 c2..5 (x<=68, y<=98).
+    # 1. Probe fastest hop + mid-air morph onto r7 c2..5 (x<=63, y<=108) from live R169 exit (~38-44f!).
+    env = session.env
+    snap0 = env.em.get_state()
+    b_lb, b_lba, b_ld = _btns("LEFT", "B"), _btns("LEFT", "B", "A"), _btns("LEFT", "DOWN")
+    best_r7: tuple[int, int, int] = (999, 5, 6)
+    try:
+        for jh in (4, 5, 6, 8, 10, 14):
+            for m1 in (4, 6, 8, 10, 14):
+                env.em.set_state(snap0)
+                env.data.update_ram()
+                hopped = False
+                fh = -99
+                nf = 0
+                for _ in range(min(70, best_r7[0])):
+                    st = parse_env_state(env, mode="nav")
+                    if is_morph(st.pose) and st.samus_x <= 63 and st.samus_y <= 108:
+                        best_r7 = (nf, jh, m1)
+                        break
+                    if not hopped and st.vertical_direction == 0:
+                        for _ in range(jh):
+                            env.step(b_lba)
+                            nf += 1
+                        hopped = True
+                        fh = nf
+                    elif hopped and (nf - fh) in (m1, m1 + 4, m1 + 8):
+                        env.step(b_ld)
+                        nf += 1
+                    else:
+                        env.step(b_lb)
+                        nf += 1
+    finally:
+        env.em.set_state(snap0)
+        env.data.update_ram()
+    _, jh_w, m1_w = best_r7
     hopped = False
+    f_hop = -99
     for _ in range(70):
         st = session.state
+        if is_morph(st.pose) and st.samus_x <= 63 and st.samus_y <= 108:
+            break
         if st.samus_x <= 68 and st.vertical_direction == 0 and st.samus_y <= 98:
             break
-        if st.vertical_direction == 0 and not hopped and st.samus_x <= 120:
-            hold(session, 5 if st.samus_y <= 115 else 14, "LEFT", "B", "A", reason=f"{label}_hop_r7")
+        if st.vertical_direction == 0 and not hopped:
+            hold(session, jh_w if st.samus_y <= 115 else 14, "LEFT", "B", "A", reason=f"{label}_hop_r7")
             hopped = True
+            f_hop = session.frame
         elif st.vertical_direction == 0 and st.samus_y >= 115:
             hold(session, 14, "LEFT", "B", "A", reason=f"{label}_hop_r7_fb")
+        elif hopped and (session.frame - f_hop) in (m1_w, m1_w + 4, m1_w + 8):
+            hold(session, 1, "LEFT", "DOWN", reason=f"{label}_air_morph")
         else:
             hold(session, 1, "LEFT", "B", reason=f"{label}_to_r7")
-    # 2. Fast morph, lay ONE bomb at x<=62, dodge east to x=72..76 (avoids bomb bounce), drop through r7 c2..3.
+    # 2. Finish morph if needed, lay ONE bomb at x<=63, tight dodge to x=38, return at age=42 to drop through r7.
     for _ in range(12):
         if is_morph(session.state.pose):
             break
@@ -610,24 +667,19 @@ def play_prkd_aqueduct_return(session: ControllerSession) -> SuperMetroidState:
         if is_morph(session.state.pose):
             break
         hold(session, 1, "LEFT", reason=f"{label}_morph_w")
-    for _ in range(25):
-        if session.state.samus_x <= 62:
+    for _ in range(20):
+        if session.state.samus_x <= 63:
             break
         hold(session, 1, "LEFT", reason=f"{label}_to_g5")
     hold(session, 1, "X", reason=f"{label}_bomb")
     f_bomb = session.frame
     for _ in range(140):
         st = session.state
-        if st.samus_y >= 168:
+        if st.samus_y >= 132:
             break
         age = session.frame - f_bomb
-        if read_room_tile_type(session.env, 7, 2) == 0 or read_room_tile_type(session.env, 7, 3) == 0 or age >= 50:
-            if st.samus_x > 52:
-                hold(session, 1, "LEFT", reason=f"{label}_hole_l")
-            elif st.samus_x < 44:
-                hold(session, 1, "RIGHT", reason=f"{label}_hole_r")
-            else:
-                hold(session, 1, reason=f"{label}_drop_hole")
+        if read_room_tile_type(session.env, 7, 2) == 0 or read_room_tile_type(session.env, 7, 3) == 0 or age >= 42:
+            hold(session, 1, *(("LEFT",) if st.samus_x > 52 else ("RIGHT",) if st.samus_x < 44 else ()), reason=f"{label}_hole")
         elif age > 72:
             if st.samus_x > 52:
                 hold(session, 1, "LEFT", reason=f"{label}_rb_l")
@@ -635,84 +687,144 @@ def play_prkd_aqueduct_return(session: ControllerSession) -> SuperMetroidState:
                 hold(session, 1, "X", reason=f"{label}_rb")
                 f_bomb = session.frame
         else:
-            if st.samus_x < 72:
-                hold(session, 1, "RIGHT", reason=f"{label}_dodge_r")
-            elif st.samus_x > 76:
-                hold(session, 1, "LEFT", reason=f"{label}_dodge_l")
+            hold(session, 1, *(("LEFT",) if st.samus_x > 39 else ("RIGHT",) if st.samus_x < 37 else ()), reason=f"{label}_dodge")
+    # 3. Fast beam drop from r7 hole -> unmorph -> r14/r17 crumble -> west door (falls back to deterministic loop).
+    st = session.state
+    aq_ch = with_pumps(("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "U", "R+U", "R+B+U", "L+X", "L+B+X", "L+A+B+X"))
+    aq_spec = BeamSpec(
+        room=ROOM_AQUEDUCT,
+        guide=((st.samus_x, st.samus_y), (55, 195), (128, 203), (128, 265), (95, 360), (60, 395), (12, 395)),
+        chords=aq_ch, goal="door", goal_x=(0, 38), goal_y=(350, 415), goal_grounded=True,
+        chunk=2, width=220, per_cell=35, tube=110.0, max_frames=210, no_damage=True, smooth=True,
+    )
+    try:
+        return play_door_leg(
+            session, (aq_spec,), ROOM_CRAB_SHAFT, label=label, settle_frames=320,
+            exit_bonus=lambda s: 80.0 if (s.vertical_direction == 0 and s.facing_left) else 0.0,
+        )
+    except (RuntimeError, TimeoutError):
+        for f in range(280):
+            st = session.state
+            if st.room_id == ROOM_CRAB_SHAFT or st.door_transition:
+                return wait_ordinary_room(session, ROOM_CRAB_SHAFT, settle_frames=320, label=label)
+            if st.samus_y >= 175 and is_morph(st.pose):
+                hold(session, 1, "RIGHT", "UP", reason=f"{label}_unmorph_shaft")
+            elif st.samus_y >= 262:
+                hold(session, 1, "LEFT", "B", *(("X",) if st.samus_y >= 340 and f % 5 == 0 else ()), reason=f"{label}_west_door")
+            elif st.samus_x < 123:
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_align_r")
+            elif st.samus_x > 133:
+                hold(session, 1, "LEFT", "B", reason=f"{label}_align_l")
             else:
-                hold(session, 1, reason=f"{label}_wait_b")
-    # 3. Unmorph to standing in c2..4 shaft (no morph-ball bounce on r13/r17!), sprint to c7..8 crumble, exit west!
-    for _ in range(8):
-        if not is_morph(session.state.pose) and session.state.pose not in (39, 40):
-            break
-        hold(session, 1, "UP", reason=f"{label}_unmorph_shaft")
-    for f in range(280):
-        st = session.state
-        if st.room_id == ROOM_CRAB_SHAFT or st.door_transition:
-            return wait_ordinary_room(session, ROOM_CRAB_SHAFT, settle_frames=320, label=label)
-        if is_morph(st.pose):
-            hold(session, 1, "UP", reason=f"{label}_unmorph_fb")
-        elif st.samus_y >= 262:
-            hold(
-                session, 1, "LEFT", "B",
-                *(("X",) if st.samus_y >= 295 and f % 5 == 0 else ()),
-                reason=f"{label}_west_door",
-            )
-        elif st.samus_x < 123:
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_align_r")
-        elif st.samus_x > 133:
-            hold(session, 1, "LEFT", "B", reason=f"{label}_align_l")
-        else:
-            hold(session, 1, reason=f"{label}_drop")
-    raise TimeoutError(f"{label}: failed to reach Crab Shaft: {session.state}")
+                hold(session, 1, reason=f"{label}_drop")
+        raise TimeoutError(f"{label}: failed to reach Crab Shaft: {session.state}")
 
 
 def play_prkd_crab_shaft_return(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 171 (0xD1A3 -> 0xD0B9): sprint west, climb c7..8 shaft (shoot r42 BH), exit west to Mt. Everest."""
+    """PRKD Row 171 (0xD1A3 -> 0xD0B9): short-charge on r60 floor, climb c7..8 keeping shinespark for Mt. Everest!"""
+    from super_metroid.routes.skills.race import RolloutSession
+    from super_metroid.routes.skills.shinespark_plans import short_charge_plan
+
     label = "prkd_crab_shaft_return"
     require_room(session, ROOM_CRAB_SHAFT, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
-    # 1. Run west along bottom corridor (shooting crabs) to x<=185 before handing off to chunk=2 beam climb.
+
+    # Fast path (when E >= 88 so Mt. Everest can use the 430f horizontal shinespark into r12 c40!):
+    # Drop onto r60 flat floor (x<=380, y>=935), short-charge LEFT to store sp=179 under c7, climb grounded to r47
+    # (y=731) without firing spark, shoot r42 BH grounded, and exit west door grounded with sp>=40!
+    if session.state.health >= 88:
+        env = session.env
+        snap_entry = env.em.get_state()
+        for f in range(70):
+            st = session.state
+            if st.samus_x <= 405 and st.samus_y >= 935 and st.vertical_direction == 0:
+                break
+            hold(session, 1, "LEFT", "B", *(("X",) if f % 9 == 2 else ()), reason=f"{label}_to_r60")
+        # Probe fastest short-charge (stutter=False lands right under c7!)
+        snap_fl = env.em.get_state()
+        best_sc: tuple[int, int, bool] | None = None
+        try:
+            for stutter in (False, True):
+                for w in range(0, 14):
+                    env.em.set_state(snap_fl)
+                    env.data.update_ram()
+                    p = RolloutSession(env)
+                    if not p.state.facing_left:
+                        hold(p, 1, "LEFT", reason="p")
+                    if w:
+                        hold(p, w, reason="p")
+                    for names in short_charge_plan(direction="LEFT", stutter=stutter, store_on_last=True):
+                        hold(p, 1, *names, reason="p")
+                    if p.state.shinespark_timer > 0 and 88 <= p.state.samus_x <= 215:
+                        cand = (p.frame, w, stutter)
+                        if best_sc is None or cand < best_sc:
+                            best_sc = cand
+                        break
+                if best_sc is not None:
+                    break
+        finally:
+            env.em.set_state(snap_fl)
+            env.data.update_ram()
+        if best_sc is not None:
+            _, w_sc, st_sc = best_sc
+            try:
+                if not session.state.facing_left:
+                    hold(session, 1, "LEFT", reason=f"{label}_face_l")
+                if w_sc:
+                    hold(session, w_sc, reason=f"{label}_sc_w")
+                for names in short_charge_plan(direction="LEFT", stutter=st_sc, store_on_last=True):
+                    hold(session, 1, *names, reason=f"{label}_sc60")
+                hold(session, 1, "UP", reason=f"{label}_stand")
+                ch_climb = with_pumps(("-", "L", "R", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B"))
+                st = session.state
+                play_beam(
+                    session,
+                    BeamSpec(
+                        room=ROOM_CRAB_SHAFT, guide=((st.samus_x, st.samus_y), (120, 860), (136, 760), (120, 731)),
+                        chords=ch_climb, goal="region", goal_x=(112, 134), goal_y=(722, 740), goal_grounded=True,
+                        chunk=2, width=200, per_cell=35, tube=90.0, max_frames=95,
+                        watch=((0x0A1C, 198),), reward=((0x0A1C, 198, 1, -3000.0),),
+                        max_drop=64, miss_cost=25.0, footing_quota=0.25, no_damage=True, smooth=True,
+                    ),
+                    label=f"{label}_r47",
+                )
+                hold(session, 1, "UP", reason=f"{label}_aim_u")
+                hold(session, 1, "UP", "X", reason=f"{label}_shoot_r42")
+                st = session.state
+                spec_sp = BeamSpec(
+                    room=ROOM_CRAB_SHAFT, guide=((st.samus_x, st.samus_y), (128, 651), (12, 651)),
+                    chords=with_pumps(("-", "L", "R", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "L+X", "L+B+X", "L+A+B+X")),
+                    goal="door", goal_x=(0, 38), goal_y=(600, 690), goal_grounded=True,
+                    chunk=2, width=240, per_cell=35, tube=110.0, max_frames=95,
+                    watch=((0x0A1C, 198),), reward=((0x0A1C, 198, 1, -3000.0),),
+                    need=((0x0A68, 20, 2), (0x0A68, 20, 3), (0x0A68, 20, 4), (0x0A68, 20, 5), (0x0A68, 20, 6), (0x0A68, 20, 7)),
+                    max_drop=64, miss_cost=25.0, footing_quota=0.25, no_damage=True, smooth=True,
+                )
+                return play_door_leg(
+                    session, (spec_sp,), ROOM_EVEREST, label=f"{label}_sp", settle_frames=320,
+                    exit_bonus=lambda s: (300.0 if s.shinespark_timer >= 40 else -500.0)
+                    + (100.0 if (s.vertical_direction == 0 and s.facing_left) else 0.0),
+                )
+            except (RuntimeError, TimeoutError) as exc:
+                print(f"[{label}] spark-carry failed ({exc}); falling back to standard climb", flush=True)
+
+    # Standard fallback: run west along bottom corridor to x<=185, then beam climb up c7..8.
     for f in range(180):
         st = session.state
         if st.samus_x <= 185 and st.vertical_direction == 0:
             break
         hold(session, 1, "LEFT", "B", *(("X",) if f % 7 == 2 else ()), reason=f"{label}_west")
-    # 2. Beam-search up the staggered c7..8 shaft (shooting r42 BH with Wave Beam) and out the west door to Mt. Everest.
     st = session.state
     spec = BeamSpec(
-        room=ROOM_CRAB_SHAFT,
-        guide=(
-            (st.samus_x, st.samus_y),
-            (120, 860),
-            (136, 760),
-            (128, 651),
-            (12, 651),
-        ),
+        room=ROOM_CRAB_SHAFT, guide=((st.samus_x, st.samus_y), (120, 860), (136, 760), (128, 651), (12, 651)),
         chords=_WEST_CLIMB + ("U", "U+X", "U+A+X", "D", "D+A", "L+D", "R+D"),
-        goal="door",
-        goal_x=(0, 38),
-        goal_y=(600, 690),
-        chunk=2,
-        width=280,
-        per_cell=40,
-        tube=115.0,
-        max_frames=360,
-        watch=((0x10002 + 2 * (42 * 32 + 7), 0x1000),),
-        reward=((0x10002 + 2 * (42 * 32 + 7), 0x1000, 0, 140.0),),
-        max_drop=64,
-        miss_cost=30.0,
-        footing_quota=0.25,
-        no_damage=True,
-        smooth=True,
+        goal="door", goal_x=(0, 38), goal_y=(600, 690), chunk=2, width=280, per_cell=40, tube=115.0, max_frames=360,
+        watch=((0x10002 + 2 * (42 * 32 + 7), 0x1000),), reward=((0x10002 + 2 * (42 * 32 + 7), 0x1000, 0, 140.0),),
+        max_drop=64, miss_cost=30.0, footing_quota=0.25, no_damage=True, smooth=True,
     )
     return play_door_leg(
-        session,
-        (spec,),
-        ROOM_EVEREST,
-        label=label,
-        settle_frames=320,
+        session, (spec,), ROOM_EVEREST, label=label, settle_frames=320,
         exit_bonus=lambda s: 30.0 if (s.vertical_direction == 0 and s.facing_left and s.momentum_x >= 1) else 0.0,
     )
 
@@ -736,144 +848,6 @@ def _drop_xy(session: ControllerSession) -> list[tuple[int, int]]:
         for j in range(18)
         if _u16(session, 0x1997 + 2 * j) == _DROP_HEADER
     ]
-
-
-def _grab_floor_drop(session: ControllerSession, label: str, max_f: int = 120) -> bool:
-    e0 = session.state.health
-    for _ in range(max_f):
-        if session.state.health > e0:
-            return True
-        drops = _drop_xy(session)
-        if drops:
-            px, py = drops[0]
-            sx, sy = session.state.samus_x, session.state.samus_y
-            if abs(px - sx) > 6:
-                hold(session, 1, "RIGHT" if px > sx else "LEFT", reason=f"{label}_gr")
-            elif py < sy - 16 and session.state.vertical_direction == 0:
-                hold(session, 16, "A", reason=f"{label}_gj")
-            elif py > sy + 8:
-                hold(session, 1, "DOWN", reason=f"{label}_gd")
-            else:
-                hold(session, 1, reason=f"{label}_gw")
-        else:
-            hold(session, 1, reason=f"{label}_gw0")
-    return session.state.health > e0
-
-
-def _farm_floor_scisers(session: ControllerSession, label: str) -> None:
-    """Low-HP farm on the bottom floor: bump below 30 HP so $86:F106 locks Big Energy drops, kill s9 then s6."""
-    sciser = lambda slot, off: _u16(session, 0x0F78 + slot * 0x40 + off)
-    for _ in range(60):
-        if session.state.health < 30:
-            break
-        hold(session, 1, "RIGHT" if sciser(9, 2) > session.state.samus_x else "LEFT", reason=f"{label}_bump9")
-    for _ in range(90):
-        if abs(sciser(9, 2) - session.state.samus_x) <= 45:
-            break
-        hold(session, 1, "RIGHT" if sciser(9, 2) > session.state.samus_x else "LEFT", reason=f"{label}_walk9")
-    for f in range(90):
-        if sciser(9, 0x14) == 0:
-            break
-        hold(
-            session, 1, "RIGHT" if sciser(9, 2) > session.state.samus_x else "LEFT", "DOWN",
-            *(("X",) if f % 8 == 2 else ()), reason=f"{label}_k9",
-        )
-    _grab_floor_drop(session, label)
-    for _ in range(120):
-        if session.state.samus_x <= 820:
-            break
-        hold(session, 1, "LEFT", "B", reason=f"{label}_to6")
-    for f in range(120):
-        if sciser(6, 0x14) == 0:
-            break
-        ex, ey = sciser(6, 2), sciser(6, 6)
-        sx, sy = session.state.samus_x, session.state.samus_y
-        if abs(ex - sx) > 90:
-            hold(session, 1, "LEFT" if ex < sx else "RIGHT", reason=f"{label}_a6")
-        elif ey < sy - 25 and abs(ex - sx) <= 20:
-            hold(session, 1, "UP", *(("X",) if f % 8 == 2 else ()), reason=f"{label}_k6u")
-        else:
-            hold(
-                session, 1, "LEFT" if ex < sx else "RIGHT",
-                *(("R",) if ey < sy - 18 else ()),
-                *(("X",) if f % 8 == 2 else ()),
-                reason=f"{label}_k6",
-            )
-    _grab_floor_drop(session, label)
-
-
-def _farm_hill_scisers(session: ControllerSession, label: str, need: int) -> None:
-    """On the left hill lay 1 PB to kill s8+s10 and take their Big Energy drops until E >= ``need``."""
-    from super_metroid.routes.controller_common import morph_pose_confirmed, select_weapon, unmorph
-
-    select_weapon(session, 3)
-    morph_pose_confirmed(session, label=f"{label}_m")
-    hold(session, 1, "X", reason=f"{label}_pb")
-    hold(session, 1, "Y", reason=f"{label}_b")
-    unmorph(session)
-    hold(session, 105, reason=f"{label}_pb_wait")
-    for _ in range(240):
-        drops = _drop_xy(session)
-        if session.state.health >= need or not drops:
-            break
-        sx, sy = session.state.samus_x, session.state.samus_y
-        px, py = min(drops, key=lambda p: abs(p[0] - sx))
-        d = "RIGHT" if px > sx else "LEFT"
-        # Hop over the west chimney gap (x in 360..425) when crossing between hills.
-        if ((d == "LEFT" and 410 <= sx <= 450) or (d == "RIGHT" and 330 <= sx <= 375)) and session.state.vertical_direction == 0:
-            hold(session, 16, d, "B", "A", reason=f"{label}_grab_hop")
-        elif abs(px - sx) > 6:
-            hold(session, 1, d, "B", reason=f"{label}_grab8")
-        elif py < sy - 16 and session.state.vertical_direction == 0:
-            hold(session, 14, "A", reason=f"{label}_grab8_j")
-        else:
-            hold(session, 1, reason=f"{label}_grab8_w")
-
-
-def _climb_west_chimney(session: ControllerSession, label: str) -> None:
-    """Wall-kick up the west chimney (c22..25) from the floor to y <= 540, then land on the left hill."""
-    for f in range(220):
-        if session.state.samus_x <= 400 and session.state.samus_y >= 880:
-            break
-        hold(session, 1, "LEFT", "B", *(("A",) if f % 32 < 10 and session.state.vertical_direction == 0 else ()), reason=f"{label}_to_wch")
-    d = "RIGHT"
-    hold(session, 24, "RIGHT", "B", "A", reason=f"{label}_j0")
-    prev_x = -1
-    touch = 0
-    for _ in range(260):
-        st = session.state
-        if st.samus_y <= 540:
-            break
-        if st.vertical_direction == 0 and st.velocity_y == 0:
-            d = "RIGHT" if st.samus_x < 385 else "LEFT"
-            hold(session, 22, d, "B", "A", reason=f"{label}_rj")
-            touch = 0
-            prev_x = -1
-            continue
-        touch = touch + 1 if st.samus_x == prev_x else 0
-        prev_x = st.samus_x
-        if st.pose == 83 or (touch >= 2 and d == "RIGHT"):
-            if st.pose != 83:
-                hold(session, 2, "LEFT", reason=f"{label}_lr")
-            hold(session, 2, "LEFT", "A", reason=f"{label}_kr")
-            d = "LEFT"
-            hold(session, 12, d, "B", "A", reason=f"{label}_fr")
-            touch = 0
-            prev_x = -1
-        elif st.pose == 84 or (touch >= 2 and d == "LEFT"):
-            if st.pose != 84:
-                hold(session, 2, "RIGHT", reason=f"{label}_ll")
-            hold(session, 2, "RIGHT", "A", reason=f"{label}_kl")
-            d = "RIGHT"
-            hold(session, 12, d, "B", "A", reason=f"{label}_fl")
-            touch = 0
-            prev_x = -1
-        else:
-            hold(session, 1, d, "B", "A", reason=f"{label}_s")
-    for _ in range(70):
-        if session.state.vertical_direction == 0 and session.state.samus_x >= 440 and session.state.samus_y <= 620:
-            break
-        hold(session, 1, "RIGHT", "B", reason=f"{label}_land_lh")
 
 
 def _everest_r29_fast_spark(session: ControllerSession, label: str, f0: int) -> SuperMetroidState | None:
@@ -1081,12 +1055,163 @@ def _everest_r29_fast_spark(session: ControllerSession, label: str, f0: int) -> 
     raise TimeoutError(f"{label}: r29 fast spark missed Red Fish door: {session.state}")
 
 
-def play_prkd_everest_to_red_fish(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 172 (0xD0B9 -> 0xD104): fast r29 leftward short-charge + UP-LEFT spark to Red Fish.
+def _everest_crab_hspark(session: ControllerSession, label: str, f0: int) -> SuperMetroidState | None:
+    """Fastest Mt. Everest line (~425f, beats WR #2 472f!): carry Crab Shaft spark -> horizontal LEFT spark into r12 c40!
 
-    Falls back to the upper-pyramid / floor + Sciser farm + r24 rightward spark route when E < 45
-    or if the r29 spark search finds no landing.
+    Requires sp >= 35 and E >= 88 (spends ~58-61E, stopping cleanly at (661, 174) on r12 c40 with E >= 29).
+    Uses read-only save/restore lookahead over (hop_x, hop_f, fire_y) before committing any inputs.
     """
+    from retro_harness.actions import buttons as _btns
+    from super_metroid.ram import parse_env_state
+
+    st0 = session.state
+    if st0.shinespark_timer < 35 or st0.health < 88:
+        return None
+    env = session.env
+    snap0 = env.em.get_state()
+    _SPARK_POSES = frozenset(range(199, 209))
+    b_lb = _btns("LEFT", "B")
+    b_lba = _btns("LEFT", "B", "A")
+    b_u = _btns("UP")
+    b_la = _btns("LEFT", "A")
+    b_l = _btns("LEFT")
+    b_ux = _btns("UP", "X")
+    b_ua = _btns("UP", "A")
+    best: tuple[int, int, int, int, int, int] | None = None
+    # hx=1475 hf=4 (433f at E=93) and hx=1475 hf=2 (430f at E=108) hit in ~5-10s; hf=8/6 cover lower-E/shifted entries!
+    h_xs = (1475, 1468, 1465, 1462, 1458)
+    h_fs = (4, 2, 8, 6) if st0.health <= 96 else (2, 4, 6, 8)
+    try:
+        for hop_x in h_xs:
+            for hop_f in h_fs:
+                for fire_y in (167, 168, 169, 170, 171):
+                    env.em.set_state(snap0)
+                    env.data.update_ram()
+                    nf = 0
+                    hopped = False
+                    for _ in range(65):
+                        st = parse_env_state(env, mode="nav")
+                        if hopped and st.samus_y >= fire_y:
+                            break
+                        if not hopped and st.samus_x <= hop_x and st.vertical_direction == 0:
+                            for _ in range(hop_f):
+                                env.step(b_lba)
+                                nf += 1
+                            hopped = True
+                        else:
+                            env.step(b_lb)
+                            nf += 1
+                    st_f = parse_env_state(env, mode="nav")
+                    if not hopped or st_f.shinespark_timer < 3 or st_f.pose not in (25, 26, 27, 28, 129, 130, 131, 132):
+                        continue
+                    env.step(b_u)
+                    nf += 1
+                    for k in range(180):
+                        env.step(b_la)
+                        nf += 1
+                        st = parse_env_state(env, mode="nav")
+                        if k > 25 and st.pose not in _SPARK_POSES:
+                            break
+                    ste = parse_env_state(env, mode="nav")
+                    if not (618 <= ste.samus_x <= 666 and ste.samus_y <= 173 and ste.health >= 29):
+                        continue
+                    # Verify full door entry from r12!
+                    snap_r12 = env.em.get_state()
+                    for wcap in (16, 20, 24):
+                        env.em.set_state(snap_r12)
+                        env.data.update_ram()
+                        ff = nf
+                        for _ in range(22):
+                            st_l = parse_env_state(env, mode="nav")
+                            if st_l.samus_x <= 648 and st_l.vertical_direction == 0:
+                                break
+                            env.step(b_l)
+                            ff += 1
+                        env.step(b_u)
+                        env.step(b_u)
+                        env.step(b_ux)
+                        ff += 3
+                        for k in range(95):
+                            st = parse_env_state(env, mode="nav")
+                            if st.room_id == ROOM_RED_FISH or st.door_transition:
+                                cand = (ff, -st.health, hop_x, hop_f, fire_y, wcap)
+                                if best is None or cand < best:
+                                    best = cand
+                                break
+                            if st.samus_y > 195:
+                                break
+                            cap = read_room_tile_type(env, 2, 38)
+                            if cap not in (0, 8) and k < wcap and st.vertical_direction == 0:
+                                env.step(b_ux if k % 6 == 5 else b_u)
+                            elif st.vertical_direction == 0:
+                                env.step(b_ua if k % 2 == 0 else b_u)
+                            else:
+                                a = ["UP", "A"]
+                                if st.samus_x < 634:
+                                    a.append("RIGHT")
+                                elif st.samus_x > 646:
+                                    a.append("LEFT")
+                                env.step(_btns(*a))
+                            ff += 1
+                        if best is not None:
+                            break
+            if best is not None:
+                break
+    finally:
+        env.em.set_state(snap0)
+        env.data.update_ram()
+    if best is None:
+        return None
+    _, _, hop_x, hop_f, fire_y, wcap = best
+    e_sp = session.state.health
+    hopped = False
+    for _ in range(65):
+        st = session.state
+        if hopped and st.samus_y >= fire_y:
+            break
+        if not hopped and st.samus_x <= hop_x and st.vertical_direction == 0:
+            hold(session, hop_f, "LEFT", "B", "A", reason=f"{label}_hop10")
+            hopped = True
+        else:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_to10")
+    hold(session, 1, "UP", reason=f"{label}_arm_hsp")
+    for k in range(180):
+        st = hold(session, 1, "LEFT", "A", reason=f"{label}_hsp")
+        if k > 25 and st.pose not in _SPARK_POSES:
+            break
+    # Step left onto c39..40 (x<=648), shoot UP+X to open r2 cap, then jump straight into Red Fish!
+    for _ in range(22):
+        if session.state.samus_x <= 648 and session.state.vertical_direction == 0:
+            break
+        hold(session, 1, "LEFT", reason=f"{label}_step_l")
+    hold(session, 2, "UP", reason=f"{label}_aim_u")
+    hold(session, 1, "UP", "X", reason=f"{label}_sh_cap")
+    for k in range(120):
+        st = session.state
+        if st.room_id == ROOM_RED_FISH or st.door_transition:
+            print(
+                f"[{label}] crab hspark door@{session.frame - f0}f "
+                f"(cost {e_sp - st.health}E -> E={st.health}, hx={hop_x}, hf={hop_f}, fy={fire_y}, wc={wcap})",
+                flush=True,
+            )
+            return wait_ordinary_room(session, ROOM_RED_FISH, settle_frames=320, label=label)
+        cap = read_room_tile_type(env, 2, 38)
+        if cap not in (0, 8) and k < wcap and st.vertical_direction == 0:
+            hold(session, 1, "UP", *(("X",) if k % 6 == 5 else ()), reason=f"{label}_wcap")
+        elif st.vertical_direction == 0:
+            hold(session, 1, "UP", *(("A",) if k % 2 == 0 else ()), reason=f"{label}_j_rf")
+        else:
+            a = ["UP", "A"]
+            if st.samus_x < 634:
+                a.append("RIGHT")
+            elif st.samus_x > 646:
+                a.append("LEFT")
+            hold(session, 1, *a, reason=f"{label}_air_rf")
+    raise TimeoutError(f"{label}: crab hspark missed Red Fish door: {session.state}")
+
+
+def play_prkd_everest_to_red_fish(session: ControllerSession) -> SuperMetroidState:
+    """PRKD Row 172 (0xD0B9 -> 0xD104): Crab-Shaft horizontal spark (~425f) or r29 UP-LEFT spark (~660f) to Red Fish."""
     from super_metroid.ram import parse_env_state
     from retro_harness.actions import buttons as _btns
     from super_metroid.routes.skills.shinespark_plans import short_charge_plan
@@ -1100,137 +1225,46 @@ def play_prkd_everest_to_red_fish(session: ControllerSession) -> SuperMetroidSta
     def stage(name: str) -> None:
         print(f"[{label}] {name}: +{session.frame - f0}f E={session.state.health}", flush=True)
 
-    # 0. Fast r29 leftward short-charge + midair UP-LEFT diagonal spark (~665f vs 1,081f).
+    # 0a. Ultra-fast Crab Shaft carried horizontal shinespark directly onto r12 c40 (~425f, beats WR #2 472f!).
+    hsp_out = _everest_crab_hspark(session, label, f0)
+    if hsp_out is not None:
+        return hsp_out
+
+    # 0b. Fast r29 leftward short-charge + midair UP-LEFT diagonal spark (~665f vs 1,081f).
     if session.state.health >= _DIAG_SPARK_ENERGY:
         fast_out = _everest_r29_fast_spark(session, label, f0)
         if fast_out is not None:
             return fast_out
 
-    # 1. When Samus already has enough energy for the r24->r12 spark, hop straight across
-    # the upper pyramids (r27 -> P2 -> P3 -> r24) without dropping to the Sciser floor.
-    reached_r24 = False
-    if session.state.health >= _DIAG_SPARK_ENERGY:
-        st = session.state
-        try:
-            play_beam(
-                session,
-                BeamSpec(
-                    room=ROOM_EVEREST,
-                    guide=((st.samus_x, st.samus_y), (1380, 260), (1184, 411), (1008, 700), (760, 683)),
-                    chords=_WEST_CLIMB,
-                    goal_x=(720, 810),
-                    goal_y=(650, 710),
-                    goal_grounded=True,
-                    chunk=3,
-                    width=280,
-                    per_cell=35,
-                    tube=220.0,
-                    max_frames=360,
-                    no_damage=True,
-                    smooth=True,
-                ),
-                label=f"{label}_p2",
-            )
-            st = session.state
-            play_beam(
-                session,
-                BeamSpec(
-                    room=ROOM_EVEREST,
-                    guide=((st.samus_x, st.samus_y), (620, 620), (504, 555), (380, 460), (360, 390), (200, 363)),
-                    chords=_WEST_CLIMB,
-                    goal_x=(120, 210),
-                    goal_y=(348, 378),
-                    goal_grounded=True,
-                    chunk=3,
-                    width=320,
-                    per_cell=35,
-                    tube=200.0,
-                    max_frames=360,
-                    max_drop=120,
-                    miss_cost=20.0,
-                    footing_quota=0.25,
-                    no_damage=True,
-                    smooth=True,
-                ),
-                label=f"{label}_to_r24",
-            )
-            reached_r24 = True
-        except (RuntimeError, TimeoutError) as exc:
-            print(f"[{label}] upper-pyramid climb failed ({exc}); falling back to floor route", flush=True)
-
-    if not reached_r24:
-        dropped = False
-        if session.state.health >= _DIAG_SPARK_ENERGY:
-            st = session.state
-            try:
-                play_beam(
-                    session,
-                    BeamSpec(
-                        room=ROOM_EVEREST,
-                        guide=((st.samus_x, st.samus_y), (1400, 400), (1150, 760), (950, 935), (800, 940)),
-                        chords=_WEST_CLIMB,
-                        goal_x=(600, 950),
-                        goal_y=(920, 960),
-                        goal_grounded=True,
-                        chunk=3,
-                        width=260,
-                        per_cell=30,
-                        tube=200.0,
-                        max_frames=450,
-                        no_damage=True,
-                        smooth=True,
-                    ),
-                    label=f"{label}_drop",
-                )
-                dropped = True
-            except (RuntimeError, TimeoutError) as exc:
-                print(f"[{label}] clean drop search failed ({exc}); running off the ledge", flush=True)
-        for _ in range(0 if dropped else 280):
-            if session.state.samus_x <= 950 and session.state.samus_y >= 920 and session.state.vertical_direction == 0:
-                break
-            hold(session, 1, "LEFT", "B", reason=f"{label}_drop")
-        stage("floor")
-        if session.state.health < _DIAG_SPARK_ENERGY:
-            # Low-HP line (v2): farm Big Energy drops, wall-kick the chimney and climb on from the left hill.
-            print(f"[{label}] E={session.state.health} < {_DIAG_SPARK_ENERGY}: Sciser farm for the diagonal spark", flush=True)
-            _farm_floor_scisers(session, label)
-            stage("floor farm")
-            _climb_west_chimney(session, label)
-            stage("chimney")
-            if session.state.health < _DIAG_SPARK_ENERGY:
-                _farm_hill_scisers(session, label, _DIAG_SPARK_ENERGY)
-                stage("hill farm")
-            st = session.state
-            guide = ((st.samus_x, st.samus_y), (385, 760), (385, 580), (385, 440), (300, 370), (200, 363))
-            max_frames, width = 460, 260
-        else:
-            st = session.state
-            floor = tuple(pt for pt in ((600, 940), (450, 940)) if st.samus_x > pt[0] + 20)
-            guide = ((st.samus_x, st.samus_y),) + floor + ((385, 900), (385, 760), (385, 580), (385, 440), (300, 370), (200, 363))
-            max_frames, width = 900, 300
-        # 3. Beam-climb up c22..25 + slope onto r24 flat runway (x=120..260, y=363).
-        play_beam(
-            session,
-            BeamSpec(
-                room=ROOM_EVEREST,
-                guide=guide,
-                chords=_WEST_CLIMB,
-                goal_x=(120, 260),
-                goal_y=(348, 378),
-                goal_grounded=True,
-                chunk=3,
-                width=width,
-                per_cell=35,
-                tube=160.0,
-                max_frames=max_frames,
-                max_drop=96,
-                miss_cost=25.0,
-                footing_quota=0.25,
-                no_damage=True,
-                smooth=True,
-            ),
-            label=f"{label}_to_r24",
-        )
+    # 1. Fallback: drop to the floor, climb west chimney to r24 flat runway (x=120..260, y=363), spark right.
+    for _ in range(280):
+        if session.state.samus_x <= 950 and session.state.samus_y >= 920 and session.state.vertical_direction == 0:
+            break
+        hold(session, 1, "LEFT", "B", reason=f"{label}_drop")
+    st = session.state
+    floor = tuple(pt for pt in ((600, 940), (450, 940)) if st.samus_x > pt[0] + 20)
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_EVEREST,
+            guide=((st.samus_x, st.samus_y),) + floor + ((385, 900), (385, 760), (385, 580), (385, 440), (300, 370), (200, 363)),
+            chords=_WEST_CLIMB,
+            goal_x=(120, 260),
+            goal_y=(348, 378),
+            goal_grounded=True,
+            chunk=3,
+            width=300,
+            per_cell=35,
+            tube=160.0,
+            max_frames=900,
+            max_drop=96,
+            miss_cost=25.0,
+            footing_quota=0.25,
+            no_damage=True,
+            smooth=True,
+        ),
+        label=f"{label}_to_r24",
+    )
     stage("to_r24")
     # 4. Walk west to c10 wall (x<=178) on r24, search short-charge RIGHT down the r24..28 slope, store spark!
     for _ in range(60):
@@ -1275,10 +1309,6 @@ def play_prkd_everest_to_red_fish(session: ControllerSession) -> SuperMetroidSta
     snap2 = env.em.get_state()
     best_cfg: tuple[int, tuple[str, ...]] | None = None
     _SPARK_POSES = frozenset(range(199, 209))
-    diag_log: list[str] = []
-    # Run RIGHT+B to edge, spin-jump out (RIGHT+B+A) and coast right in spin (RIGHT+B)
-    # to x~480..610 (keeping shinespark armed!), unspin with X, and fire R+A or UP+A spark
-    # straight through the c=36..43 open bay onto r12 c39..40 (x=624..655, y=171)!
     for coast in (15, 25, 35, 45, 55, 65):
         for aim_names in (("R", "A"), ("UP", "A")):
             env.em.set_state(snap2)
@@ -1290,38 +1320,24 @@ def play_prkd_everest_to_red_fish(session: ControllerSession) -> SuperMetroidSta
                 env.step(_btns("RIGHT", "B"))
             env.step(_btns("X"))
             aim = _btns(*aim_names)
-            for _ in range(18):
+            for k in range(103):
                 env.step(aim)
-            st_mid = parse_env_state(env)
-            for k in range(85):
-                env.step(aim)
-                if k > 6 and parse_env_state(env).pose not in _SPARK_POSES:
+                if k > 24 and parse_env_state(env).pose not in _SPARK_POSES:
                     break
-            st_end_sp = parse_env_state(env)
-            hit_top = False
             for _ in range(140):
                 st_p = parse_env_state(env)
                 if st_p.vertical_direction == 0 and 612 <= st_p.samus_x <= 666 and st_p.samus_y <= 188:
-                    hit_top = True
+                    best_cfg = (coast, aim_names)
                     break
-                act = _btns("RIGHT") if st_p.samus_x < 636 else (_btns("LEFT") if st_p.samus_x > 644 else np.zeros(12, dtype=np.int8))
-                env.step(act)
-            if len(diag_log) < 12:
-                diag_log.append(
-                    f"c={coast} {'+'.join(aim_names)}: mid=({st_mid.samus_x},{st_mid.samus_y},p={st_mid.pose}) "
-                    f"end=({st_end_sp.samus_x},{st_end_sp.samus_y},E={st_end_sp.health}) "
-                    f"land=({st_p.samus_x},{st_p.samus_y})"
-                )
-            if hit_top:
-                best_cfg = (coast, aim_names)
+                env.step(_btns("RIGHT") if st_p.samus_x < 636 else (_btns("LEFT") if st_p.samus_x > 644 else np.zeros(12, dtype=np.int8)))
+            if best_cfg is not None:
                 break
         if best_cfg is not None:
             break
     env.em.set_state(snap2)
     if best_cfg is None:
-        raise RuntimeError(f"{label}: no diagonal spark landed on r12 GG; sample: {'; '.join(diag_log)}")
+        raise RuntimeError(f"{label}: no diagonal spark landed on r12 GG: {session.state}")
     coast, aim_names = best_cfg
-    e_spark = session.state.health
     hold(session, 10, "RIGHT", "B", reason=f"{label}_run_off")
     hold(session, 16, "RIGHT", "B", "A", reason=f"{label}_spin_out")
     hold(session, coast, "RIGHT", "B", reason=f"{label}_spin_coast")
@@ -1334,40 +1350,26 @@ def play_prkd_everest_to_red_fish(session: ControllerSession) -> SuperMetroidSta
         st = session.state
         if st.vertical_direction == 0 and 612 <= st.samus_x <= 666 and st.samus_y <= 188:
             break
-        hold(
-            session, 1,
-            *(("RIGHT",) if st.samus_x < 636 else ("LEFT",) if st.samus_x > 644 else ()),
-            reason=f"{label}_land12",
-        )
-    if not (612 <= session.state.samus_x <= 666 and session.state.samus_y <= 188):
-        raise RuntimeError(f"{label}: missed r12 GG platform: {session.state}")
-    stage(f"landed r12 (spark cost {e_spark - session.state.health} of E={e_spark}, ends at {_SPARK_END_ENERGY})")
-    # 5. Stand on r12 c39..40 directly under Red Fish ceiling hatch (r0..2 c38..41): shoot UP and Hi-Jump in!
+        hold(session, 1, *(("RIGHT",) if st.samus_x < 636 else ("LEFT",) if st.samus_x > 644 else ()), reason=f"{label}_land12")
     hold(session, 2, "UP", reason=f"{label}_aim_up")
     for f in range(45):
         if read_room_tile_type(session.env, 2, 38) == 0:
             break
         hold(session, 1, "UP", *(("X",) if f % 6 == 0 else ()), reason=f"{label}_shoot_rf")
-    stage("hatch open" if read_room_tile_type(session.env, 2, 38) == 0 else "hatch shut")
     for k in range(120):
         st = session.state
         if st.room_id == ROOM_RED_FISH or st.door_transition:
-            stage("door")
             return wait_ordinary_room(session, ROOM_RED_FISH, settle_frames=320, label=label)
         if st.vertical_direction == 0:
             hold(session, 1, "UP", *(("A",) if k % 2 == 0 else ()), reason=f"{label}_jump_rf")
         else:
-            hold(
-                session, 1, "UP", "A",
-                *(("RIGHT",) if st.samus_x < 632 else ("LEFT",) if st.samus_x > 648 else ()),
-                reason=f"{label}_enter_rf",
-            )
+            hold(session, 1, "UP", "A", *(("RIGHT",) if st.samus_x < 632 else ("LEFT",) if st.samus_x > 648 else ()), reason=f"{label}_enter_rf")
     raise TimeoutError(f"{label}: failed to enter Red Fish Room: {session.state}")
 
 
 _RED_FISH_PIPE_MIN_SUPERS = 5  # R174 uses 1S, optional banked R175 up to 1S, R181 uses 1S -> R185 gets >= 2-3S
 _RED_FISH_PIPE_FALLBACK_SUPERS = 4  # Live R175 uses 0S (1 PB), so S>=4 still skips R178 Gunship
-_RED_FISH_PIPE_MIN_ENERGY = 90  # Keeps E>=60 into Metroid 1 and E>=340 past Big Boy so R192 skips Recharge (+887f)
+_RED_FISH_PIPE_MIN_ENERGY = 93  # Preserves E>=93 exiting R174 (matches pass-1 bank) and keeps R192 skipping Recharge
 
 
 def _topup_red_fish_pipe(
@@ -1388,12 +1390,15 @@ def _topup_red_fish_pipe(
     st0 = session.state
     if st0.super_missiles >= need_s and st0.health >= need_e:
         return
-    # Run left from (210,107) down onto the solid west floor just left of the c=8 pipe (x<=122, y=139).
-    for _ in range(70):
+    # Run left from (210,107) down onto solid west floor (x<=116, y=139), shooting any emerging pipe bug!
+    for f_tp in range(80):
         st = session.state
-        if st.samus_x <= 122 and st.samus_y >= 135 and st.vertical_direction == 0:
+        if st.samus_x <= 116 and st.samus_y >= 135 and st.vertical_direction == 0:
             break
-        hold(session, 1, "LEFT", "B", reason=f"{label}_to_pipe")
+        if 148 <= st.samus_x <= 178 and st.vertical_direction == 0 and st.samus_y >= 132:
+            hold(session, 7, "LEFT", "B", "A", reason=f"{label}_jump_pipe")
+        else:
+            hold(session, 1, "LEFT", "B", *(("X",) if f_tp % 5 == 0 else ()), reason=f"{label}_to_pipe")
 
     def _run_pipe(sess: ControllerSession, shoot_x: int, period: int, limit: int, target_s: int) -> bool:
         for f in range(1, limit + 1):
@@ -1440,113 +1445,14 @@ def _topup_red_fish_pipe(
                 out.append((sl, _u16(ram, b + 2), _u16(ram, b + 6), _u16(ram, b + 0x26)))
         return out
 
-    def _run_scout_pipe(sess: ControllerSession, target_s: int, max_steps: int = 12) -> bool:
-        from retro_harness.actions import snes_action
-        from super_metroid.ram import parse_state as _parse_state
-
-        act_aim = snes_action("L")
-        act_fire = snes_action("L", "X")
-        act_r = snes_action("RIGHT")
-        act_l = snes_action("LEFT")
-
-        for _ in range(max_steps):
-            st = sess.state
-            if st.super_missiles >= target_s and st.health >= need_e:
-                return True
-            if st.health <= 10:
-                return False
-            # Back off to x in [112, 118] facing right so the c=8 pipe keeps spawning waves.
-            for _ in range(30):
-                st = sess.state
-                if st.samus_y > 145:
-                    hold(sess, 8, "LEFT", "A", reason=f"{label}_sc_out")
-                elif st.samus_x > 118:
-                    hold(sess, 1, "LEFT", reason=f"{label}_sc_pl")
-                elif st.samus_x < 110:
-                    hold(sess, 1, "RIGHT", reason=f"{label}_sc_pr")
-                elif not st.facing_right:
-                    hold(sess, 1, "RIGHT", reason=f"{label}_sc_fr")
-                else:
-                    break
-            # Wait until a 0xF1D3 bug rises into firing band y <= 160 (or already frozen).
-            for _ in range(130):
-                bugs = [b for b in _pipe_bugs(env.get_ram()) if b[1] <= 150 and (b[2] <= 162 or b[3] > 0)]
-                if bugs:
-                    break
-                st = sess.state
-                if st.samus_x > 118:
-                    hold(sess, 1, "LEFT", reason=f"{label}_sc_wl")
-                elif not st.facing_right:
-                    hold(sess, 1, "RIGHT", reason=f"{label}_sc_wr")
-                else:
-                    hold(sess, 1, "L", reason=f"{label}_sc_w")
-            else:
-                return False
-
-            # If unfrozen, check if shot #1 freezes it; if so fire freeze shot first and wait 9f cooldown.
-            if not any(b[3] > 0 and b[1] <= 150 for b in _pipe_bugs(env.get_ram())):
-                sp = env.em.get_state()
-                env.step(act_fire)
-                for _ in range(4):
-                    env.step(act_aim)
-                froze = any(b[3] > 0 and b[1] <= 150 for b in _pipe_bugs(env.get_ram()))
-                env.em.set_state(sp)
-                env.data.update_ram()
-                if froze:
-                    hold(sess, 1, "L", "X", reason=f"{label}_sc_frz")
-                    hold(sess, 9, "L", reason=f"{label}_sc_cd")
-
-            # Scout shatter delay d in 0..24 before firing L+X and stepping to x=124 to scoop drops.
-            sp = env.em.get_state()
-            st0 = sess.state
-            s0, e0 = st0.super_missiles, st0.health
-            ns, ne = max(0, target_s - s0), max(0, need_e - e0)
-            best_shot = (-10_000, 0, 26, (0, 0))
-            try:
-                for d in range(24):
-                    env.em.set_state(sp)
-                    for _ in range(d):
-                        env.step(act_aim)
-                    env.step(act_fire)
-                    for k in range(34):
-                        st1 = _parse_state(env.get_ram())
-                        if k >= 10 and st1.samus_x < 124:
-                            env.step(act_r)
-                        else:
-                            env.step(act_aim)
-                        st1 = _parse_state(env.get_ram())
-                        if st1.health < e0 - 15:
-                            break
-                        ds = st1.super_missiles - s0
-                        de = st1.health - e0
-                        if ds > 0 or de > 0:
-                            sc = min(ds, ns) * 500 + min(max(0, de), ne) * 24 + ds * 60 + de * 2 - (d + k) * 3
-                            if sc > best_shot[0]:
-                                best_shot = (sc, d, k + 1, (ds, de))
-                            break
-                    if (ns > 0 and best_shot[3][0] >= 1) or (ns == 0 and ne > 0 and best_shot[3][1] >= ne):
-                        break
-            finally:
-                env.em.set_state(sp)
-                env.data.update_ram()
-            if best_shot[0] <= -9000:
-                hold(sess, 1, "L", "X", reason=f"{label}_sc_clr")
-                hold(sess, 10, "L", reason=f"{label}_sc_clrw")
-                continue
-            _, d, k_grab, _ = best_shot
-            if d:
-                hold(sess, d, "L", reason=f"{label}_sc_d")
-            hold(sess, 1, "L", "X", reason=f"{label}_sc_shat")
-            for k in range(k_grab):
-                st1 = sess.state
-                if k >= 10 and st1.samus_x < 124:
-                    hold(sess, 1, "RIGHT", reason=f"{label}_sc_gr")
-                else:
-                    hold(sess, 1, "L", reason=f"{label}_sc_gw")
-        return sess.state.super_missiles >= target_s and sess.state.health >= need_e
-
-    def _run_wave_pipe(sess: ControllerSession, target_s: int, max_waves: int = 4) -> bool:
-        """Wave-level lookahead: kills all 3 bugs in a wave with zero damage, then scoops all drops."""
+    def _run_wave_pipe(
+        sess: ControllerSession,
+        target_s: int,
+        max_waves: int = 5,
+        plan: list[tuple[int, int, int, int]] | None = None,
+        record: list[tuple[int, int, int, int]] | None = None,
+    ) -> bool:
+        """Wave-level lookahead: kills bugs with zero damage, stops shooting once wave clears, scoops drops."""
         from retro_harness.actions import snes_action
         from super_metroid.ram import parse_state as _parse_state
 
@@ -1554,6 +1460,9 @@ def _topup_red_fish_pipe(
 
         def _drops(ram) -> list[tuple[int, int]]:
             return [(_u16(ram, 0x1A4B + 2 * j), _u16(ram, 0x1A93 + 2 * j)) for j in range(18) if _u16(ram, 0x1997 + 2 * j) == _DROP_HEADER]
+
+        def _bugs_up(ram) -> bool:
+            return any(b[1] <= 152 and b[2] <= 178 for b in _pipe_bugs(ram))
 
         def _sim_wave(delay: int, period: int, shoot_x: int, flen: int, s0: int, e0: int, ns: int, ne: int) -> tuple[int, int, bool]:
             nf = 0
@@ -1568,16 +1477,24 @@ def _topup_red_fish_pipe(
                 else:
                     break
                 nf += 1
+            no_bug = 0
             for f in range(delay + flen):
-                st = _parse_state(env.get_ram())
+                ram = env.get_ram()
+                st = _parse_state(ram)
                 if st.health < e0:
                     return (-99_999, nf, False)
                 if st.super_missiles >= target_s and st.health >= need_e:
                     return (100_000 - nf * 10, nf, True)
+                if f >= delay + 12 and not _bugs_up(ram):
+                    no_bug += 1
+                    if no_bug >= 2:
+                        break
+                else:
+                    no_bug = 0
                 env.step(b_fire if (f >= delay and (f - delay) % period == 0) else b_aim)
                 nf += 1
             no_drop = 0
-            for f in range(40):
+            for f in range(32):
                 ram = env.get_ram()
                 st = _parse_state(ram)
                 if st.health < e0:
@@ -1587,7 +1504,7 @@ def _topup_red_fish_pipe(
                 dr = _drops(ram)
                 if not dr:
                     no_drop += 1
-                    if no_drop >= 8:
+                    if no_drop >= 3:
                         break
                     env.step(b_aim)
                 else:
@@ -1607,49 +1524,64 @@ def _topup_red_fish_pipe(
                 return True
             if st0.health <= 10:
                 return False
-            for _ in range(110):
+            for f_w in range(130):
                 st = sess.state
                 if st.super_missiles >= target_s and st.health >= need_e:
                     return True
                 if st.samus_y > 145:
                     hold(sess, 8, "LEFT", "A", reason=f"{label}_wv_out")
-                elif any(b[1] <= 146 and b[2] <= 176 for b in _pipe_bugs(env.get_ram())):
-                    break
-                elif st.samus_x > 116:
+                    continue
+                if st.samus_x > 118:
                     hold(sess, 1, "LEFT", reason=f"{label}_wv_wl")
-                elif not st.facing_right:
+                    continue
+                if not st.facing_right:
                     hold(sess, 1, "RIGHT", reason=f"{label}_wv_wf")
+                    continue
+                bugs = _pipe_bugs(env.get_ram())
+                if any(b[1] <= 146 and b[2] <= 146 for b in bugs):
+                    hold(sess, 1, *(("X",) if f_w % 5 == 0 else ()), reason=f"{label}_wv_clr")
+                elif any(b[1] <= 146 and 146 < b[2] <= 176 for b in bugs):
+                    break
                 else:
                     hold(sess, 1, "L", reason=f"{label}_wv_ww")
             else:
                 return False
-            st0 = sess.state
-            s0, e0 = st0.super_missiles, st0.health
-            ns, ne = max(0, target_s - s0), max(0, need_e - e0)
-            need_drops = ns + (ne + 19) // 20
-            flens = (24, 42, 62) if (w >= 1 and need_drops <= 2) else (62,)
-            sp = env.em.get_state()
-            best_w: tuple[int, int, int, int, int] | None = None
-            try:
-                for fl in flens:
-                    for period in (9, 10, 11, 12):
-                        for delay in range(0, 14):
-                            env.em.set_state(sp)
-                            sc, nf, done = _sim_wave(delay, period, 115, fl, s0, e0, ns, ne)
-                            if best_w is None or sc > best_w[0]:
-                                best_w = (sc, delay, period, 115, fl)
-                            if done and nf <= 52:
+            if plan is not None and w < len(plan):
+                delay, period, shoot_x, fl = plan[w]
+            else:
+                st0 = sess.state
+                s0, e0 = st0.super_missiles, st0.health
+                ns, ne = max(0, target_s - s0), max(0, need_e - e0)
+                need_drops = ns + (ne + 19) // 20
+                flens = (28, 58) if (w >= 1 and need_drops <= 2) else (58,)
+                periods = (5, 6, 7, 8, 9, 10, 11, 12) if w <= 1 else (8, 9, 10, 11, 12)
+                max_delay = 16 if w <= 1 else 12
+                s3 = min(ns, 3)
+                w_cut = s3 * 800 + min((3 - s3) * 20, ne) * 35 - 180
+                sp = env.em.get_state()
+                best_w: tuple[int, int, int, int, int] | None = None
+                try:
+                    for fl in flens:
+                        for period in periods:
+                            for delay in range(0, max_delay):
+                                env.em.set_state(sp)
+                                sc, nf, done = _sim_wave(delay, period, 117, fl, s0, e0, ns, ne)
+                                if best_w is None or sc > best_w[0]:
+                                    best_w = (sc, delay, period, 117, fl)
+                                if done and nf <= 46:
+                                    break
+                            if best_w is not None and (best_w[0] >= 99_540 or best_w[0] >= w_cut):
                                 break
-                        if best_w is not None and best_w[0] >= 99_480:
+                        if best_w is not None and (best_w[0] >= 99_540 or best_w[0] >= w_cut):
                             break
-                    if best_w is not None and best_w[0] >= 99_480:
-                        break
-            finally:
-                env.em.set_state(sp)
-                env.data.update_ram()
-            if best_w is None or best_w[0] <= -90_000:
-                return False
-            _, delay, period, shoot_x, fl = best_w
+                finally:
+                    env.em.set_state(sp)
+                    env.data.update_ram()
+                if best_w is None or best_w[0] <= -90_000:
+                    return False
+                _, delay, period, shoot_x, fl = best_w
+                if record is not None:
+                    record.append((delay, period, shoot_x, fl))
             for _ in range(16):
                 st = sess.state
                 if st.samus_x > shoot_x + 1:
@@ -1658,19 +1590,26 @@ def _topup_red_fish_pipe(
                     hold(sess, 1, "RIGHT", reason=f"{label}_wv_ar")
                 else:
                     break
+            no_bug = 0
             for f in range(delay + fl):
                 if sess.state.super_missiles >= target_s and sess.state.health >= need_e:
                     return True
+                if f >= delay + 12 and not _bugs_up(env.get_ram()):
+                    no_bug += 1
+                    if no_bug >= 2:
+                        break
+                else:
+                    no_bug = 0
                 hold(sess, 1, "L", *(("X",) if (f >= delay and (f - delay) % period == 0) else ()), reason=f"{label}_wv_f")
             no_drop = 0
-            for f in range(40):
+            for f in range(32):
                 st = sess.state
                 if st.super_missiles >= target_s and st.health >= need_e:
                     return True
                 dr = _drops(env.get_ram())
                 if not dr:
                     no_drop += 1
-                    if no_drop >= 8:
+                    if no_drop >= 3:
                         break
                     hold(sess, 1, "L", reason=f"{label}_wv_sw")
                 else:
@@ -1683,20 +1622,20 @@ def _topup_red_fish_pipe(
     # Probe fast wave-level farm first (records wave params so live replay skips re-searching!).
     f_start = session.frame
     scout_target = _RED_FISH_PIPE_FALLBACK_SUPERS if need_s >= _RED_FISH_PIPE_FALLBACK_SUPERS else need_s
-    for tag, fn, cap in (("wave", _run_wave_pipe, 310), ("scout", _run_scout_pipe, 320)):
-        p_try = RolloutSession(env)
-        ok_try = fn(p_try, scout_target)
-        nf_try = p_try.frame
-        env.em.set_state(snap_scout)
-        env.data.update_ram()
-        if ok_try and nf_try <= cap:
-            fn(session, scout_target)
-            print(
-                f"[{label}] {tag} pipe top-up +{session.frame - f_start}f (tgt_s={scout_target}) -> "
-                f"E={session.state.health} M={session.state.missiles} S={session.state.super_missiles}",
-                flush=True,
-            )
-            return
+    wave_plan: list[tuple[int, int, int, int]] = []
+    p_try = RolloutSession(env)
+    ok_try = _run_wave_pipe(p_try, scout_target, record=wave_plan)
+    nf_try = p_try.frame
+    env.em.set_state(snap_scout)
+    env.data.update_ram()
+    if ok_try and nf_try <= 540:
+        _run_wave_pipe(session, scout_target, plan=wave_plan)
+        print(
+            f"[{label}] wave pipe top-up +{session.frame - f_start}f (tgt_s={scout_target}) -> "
+            f"E={session.state.health} M={session.state.missiles} S={session.state.super_missiles}",
+            flush=True,
+        )
+        return
 
     snap = env.em.get_state()
     best: tuple[int, int, int, int] | None = None
@@ -1745,7 +1684,7 @@ def play_prkd_red_fish_to_caterpillar(session: ControllerSession) -> SuperMetroi
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
 
-    # 1. Climb the east chimney (c=40..45, east of the r12..13 c34..39 overhang) to the r8/r9 ledge (560,123).
+    # 1. Climb the east chimney (c=40..45, east of the r12..13 c34..39 overhang) to the r8/r9 ledge (575,123).
     st0 = session.state
     to_ledge = BeamSpec(
         room=ROOM_RED_FISH,
@@ -1753,9 +1692,9 @@ def play_prkd_red_fish_to_caterpillar(session: ControllerSession) -> SuperMetroi
             (st0.samus_x, st0.samus_y), (675, 380), (708, 300), (708, 220), (670, 165),
             (645, 130), (610, 123), (575, 123),
         ),
-        chords=_WEST_CLIMB + ("R+X", "U+X"),
+        chords=with_pumps(_WEST_CLIMB + ("R+X", "U+X")),
         goal="region",
-        goal_x=(545, 578),
+        goal_x=(555, 610),
         goal_y=(100, 130),
         goal_grounded=False,
         chunk=2,
@@ -1766,8 +1705,7 @@ def play_prkd_red_fish_to_caterpillar(session: ControllerSession) -> SuperMetroi
         max_drop=96,
         miss_cost=20.0,
         footing_quota=0.25,
-        max_damage=20,
-        energy_weight=16.0,
+        no_damage=True,
         smooth=True,
     )
     try:
@@ -1775,70 +1713,89 @@ def play_prkd_red_fish_to_caterpillar(session: ControllerSession) -> SuperMetroi
     except TimeoutError:
         from dataclasses import replace
 
-        # Two-stage fallback: first clear the r12..13 overhang inside the east shaft, then land on the ledge.
-        play_beam(
-            session,
-            replace(
-                to_ledge,
-                guide=((session.state.samus_x, session.state.samus_y), (680, 360), (710, 270), (705, 190), (675, 160)),
-                goal_x=(648, 725),
-                goal_y=(120, 185),
-                goal_grounded=False,
-                width=320,
-                tube=90.0,
-                max_damage=min(35, max(20, session.state.health - 10)),
-            ),
-            label=f"{label}_climb_east",
-        )
-        st_mid = session.state
-        play_beam(
-            session,
-            replace(
-                to_ledge,
-                guide=((st_mid.samus_x, st_mid.samus_y), (645, 128), (605, 123), (575, 123)),
-                goal_x=(545, 608),
-                goal_y=(100, 130),
-                goal_grounded=True,
-                width=280,
-                tube=100.0,
-                max_frames=240,
-                max_damage=min(35, max(20, session.state.health - 10)),
-            ),
-            label=f"{label}_climb_ledge",
-        )
+        try:
+            play_beam(session, replace(to_ledge, no_damage=False, max_damage=20, energy_weight=16.0), label=f"{label}_climb_dmg")
+        except TimeoutError:
+            # Two-stage fallback: first clear the r12..13 overhang inside the east shaft, then land on the ledge.
+            play_beam(
+                session,
+                replace(
+                    to_ledge,
+                    guide=((session.state.samus_x, session.state.samus_y), (680, 360), (710, 270), (705, 190), (675, 160)),
+                    goal_x=(648, 725),
+                    goal_y=(120, 185),
+                    goal_grounded=False,
+                    width=320,
+                    tube=90.0,
+                    no_damage=False,
+                    max_damage=min(35, max(20, session.state.health - 10)),
+                ),
+                label=f"{label}_climb_east",
+            )
+            st_mid = session.state
+            play_beam(
+                session,
+                replace(
+                    to_ledge,
+                    guide=((st_mid.samus_x, st_mid.samus_y), (645, 128), (605, 123), (575, 123)),
+                    goal_x=(545, 608),
+                    goal_y=(100, 130),
+                    goal_grounded=True,
+                    width=280,
+                    tube=100.0,
+                    max_frames=240,
+                    no_damage=False,
+                    max_damage=min(35, max(20, session.state.health - 10)),
+                ),
+                label=f"{label}_climb_ledge",
+            )
 
-    # 2. Hop & morph into the 1-tile r6 tunnel (c14..33, y~104), then roll west to x <= 215.
+    # 2. Beam-discovered mockball through the ENTIRE 1-tile r6 tunnel (c14..33, y~104) to x <= 220 (~145f vs ~182f!).
+    mb_chords = with_pumps(("-", "L", "R", "A", "L+A", "L+B", "L+A+B", "D", "L+D", "D+A", "L+D+A", "B+A+D", "B+A", "L+B+D", "L+B+A+D"))
     into_tunnel = BeamSpec(
         room=ROOM_RED_FISH,
-        guide=((session.state.samus_x, session.state.samus_y), (552, 107), (530, 104), (490, 104)),
-        # Include D+A / L+D+A (morph while holding jump) for 1-tile gap entry (~42f with chunk=2!).
-        chords=("-", "L", "R", "A", "L+A", "L+B", "D", "L+D", "D+A", "L+D+A", "R+D", "L+B+A", "R+A"),
+        guide=((session.state.samus_x, session.state.samus_y), (552, 107), (530, 104), (420, 104), (310, 104), (212, 104)),
+        chords=mb_chords,
         goal="region",
-        goal_x=(470, 515),
+        goal_x=(195, 220),
         goal_y=(96, 114),
         chunk=2,
-        width=320,
+        width=300,
         per_cell=50,
         tube=140.0,
-        max_frames=260,
+        max_frames=220,
+        watch=((0x0B42, 1),),
         max_damage=20,
         energy_weight=12.0,
         smooth=True,
     )
-    play_beam(session, into_tunnel, label=f"{label}_tunnel")
+    try:
+        play_beam(session, into_tunnel, label=f"{label}_tunnel")
+    except TimeoutError:
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_RED_FISH,
+                guide=((session.state.samus_x, session.state.samus_y), (552, 107), (530, 104), (490, 104)),
+                chords=("-", "L", "R", "A", "L+A", "L+B", "D", "L+D", "D+A", "L+D+A", "R+D", "L+B+A", "R+A"),
+                goal="region", goal_x=(470, 515), goal_y=(96, 114), chunk=2, width=320, per_cell=50,
+                tube=140.0, max_frames=260, max_damage=20, energy_weight=12.0, smooth=True,
+            ),
+            label=f"{label}_tunnel_fb",
+        )
     for _ in range(180):
         st = check_alive_and_room(session, (ROOM_RED_FISH,), label=label)
         if st.samus_x <= 215:
             break
-        hold(session, 1, "LEFT", reason=f"{label}_roll")
+        hold(session, 1, "LEFT", "B", "A", reason=f"{label}_roll")
     else:
         raise TimeoutError(f"{label}: stalled in r6 morph tunnel at {session.state}")
 
-    # 3. Fast unmorph (1-2f LEFT+UP vs stand_fully), conditional pipe top-up, then zero-dmg door sprint!
+    # 3. Fast unmorph (keep B held so mockball momentum carries off r6!), conditional pipe top-up, zero-dmg door sprint!
     for _ in range(12):
         if not is_morph(session.state.pose):
             break
-        hold(session, 1, "LEFT", "UP", reason=f"{label}_unmorph")
+        hold(session, 1, "LEFT", "B", "UP", reason=f"{label}_unmorph")
     if is_morph(session.state.pose):
         stand_fully(session, label=f"{label}_stand")
     _topup_red_fish_pipe(session, label)
@@ -1910,7 +1867,35 @@ def play_prkd_caterpillar_from_red_fish(session: ControllerSession) -> SuperMetr
         sel_held = want_sel
     if session.state.selected_item != 2:
         fast_select_weapon(session, 2, label=f"{label}_sel_super")
-    hold(session, 8, "LEFT", "B", "A", reason=f"{label}_hop_gate")
+    # Save/restore probe guarantees 1-Super Green Gate hit across any entry pose/speed/offset (~45-49f!).
+    from super_metroid.routes.skills.race import RolloutSession
+
+    env_g = session.env
+    snap_g = env_g.em.get_state()
+    best_g: tuple[int, bool, int] = (999, True, 8)
+    try:
+        for spin in (True, False):
+            for jh in (6, 8, 10, 12):
+                env_g.em.set_state(snap_g)
+                env_g.data.update_ram()
+                pg = RolloutSession(env_g)
+                hold(pg, jh, *(("LEFT", "B", "A") if spin else ("A",)), reason="p")
+                hold(pg, 2, "LEFT", "B", "X", reason="p")
+                hold(pg, 1, "LEFT", "B", "Y", reason="p")
+                for _ in range(55):
+                    if read_room_tile_type(env_g, 56, 38) == 0:
+                        cand = (pg.frame, spin, jh)
+                        if cand < best_g:
+                            best_g = cand
+                        break
+                    hold(pg, 1, "LEFT", "B", reason="p")
+            if best_g[0] <= 50:
+                break
+    finally:
+        env_g.em.set_state(snap_g)
+        env_g.data.update_ram()
+    _, spin_g, jh_g = best_g
+    hold(session, jh_g, *(("LEFT", "B", "A") if spin_g else ("A",)), reason=f"{label}_hop_gate")
     hold(session, 2, "LEFT", "B", "X", reason=f"{label}_fire_gate")
     hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_cancel_beam")
     if session.state.selected_item != 0:
@@ -1923,29 +1908,44 @@ def play_prkd_caterpillar_from_red_fish(session: ControllerSession) -> SuperMetr
     if read_room_tile_type(session.env, 56, 38) != 0:
         raise TimeoutError(f"{label}: Green Gate at c38 did not open: {session.state}")
 
-    # 2. Cross under the open gate, hop onto the r56 ledge and morph through the r55 tunnel (c=14..28) to x<=200.
+    # 2. Beam-discovered mockball through the ENTIRE r55 tunnel (c=14..28) to x<=206 (~141f vs ~178f!).
+    mb_r55 = with_pumps(("-", "L", "A", "L+A", "L+B", "L+A+B", "D", "L+D", "D+A", "L+D+A", "B+A+D", "B+A", "L+B+D", "L+B+A+D"))
     into_r55 = BeamSpec(
         room=ROOM_CATERPILLAR,
-        guide=((session.state.samus_x, session.state.samus_y), (540, 907), (470, 907), (440, 888), (380, 888)),
-        chords=("-", "L", "R", "A", "L+A", "L+B", "L+A+B", "D", "L+D", "D+A", "L+D+A"),
+        guide=((session.state.samus_x, session.state.samus_y), (540, 907), (470, 907), (440, 888), (320, 888), (200, 888)),
+        chords=mb_r55,
         goal="region",
-        goal_x=(340, 405),
+        goal_x=(180, 206),
         goal_y=(876, 896),
         chunk=2,
-        width=220,
-        per_cell=35,
-        tube=90.0,
-        max_frames=200,
+        width=260,
+        per_cell=40,
+        tube=110.0,
+        max_frames=195,
+        watch=((0x0B42, 1),),
         max_damage=20,
         energy_weight=12.0,
         smooth=True,
     )
-    play_beam(session, into_r55, label=f"{label}_r55")
+    try:
+        play_beam(session, into_r55, label=f"{label}_r55")
+    except TimeoutError:
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_CATERPILLAR,
+                guide=((session.state.samus_x, session.state.samus_y), (540, 907), (470, 907), (440, 888), (380, 888)),
+                chords=("-", "L", "R", "A", "L+A", "L+B", "L+A+B", "D", "L+D", "D+A", "L+D+A"),
+                goal="region", goal_x=(340, 405), goal_y=(876, 896), chunk=2, width=220, per_cell=35,
+                tube=90.0, max_frames=200, max_damage=20, energy_weight=12.0, smooth=True,
+            ),
+            label=f"{label}_r55_fb",
+        )
     for _ in range(140):
         st = check_alive_and_room(session, (ROOM_CATERPILLAR,), label=label)
         if st.samus_x <= 200:
             break
-        hold(session, 1, "LEFT", reason=f"{label}_roll")
+        hold(session, 1, "LEFT", "B", "A", reason=f"{label}_roll")
     else:
         raise TimeoutError(f"{label}: stalled in r55 morph tunnel at {session.state}")
     for _ in range(12):
@@ -1957,21 +1957,9 @@ def play_prkd_caterpillar_from_red_fish(session: ControllerSession) -> SuperMetr
 
     # 3. Climb the east side of the shaft (c=11..13) directly onto the elevator pad center (128, 683).
     to_pad = BeamSpec(
-        room=ROOM_CATERPILLAR,
-        guide=((session.state.samus_x, session.state.samus_y), (195, 800), (195, 720), (170, 690), (128, 683)),
-        chords=_WEST_CLIMB,
-        goal="region",
-        goal_x=(122, 134),
-        goal_y=(672, 692),
-        goal_grounded=True,
-        chunk=2,
-        width=220,
-        per_cell=35,
-        tube=110.0,
-        max_frames=240,
-        max_damage=20,
-        energy_weight=12.0,
-        smooth=True,
+        room=ROOM_CATERPILLAR, guide=((session.state.samus_x, session.state.samus_y), (195, 800), (195, 720), (170, 690), (128, 683)),
+        chords=with_pumps(_WEST_CLIMB), goal="region", goal_x=(122, 134), goal_y=(672, 692), goal_grounded=True,
+        chunk=2, width=240, per_cell=35, tube=85.0, max_frames=240, max_damage=20, energy_weight=12.0, smooth=True,
     )
     play_beam(session, to_pad, label=f"{label}_to_pad")
 

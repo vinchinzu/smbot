@@ -35,7 +35,7 @@ from super_metroid.routes.kpdr.wave.searched import (
     collect_orb,
     wait_message,
 )
-from super_metroid.routes.skills.beam import BeamSpec, play_beam
+from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
 from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.knockback import escape_kb, is_knockback
 
@@ -124,28 +124,85 @@ def play_wave_to_double_chamber(session: ControllerSession) -> SuperMetroidState
 _EXIT = BeamSpec(
     room=ROOM_WAVE,
     guide=((172, 125), (150, 118), (127, 115), (104, 128), (86, 147), (64, 139), (39, 139), (5, 139)),
-    chords=MOVE + SHOOT_LEFT + ("U",), goal="door", goal_x=(0, 40), goal_y=(100, 175),
-    chunk=3, width=300, per_cell=30, tube=72.0, speed_weight=5.0, max_frames=300, extra_frames=15, smooth=True,
+    chords=with_pumps(MOVE + SHOOT_LEFT + ("U",)), goal="door", goal_x=(0, 40), goal_y=(100, 175),
+    chunk=3, width=220, per_cell=26, tube=76.0, speed_weight=8.0, max_frames=180, extra_frames=10, smooth=True,
     **cap_open(block_addr(16, 96, 16)),
 )
 
 
 def play_wave_to_double_chamber_searched(session: ControllerSession) -> SuperMetroidState:
     """Wave Beam Room (message closed) → Double Chamber on one searched leg."""
+    from dataclasses import replace
+
     label = "wave_to_double_chamber_searched"
     require_room(session, ROOM_WAVE, label)
     if not has_wave(session.state):
         raise RuntimeError(f"{label}: Wave not collected: {session.state}")
     if session.state.selected_item:
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
-    play_beam(session, _EXIT, label=label)
+    st = session.state
+    spec = replace(_EXIT, guide=((st.samus_x, st.samus_y),) + _EXIT.guide[1:])
+    play_beam(session, spec, label=label)
     return wait_ordinary_room(session, ROOM_DOUBLE_CHAMBER, settle_frames=WAVE_DOUBLE_SETTLE, label=label)
 
 
 def collect_wave_searched(session: ControllerSession, *, label: str) -> SuperMetroidState:
-    """Run to the Wave orb with the beam selected and close the pickup message."""
-    hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_beam")
-    collect_orb(session, label=f"{label}_orb", beam=WAVE_BEAM_MASK)
+    """Fast arm-pump run + midair orb shot to collect Wave and close the pickup message."""
+    from super_metroid.routes.skills.beam import chord
+
+    if session.state.selected_item:
+        hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_beam")
+    env = getattr(session, "env", None)
+    if env is not None and hasattr(env, "em"):
+        snap = env.em.get_state()
+        a_rb = chord("R+B")
+        a_rbl = chord("R+B+l")
+        a_rba = chord("R+B+A")
+        a_rbx = chord("R+B+X")
+        a_rbax = chord("R+B+A+X")
+        best: tuple[int, tuple[int, int, int]] | None = None
+        try:
+            for js in (14, 18, 22, 24, 28):
+                for jl in (8, 12, 20):
+                    for sf in (20, 24, 28, 32):
+                        env.em.set_state(snap)
+                        limit = best[0] - 1 if best is not None else 96
+                        for f in range(limit):
+                            if int(env.data.memory.blocks[0x7E0000][0x09A8]) & WAVE_BEAM_MASK:
+                                best = (f, (js, jl, sf))
+                                break
+                            jmp = js <= f < js + jl
+                            sht = sf <= f < sf + 2
+                            if jmp and sht:
+                                act = a_rbax
+                            elif jmp:
+                                act = a_rba
+                            elif sht:
+                                act = a_rbx
+                            elif f % 2 == 1 and env.data.memory.blocks[0x7E0000][0x0B36] == 0:
+                                act = a_rbl
+                            else:
+                                act = a_rb
+                            env.em.set_button_mask(act, 0)
+                            env.em.step()
+        finally:
+            env.em.set_state(snap)
+            env.data.update_ram()
+        if best is not None:
+            js, jl, sf = best[1]
+            for f in range(best[0] + 6):
+                if session.state.collected_beams & WAVE_BEAM_MASK:
+                    break
+                btns: list[str] = ["RIGHT", "B"]
+                if js <= f < js + jl:
+                    btns.append("A")
+                if sf <= f < sf + 2:
+                    btns.append("X")
+                elif "A" not in btns and f % 2 == 1 and session.state.vertical_direction == 0:
+                    btns.append("L")
+                hold(session, 1, *btns, reason=f"{label}_orb")
+    if not (session.state.collected_beams & WAVE_BEAM_MASK):
+        collect_orb(session, label=f"{label}_orb", beam=WAVE_BEAM_MASK)
     return wait_message(session, label=f"{label}_wave", held=("LEFT", "B"))
 
 

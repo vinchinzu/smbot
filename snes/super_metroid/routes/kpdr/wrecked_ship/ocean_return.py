@@ -275,9 +275,9 @@ _KIHUNTER_SHAFT_FAST = BeamSpec(
     guide=((728, 139), (610, 150), (490, 170), (384, 175), (376, 230), (350, 275)),
     chords=with_pumps(("-", "L", "L+B", "L+A", "L+A+B", "A", "R", "R+A", "L+X", "L+A+X", "L+B+X",
                        "X", "D+X", "A+D+X", "L+A+D+X", "l+L+B+X")),
-    goal_x=(330, 395), goal_y=(240, 285),
-    chunk=2, width=280, per_cell=36, tube=76.0, speed_weight=6.0,
-    max_frames=190, extra_frames=4, no_damage=True,
+    goal_x=(330, 395), goal_y=(235, 285),
+    chunk=2, width=280, per_cell=36, tube=80.0, speed_weight=6.0,
+    max_frames=210, extra_frames=4, no_damage=True,
     watch=((_SHAFT_BLOCK, 0x1000),), reward=((_SHAFT_BLOCK, 0x1000, 0, 140.0),),
     smooth=False,
 )
@@ -290,15 +290,17 @@ _KIHUNTER_DESCENT_FAST = BeamSpec(
     max_frames=180, extra_frames=4, no_damage=True,
     watch=((0x0B2E, 2),), smooth=False,
 )
+# Drop through the left half of the yellow hatch (x~364; col 21 solid wall ends at x=352,
+# Samus half-width=8 -> x>=360 clears cleanly) for a faster R067 entry.
 _KIHUNTER_HATCH_FAST = BeamSpec(
     room=ROOM_KIHUNTER,
-    guide=((370, 537), (392, 575), (355, 640), (376, 700), (376, 750)),
+    guide=((370, 537), (392, 575), (358, 640), (364, 700), (364, 750)),
     chords=("-", "L", "R", "A", "L+A", "R+A", "D", "U", "L+B", "R+B"),
-    goal="door", goal_x=(340, 420), goal_y=(690, 780),
-    chunk=2, width=260, per_cell=40, tube=96.0, max_frames=240, extra_frames=6,
+    goal="door", goal_x=(356, 378), goal_y=(690, 780),
+    chunk=2, width=260, per_cell=40, tube=96.0, max_frames=220, extra_frames=4,
     no_damage=True,
     watch=((_POWER_BOMB_RADIUS, 0x800), (_SHAFT_CAP, 0x1000), (_POWER_BOMB_FUSE, 8)),
-    reward=((_SHAFT_CAP, 0x1000, 0, 160.0),), smooth=False,
+    reward=((_SHAFT_CAP, 0x1000, 8, 120.0), (_SHAFT_CAP, 0x1000, 0, 180.0)), smooth=False,
 )
 
 
@@ -420,7 +422,7 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
     print(f"[{label}] After drops: E={session.state.health} PB={session.state.power_bombs}", flush=True)
     here = (session.state.samus_x, session.state.samus_y)
     try:
-        play_beam(session, replace(_KIHUNTER_HATCH_FAST, guide=(here, (355, 635), (376, 700), (376, 750))),
+        play_beam(session, replace(_KIHUNTER_HATCH_FAST, guide=(here, (358, 635), (364, 700), (364, 750))),
                   label=f"{label}_hatch_fast")
     except TimeoutError:
         play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
@@ -437,22 +439,44 @@ ELEVATOR_PAD = BeamSpec(
 ELEVATOR_PAD_EAST = replace(ELEVATOR_PAD, guide=((110, 90), (200, 100), (216, 140), (170, 160), (128, 170)))
 
 
-def _ride_down(session: ControllerSession, dest: int, label: str) -> None:
+ELEVATOR_PAD_FAST = (
+    BeamSpec(
+        room=ROOM_ELEVATOR,
+        guide=((120, 88), (84, 96), (82, 140), (128, 171)),
+        chords=("-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+A+B", "R+A+B", "U"),
+        goal_x=(121, 135), goal_y=(166, 178), goal_grounded=True,
+        chunk=1, width=220, per_cell=40, tube=56.0, speed_weight=4.0, lookahead_segs=2,
+        max_frames=85, extra_frames=3, smooth=False,
+    ),
+    BeamSpec(
+        room=ROOM_ELEVATOR,
+        guide=((120, 88), (172, 96), (174, 140), (128, 171)),
+        chords=("-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+A+B", "R+A+B", "U"),
+        goal_x=(121, 135), goal_y=(166, 178), goal_grounded=True,
+        chunk=1, width=220, per_cell=40, tube=56.0, speed_weight=4.0, lookahead_segs=2,
+        max_frames=85, extra_frames=3, smooth=False,
+    ),
+)
+
+
+def _ride_down(session: ControllerSession, dest: int, label: str, *, fast: bool = False) -> SuperMetroidState:
     """Stand on the elevator and press Down once; it takes only a Samus standing at rest."""
     standing = 0
+    rest_need = 1 if fast else _AT_REST
+    reach = 8 if fast else _PAD_REACH
     for frame in range(180):
         state = session.state
         if state.pose == _ELEVATOR_POSE or read_wram_u16(session.env, _ELEVATOR_STATUS):
             break
         standing = standing + 1 if state.pose in _STANDING_POSES else 0
-        if standing and abs(state.samus_x - _PAD_X) > _PAD_REACH:
-            hold(session, 4, "RIGHT" if state.samus_x < _PAD_X else "LEFT", reason=f"{label}_center")
-        elif standing > _AT_REST:
+        if standing and abs(state.samus_x - _PAD_X) > reach:
+            hold(session, 2 if fast else 4, "RIGHT" if state.samus_x < _PAD_X else "LEFT", reason=f"{label}_center")
+        elif standing > rest_need:
             hold(session, 1, "DOWN", reason=f"{label}_board")
-            hold(session, 2, reason=f"{label}_board")
+            hold(session, 1 if fast else 2, reason=f"{label}_board")
             standing = 0
         elif state.pose in MORPH_POSES or state.pose in CROUCH_POSES:
-            hold(session, 1, *(("UP",) if frame % 4 < 2 else ()), reason=f"{label}_stand")
+            hold(session, 1, *(("UP",) if frame % 2 == 0 else ()), reason=f"{label}_stand")
         else:  # still landing, braking or rising from a crouch
             hold(session, 1, reason=f"{label}_settle")
     else:
@@ -469,6 +493,18 @@ def play_elevator_to_caterpillar(session: ControllerSession) -> SuperMetroidStat
             break
         hold(session, 1, *(("UP",) if frame % 4 < 2 else ()), reason=f"{label}_unmorph")
     start = session.env.em.get_state()
+    here = (session.state.samus_x, session.state.samus_y)
+    best_fast = None
+    for number, base in enumerate(ELEVATOR_PAD_FAST, start=1):
+        spec = replace(base, guide=(here, *base.guide[1:]))
+        for hit in beam_search(start, spec, keep=1, log=lambda line, n=number: print(f"[{label}_fast_{n}]{line}", flush=True)):
+            cand = (hit.frames, number, hit.actions)
+            if best_fast is None or cand[:2] < best_fast[:2]:
+                best_fast = cand
+    if best_fast is not None:
+        for action in best_fast[2]:
+            session.step(action, label)
+        return _ride_down(session, ROOM_CATERPILLAR, label, fast=True)
     best = None
     for number, spec in enumerate((ELEVATOR_PAD, ELEVATOR_PAD_EAST), start=1):
         for hit in beam_search(start, spec, keep=1, log=lambda line, n=number: print(f"[{label}_{n}]{line}", flush=True)):
@@ -502,8 +538,20 @@ CATERPILLAR_HATCH = BeamSpec(
 )
 
 
+_CATERPILLAR_FAST_DOWN = replace(
+    CATERPILLAR_DOWN,
+    width=260,
+    per_cell=40,
+    max_frames=260,
+    extra_frames=4,
+    smooth=False,
+)
+
+
 def play_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidState:
-    """Row 154: off the elevator, down the shaft, Power Bomb the Hellway hatch."""
+    """Row 154 / PRKD R068: off the elevator, fast drop to y~1250, parallel PB lay, drop into Hellway."""
+    from super_metroid.routes.controller_common import is_morph
+
     label = "caterpillar_return"
     require_room(session, ROOM_CATERPILLAR, label)
     still, previous = 0, None
@@ -514,12 +562,40 @@ def play_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidState
         still = still + 1 if state.samus_y == previous else 0
         previous = state.samus_y
         # Parked at the bottom, she keeps riding pose until a direction is pressed.
-        parked = still >= 2 and _PARKED_Y <= state.samus_y < 0x8000
-        hold(session, 1, *(("LEFT",) if parked else ()), reason=f"{label}_ride")
+        parked = still >= 1 and _PARKED_Y <= state.samus_y < 0x8000
+        hold(session, 1, *(("LEFT", "B") if parked else ()), reason=f"{label}_ride")
     else:
         raise TimeoutError(f"{label}: the elevator never stopped: {session.state}")
-    play_beam(session, CATERPILLAR_DOWN, label=f"{label}_down")
-    _lay_power_bomb(session, label)
+
+    try:
+        here = (session.state.samus_x, session.state.samus_y)
+        spec_down = replace(_CATERPILLAR_FAST_DOWN, guide=(here, *_CATERPILLAR_FAST_DOWN.guide[1:]))
+        play_beam(session, spec_down, label=f"{label}_down")
+    except TimeoutError:
+        play_beam(session, CATERPILLAR_DOWN, label=f"{label}_down_fb")
+
+    _lay_power_bomb_fast(session, label)
+    if session.state.selected_item != 0:
+        hold(session, 1, "Y", reason=f"{label}_beam")
+    # Drop through r81 gap (x~75..105) to the Hellway door floor (y=1419) during the PB fuse and enter immediately.
+    up_prev = False
+    for _ in range(220):
+        st = session.state
+        if st.room_id == ROOM_HELLWAY or st.door_transition:
+            return wait_ordinary_room(session, ROOM_HELLWAY, settle_frames=_DOOR_SETTLE, label=label)
+        tx = 88 if st.samus_y < 1300 else 16
+        if st.samus_y >= 1330 and (is_morph(st.pose) or st.pose in (39, 40, 55, 56)):
+            btns = ["UP"] if (not up_prev and st.pose not in (55, 56)) else []
+            up_prev = not up_prev
+            hold(session, 1, *btns, reason=f"{label}_unmorph")
+            continue
+        up_prev = False
+        btns = []
+        if st.samus_x > tx + 4:
+            btns.extend(["LEFT", "B"] if not is_morph(st.pose) else ["LEFT"])
+        elif st.samus_x < tx - 4:
+            btns.extend(["RIGHT", "B"] if not is_morph(st.pose) else ["RIGHT"])
+        hold(session, 1, *btns, reason=f"{label}_hatch_drop")
     play_beam(session, CATERPILLAR_HATCH, label=f"{label}_hatch")
     return wait_ordinary_room(session, ROOM_HELLWAY, settle_frames=_DOOR_SETTLE, label=label)
 

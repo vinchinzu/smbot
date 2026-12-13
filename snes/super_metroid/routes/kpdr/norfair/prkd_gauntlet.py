@@ -482,7 +482,7 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
             continue
         stall = stall + 1 if (st.vertical_direction == 0 and y == last_y) else 0
         last_y = y
-        keys = moonwalk_steer(st, 192, tol=5, dash=True)
+        keys = moonwalk_steer(st, 156, tol=5, dash=True)
         if stall >= 7:
             hold(session, 6, *(keys or ("LEFT",)), "A", reason=f"{label}_dhop")
             stall = 0
@@ -497,25 +497,25 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
         "L+B+X", "R+B+X", "R+r+X", "L+r+X", "L+A+X", "R+A+X",
     ))
 
-    # Search from above the last shelf, before committing to the left chute.
-    # tube=48 + lookahead_segs=2 keeps standing on r26 from projecting onto seg 5 below the floor.
+    # Search straight down into the r26 left chute from x~156 (skipping the detour to x=192).
+    # tube=54 + lookahead_segs=2 keeps standing on r26 from projecting onto seg 5 below the floor.
     st = session.state
     upper = BeamSpec(
         room=g.ROOM_RED_KIHUNTER,
-        guide=((st.samus_x, st.samus_y), (177, 395), (119, 395), (73, 413),
-               (71, 462), (143, 471), (189, 490), (192, 525)),
+        guide=((st.samus_x, st.samus_y), (112, 390), (68, 414),
+               (70, 464), (144, 472), (190, 492), (192, 524)),
         chords=stand_chords,
         goal_x=(165, 234),
-        goal_y=(498, 548),
+        goal_y=(496, 548),
         chunk=3,
-        width=145,
+        width=155,
         jobs=8,
-        tube=48,
+        tube=54,
         lookahead_segs=2,
-        speed_weight=12.0,
+        speed_weight=14.0,
         watch=_WATCH_IFRAMES + _HUNTER_WATCH[:8],  # first hunter and its wings
         no_damage=True,
-        max_frames=225,
+        max_frames=220,
     )
     try:
         play_beam(session, upper, label=f"{label}_upper_hunter")
@@ -525,7 +525,7 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
 
     for idx, (guide, gx, gy, mf) in enumerate((
         (((105, 390), (57, 418), (120, 455), (195, 475), (200, 520)), (165, 240), (505, 555), 240),
-        (((110, 540), (64, 575), (120, 625), (60, 665), (50, 720)), (20, 105), (705, 760), 175),
+        (((124, 548), (112, 608), (94, 656), (48, 716)), (20, 105), (705, 760), 175),
         (((125, 745), (195, 770), (195, 825)), (150, 240), (805, 865), 160),
     ), 1):
         if idx < first_turn:
@@ -538,10 +538,10 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
             goal_x=gx,
             goal_y=gy,
             chunk=3 if idx >= 2 else 4,
-            width=130 if idx >= 2 else 110,
+            width=150 if idx >= 2 else 110,
             jobs=8,
-            tube=72 if idx >= 2 else 85,
-            speed_weight=12.0 if idx >= 2 else 6.0,
+            tube=82 if idx >= 2 else 85,
+            speed_weight=14.0 if idx >= 2 else 6.0,
             watch=_WATCH_IFRAMES + (_HUNTER_WATCH if idx >= 2 else ()),
             no_damage=True,
             max_frames=mf,
@@ -642,8 +642,10 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
         for k in range(65):
             if read_room_tile_type(env, 71, 9) == 0:
                 break
-            if k < 10 and session.state.samus_x > 116:
+            if k < 8 and session.state.samus_x > 119:
                 hold(session, 1, "LEFT", reason=f"{label}_b71_dodge")
+            elif k >= 54:
+                hold(session, 1, "RIGHT", reason=f"{label}_b71_push")
             else:
                 hold(session, 1, reason=f"{label}_b71_w")
 
@@ -676,12 +678,13 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
                 break
             hold(session, 1, "RIGHT", reason=f"{label}_b72b_p")
         hold(session, 1, "X", reason=f"{label}_b72b_b")
-        for _ in range(68):
+        for k in range(68):
             if read_room_tile_type(env, 72, 12) == 0:
                 break
-            hold(session, 1, "RIGHT", reason=f"{label}_b72b_w")
+            sel = ("SELECT",) if k >= 6 and session.state.selected_item != 3 and k % 2 == 0 else ()
+            hold(session, 1, "RIGHT", *sel, reason=f"{label}_b72b_w")
 
-    # Roll east, pre-select PB on the move, and lay PB at x>=375 without stopping so the blast
+    # Roll east, pre-select PB on the move, and lay PB at x>=360 without stopping so the blast
     # opens both (71,35) and the yellow floor hatch (77,38) while Samus rolls into the shaft.
     pb_laid = read_room_tile_type(env, 77, 38) == 0
     for f in range(380):
@@ -691,7 +694,7 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
         if not pb_laid:
             if st.selected_item != 3:
                 hold(session, 1, "RIGHT", *(("SELECT",) if f % 2 == 0 else ()), reason=f"{label}_tun_sel")
-            elif st.samus_x >= 375:
+            elif st.samus_x >= 360:
                 pb0 = st.power_bombs
                 hold(session, 1, "RIGHT", "X", reason=f"{label}_tunnel_pb")
                 if session.state.power_bombs == pb0 - 1:
@@ -783,10 +786,12 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
     for _ in range(18):
         if not is_morph(session.state.pose):
             break
-        hold(session, 1, "UP", reason=f"{label}_tstand")
+        hold(session, 1, "LEFT", "B", "UP", reason=f"{label}_tstand")
     if session.state.selected_item != 0:
-        fast_select_weapon(session, 0, label=f"{label}_tbeam")
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_tbeam")
 
+    # Run all the way over the shaft at full Speed Booster speed first: Samus runs faster (~4.5 px/f)
+    # than a Power Bomb blast wave expands (~2.5 px/f), so dropping PB directly over (9,23..24) opens earliest.
     st = session.state
     play_beam(
         session,
@@ -834,7 +839,7 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
         best_wait_x = None
         best_score: tuple[int, int] | None = None
         try:
-            for tx in (386, 396, 408, 416, 426, 438, 452):
+            for tx in (384, 392, 400, 408, 416, 426, 438, 452):
                 env.em.set_state(snap)
                 env.data.update_ram()
                 p = RolloutSession(env)
@@ -877,8 +882,12 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
     for f in range(700):
         st = check_alive_and_room(session, (g.ROOM_WASTELAND,), label=label)
         y = st.samus_y
-        if y >= 624 and st.samus_x <= 360:
+        if y >= 616 and st.samus_x <= 368:
             break
+        if 150 <= y < 608 and not is_morph(st.pose):
+            # Morph while falling through the shaft so Samus rides slot 11/9 cleanly without snagging.
+            hold(session, 1, *(("DOWN",) if f % 2 == 0 else ()), reason=f"{label}_shaft_m")
+            continue
         if 240 <= y <= 275 and read_room_tile_type(env, 17, 25) != 0:
             if not is_morph(st.pose):
                 morph_pose_confirmed(session, label=f"{label}_r17_m")
@@ -904,13 +913,16 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
             gx = 384
             keys = ("LEFT",) if st.samus_x > gx + 3 else ("RIGHT",) if st.samus_x < gx - 3 else ()
             # Pre-select Super Missiles while waiting on slot 9 so green door opens immediately.
-            if y >= 575 and st.selected_item != 2 and (f % 2 == 0):
+            if y >= 570 and st.selected_item != 2 and (f % 2 == 0):
                 hold(session, 1, *keys, "SELECT", reason=f"{label}_s9_sel")
                 continue
             hold(session, 1, *keys, reason=f"{label}_shaft")
             continue
         else:
             gx = 336
+            if is_morph(st.pose):
+                hold(session, 1, "LEFT", "UP", reason=f"{label}_dstand_early")
+                continue
         keys = ("LEFT",) if st.samus_x > gx + 3 else ("RIGHT",) if st.samus_x < gx - 3 else ()
         hold(session, 1, *keys, reason=f"{label}_shaft")
     if session.state.samus_y < 600:
@@ -919,7 +931,7 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
     for _ in range(18):
         if not is_morph(session.state.pose):
             break
-        hold(session, 1, "UP", reason=f"{label}_dstand")
+        hold(session, 1, "LEFT", "B", "UP", reason=f"{label}_dstand")
     if read_room_tile_type(env, 38, 17) != 0:
         if session.state.selected_item != 2:
             fast_select_weapon(session, 2, label=f"{label}_sel_s")
@@ -928,16 +940,16 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
             st = session.state
             if st.super_missiles < s0:
                 break
-            if st.vertical_direction == 0 and st.facing_left:
-                hold(session, 1, "LEFT", "X", reason=f"{label}_dsuper")
+            if st.facing_left and st.samus_y >= 612:
+                hold(session, 1, "LEFT", "B", "X", reason=f"{label}_dsuper")
             else:
                 hold(session, 1, "LEFT", "B", reason=f"{label}_dland")
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_dbeam")
-    for _ in range(80):
+    for f in range(80):
         st = check_alive_and_room(session, (g.ROOM_WASTELAND, g.ROOM_METAL_PIRATES), label=label)
         if st.room_id == g.ROOM_METAL_PIRATES or st.game_state != 8 or st.door_transition:
             break
-        hold(session, 1, "LEFT", "B", reason=f"{label}_drun")
+        hold(session, 1, "LEFT", "B", *(("L",) if f % 2 == 0 and st.vertical_direction == 0 else ()), reason=f"{label}_drun")
     return beam_door_exit(
         session, g.ROOM_METAL_PIRATES, "LEFT", label=label,
         shoot_y=(608, 668), allowed_rooms=(g.ROOM_WASTELAND, g.ROOM_METAL_PIRATES),
@@ -947,25 +959,65 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
 def _plowerhouse_bottom_sprint(
     session: ControllerSession,
     *,
-    stop_x: int,
-    dash_drop: bool,
+    stop_x: int = 0,
+    dash_drop: bool = True,
+    hop_s: int = 0,
+    hop_l: int = 0,
+    target_x: int = 185,
     max_f: int = 175,
 ) -> tuple[int, int] | None:
-    """Drop cleanly into Gap 1 and arm-pump Speed Booster sprint along the bottom floor to x<=190."""
+    """Drop cleanly into Gap 1 (optionally with an early mini-hop) and arm-pump sprint along the bottom floor."""
     for f in range(max_f):
         st = session.state
         if st.health <= 0:
             return None
-        if st.samus_y >= 218 and st.samus_x <= 190:
+        if st.samus_y >= 218 and st.samus_x <= target_x:
             return (f, st.health)
-        if st.samus_y < 178 and stop_x > 0 and st.samus_x <= stop_x:
+        if hop_l > 0 and hop_s <= f < hop_s + hop_l:
+            hold(session, 1, "LEFT", "B", "A", reason="prkd_plowerhouse_drop_hop")
+        elif st.samus_y < 178 and stop_x > 0 and st.samus_x <= stop_x:
             hold(session, 1, reason="prkd_plowerhouse_drop_gap1")
-        elif st.samus_y >= 218 and st.vertical_direction == 0 and f % 2 == 0:
+        elif st.vertical_direction == 0 and f % 2 == 0 and (dash_drop or st.samus_y >= 218):
             hold(session, 1, "LEFT", "B", "L", reason="prkd_plowerhouse_sprint_pump")
         elif dash_drop or st.samus_y >= 178:
             hold(session, 1, "LEFT", "B", reason="prkd_plowerhouse_sprint")
         else:
             hold(session, 1, "LEFT", reason="prkd_plowerhouse_walk_drop")
+    return None
+
+
+def _plowerhouse_direct_run(
+    session: ControllerSession,
+    *,
+    hop_s: int,
+    hop_l: int,
+    jump_x: int,
+    j_len: int,
+    max_f: int = 215,
+) -> tuple[int, int] | None:
+    """Drop into Gap 1, arm-pump sprint along the bottom floor, jump out Gap 4 and shoot straight into the door."""
+    jumped = False
+    j_rem = 0
+    for f in range(max_f):
+        st = session.state
+        if st.health <= 0:
+            return None
+        if st.room_id == g.ROOM_LN_FARMING or st.game_state != 8 or st.door_transition:
+            return (f, st.health)
+        btns = ["LEFT", "B"]
+        if hop_l > 0 and hop_s <= f < hop_s + hop_l:
+            btns.append("A")
+        elif not jumped and st.samus_y >= 218 and st.samus_x <= jump_x:
+            jumped = True
+            j_rem = j_len
+        if j_rem > 0:
+            btns.append("A")
+            j_rem -= 1
+        elif st.vertical_direction == 0 and f % 2 == 0:
+            btns.append("L")
+        if st.samus_x < 142 and st.samus_y < 168 and f % 4 == 0:
+            btns.append("X")
+        hold(session, 1, *btns, reason="prkd_plowerhouse_direct")
     return None
 
 
@@ -976,28 +1028,63 @@ def play_prkd_plowerhouse(session: ControllerSession) -> SuperMetroidState:
     st0 = session.state
     env = session.env
 
-    # Fast bottom Speed-Booster route when Samus has comfortable HP (~68 HP cost; ~364-384f vs 543f top!).
+    # Fast bottom Speed-Booster route when Samus has comfortable HP (~64 HP cost; ~355-365f vs 543f top).
     if st0.health >= 90:
         snap = env.em.get_state()
-        best_key: tuple[float, int] | None = None
-        best_cfg: tuple[int, bool] | None = None
+        best_direct: tuple[tuple[float, int], tuple[int, int, int, int]] | None = None
         try:
-            for stop_x, dash_drop in ((0, True), (674, True), (664, True), (682, True), (674, False), (664, False)):
+            for hop_s, hop_l in ((14, 1), (10, 2), (12, 1), (8, 3), (8, 4), (0, 0)):
+                for jump_x in (148, 140, 156, 132):
+                    for j_len in (12, 14, 16):
+                        env.em.set_state(snap)
+                        env.data.update_ram()
+                        p = RolloutSession(env)
+                        res = _plowerhouse_direct_run(p, hop_s=hop_s, hop_l=hop_l, jump_x=jump_x, j_len=j_len)
+                        if res is not None:
+                            f_arr, hp_arr = res
+                            key = (f_arr - max(0, hp_arr - 45) * 0.1, -hp_arr)
+                            if best_direct is None or key < best_direct[0]:
+                                best_direct = (key, (hop_s, hop_l, jump_x, j_len))
+        finally:
+            env.em.set_state(snap)
+            env.data.update_ram()
+        if best_direct is not None:
+            hop_s, hop_l, jump_x, j_len = best_direct[1]
+            res = _plowerhouse_direct_run(session, hop_s=hop_s, hop_l=hop_l, jump_x=jump_x, j_len=j_len, max_f=225)
+            if res is not None:
+                return wait_ordinary_room(session, g.ROOM_LN_FARMING, settle_frames=320, label=label)
+            env.em.set_state(snap)
+            env.data.update_ram()
+
+        best_key: tuple[float, int] | None = None
+        best_cfg: tuple[int, bool, int, int] | None = None
+        candidates = (
+            (0, True, 12, 1),
+            (0, True, 10, 2),
+            (0, True, 14, 1),
+            (0, True, 0, 0),
+            (674, True, 0, 0),
+            (664, True, 0, 0),
+        )
+        try:
+            for stop_x, dash_drop, hop_s, hop_l in candidates:
                 env.em.set_state(snap)
                 env.data.update_ram()
                 p = RolloutSession(env)
-                res = _plowerhouse_bottom_sprint(p, stop_x=stop_x, dash_drop=dash_drop)
+                res = _plowerhouse_bottom_sprint(p, stop_x=stop_x, dash_drop=dash_drop, hop_s=hop_s, hop_l=hop_l)
                 if res is not None:
                     f_arr, hp_arr = res
-                    key = (f_arr - max(0, hp_arr - 45) * 0.2, -hp_arr)
+                    key = (f_arr - max(0, hp_arr - 45) * 0.15, -hp_arr)
                     if best_key is None or key < best_key:
                         best_key = key
-                        best_cfg = (stop_x, dash_drop)
+                        best_cfg = (stop_x, dash_drop, hop_s, hop_l)
         finally:
             env.em.set_state(snap)
             env.data.update_ram()
         if best_cfg is not None:
-            _plowerhouse_bottom_sprint(session, stop_x=best_cfg[0], dash_drop=best_cfg[1])
+            _plowerhouse_bottom_sprint(
+                session, stop_x=best_cfg[0], dash_drop=best_cfg[1], hop_s=best_cfg[2], hop_l=best_cfg[3],
+            )
             st1 = session.state
             door_spec = BeamSpec(
                 room=g.ROOM_PLOWERHOUSE,
@@ -1048,31 +1135,31 @@ def play_prkd_plowerhouse(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_farming_to_ridley(session: ControllerSession) -> SuperMetroidState:
-    """Row 121 (0xB37A -> 0xB32E): damageless pillar crossing + 1-Super Gadora eye kill into Ridley's Room."""
+    """Row 121 (0xB37A -> 0xB32E): damageless pillar crossing + 1-Super Gadora eye kill + mini-hop Ridley door exit."""
     label = "prkd_farming_to_ridley"
     require_room(session, g.ROOM_LN_FARMING, label)
     if session.state.super_missiles < 1:
         raise RuntimeError(f"{label}: need S>=1 for Ridley green eye door")
-    ensure_beam_ready(session, label=label)
+    if session.state.selected_item != 0:
+        ensure_beam_ready(session, label=label)
     st = session.state
     env = session.env
     west_spec = BeamSpec(
         room=g.ROOM_LN_FARMING,
         guide=((st.samus_x, st.samus_y), (640, 118), (554, 118), (455, 118),
-               (360, 118), (260, 122), (160, 128), (44, 134)),
+               (360, 118), (260, 122), (160, 126), (104, 128), (44, 134)),
         chords=with_pumps(("-", "L", "R", "A", "L+B", "L+A", "L+B+A", "L+X", "L+B+X", "L+A+X", "L+B+A+X")),
-        goal_x=(34, 52),
-        goal_y=(108, 162),
-        goal_grounded=True,
-        chunk=4,
+        goal_x=(34, 60),
+        goal_y=(96, 162),
+        chunk=3,
         width=160,
-        jobs=16,
-        tube=90,
-        speed_weight=14.0,
+        jobs=8,
+        tube=82,
+        speed_weight=16.0,
         watch=_WATCH_IFRAMES + ((ADDR_SPEED_COUNTER, 256),),
         reward=((ADDR_SPEED_COUNTER, 256, 3, 10.0), (ADDR_SPEED_COUNTER, 256, 4, 20.0)),
         no_damage=True,
-        max_frames=460,
+        max_frames=380,
     )
     snap = env.em.get_state()
     try:
@@ -1082,20 +1169,28 @@ def play_prkd_farming_to_ridley(session: ControllerSession) -> SuperMetroidState
         env.data.update_ram()
         from dataclasses import replace
 
-        play_beam(
-            session,
-            replace(west_spec, no_damage=False, max_damage=max(0, st.health - 60), energy_weight=15.0),
-            label=f"{label}_west_dmg",
-        )
-    for _ in range(50):
+        try:
+            play_beam(session, replace(west_spec, chunk=4, tube=95, max_frames=460), label=f"{label}_west_fb")
+        except TimeoutError:
+            env.em.set_state(snap)
+            env.data.update_ram()
+            play_beam(
+                session,
+                replace(west_spec, chunk=4, tube=95, max_frames=460, no_damage=False, max_damage=max(0, st.health - 60), energy_weight=15.0),
+                label=f"{label}_west_dmg",
+            )
+    for f in range(55):
         st = session.state
         if 36 <= st.samus_x <= 50 and st.vertical_direction == 0 and st.samus_y <= 156:
             break
-        hold(session, 1, *moonwalk_steer(st, 42, tol=5, dash=False), reason=f"{label}_epos")
+        steer = moonwalk_steer(st, 42, tol=5, dash=False)
+        sel = ("SELECT",) if st.selected_item != 2 and f % 2 == 0 else ()
+        hold(session, 1, *steer, *sel, reason=f"{label}_epos")
     if not session.state.facing_left:
         hold(session, 1, "LEFT", reason=f"{label}_eface")
     if g._plm_instr(env, g._PLM_GADORA_EYE) is not None:
-        fast_select_weapon(session, 2, label=f"{label}_sel_s")
+        if session.state.selected_item != 2:
+            fast_select_weapon(session, 2, label=f"{label}_sel_s")
         for _ in range(420):
             if g._plm_instr(env, g._PLM_GADORA_EYE) is None:
                 break
@@ -1134,11 +1229,49 @@ def play_prkd_farming_to_ridley(session: ControllerSession) -> SuperMetroidState
                         hold(session, 1, reason=f"{label}_eye_confirm")
                     break
             hold(session, 1, reason=f"{label}_ewait")
-        fast_select_weapon(session, 0, label=f"{label}_beam")
+        if session.state.selected_item != 0:
+            hold(session, 1, "Y", reason=f"{label}_beam")
+    # Wait for Gadora death animation while facing left at x~37, then live-race a tight mini-hop into the blue door.
     for _ in range(160):
-        if g._plm_instr(env, g._PLM_GADORA_BODY) is None:
+        body_ip = g._plm_instr(env, g._PLM_GADORA_BODY)
+        if body_ip is None or body_ip == 0xC4E9:
             break
-        hold(session, 1, reason=f"{label}_eye_die")
+        hold(session, 1, "LEFT", reason=f"{label}_eye_die")
+    snap_door = env.em.get_state()
+    best_door: tuple[int, int, int] | None = None
+    try:
+        for delay in (0, 1, 2):
+            for j_len in (5, 6, 7, 8):
+                env.em.set_state(snap_door)
+                env.data.update_ram()
+                p = RolloutSession(env)
+                for f in range(45):
+                    st = p.state
+                    if st.room_id == g.ROOM_RIDLEY or st.game_state != 8 or st.door_transition:
+                        if best_door is None or f < best_door[0]:
+                            best_door = (f, delay, j_len)
+                        break
+                    btns = ["LEFT", "B"]
+                    if delay <= f < delay + j_len:
+                        btns.append("A")
+                    if f >= delay and (f - delay) % 3 == 0:
+                        btns.append("X")
+                    hold(p, 1, *btns, reason="probe_door")
+    finally:
+        env.em.set_state(snap_door)
+        env.data.update_ram()
+    if best_door is not None:
+        _, delay, j_len = best_door
+        for f in range(55):
+            st = check_alive_and_room(session, (g.ROOM_LN_FARMING, g.ROOM_RIDLEY), label=label)
+            if st.room_id == g.ROOM_RIDLEY or st.game_state != 8 or st.door_transition:
+                return wait_ordinary_room(session, g.ROOM_RIDLEY, settle_frames=320, label=label)
+            btns = ["LEFT", "B"]
+            if delay <= f < delay + j_len:
+                btns.append("A")
+            if f >= delay and (f - delay) % 3 == 0:
+                btns.append("X")
+            hold(session, 1, *btns, reason=f"{label}_fast_door")
     return beam_door_exit(
         session, g.ROOM_RIDLEY, "LEFT", label=label,
         shoot_y=(96, 152), hop=True, allowed_rooms=(g.ROOM_LN_FARMING, g.ROOM_RIDLEY),

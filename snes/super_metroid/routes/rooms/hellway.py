@@ -22,7 +22,7 @@ from super_metroid.routes.controller_common import (
 )
 from super_metroid.routes.kpdr.rooms import ROOM_RED_TOWER
 from super_metroid.routes.runtime import ControllerSession
-from super_metroid.routes.skills.beam import BeamSpec, play_beam
+from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
 ROOM_HELLWAY = 0xA2F7
 ROOM_CATERPILLAR = 0xA322
@@ -57,42 +57,46 @@ _HELLWAY_EAST_SAFE = BeamSpec(
 _HELLWAY_EAST_BOOST = replace(
     _HELLWAY_EAST_SAFE,
     guide=((39, 127), (119, 40), (260, 125), (420, 47), (565, 123), (715, 139), (754, 139)),
-    chords=(
+    chords=with_pumps((
         "R+B", "R+B+A", "L+A", "L", "A", "R+A", "R", "R+B+X",
         "R+B+A+X", "L+A+X", "X", "R+l", "R+r", "-",
-    ),
+    )),
     goal_y=(100, 160),
     goal_grounded=False,
-    width=140,
-    per_cell=20,
+    width=220,
+    per_cell=30,
     energy_weight=0.25,
-    speed_weight=2.0,
-    tube=115.0,
-    max_frames=400,
-    chunk=4,
+    speed_weight=4.0,
+    tube=120.0,
+    max_frames=360,
+    extra_frames=4,
+    chunk=3,
+    smooth=False,
     watch=(*_HELLWAY_EAST_SAFE.watch, (0x18A8, 8), (0x18AA, 1)),
+    reward=((_EAST_DOOR_WORD, 0x1000, 8, 60.0), (_EAST_DOOR_WORD, 0x1000, 0, 120.0)),
 )
 
 _HELLWAY_WEST_BOOST = BeamSpec(
     room=ROOM_HELLWAY,
     guide=((728, 131), (648, 40), (505, 125), (345, 47), (200, 125), (60, 139), (16, 139)),
-    chords=(
+    chords=with_pumps((
         "L+B", "L+B+A", "R+A", "R", "A", "L+A", "L",
         "L+B+X", "L+B+A+X", "R+A+X", "X", "L+l", "L+r", "-",
-    ),
+    )),
     goal="door",
     goal_x=(0, 80),
     goal_y=(100, 160),
-    chunk=4,
-    width=140,
-    per_cell=20,
-    tube=115.0,
-    max_frames=400,
+    chunk=2,
+    width=200,
+    per_cell=26,
+    tube=120.0,
+    max_frames=360,
+    extra_frames=4,
     energy_weight=0.25,
-    speed_weight=2.0,
+    speed_weight=4.0,
     watch=((_WEST_DOOR_WORD, 0x1000), (0x18A8, 8), (0x18AA, 1)),
-    reward=((_WEST_DOOR_WORD, 0x1000, 0, 60.0),),
-    smooth=True,
+    reward=((_WEST_DOOR_WORD, 0x1000, 8, 60.0), (_WEST_DOOR_WORD, 0x1000, 0, 120.0)),
+    smooth=False,
 )
 
 
@@ -154,8 +158,7 @@ def play_hellway_east(
     spec = _spec_for_inventory(
         _HELLWAY_EAST_BOOST, session.state, max_dboosts=max_dboosts, min_exit_hp=min_exit_hp,
     )
-    play_beam(session, spec, label=label)
-    return wait_ordinary_room(session, ROOM_CATERPILLAR, settle_frames=280, label=label)
+    return play_door_leg(session, (spec,), ROOM_CATERPILLAR, label=label, keep=2, settle_frames=280)
 
 
 def play_hellway_west(
@@ -171,8 +174,7 @@ def play_hellway_west(
     spec = _spec_for_inventory(
         _HELLWAY_WEST_BOOST, session.state, max_dboosts=max_dboosts, min_exit_hp=min_exit_hp,
     )
-    play_beam(session, spec, label=label)
-    return wait_ordinary_room(session, ROOM_RED_TOWER, settle_frames=280, label=label)
+    return play_door_leg(session, (spec,), ROOM_RED_TOWER, label=label, keep=2, settle_frames=280)
 
 
 def play_hellway_east_search(session: ControllerSession) -> SuperMetroidState:

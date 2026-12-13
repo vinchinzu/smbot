@@ -58,4 +58,7 @@ def test_weapon_taps_press_for_one_frame() -> None:
     table = ms.macros(8)
     assert all(macro.shape == (8, 12) for macro in table)
     select_taps = [macro for macro in table if macro[:, 2].any()]
-    assert select_taps and all(macro[:, 2].sum() == 1 for macro in select_taps)
+    assert select_taps and all(
+        1 <= int(macro[:, 2].sum()) <= 2 and not bool((macro[:-1, 2] & macro[1:, 2]).any())
+        for macro in select_taps
+    )

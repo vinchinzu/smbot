@@ -130,13 +130,79 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
     # - r23 (y=368) is open at cols 3..5 (x=48..95), west of the solid middle block (cols 6..9)
     # - r32..34 (y=512..544) is open at cols 4..11 (x=64..191)
     # Select the door weapon during the fall so Samus can fire on arrival.
+    # Try a fast moonfall off the top ledge when Moonwalk ($09E4) is enabled:
+    # 4 tiny read-only lookahead trials (~0.05s) pick the fastest uncapped drop past y=210.
+    env = getattr(session, "env", None)
+    did_moonfall = False
+    if env is not None and hasattr(env, "em") and s0.moonwalk_enabled:
+        from retro_harness.actions import buttons as _btns, idle_action as _idle
+
+        snap_mf = env.em.get_state()
+        best_mf: tuple[int, int, int] | None = None
+        for wf in (0, 1):
+            for mw in (7, 6):
+                env.em.set_state(snap_mf)
+                env.data.update_ram()
+                for _ in range(wf):
+                    env.step(_idle())
+                env.step(_btns("LEFT"))
+                env.step(_btns("X"))
+                for _ in range(mw):
+                    env.step(_btns("RIGHT", "X"))
+                env.step(_btns("RIGHT", "A", "X"))
+                for df in range(1, 68):
+                    env.step(_idle())
+                    ram = env.get_ram()
+                    yy = int(ram[0x0AFA]) | (int(ram[0x0AFB]) << 8)
+                    vd = int(ram[0x0B36])
+                    if yy >= 210:
+                        if vd == 0:
+                            # Prefer mw=7 (farther east off the ledge -> faster bottom door clear).
+                            tot = wf + mw + 3 + df - (10 if mw == 7 else 0)
+                            if best_mf is None or tot < best_mf[0]:
+                                best_mf = (tot, wf, mw)
+                        break
+                    if vd == 0 and yy == 139 and df > 18:
+                        break
+        env.em.set_state(snap_mf)
+        env.data.update_ram()
+        if best_mf is not None:
+            _, wf, mw = best_mf
+            if wf:
+                hold(session, wf, reason=f"{label}_mf_wait")
+            hold(session, 1, "LEFT", reason=f"{label}_mf_turn")
+            hold(session, 1, "X", reason=f"{label}_mf_aim")
+            hold(session, mw, "RIGHT", "X", reason=f"{label}_mf_walk")
+            hold(session, 1, "RIGHT", "A", "X", reason=f"{label}_mf_jump")
+            for _ in range(70):
+                if session.state.samus_y >= 210:
+                    break
+                hold(session, 1, reason=f"{label}_mf_drift")
+            did_moonfall = True
+
     sel_cool = 0
     for _ in range(260):
         s = session.state
         if s.samus_y >= 638:
             break
         btns: list[str] = []
-        if s.samus_y < 165:
+        if did_moonfall:
+            if s.samus_y < 232:
+                if s.samus_x < 84:
+                    btns.append("RIGHT")
+                elif s.samus_x > 100:
+                    btns.append("LEFT")
+            elif s.samus_y < 385:
+                if s.samus_x > 82:
+                    btns.append("LEFT")
+                elif s.samus_x < 62:
+                    btns.append("RIGHT")
+            else:
+                if s.samus_x > 84:
+                    btns.append("LEFT")
+                elif s.samus_x < 66:
+                    btns.append("RIGHT")
+        elif s.samus_y < 165:
             if s.samus_x < 78:
                 btns.extend(("RIGHT", "B"))
             elif s.samus_x > 94:
@@ -186,9 +252,9 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
                 and read_wram_u16(session.env, _PLM_TIMERS + eye_slot) >= 10
             )
             s = session.state
-            if eye_open and 54 <= s.samus_x <= 86 and s.samus_y >= 644 and s.facing == 4:
+            if eye_open and 54 <= s.samus_x <= 90 and s.samus_y >= 648 and s.vertical_direction == 0 and s.facing == 4:
                 break
-            if s.samus_x > 74:
+            if s.samus_x > 82:
                 hold(session, 1, "LEFT", "B", reason=f"{label}_to_eye")
             elif s.samus_x < 58:
                 hold(session, 1, "RIGHT", reason=f"{label}_eye_space")
@@ -200,7 +266,13 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
             raise TimeoutError(f"{label}: eye did not open for shot {shot_idx + 1}: {session.state}")
         if read_wram_u16(session.env, _PLM_HEADERS + eye_slot) != _DRAYGON_EYE_PLM:
             break
-        hold(session, 1, "X", reason=f"{label}_shoot_eye")
+        ammo_before = session.state.super_missiles if use_super else session.state.missiles
+        for _ in range(12):
+            hold(session, 1, "X", reason=f"{label}_shoot_eye")
+            ammo_now = session.state.super_missiles if use_super else session.state.missiles
+            if ammo_now < ammo_before:
+                break
+            hold(session, 1, reason=f"{label}_shoot_retry")
         if use_super:
             hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
             break
@@ -208,15 +280,22 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
 
     if session.state.selected_item != 0:
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
+    dead_frame: int | None = None
     for frame in range(260):
-        if session.state.room_id == ROOM_DRAYGON:
+        s = session.state
+        if s.room_id == ROOM_DRAYGON:
             return wait_ordinary_room(session, ROOM_DRAYGON, settle_frames=320, label=label)
         eye_alive = read_wram_u16(session.env, _PLM_HEADERS + eye_slot) == _DRAYGON_EYE_PLM
         if eye_alive:
             hold(session, 1, "LEFT", "B", reason=f"{label}_wait_eye_die")
         else:
-            names = ("LEFT", "X") if frame % 6 == 0 else ("LEFT", "B")
-            hold(session, 1, *names, reason=f"{label}_enter")
+            if dead_frame is None:
+                dead_frame = frame
+            dt_dead = frame - dead_frame
+            if dt_dead in (0, 16, 32):
+                hold(session, 1, "LEFT", "B", "X", reason=f"{label}_enter")
+            else:
+                hold(session, 1, "LEFT", "B", *(("L",) if dt_dead % 2 == 1 else ()), reason=f"{label}_enter")
     raise TimeoutError(f"{label}: failed to enter Draygon's Room 0xDA60: {session.state}")
 
 
@@ -236,7 +315,7 @@ ETANK_PICKUP = BeamSpec(
     room=ROOM_BOTWOON_ETANK,
     guide=((43, 139), (110, 154), (480, 155), (590, 150), (650, 110), (704, 88),
            (760, 88), (810, 88)),
-    chords=("-", "R", "R+B", "R+A", "R+B+A", "A", "D", "D+A", "D+R", "D+R+A", "L", "L+A",
+    chords=("-", "R", "R+B", "R+B/R+B+l", "R+A", "R+B+A", "A", "D", "D+A", "D+R", "D+R+A", "L", "L+A",
             "R+X", "R+B+X"),
     goal="energy", goal_x=(0, 1791), goal_y=(0, 255),
     chunk=3, width=300, per_cell=60, tube=64.0, max_frames=600, energy_weight=1.0,
@@ -248,8 +327,8 @@ ETANK_PICKUP = BeamSpec(
 ETANK_BACK = BeamSpec(
     room=ROOM_BOTWOON_ETANK,
     guide=((798, 89), (704, 89), (640, 140), (500, 155)),
-    chords=("-", "L", "L+B", "A", "L+A", "L+B+A", "U", "D", "R"),
-    goal_x=(456, 500), goal_y=(150, 157), goal_grounded=True,
+    chords=("-", "L", "L+B", "L+B/L+B+l", "A", "L+A", "L+B+A", "U", "D", "R"),
+    goal_x=(456, 508), goal_y=(150, 157), goal_grounded=True,
     chunk=3, width=300, per_cell=60, tube=70.0, max_frames=600, extra_frames=45,
     energy_weight=2.0,
 )
@@ -257,8 +336,8 @@ ETANK_BACK = BeamSpec(
 # the run. The eastern windows are quickest but rarely clear; from the western
 # one the boost is on before Samus reaches them (about a third of its run-ups
 # clear, some 110f slower). All are raced and the fastest clear one is played.
-_SEAT_WINDOWS = ((456, 500), (380, 440), (60, 140))
-_SEAT_PX = 8
+_SEAT_WINDOWS = ((456, 512), (380, 440), (60, 140))
+_SEAT_PX = 10
 _POSES_PER_SEAT = 2
 _TURN_TAPS = (1, 2, 4)
 _PLANT_FRAMES = tuple(range(0, 15, 2))
@@ -370,6 +449,8 @@ def play_halfie_charge_to_colosseum(session: ControllerSession) -> SuperMetroidS
     """Store the carried boost and wall-jump to Colosseum with the charge active."""
     label = "full_halfie_climb"
     require_room(session, ROOM_HALFIE_CLIMB, label)
+    if not session.state.speed_boosting:
+        return play_halfie_climb_walljump(session)
     store_x, frames, clears = race(session, _carry_charge_into_colosseum, list(_STORE_XS), label=label)
     print(
         f"[{label}] {clears}/{len(_STORE_XS)} crouch spots reach the Colosseum; "
@@ -449,7 +530,7 @@ def _carry_charge_into_colosseum(session: ControllerSession, store_x: int = _STO
     hold(session, 22, "RIGHT", "B", "A", reason=f"{label}_jump")
     prev_x = -1
     fired = False
-    for _ in range(260):
+    for step_idx in range(260):
         state = session.state
         if state.room_id == ROOM_COLOSSEUM:
             state = wait_ordinary_room(session, ROOM_COLOSSEUM, settle_frames=320, label=label)
@@ -460,9 +541,14 @@ def _carry_charge_into_colosseum(session: ControllerSession, store_x: int = _STO
             hold(session, 1, reason=f"{label}_door_wait")
             continue
         if state.samus_y <= 155 and state.samus_x >= 165:
-            names = ("RIGHT", "B") if fired else ("RIGHT", "B", "X")
-            hold(session, 1, *names, reason=f"{label}_run_door")
-            fired = True
+            if not fired:
+                hold(session, 1, "RIGHT", "B", "X", reason=f"{label}_run_door")
+                fired = True
+            else:
+                hold(
+                    session, 1, "RIGHT", "B", *(("L",) if step_idx % 2 == 0 else ()),
+                    reason=f"{label}_run_door",
+                )
             continue
         at_wall = state.samus_x == prev_x and state.samus_x >= 165
         prev_x = state.samus_x
@@ -492,8 +578,25 @@ def play_colosseum_spark_to_precious(session: ControllerSession) -> SuperMetroid
     # y=102–109, between the ceiling overhangs and the tops of the pillars.
     if session.state.health < 157 or session.state.super_missiles < 1:
         raise RuntimeError(f"{label}: need 157 energy and one Super at Colosseum entry")
-    hold(session, 3, "RIGHT", "B", reason=f"{label}_run")
-    hold(session, 7, "RIGHT", "B", "A", reason=f"{label}_jump")
+    env = getattr(session, "env", None)
+    run_f, jmp_f = 3, 7
+    if env is not None and hasattr(env, "em"):
+        from super_metroid.routes.skills.race import RolloutSession as _RS
+        snap_c = env.em.get_state()
+        for rf, jf in ((3, 7), (4, 7), (5, 6), (4, 8), (6, 6)):
+            env.em.set_state(snap_c)
+            env.data.update_ram()
+            probe = _RS(env)
+            hold(probe, rf, "RIGHT", "B", reason="probe_r")
+            hold(probe, jf, "RIGHT", "B", "A", reason="probe_j")
+            st_p = hold(probe, 1, "R", reason="probe_u")
+            if 102 <= st_p.samus_y <= 109 and st_p.pose in SPARK_POSES:
+                run_f, jmp_f = rf, jf
+                break
+        env.em.set_state(snap_c)
+        env.data.update_ram()
+    hold(session, run_f, "RIGHT", "B", reason=f"{label}_run")
+    hold(session, jmp_f, "RIGHT", "B", "A", reason=f"{label}_jump")
     state = hold(session, 1, "R", reason=f"{label}_unspin")
     if not (102 <= state.samus_y <= 109 and state.pose in SPARK_POSES):
         raise RuntimeError(f"{label}: missed spark corridor: {state}")
@@ -522,15 +625,15 @@ def play_colosseum_spark_to_precious(session: ControllerSession) -> SuperMetroid
             for e in list_enemies(session)
         )
         btns: list[str] = []
-        if s.samus_y < 332:
+        if s.samus_y < 316:
             if s.samus_x > 1705:
                 btns.extend(("LEFT", "B"))
-            elif s.samus_x < 1690:
+            elif s.samus_x < 1694:
                 btns.extend(("RIGHT", "B"))
         else:
             btns.extend(("RIGHT", "B"))
             if s.samus_y >= 402 and s.vertical_direction == 0:
-                hold(session, 12, "RIGHT", "B", "A", reason=f"{label}_hop_out")
+                hold(session, 18, "RIGHT", "B", "A", reason=f"{label}_hop_out")
                 continue
         if blocker and s.samus_y >= 340:
             if int(s.selected_item) != 0:
@@ -543,11 +646,13 @@ def play_colosseum_spark_to_precious(session: ControllerSession) -> SuperMetroid
                 sel_cool = 2
             elif sel_cool > 0:
                 sel_cool -= 1
-            elif int(s.selected_item) == 2 and 372 <= s.samus_y <= 395 and s.samus_x >= 1705 and s.facing == 8:
+            elif int(s.selected_item) == 2 and 362 <= s.samus_y <= 395 and s.samus_x >= 1700 and s.facing == 8:
                 btns.append("X")
                 fired = True
         elif fired and int(s.selected_item) != 0:
             btns.append("Y")
+        elif fired and s.samus_y >= 390 and k % 2 == 0:
+            btns.append("L")
         hold(session, 1, *btns, reason=f"{label}_drop_and_shoot")
     raise TimeoutError(f"{label}: failed to reach Precious Room 0xD78F: {session.state}")
 

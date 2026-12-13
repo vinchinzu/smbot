@@ -529,7 +529,7 @@ def play_pit_return_tas(session: ControllerSession):
     """
     from super_metroid.paths import TAS_SLICE_DIR
     from super_metroid.routes.skills.beam import chord
-    from super_metroid.routes.skills.tas_follow import TRACK_CHORDS, Follow, TasRoom, play_tas_room
+    from super_metroid.routes.skills.tas_follow import LEGAL_TRACK_CHORDS, Follow, TasRoom, play_tas_room
 
     state = session.state
     env = getattr(session, "env", None)
@@ -574,19 +574,20 @@ def play_pit_return_tas(session: ControllerSession):
             cap.step(chord("SE"), "pit_return_select_missiles")
         step = Follow(
             chunk=1,
-            width=300,
+            width=280,
             per_cell=24,
             max_frames=360,
+            near=24.0,
             shifts=(-2, -1, 0, 1, 2),
-            chords=TRACK_CHORDS,
-            pickups=((14, 0x0E50, 2), (46, 0x0E50, 3), (114, 0x0E50, 4), (158, 0x0E50, 5)),
-            retries=((24.0, 380, 28),),
+            chords=LEGAL_TRACK_CHORDS,
+            pickups=((30, 0x0E50, 2), (70, 0x0E50, 3), (135, 0x0E50, 4), (185, 0x0E50, 5)),
+            retries=((38.0, 360, 28),),
         )
         play_tas_room(
             cap,
             ref,
             (step,),
-            join=8,
+            join=12,
             dest=ROOM_CLIMB,
             label="pit_return_tas",
             gap_weight=2.0,

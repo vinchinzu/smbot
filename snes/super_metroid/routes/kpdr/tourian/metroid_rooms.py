@@ -884,58 +884,93 @@ def play_big_boy_room(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_rinka_shaft_direct(session: ControllerSession) -> SuperMetroidState:
-    """Rinka Shaft (0xDDF3 -> 0xDD58, rows 328–330) direct drop skipping Save Room.
+    """Rinka Shaft (0xDDF3 -> 0xDD58, rows 328–330) non-stop descent skipping Save Room.
 
-    Enters top-left at (39, 139), drops down the shaft to the bottom-left red
-    door (x<=76, y=651), opens it with 1 Super Missile, and enters Mother Brain's
-    Room (0xDD58).
+    Selects Super Missiles during the fall, threads the upper/middle shaft gaps
+    without landing on any intermediate platform, fires 1 diagonal-down Super at
+    the bottom-left red door while still airborne, cancels back to Beam, and
+    enters Mother Brain's Room (0xDD58).
     """
     label = "rinka_shaft_direct"
     require_room(session, ROOM_RINKA_SHAFT, label)
+    env = session.env
 
-    # Drop down Rinka Shaft using the exact ledge gaps:
-    # (39,139) -> RIGHT to x>=70 (y=171) -> LEFT to x<=48 (falls to y=395)
-    # -> RIGHT to x>=82 (falls straight to bottom floor y=651).
-    for _ in range(360):
+    # Non-stop shaft drop threading cols 2..3 (y<208) -> cols 4..5 (y<540) ->
+    # drift left to cols 2..3 while firing 1 midair diagonal-down Super into the red door.
+    start_supers = session.state.super_missiles
+    fired = False
+    for f in range(260):
         s = session.state
-        if s.samus_y >= 635 and s.velocity_y == 0:
-            break
-        if s.samus_y < 165:
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_drop_top")
-        elif s.samus_y < 380:
-            if s.samus_x > 48:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_drop_upper_l")
-            else:
-                hold(session, 1, reason=f"{label}_drop_upper_fall")
-        elif s.samus_y < 430:
-            if s.samus_x < 78:
-                hold(session, 1, "RIGHT", "B", reason=f"{label}_drop_lower_r")
-            elif s.samus_x > 88:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_drop_lower_l")
-            else:
-                hold(session, 1, reason=f"{label}_drop_lower_fall")
-        elif s.samus_y < 520:
-            if s.samus_x > 84:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_drop_mid_l")
-            else:
-                hold(session, 1, reason=f"{label}_drop_mid_fall")
-        else:
-            if s.samus_x > 74:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_drop_bot_l")
-            else:
-                hold(session, 1, reason=f"{label}_drop_bot")
-    else:
-        raise TimeoutError(f"{label}: failed to reach bottom of Rinka Shaft: {session.state}")
+        if s.room_id == ROOM_MOTHER_BRAIN:
+            return wait_ordinary_room(session, ROOM_MOTHER_BRAIN, settle_frames=320, label=label)
+        if s.game_state != 8:
+            hold(session, 1, reason=f"{label}_wait_gs8")
+            continue
+        if s.super_missiles < start_supers:
+            fired = True
+        btns: list[str] = []
+        sel = read_wram_u16(env, ADDR_SELECTED_ITEM)
+        if not fired and sel != 2 and f % 2 == 0:
+            btns.append("SELECT")
+        elif fired and sel != 0:
+            btns.append("Y")
 
-    # Move onto the bottom-left red door pad (x <= 76) and open with 1 Super.
+        if s.samus_y < 208:
+            if s.samus_x < 43:
+                btns.extend(["RIGHT", "B"])
+            elif s.samus_x > 52:
+                btns.extend(["LEFT", "B"])
+        elif s.samus_y < 410:
+            if s.samus_x < 77:
+                btns.extend(["RIGHT", "B"])
+            elif s.samus_x > 84:
+                btns.extend(["LEFT", "B"])
+        elif s.samus_y < 540:
+            if s.samus_x < 73:
+                btns.extend(["RIGHT", "B"])
+            elif s.samus_x > 79:
+                btns.extend(["LEFT", "B"])
+        elif s.samus_y < 595:
+            if s.samus_x > 46 or s.facing != 4:
+                btns.extend(["LEFT", "B"])
+            y_hit = s.samus_y + (s.samus_x - 32)
+            if not fired and s.facing == 4 and 632 <= y_hit <= 652:
+                if s.movement_type == 3:
+                    btns.append("L")
+                elif sel == 2:
+                    btns.extend(["L", "X"])
+        else:
+            if not fired and s.samus_x < 44 and s.samus_y >= 640:
+                btns.append("RIGHT")
+            else:
+                btns.extend(["LEFT", "B"])
+            y_hit = s.samus_y + (s.samus_x - 32)
+            if not fired and s.facing == 4 and s.samus_x >= 44:
+                if s.movement_type == 3:
+                    btns.append("L")
+                elif sel == 2 and (632 <= y_hit <= 652 or s.samus_y >= 624):
+                    if s.samus_y < 624:
+                        btns.append("L")
+                    btns.append("X")
+            elif fired and s.samus_y >= 628 and f % 4 == 0:
+                btns.append("X")
+        hold(session, 1, *btns, reason=f"{label}_drop")
+
+    # Floor fallback if the midair Super ever missed (e.g., unusual shifted entry).
     _fast_select(session, 2, label)
     for _ in range(80):
         s = session.state
-        if s.samus_x <= 76:
+        if s.room_id == ROOM_MOTHER_BRAIN:
+            return wait_ordinary_room(session, ROOM_MOTHER_BRAIN, settle_frames=320, label=label)
+        if 48 <= s.samus_x <= 76:
             break
-        hold(session, 1, "LEFT", "B", reason=f"{label}_align_door")
+        hold(session, 1, "RIGHT" if s.samus_x < 48 else "LEFT", "B", reason=f"{label}_align_door")
     hold(session, 4, "LEFT", reason=f"{label}_face_door")
-    hold(session, 1, "LEFT", "X", reason=f"{label}_super_door")
+    cur_s = session.state.super_missiles
+    for k in range(20):
+        if session.state.super_missiles < cur_s:
+            break
+        hold(session, 1, *(("X",) if k % 2 == 0 else ("LEFT",)), reason=f"{label}_super_door")
     _fast_select(session, 0, label)
 
     for f in range(240):

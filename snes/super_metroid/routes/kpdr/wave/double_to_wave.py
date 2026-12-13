@@ -460,7 +460,23 @@ def play_double_chamber_to_wave_skip_pack(session: ControllerSession) -> SuperMe
         raise RuntimeError(f"{label}: need five Missiles for the Wave hatch: {entry}")
 
     ensure_beam_ready(session, label=label)
-    play_beam(session, _DC_GATE, label=f"{label}_gate")
+    try:
+        play_beam(session, _DC_GATE, label=f"{label}_gate")
+    except TimeoutError:
+        play_beam(
+            session,
+            replace(
+                _DC_GATE,
+                width=480,
+                per_cell=42,
+                tube=115.0,
+                speed_weight=1.0,
+                energy_weight=4.0,
+                max_damage=60,
+                max_frames=540,
+            ),
+            label=f"{label}_gate_retry",
+        )
     state = session.state
     # Jump over the pack and land with runway left before the wall-kick gap.
     capacity = ((_MISSILE_CAPACITY, 1, entry.max_missiles),)

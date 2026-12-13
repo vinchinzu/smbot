@@ -569,25 +569,46 @@ _FLOOR_RUN_GUIDE = ((39, 1163), (400, 1163), (800, 1163), (1200, 1163), (1600, 1
 
 
 def play_west_ocean_floor_run(session: ControllerSession) -> SuperMetroidState:
-    """No-Speed West Ocean: searched floor run to the green door, one Super, settle in ``0xCA08``.
+    """No-Speed West Ocean: searched arm-pumped floor run + early mid-air Super into ``0xCA08``.
 
-    PRKD needs its other Super for the Main Shaft floor hatch, so the door gets
-    exactly one (``open_right_green_door``), not ``open_green_super_ws``.
+    Pre-selects Supers on entry (0 extra frames) so the final leg fires exactly
+    one Super in flight and runs straight through the open green door without
+    stopping, keeping the remaining Super for the Main Shaft floor hatch.
     """
-    from super_metroid.routes.controller_common import ensure_beam_ready
-    from super_metroid.routes.kpdr.brinstar.early_brinstar import open_right_green_door
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.controller_common import wait_ordinary_room
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
 
     label = "west_ocean_floor_run"
     require_room(session, ROOM_WEST_OCEAN, label)
-    ensure_beam_ready(session, label=label)
+    s0 = int(session.state.super_missiles)
+    if s0 < 1:
+        raise RuntimeError(f"{label}: green door needs 1 Super: {session.state}")
+    for i in range(8):
+        if int(session.state.selected_item) == 2:
+            break
+        btns = ["RIGHT", "B"] + (["SELECT"] if i % 2 == 0 else [])
+        hold(session, 1, *btns, reason=f"{label}_sel_super")
+    here = (int(session.state.samus_x), int(session.state.samus_y))
     play_beam(session, BeamSpec(
-        room=ROOM_WEST_OCEAN, guide=_FLOOR_RUN_GUIDE,
-        chords=("R+B", "R+B+A", "R+A", "R", "A", "R+B+D", "-"),
-        goal="region", goal_x=(1960, 2010), goal_y=(1150, 1175), goal_grounded=True,
-        chunk=4, width=200, per_cell=25, tube=96.0, speed_weight=6.0, max_frames=1100, extra_frames=12,
-    ), label=label)
-    return open_right_green_door(session, ROOM_WEST_OCEAN, ROOM_WS_ENTRANCE, label=label)
+        room=ROOM_WEST_OCEAN, guide=(here, *_FLOOR_RUN_GUIDE[1:]),
+        chords=with_pumps(("R+B", "R+B+A", "R+A", "R", "A", "R+B+D", "-")),
+        goal="region", goal_x=(1925, 2005), goal_y=(1130, 1180),
+        chunk=4, width=220, per_cell=25, tube=96.0, speed_weight=6.0,
+        no_damage=True, max_frames=700, extra_frames=12,
+    ), label=f"{label}_run")
+    here = (int(session.state.samus_x), int(session.state.samus_y))
+    play_beam(session, BeamSpec(
+        room=ROOM_WEST_OCEAN, guide=(here, (1995, 1163), (2036, 1163)),
+        chords=with_pumps(("R+B", "R+B+A", "R+A", "R", "A", "R+B+X", "R+B+A+X", "R+A+X", "R+X", "-")),
+        goal="door", goal_x=(2005, 2048), goal_y=(1120, 1185),
+        goal_words=((0x09CA, 1, s0 - 1),),
+        chunk=2, width=180, per_cell=32, tube=96.0, speed_weight=8.0,
+        no_damage=True, max_frames=100, extra_frames=6,
+        watch=((0x09CA, 1), (0x0CCE, 1)),
+        reward=((0x09CA, 1, s0 - 1, 140.0),),
+        need=((0x09CA, 1, s0), (0x09CA, 1, s0 - 1)),
+    ), label=f"{label}_door")
+    return wait_ordinary_room(session, ROOM_WS_ENTRANCE, settle_frames=260, label=label)
 
 
 __all__ = [

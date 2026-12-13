@@ -463,10 +463,10 @@ def play_ws_basement_fast_entry(
             session,
             BeamSpec(
                 room=ROOM_WS_BASEMENT,
-                guide=(here, (735, 115), (830, 165)),
+                guide=(here, (735, 115), (822, 165)),
                 chords=with_pumps(("-", "R", "R+B", "R+A", "R+A+B", "D", "D+A", "D+R", "X", "R+X")),
-                goal_x=(815, 875),
-                goal_y=(110, 205),
+                goal_x=(812, 875),
+                goal_y=(100, 205),
                 goal_words=((0x09CE, 1, pb0 - 1),),
                 chunk=2,
                 width=200,
@@ -487,9 +487,9 @@ def play_ws_basement_fast_entry(
             session,
             BeamSpec(
                 room=ROOM_WS_BASEMENT,
-                guide=(here, (885, 155), (960, 187), (1035, 201), (1105, 201), (1152, 201)),
+                guide=(here, (885, 155), (960, 187), (1035, 201), (1105, 201), (1160, 201)),
                 chords=with_pumps(("-", "R", "R+B", "R+A", "R+A+B", "D", "D+R", "U", "U+R")),
-                goal_x=(1144, 1185),
+                goal_x=(1156, 1190),
                 goal_y=(165, 210),
                 chunk=2,
                 width=180,
@@ -601,7 +601,7 @@ def play_ws_basement_fast_entry(
         try:
             results = pool.map(
                 _blue_shell_worker,
-                [(live_snap, off, slot) for off in range(48)],
+                [(live_snap, off, slot) for off in range(72)],
                 chunksize=2,
             )
             seen_rng: set[int] = set()
@@ -621,30 +621,38 @@ def play_ws_basement_fast_entry(
         chosen_msg = ""
         if fast_cands:
             best_scout: tuple[tuple, int, list[int], str] | None = None
-            for n_f, off, seq, entry_snap, _erng in fast_cands[:12]:
-                hit = scout_phantoon_fast_entry(entry_snap, max_frames=1_680, rom_path=resolved_rom)
-                if hit is None:
-                    continue
-                kf, ds = hit
-                meets = ds[0] >= 4 and ds[1] >= 4 and ds[2] >= 95 and ds[3] >= 5
-                s_rank = (
-                    int(meets),
-                    int(ds[0] >= 4),
-                    int(ds[1] >= 5),
-                    int(ds[1] >= 4),
-                    int(ds[2] >= 95),
-                    -(n_f + kf),
-                    ds[0],
-                    ds[2],
-                )
-                msg = (
-                    f"[{label}] blue-shell off={off} ({n_f}f) -> Phantoon R1 wait=60f, "
-                    f"2R kill@{kf}f drops(S={ds[0]} PB={ds[1]} E~={ds[2]} M~={ds[3]})"
-                )
-                if best_scout is None or s_rank > best_scout[0]:
-                    best_scout = (s_rank, off, seq, msg)
-                if meets:
-                    break
+            def _eval_scout(cand_list: list, mf: int) -> bool:
+                nonlocal best_scout
+                for n_f, off, seq, entry_snap, _erng in cand_list:
+                    hit = scout_phantoon_fast_entry(entry_snap, max_frames=mf, width=112, rom_path=resolved_rom)
+                    if hit is None:
+                        continue
+                    kf, ds = hit
+                    core_ok = ds[0] >= 4 and ds[1] >= 3 and ds[3] >= 5
+                    meets = core_ok and ds[2] >= 140
+                    s_rank = (
+                        int(meets),
+                        int(core_ok),
+                        int(ds[0] >= 4),
+                        int(ds[1] >= 3),
+                        int(ds[3] >= 5),
+                        int(ds[2] >= 140),
+                        -(n_f + kf),
+                        ds[2],
+                        ds[0],
+                    )
+                    msg = (
+                        f"[{label}] blue-shell off={off} ({n_f}f) -> Phantoon R1 wait=60f, "
+                        f"kill@{kf}f drops(S={ds[0]} PB={ds[1]} E~={ds[2]} M~={ds[3]})"
+                    )
+                    if best_scout is None or s_rank > best_scout[0]:
+                        best_scout = (s_rank, off, seq, msg)
+                    if meets:
+                        return True
+                return False
+
+            if not _eval_scout(fast_cands[:6], 1_460):
+                _eval_scout(fast_cands[:2], 1_760)
             if best_scout is not None:
                 _, off, seq, chosen_msg = best_scout
                 best_choice = ((60, len(seq)), off, seq)

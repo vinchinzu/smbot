@@ -26,7 +26,7 @@ Clean live-skill speedrun route for Kenny Cason's (*Kentroid*'s) **Super Norfair
 ## Verified Progress (Power-On Clean Tape: Rows 0–15)
 
 Power-on verified stem (`0` RAM writes, `0` state loads, `0` illegal opposing D-pad, `$09EC=7` HELL mode and RBO boss order verified on every row):
-- `snes/super_metroid/recordings/speed_benchmarks/super_norfair_rbo_v1/super_norfair_rbo_r015_clean.{npz,json}` (**11,404f / 189.75s**)
+- `snes/super_metroid/recordings/speed_benchmarks/super_norfair_rbo_v1/super_norfair_rbo_r015_clean.{npz,json}` (**10,178f / 169.35s**)
 
 | Row | Rule | Room Transition | Frames | Exit State |
 |---:|---|---|---:|---|
@@ -45,12 +45,11 @@ Power-on verified stem (`0` RAM writes, `0` state loads, `0` illegal opposing D-
 | 12 | `sn_rbo_morph_return` | `0x9E9F -> 0x97B5` | 842f | `E=84/99`, `M=5/10` |
 | 13 | `sn_rbo_elevator_to_pit` | `0x97B5 -> 0x975C` | 349f | `E=71/99`, `M=5/10` |
 | 14 | `sn_rbo_pit_return` | `0x975C -> 0x96BA` | 656f | `E=51/99`, `M=9/10` (5/5 grey-door clear) |
-| 15 | `sn_rbo_climb_return` | `0x96BA -> 0x92FD` | 2,016f | `E=6/99`, `M=9/10` |
+| 15 | `sn_rbo_climb_return` | `0x96BA -> 0x92FD` | 790f | `E=38/99`, `M=9/10` (`play_climb_return_tas`, `gap=0.0`) |
 
 ## Next Work (Act 1 Finish -> Act 8)
 
-1. **Speed up Climb ascent (R15) + keep high HP out of Pit (R14):** Replace 2,016f `play_climb_to_parlor` with a faster wall-jump/searched Climb ascent (~900–1,100f) and/or enforce `E >= 80` on Pit exit so Samus enters Parlor with `E >= 55/99`.
-2. **Landing Site Gunship pit-stop & Bomb Torizo (R16–R24):** Climb Parlor → optional 4s Landing Site Gunship refill (`99/99 HP, 10/10 M`) → Flyway → **Bomb Torizo** (`play_sn_bomb_torizo`, Bombs) → Parlor Alcatraz → **Terminator E-Tank (`199/199`)** → Green Brinstar Main Shaft (`0x9AD9`).
+1. **Landing Site Gunship pit-stop & Bomb Torizo (R16–R24):** Climb Parlor (`E=38/99` entering with `gap=0.0`; optionally tighten Pit R14 HP if extra margin is needed) → 4s Landing Site Gunship refill (`99/99 HP, 10/10 M`) or straight to Flyway → **Bomb Torizo** (`play_sn_bomb_torizo`, Bombs) → Parlor Alcatraz → **Terminator E-Tank (`199/199`)** → Green Brinstar Main Shaft (`0x9AD9`).
 3. **Act 2–3 (Brinstar + Upper Norfair prep):** Reserve Tank, Early Supers, Etecoon E-Tank/Supers, Main Shaft PB, Charge Beam, Alpha/Beta PB (15–20 PB for Crystal Flashes), Spazer, Warehouse E-Tank (skip Kraid), Hi-Jump E-Tank/Boots, Ice Beam, Speed Booster (0-energy shinesparks!), Wave Beam, Norfair Reserve.
 4. **Act 4–8 (RBO Bosses):** Ridley (Lower Norfair 20 E/s + Crystal Flashes) → Draygon (Suitless Maridia 15 E/s + Plasma) → Phantoon (Wrecked Ship 12 E/s + Gravity) → Kraid Last (6 E/s, skip empty Varia room) → Tourian (20 E/s, Dust Torizo bonus E-Tank, **freeze Baby Metroid to skip without killing**, Mother Brain, Escape → Gunship Credits).
 

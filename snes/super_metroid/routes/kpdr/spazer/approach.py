@@ -147,13 +147,27 @@ def play_prkd_below_spazer_to_spazer(
     def _tile(row: int, col: int) -> int:
         return 0x10002 + 2 * (row * 32 + col)
 
+    # Break r19 c2 immediately on entry (~16f) so the climb beam never stalls below the chimney!
+    for f in range(24):
+        if read_room_tile_type(session.env, 19, 2) == 0:
+            break
+        btns = ["UP"]
+        if session.state.samus_x < 40:
+            btns.append("RIGHT")
+        elif session.state.samus_x > 44:
+            btns.append("LEFT")
+        if f % 3 == 1:
+            btns.append("X")
+        hold(session, 1, *btns, reason=f"{label}_preshot_r19")
+
     shot_block = _tile(19, 2)
+    st0 = session.state
     play_beam(
         session,
         BeamSpec(
             room=ROOM_BELOW_SPAZER,
             guide=(
-                (39, 403), (48, 335), (48, 280), (48, 220), (48, 160), (48, 100), (88, 105),
+                (st0.samus_x, st0.samus_y), (48, 335), (48, 280), (48, 220), (48, 160), (48, 100), (88, 105),
             ),
             chords=(
                 "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+B+A", "R+B+A",
@@ -167,15 +181,16 @@ def play_prkd_below_spazer_to_spazer(
             watch=((shot_block, 0x1000),),
             reward=((shot_block, 0x1000, 0, 160.0),),
             chunk=2,
-            width=300,
+            width=280,
             per_cell=26,
             tube=80.0,
             speed_weight=4.0,
             max_drop=80,
             miss_cost=15.0,
             footing_quota=0.25,
-            max_frames=260,
+            max_frames=220,
             energy_weight=15.0,
+            smooth=False,
         ),
         label=f"{label}_climb",
     )

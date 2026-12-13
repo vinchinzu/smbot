@@ -205,47 +205,123 @@ def _play_rising_tide_tunnel(
         hold(session, 1, "Y", reason=f"{label}_beam")
 
     if gravity_route:
-        from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
+        from super_metroid.routes.controller_common import is_morph
+        from super_metroid.routes.skills.beam import BeamSpec, chord, play_beam, with_pumps
 
-        # Fast searched drop into the morph tunnel past Dragon #1 (x=251), roll to x=1110
-        # (before Dragon #4 at x=1128), unmorph, and beam-search the Hi-Jump + door shot.
-        st0 = session.state
-        entry_spec = BeamSpec(
-            room=ROOM_RISING_TIDE,
-            guide=((st0.samus_x, st0.samus_y), (85, 145), (125, 195), (165, 217), (225, 217), (285, 217)),
-            chords=("-", "R", "R+B", "A", "R+A", "R+B+A", "D", "R+D", "D+A", "D/-/-"),
-            goal="region",
-            goal_x=(268, 320),
-            goal_y=(205, 224),
-            watch=((0x0B42, 1), (0x0B46, 1)),
-            chunk=2,
-            width=120,
-            per_cell=18,
-            tube=96.0,
-            energy_weight=2.0,
-            max_damage=20,
-            max_frames=140,
-            smooth=True,
-        )
+        # Live 1-frame-accurate mockball into the 1,100px r=13 bottom tunnel (~3.0 px/f vs 2.0 px/f).
+        # Stepping air_f by 1 frame guarantees hitting the exact 1-2f mockball landing window on every entry.
+        env = getattr(session, "env", None)
+        mock_ok = False
+        if env is not None and hasattr(env, "em"):
+            u16 = lambda r, a: int(r[a]) | (int(r[a + 1]) << 8)
+            a_rb, a_rbl, a_rba = chord("R+B"), chord("R+B+l"), chord("R+B+A")
+            a_d, a_a, a_rd, a_r, a_lb = chord("D"), chord("A"), chord("R+D"), chord("R"), chord("L+B")
+            snap = env.em.get_state()
+            e0 = session.state.health
+            best_mb: tuple[int, tuple[int, int, int, int]] | None = None
+            try:
+                for back_f in (0, 6):
+                    env.em.set_state(snap)
+                    for _ in range(back_f):
+                        env.step(a_lb)
+                    rf = 0
+                    for f in range(44):
+                        r = env.get_ram()
+                        env.step(a_rbl if (f % 2 == 1 and r[0x0B36] == 0) else a_rb)
+                        rf += 1
+                        if u16(env.get_ram(), 0x0AF6) >= 78:
+                            break
+                    st_e = env.em.get_state()
+                    for jmp_f in (3, 4):
+                        env.em.set_state(st_e)
+                        for _ in range(jmp_f):
+                            env.step(a_rba)
+                        for _ in range(18):
+                            env.step(a_rb)
+                        cur_air = env.em.get_state()
+                        for air_f in range(18, 42):
+                            env.em.set_state(cur_air)
+                            if air_f > 18:
+                                env.step(a_rb)
+                                cur_air = env.em.get_state()
+                            r_pre = env.get_ram()
+                            if r_pre[0x0B36] != 2 or u16(r_pre, 0x0AFA) < 176:
+                                continue
+                            for act in (a_d, a_a, a_rd):
+                                env.step(act)
+                            tot = back_f + rf + jmp_f + air_f + 3
+                            if best_mb is not None and tot + 310 >= best_mb[0]:
+                                continue
+                            for k in range(1, 390):
+                                if best_mb is not None and tot + k >= best_mb[0]:
+                                    break
+                                env.step(a_r)
+                                r = env.get_ram()
+                                if k == 10 and ((not is_morph(u16(r, 0x0A1C))) or u16(r, 0x0AFA) < 210):
+                                    break
+                                if u16(r, 0x0AF6) >= 1110:
+                                    if u16(r, 0x09C2) >= max(_BUBBLE_ENERGY_FLOOR + 20, e0 - 30):
+                                        best_mb = (tot + k, (back_f, rf, jmp_f, air_f))
+                                    break
+            finally:
+                env.em.set_state(snap)
+                env.data.update_ram()
+            if best_mb is not None:
+                back_f, rf, jmp_f, air_f = best_mb[1]
+                if back_f:
+                    hold(session, back_f, "LEFT", "B", reason=f"{label}_mb_bk")
+                for f in range(rf):
+                    btns = ("RIGHT", "B", "L") if (f % 2 == 1 and session.state.vertical_direction == 0) else ("RIGHT", "B")
+                    hold(session, 1, *btns, reason=f"{label}_mb_run")
+                hold(session, jmp_f, "RIGHT", "B", "A", reason=f"{label}_mb_jmp")
+                hold(session, air_f, "RIGHT", "B", reason=f"{label}_mb_air")
+                hold(session, 1, "DOWN", reason=f"{label}_mb_d")
+                hold(session, 1, "A", reason=f"{label}_mb_a")
+                hold(session, 1, "RIGHT", "DOWN", reason=f"{label}_mb_rd")
+                for _ in range(400):
+                    if session.state.samus_x >= 1115:
+                        break
+                    hold(session, 1, "RIGHT", reason=f"{label}_mb_roll")
+                mock_ok = session.state.samus_x >= 1110
+
         try:
-            play_beam(session, entry_spec, label=f"{label}_entry")
-            for _ in range(420):
-                st = session.state
-                if st.samus_x >= 1110:
-                    break
-                hold(session, 1, "RIGHT", reason=f"{label}_tunnel")
-            else:
-                raise TimeoutError(f"{label}: lava tunnel stalled at ({st.samus_x}, {st.samus_y})")
+            if not mock_ok:
+                st0 = session.state
+                entry_spec = BeamSpec(
+                    room=ROOM_RISING_TIDE,
+                    guide=((st0.samus_x, st0.samus_y), (85, 145), (125, 195), (165, 217), (225, 217), (285, 217)),
+                    chords=("-", "R", "R+B", "A", "R+A", "R+B+A", "D", "R+D", "D+A", "D/-/-"),
+                    goal="region",
+                    goal_x=(268, 320),
+                    goal_y=(205, 224),
+                    watch=((0x0B42, 1), (0x0B46, 1)),
+                    chunk=2,
+                    width=120,
+                    per_cell=18,
+                    tube=96.0,
+                    energy_weight=2.0,
+                    max_damage=20,
+                    max_frames=140,
+                    smooth=True,
+                )
+                play_beam(session, entry_spec, label=f"{label}_entry")
+                for _ in range(420):
+                    st = session.state
+                    if st.samus_x >= 1110:
+                        break
+                    hold(session, 1, "RIGHT", reason=f"{label}_tunnel")
+                else:
+                    raise TimeoutError(f"{label}: lava tunnel stalled at ({st.samus_x}, {st.samus_y})")
             for _ in range(4):
                 if session.state.pose not in (29, 30, 31, 32, 49, 50, 55, 56, 65):
                     break
-                hold(session, 2, "UP", reason=f"{label}_unmorph")
-                hold(session, 2, reason=f"{label}_unmorph_gap")
+                hold(session, 1, "UP", "RIGHT", reason=f"{label}_unmorph")
+                hold(session, 1, "RIGHT", reason=f"{label}_unmorph_gap")
             st = session.state
             door_tile = 0x10002 + 2 * (6 * 80 + 78)
             exit_spec = BeamSpec(
                 room=ROOM_RISING_TIDE,
-                guide=((st.samus_x, st.samus_y), (1145, 130), (1195, 135), (1230, 139), (1260, 139)),
+                guide=((st.samus_x, st.samus_y), (1150, 130), (1200, 135), (1235, 139), (1260, 139)),
                 chords=with_pumps((
                     "-", "R", "L", "R+B", "A", "R+A", "R+B+A",
                     "U", "R+X", "R+B+X", "R+A+X", "R+B+A+X", "X",
@@ -256,12 +332,13 @@ def _play_rising_tide_tunnel(
                 watch=((door_tile, 0x1000), (0x0CCE, 1)),
                 reward=((door_tile, 0x1000, 0, 180.0),),
                 chunk=2,
-                width=120,
-                per_cell=18,
+                width=140,
+                per_cell=20,
                 tube=110.0,
+                speed_weight=8.0,
                 energy_weight=2.0,
                 max_damage=35,
-                max_frames=150,
+                max_frames=140,
                 smooth=True,
             )
             play_beam(session, exit_spec, label=f"{label}_exit")
@@ -506,13 +583,15 @@ def play_cathedral_hijump_clean(session: ControllerSession) -> SuperMetroidState
 
 
 def play_cathedral_entrance_fast(session: ControllerSession) -> SuperMetroidState:
-    """Fast searched Cathedral Entrance (0xA7B3 -> 0xA788) with 5-Missile red door.
+    """Fast searched Cathedral Entrance (0xA7B3 -> 0xA788) with running 5-Missile (or 1-Super) red door.
 
-    Follows the TAS floor-sprint + right-wall Hi-Jump climb as a BeamSpec guide,
-    then opens the red door on exact Missile cooldown (conserving Supers).
+    Follows the TAS floor-sprint + right-wall Hi-Jump climb with arm-pumping,
+    then opens the red door on exact cooldown while running into the hatch
+    (falling back to 1 Super cleanly when M<5).
     """
+    from super_metroid.ram import read_wram_u16
     from super_metroid.routes.kpdr.rooms import ROOM_CATHEDRAL, ROOM_CATHEDRAL_ENTRANCE
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
     from super_metroid.routes.skills.door import open_red_door_missiles
     from super_metroid.tas.breakdown import guide_from_slice
 
@@ -525,24 +604,63 @@ def play_cathedral_entrance_fast(session: ControllerSession) -> SuperMetroidStat
         BeamSpec(
             room=ROOM_CATHEDRAL_ENTRANCE,
             guide=guide,
-            chords=(
+            chords=with_pumps((
                 "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
                 "U", "U+R", "R+B+X", "R+X", "X", "D",
-            ),
+            )),
             goal="region",
-            goal_x=(655, 718),
+            goal_x=(658, 718),
             goal_y=(130, 148),
             goal_grounded=True,
             chunk=3,
             width=240,
             per_cell=26,
-            tube=80.0,
+            tube=84.0,
+            speed_weight=8.0,
             energy_weight=4.0,
-            max_frames=360,
+            max_frames=340,
             smooth=True,
         ),
         label=label,
     )
+    env = getattr(session, "env", None)
+    use_m = session.state.missiles >= 5
+    target_w = 1 if use_m else 2
+    need_shots = 5 if use_m else 1
+    fired = 0
+    prev_ammo = session.state.missiles if use_m else session.state.super_missiles
+    sel_cd = 0
+    for f in range(130):
+        st = session.state
+        if st.room_id == ROOM_CATHEDRAL or st.door_transition:
+            st_out = wait_ordinary_room(session, ROOM_CATHEDRAL, settle_frames=240, label=label)
+            if st_out.selected_item != 0:
+                hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_beam_reset")
+            return session.state
+        cur_ammo = st.missiles if use_m else st.super_missiles
+        if cur_ammo < prev_ammo:
+            fired += prev_ammo - cur_ammo
+            prev_ammo = cur_ammo
+        if st.samus_y > 165:
+            break
+        btns: list[str] = ["RIGHT", "B"]
+        if fired < need_shots:
+            if st.selected_item != target_w:
+                if sel_cd == 0:
+                    btns.append("SELECT")
+                    sel_cd = 2
+            else:
+                cd = read_wram_u16(env, 0x0CCC) if env is not None else 0
+                if cd == 0 and 112 <= st.samus_y <= 156 and st.facing_right and st.pose != 17:
+                    btns.append("X")
+        else:
+            if st.selected_item != 0:
+                btns.append("Y")
+            elif f % 2 == 1 and st.vertical_direction == 0:
+                btns.append("L")
+        if sel_cd > 0:
+            sel_cd -= 1
+        hold(session, 1, *btns, reason=f"{label}_rd_run")
     return open_red_door_missiles(
         session,
         direction="RIGHT",
@@ -554,65 +672,81 @@ def play_cathedral_entrance_fast(session: ControllerSession) -> SuperMetroidStat
     )
 
 
-_LOW_CATHEDRAL_GUIDE = (
+_HIGH_CATHEDRAL_GUIDE = (
     (39, 139), (135, 106), (219, 154), (299, 88), (370, 140),
     (419, 221), (495, 217), (545, 135), (592, 104), (645, 138),
-    (695, 228), (695, 353), (705, 395),
+    (695, 228),
 )
 
 
 def play_cathedral_fast(session: ControllerSession) -> SuperMetroidState:
-    """Fast searched Cathedral high-line crossing (0xA788 -> 0xAFA3), 1 Super on green door.
-
-    Uses the Low% TAS upper-platform trajectory (skipping the 100% Missile pit)
-    as a BeamSpec guide to the green Super door standoff, then opens with 1 Super.
-    """
+    """Fast searched Cathedral high-line crossing (0xA788 -> 0xAFA3), midair Super on green door."""
     from super_metroid.routes.controller_common import fast_select_weapon, is_morph
     from super_metroid.routes.kpdr.rooms import ROOM_CATHEDRAL, ROOM_RISING_TIDE
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
 
     label = "cathedral_fast"
     require_room(session, ROOM_CATHEDRAL, label)
-    select_weapon(session, 0)
+    if session.state.selected_item != 0:
+        hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_beam")
     play_beam(
         session,
         BeamSpec(
             room=ROOM_CATHEDRAL,
-            guide=_LOW_CATHEDRAL_GUIDE,
+            guide=_HIGH_CATHEDRAL_GUIDE,
             chords=(
                 "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
                 "R+B+X", "R+X", "X", "D",
             ),
             goal="region",
-            goal_x=(672, 712),
-            goal_y=(386, 404),
-            goal_grounded=True,
+            goal_x=(672, 725),
+            goal_y=(120, 260),
             chunk=3,
-            width=260,
-            per_cell=28,
+            width=300,
+            per_cell=30,
             tube=96.0,
+            speed_weight=8.5,
             energy_weight=4.0,
-            max_frames=540,
+            max_frames=440,
             smooth=True,
         ),
         label=label,
     )
-    # Open the green exit door with at most 1 Super using a tiny searched door leg
-    # so the ROM itself times the shot around any enemy patrolling the door ledge.
+    entry_s = session.state.super_missiles
+    if entry_s < 1:
+        raise RuntimeError(f"{label}: need >=1 Super for green exit door")
+    # Select Supers while falling straight down the x~695 shaft past the y=310 right ledge,
+    # then beam-search the exact 1-Super green door open and entry.
+    sel_cd = 0
+    for _ in range(42):
+        st = session.state
+        if st.samus_y >= 345:
+            break
+        btns: list[str] = []
+        if st.samus_x > 702:
+            btns.append("LEFT")
+        elif st.samus_x < 688:
+            btns.append("RIGHT")
+        if st.selected_item != 2:
+            if sel_cd == 0:
+                btns.append("SELECT")
+                sel_cd = 2
+        if sel_cd > 0:
+            sel_cd -= 1
+        hold(session, 1, *btns, reason=f"{label}_drop_sel")
     if is_morph(session.state.pose):
         hold(session, 4, "UP", reason=f"{label}_unmorph")
     if session.state.pose in (39, 40):
         hold(session, 2, "UP", reason=f"{label}_stand")
-    entry_s = session.state.super_missiles
-    if entry_s < 1:
-        raise RuntimeError(f"{label}: need >=1 Super for green exit door")
-    fast_select_weapon(session, 2, label=f"{label}_sel_s")
+    if session.state.selected_item != 2:
+        fast_select_weapon(session, 2, label=f"{label}_sel_s")
     door_tile = 0x10002 + 2 * (22 * 48 + 46)
+    st = session.state
     play_beam(
         session,
         BeamSpec(
             room=ROOM_CATHEDRAL,
-            guide=((685, 395), (715, 395), (746, 395)),
+            guide=((st.samus_x, st.samus_y), (700, 395), (722, 395), (746, 395)),
             chords=("-", "R", "R+B", "R+X", "R+B+X", "X", "A", "R+A", "R+A+X", "L", "R+B+Y", "R+Y"),
             goal="door",
             goal_x=(710, 768),

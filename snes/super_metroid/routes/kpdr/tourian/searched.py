@@ -131,10 +131,10 @@ _HATCH_RUNS = tuple(
 _FLY_EAST = ("-", "R", "R+B", "R+A", "R+A+B", "A", "L", "L+A", "D")
 EYE_APPROACH = tuple(
     BeamSpec(room=ROOM_EYE_DOOR, guide=guide, chords=with_pumps(_FLY_EAST), goal_x=(864, 892), goal_y=(110, 165),
-             chunk=3, width=250, per_cell=40, tube=75.0, max_frames=700, energy_weight=12.0, smooth=True)
+             chunk=3, width=250, per_cell=40, tube=75.0, max_frames=420, energy_weight=12.0, smooth=True)
     for guide in (
-        ((39, 141), (140, 100), (300, 100), (450, 110), (600, 105), (750, 100), (878, 139)),
         ((39, 141), (140, 90), (238, 70), (343, 70), (470, 120), (560, 105), (677, 70), (760, 95), (878, 139)),
+        ((39, 141), (140, 100), (300, 100), (450, 110), (600, 105), (750, 100), (878, 139)),
     )
 )
 # After the kill: onto the ledge before the hatch while the body falls away,
@@ -152,7 +152,7 @@ _GADORA_BODY = 0xDB56
 _GADORA_OPEN = 0xD846
 _GADORA_DYING = frozenset({0xD8D7, 0xD8DB, 0xC4B8})
 _EYE_SHOTS = tuple(
-    (stand, jump, lag) for stand in (892, 905, 920, 940) for jump in (0, 6, 12, 20) for lag in range(0, 40, 2)
+    (stand, jump, lag) for stand in (880, 892, 905, 920, 940) for jump in (0, 6, 12, 20) for lag in range(0, 40, 2)
 )
 
 
@@ -178,7 +178,7 @@ def _shoot_eye(session: ControllerSession, shot: tuple[int, int, int]) -> None:
             return
         if opened is None and _plm(session, _GADORA_BODY) == _GADORA_OPEN:
             opened = frame
-        keys = ("RIGHT",) if session.state.samus_x < stand else ()
+        keys = ("RIGHT", "B") if session.state.samus_x < stand else ()
         if opened is not None:
             age = frame - opened
             keys += ("A",) if age < jump else ()
@@ -704,6 +704,8 @@ def play_eye_door_searched(session: ControllerSession) -> SuperMetroidState:
     for number, spec in enumerate(EYE_APPROACH, start=1):
         for hit in beam_search(start, spec, keep=1, log=lambda line, n=number: print(f"[{label}_{n}]{line}", flush=True)):
             found.append((hit.frames, number, spec, hit.actions))
+        if found and found[0][0] <= 325:
+            break
     if not found:
         raise TimeoutError(f"{label}: no way to the eye from {session.state}")
     _frames, _number, spec, actions = min(found, key=lambda f: f[:2])

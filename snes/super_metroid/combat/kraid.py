@@ -554,19 +554,61 @@ def play_kraid_adaptive_kill(
 KRAID_RAISE_HANDLER = 0xC924
 
 
-def _kraid_lag_reduced_rise(session: ControllerSession, label: str) -> None:
-    """Minimize SNES rise lag during Kraid_Raise_Handler (0xC924) and settle on the left ledge.
+def _kraid_lag_reduced_rise(
+    session: ControllerSession, label: str, *, pit_eye: bool = False
+) -> bool:
+    """Minimize SNES rise lag during Kraid_Raise_Handler (0xC924).
 
     Holding X (Charge) or standing on the ledge during Kraid's rising-rock
     earthquakes causes 170-233 lag frames. Sitting morphed on the ledge until
     0xC924 starts (zero damage, zero lag), then rolling morphed into the spike
-    pit until Kraid's y_pos reaches 480 cuts rise lag to ~28f (~200f saved) for
-    only 16-20 HP (fully recovered from Kraid's drops). When entry health is too
-    low (<= 55), stay morphed on the left ledge instead (zero spike damage).
+    pit cuts rise lag to 1-28f (~200-230f saved) for only 16-20 HP (fully
+    recovered from Kraid's drops). When ``pit_eye=True`` and health allows,
+    stays morphed in the pit until ``ey <= 461`` (1 lag frame total) and
+    unmorphs in the pit for an immediate ~f785 eye hit; returns ``True`` in
+    that case. When entry health is too low, stays morphed on the left ledge
+    (zero spike damage) and returns ``False``.
     """
     env = session.env
     has_grav = bool(session.state.collected_items & 0x0020)
-    use_spike_morph = session.state.health > (32 if has_grav else 55)
+    # Keep HP >= 30 through Kraid's death so Super Metroid does not activate
+    # its critical-health (< 30 HP) drop-table override (which turns all 16
+    # Kraid drops into Energy and yields 0 Power Bombs / 0 Supers).
+    e0 = session.state.health
+    use_spike_morph = e0 >= (46 if has_grav else 56)
+    pit_ey_in = 700 if (not has_grav or e0 >= 54) else (580 if e0 >= 50 else 545)
+    if pit_eye and use_spike_morph:
+        for step_i in range(900):
+            st = session.state
+            fn = read_wram_u16(env, KRAID_FUNCTION)
+            ey = read_wram_u16(env, 0x0F7E)
+            if (fn == KRAID_RAISE_HANDLER and ey <= 461) or fn == KRAID_PHASE_ONE_THINKING:
+                break
+            if fn != KRAID_RAISE_HANDLER or ey > pit_ey_in:
+                if st.samus_x < 74:
+                    hold(session, 1, "RIGHT", reason=f"{label}_ledge_prep")
+                elif not is_morph(st.pose):
+                    hold(session, 1, *(("DOWN",) if step_i % 4 < 2 else ()), reason=f"{label}_morph_prep")
+                else:
+                    hold(session, 1, reason=f"{label}_wait_rise")
+            else:
+                if not is_morph(st.pose):
+                    hold(session, 1, *(("DOWN",) if step_i % 4 < 2 else ()), reason=f"{label}_spike_morph")
+                elif st.samus_x < 115:
+                    hold(session, 1, "RIGHT", reason=f"{label}_spike_lag")
+                else:
+                    hold(session, 1, reason=f"{label}_rise_morph")
+        else:
+            raise RuntimeError(f"{label}: Kraid pit rise cue never settled: {session.state}")
+        for i in range(18):
+            st = session.state
+            if not is_morph(st.pose) and st.pose not in (39, 40, 121, 122):
+                break
+            hold(session, 1, *(("UP",) if i % 2 == 0 else ()), reason=f"{label}_pit_unmorph")
+        if not session.state.facing_right:
+            hold(session, 1, "RIGHT", reason=f"{label}_pit_face_r")
+        return True
+
     ey_back = 490 if use_spike_morph else 480
     ey_ret = 478 if use_spike_morph else 466
     jump_cnt = 0
@@ -577,9 +619,9 @@ def _kraid_lag_reduced_rise(session: ControllerSession, label: str) -> None:
         standing = (not is_morph(st.pose)) and st.pose not in (39, 40, 121, 122) and st.samus_y <= 396
         on_ledge = 68 <= st.samus_x <= 84 and standing and st.vertical_direction == 0 and st.facing_right
         if fn == KRAID_PHASE_ONE_THINKING and on_ledge:
-            return
+            return False
         if fn == KRAID_RAISE_HANDLER and ey <= ey_ret and on_ledge:
-            return
+            return False
         if fn != KRAID_RAISE_HANDLER:
             if st.samus_x < 74:
                 hold(session, 1, "RIGHT", reason=f"{label}_ledge_prep")
@@ -825,7 +867,7 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
 
     env = session.env
     ensure_beam_ready(session, label=label)
-    _kraid_lag_reduced_rise(session, label)
+    in_pit = _kraid_lag_reduced_rise(session, label, pit_eye=True)
 
     search_env = None
     try:
@@ -838,7 +880,7 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
             if not hasattr(search_env, "wram"):
                 search_env.data.update_ram()
 
-        best_eye = _search_kraid_eye_hit(look_env, max_w=64)
+        best_eye = _search_kraid_eye_hit(look_env, max_w=46 if in_pit else 64)
         if best_eye is None:
             raise RuntimeError(f"{label}: no eye hit from xy=({session.state.samus_x},{session.state.samus_y})")
         t_eye, ew, ej, efire = best_eye
@@ -846,11 +888,49 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
             keys = (["A"] if ew <= t < ew + ej else []) + (["X"] if t == ew + efire else [])
             hold(session, 1, *keys, reason=f"{label}_eye")
 
-        for t in range(130):
+        # Hop cleanly onto the left ledge during the eye->mouth wait while selecting Supers,
+        # and exit ~14f before KRAID_MOUTH_ATTACK (0xB73D + 18f) so Shot 1 is already in flight.
+        jcnt = 0
+        b73d_t = -1
+        mouth_t = 0
+        for t in range(140):
             st = session.state
-            if read_wram_u16(env, KRAID_FUNCTION) == KRAID_MOUTH_ATTACK:
+            kfn = read_wram_u16(env, KRAID_FUNCTION)
+            if kfn == 0xB73D and b73d_t < 0:
+                b73d_t = t
+            standing = (not is_morph(st.pose)) and st.pose not in (39, 40, 121, 122)
+            on_ledge = (
+                68 <= st.samus_x <= 84
+                and st.samus_y <= 396
+                and st.velocity_y == 0
+                and st.vertical_direction == 0
+                and standing
+                and st.facing_right
+            )
+            if kfn == KRAID_MOUTH_ATTACK:
+                mouth_t += 1
+                if on_ledge or mouth_t >= 12:
+                    break
+            if b73d_t >= 0 and t - b73d_t >= 18 and on_ledge and st.selected_item == WEAPON_SUPERS:
                 break
-            keys = ["SELECT"] if st.selected_item != WEAPON_SUPERS and t % 4 < 2 else []
+            keys = []
+            if st.selected_item != WEAPON_SUPERS and t % 4 < 2:
+                keys.append("SELECT")
+            if not standing:
+                if t % 2 == 0:
+                    keys.append("UP")
+            elif st.samus_y > 396 or st.samus_x > 84:
+                if st.vertical_direction == 2 and st.velocity_y > 0:
+                    jcnt = 0
+                elif st.samus_y > 396 and st.velocity_y == 0 and jcnt == 0 and st.pose not in (137, 138):
+                    jcnt = 14
+                if jcnt > 0:
+                    jcnt -= 1
+                    keys.extend(["LEFT", "A"])
+                else:
+                    keys.append("LEFT")
+            elif st.samus_x < 70 or not st.facing_right:
+                keys.append("RIGHT")
             hold(session, 1, *keys, reason=f"{label}_mouth_wait")
         else:
             raise RuntimeError(f"{label}: Kraid mouth did not open")
@@ -878,80 +958,84 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
     if body_hp(session.state) != 0:
         raise RuntimeError(f"{label}: Kraid survived with HP={body_hp(session.state)}")
 
-    # Zero-lag wait while Kraid sinks, then pre-position east right as drops spawn (~ey=608).
+    # Zero-lag wait while Kraid sinks to ey=555, then sprint east so Samus reaches x~186
+    # right as drops spawn (~ey=608) with zero extra lag.
     ensure_beam_ready(session, label=f"{label}_post_beam")
     for _ in range(210):
-        if read_wram_u16(env, 0x0F7E) >= 565:
+        if read_wram_u16(env, 0x0F7E) >= 555:
             break
         hold(session, 1, reason=f"{label}_sink_wait")
-    for _ in range(95):
+    for _ in range(110):
         st = session.state
         if live_drops(env.get_ram()):
             break
-        if st.samus_x < 172:
+        if st.samus_x < 260:
             hold(session, 1, "RIGHT", "B", reason=f"{label}_pre_pos")
         else:
             hold(session, 1, reason=f"{label}_pre_wait")
 
-    # Single eastbound beam leg scoops Energy/PB/Super drops, jumps the rear lip,
+    # Fast single eastbound beam leg scoops PB/Super/Energy drops, jumps the rear lip,
     # opens the blue door with Wave beam mid-air, and settles in Varia Suit Room.
     st = session.state
     ds = live_drops(env.get_ram())
-    n_e = sum(1 for r, _, _ in ds if r == 0)
     n_pb = sum(1 for r, _, _ in ds if r == 3)
     cap = 0x10002 + 2 * (22 * 32 + 30)
-    watch = ((cap, 0x1000), (0x09C2, 20), (0x09CE, 1), (0x09CA, 1))
+    watch = ((cap, 0x1000), (0x09C2, 20), (0x09CE, 1))
     e0_bin = st.health // 20
-    reward_list = [(cap, 0x1000, 0, 140.0)]
+    reward_list = [(cap, 0x1000, 0, 260.0)]
     for k in range(e0_bin + 1, 10):
-        reward_list.append((0x09C2, 20, k, 95.0 * (k - e0_bin)))
+        reward_list.append((0x09C2, 20, k, 75.0 * (k - e0_bin)))
     for pb in (1, 2, 3):
         reward_list.append((0x09CE, 1, pb, 220.0 * pb))
-    reward_list.append((0x09CE, 1, 4, 700.0))
     chords = with_pumps((
-        "-", "L", "R", "A", "R+B", "L+B", "R+A", "L+A",
-        "R+B+A", "L+B+A", "R+B+X", "R+A+X", "R+B+A+X",
+        "-", "L", "R", "A", "R+B", "L+B", "R+A", "R+B+A",
+        "R+X", "R+B+X", "R+A+X", "R+B+A+X",
     ))
+    guide_pts = [(st.samus_x, st.samus_y)]
+    for gx, gy in ((260, 410), (350, 410), (420, 405), (455, 388), (492, 395)):
+        if gx > st.samus_x + 20:
+            guide_pts.append((gx, gy))
     pb_goal: tuple[tuple[int, int, int], ...] = ((0x09CE, 3, 1),) if (st.power_bombs + n_pb >= 3) else ()
-    full_goal = pb_goal + (((0x09C2, 148, 1),) if (st.health + 20 * n_e >= 168) else ())
     base_spec = BeamSpec(
         room=ROOM_KRAID,
-        guide=((st.samus_x, st.samus_y), (225, 385), (310, 385), (390, 405), (445, 388), (492, 395)),
+        guide=tuple(guide_pts),
         chords=chords,
         goal="door",
         goal_x=(472, 512),
         goal_y=(360, 420),
-        goal_words=full_goal,
+        goal_words=pb_goal,
         chunk=3,
-        width=200,
-        per_cell=22,
+        width=150,
+        per_cell=18,
         tube=160.0,
-        speed_weight=4.0,
-        energy_weight=35.0,
+        speed_weight=12.0,
+        energy_weight=16.0,
         watch=watch,
         reward=tuple(reward_list),
         no_damage=True,
-        max_frames=185,
-        extra_frames=16,
+        max_frames=125,
+        extra_frames=10,
     )
-    specs = (base_spec,) if full_goal == pb_goal else (
-        base_spec,
-        BeamSpec(**{**base_spec.__dict__, "goal_words": pb_goal}),
+    exit_bonus = lambda s: (
+        (340.0 if s.power_bombs >= 3 else 110.0 * s.power_bombs)
+        + (180.0 if s.health >= 110 else 2.0 * s.health)
+        + 0.3 * min(s.health, 220)
+        + 30.0 * min(s.super_missiles, 5)
     )
     try:
-        return play_door_leg(
-            session,
-            specs,
-            ROOM_VARIA,
-            label=f"{label}_exit",
-            keep=24,
-            exit_bonus=lambda s: (
-                (500.0 if s.power_bombs >= 3 else 150.0 * s.power_bombs)
-                + (360.0 if s.health >= 145 else 3.0 * s.health)
-                + 0.3 * min(s.health, 220)
-                + 6.0 * min(s.super_missiles, 5)
-            ),
-        )
+        try:
+            return play_door_leg(
+                session, (base_spec,), ROOM_VARIA, label=f"{label}_exit",
+                keep=18, exit_bonus=exit_bonus,
+            )
+        except TimeoutError:
+            if not pb_goal:
+                raise
+            relaxed = BeamSpec(**{**base_spec.__dict__, "goal_words": ()})
+            return play_door_leg(
+                session, (relaxed,), ROOM_VARIA, label=f"{label}_exit_any",
+                keep=18, exit_bonus=exit_bonus,
+            )
     except TimeoutError:
         sweep_drops(session, label=label, exit_x=427)
         for _ in range(KraidStrategy().boss_bit_grace_frames):

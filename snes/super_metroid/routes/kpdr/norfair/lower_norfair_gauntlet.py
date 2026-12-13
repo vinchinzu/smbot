@@ -113,13 +113,15 @@ def play_fast_pillars_direct(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidState:
-    """Drop through the Power Bomb shaft (fast pre-morph + midair unmorph), then short-charge into Pillar Room."""
+    """Drop through the Power Bomb shaft (fast arm-pump + standing quicksand sink), then short-charge into Pillar Room."""
     from super_metroid.routes.skills.race import RolloutSession
     from super_metroid.routes.skills.shinespark import short_charge_plan
 
     label = "prkd_fast_pillars_setup"
     require_room(session, ROOM_FAST_PILLARS, label)
     ensure_beam_ready(session, label=label)
+    env = session.env
+    # Break spin on frame 0 and arm-pump RIGHT+B while pre-selecting PB, morphing right over the shaft.
     for f in range(90):
         st = check_alive_and_room(session, (ROOM_FAST_PILLARS,), label=label)
         if is_morph(st.pose) and st.selected_item == 3 and 118 <= st.samus_x <= 125:
@@ -128,6 +130,8 @@ def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidStat
         if not is_morph(st.pose):
             if st.samus_x < 68:
                 btns.append("B")
+                if f == 0 or (f % 2 == 1 and st.vertical_direction == 0):
+                    btns.append("L")
             elif f % 2 == 0:
                 btns.append("DOWN")
         if st.selected_item != 3 and f % 2 == 1:
@@ -138,70 +142,103 @@ def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidStat
         hold(session, 1, "Y", reason=f"{label}_beam")
     else:
         place_power_bomb(session, label=label)
-    for _ in range(380):
-        st = check_alive_and_room(session, (ROOM_FAST_PILLARS,), label=label)
-        y = st.samus_y
-        if y >= 648 and st.vertical_direction == 0 and not is_morph(st.pose):
-            break
-        if y >= 575:
-            hold(session, 1, "LEFT", "B", *(("UP",) if is_morph(st.pose) else ()), reason=f"{label}_fall_unm")
-            continue
-        target_x = 122 if y < 414 else (120 if y < 488 else 135)
-        keys = ("RIGHT",) if st.samus_x < target_x - 2 else ("LEFT",) if st.samus_x > target_x + 2 else ()
-        hold(session, 1, *keys, reason=f"{label}_sink")
-    else:
+
+    # Unmorphing right before the PB blast lets Samus sink standing through BOTH quicksand layers
+    # (~43f faster than morphed) while preserving 0 damage and both Viola +2 PB drops!
+    def _sink_shaft(sess: ControllerSession, y_cut: int, unm_after: int) -> bool:
+        for f in range(360):
+            st = check_alive_and_room(sess, (ROOM_FAST_PILLARS,), label=label)
+            y = st.samus_y
+            if y >= 648 and st.vertical_direction == 0 and not is_morph(st.pose):
+                return True
+            if y >= y_cut:
+                hold(sess, 1, "LEFT", "B", *(("UP",) if is_morph(st.pose) else ()), reason=f"{label}_fall_unm")
+                continue
+            target_x = 122 if y < 414 else (120 if y < 488 else 135)
+            keys: list[str] = []
+            if st.samus_x < target_x - 2:
+                keys.append("RIGHT")
+            elif st.samus_x > target_x + 2:
+                keys.append("LEFT")
+            if unm_after > 0 and f >= unm_after and is_morph(st.pose):
+                keys.append("UP")
+            hold(sess, 1, *keys, reason=f"{label}_sink")
+        return False
+
+    snap_s = env.em.get_state()
+    e_s, pb_s = session.state.health, session.state.power_bombs
+    best_plan, best_skey = (575, 0), (-1, -1, -99999)
+    try:
+        for y_cut, unm_after in ((545, 76), (545, 80), (575, 76), (575, 80), (575, 0)):
+            env.em.set_state(snap_s)
+            p = RolloutSession(env)
+            if _sink_shaft(p, y_cut, unm_after):
+                skey = (int(p.state.health >= e_s), int(p.state.power_bombs >= pb_s + 2), -p.frame)
+                if skey > best_skey:
+                    best_skey, best_plan = skey, (y_cut, unm_after)
+    finally:
+        env.em.set_state(snap_s)
+    if not _sink_shaft(session, *best_plan):
         raise TimeoutError(f"{label}: did not reach the bottom corridor")
     if is_morph(session.state.pose):
         unmorph(session)
     ensure_beam_ready(session, label=label)
     if session.state.health >= 105 and (session.state.equipped_items & 0x2000):
-        env = session.env
-        snap, best, best_f = env.em.get_state(), None, 999999
+        snap, best, best_key = env.em.get_state(), None, (-1, -999999)
+        e_bot = session.state.health
         try:
-            for run_l in (0, 8, 16, 24, 32):
-                for turn_f in (2, 4, 6):
-                    for plant_f in (0, 2, 4, 6, 8, 10):
-                        env.em.set_state(snap)
-                        p = RolloutSession(env)
-                        if run_l:
-                            hold(p, run_l, "LEFT", "B", reason="rl")
-                        hold(p, 5, reason="bk")
-                        hold(p, turn_f, "RIGHT", reason="tr")
-                        if plant_f:
-                            hold(p, plant_f, reason="pl")
-                        charged = False
-                        for idx, names in enumerate(short_charge_plan(stutter=True, direction="RIGHT")):
-                            hold(p, 1, *names, *(("X",) if idx == 14 else ()), reason="sc")
-                            if p.state.room_id != ROOM_FAST_PILLARS or p.state.door_transition:
-                                break
-                            if p.state.speed_boosting:
-                                hold(p, 1, "DOWN", reason="st")
-                                if p.state.shinesparking:
-                                    charged = True
-                                break
-                        if not charged:
-                            continue
-                        hold(p, 1, "RIGHT", "X", reason="ox")
-                        for _ in range(45):
-                            hold(p, 1, "RIGHT", "B", reason="in")
-                            if p.state.room_id == ROOM_PILLAR_ROOM or p.state.door_transition:
-                                if p.frame < best_f:
-                                    best_f, best = p.frame, (run_l, turn_f, plant_f)
-                                break
-                        if best is not None:
+            for run_l in (0, 6, 12, 18, 26):
+                for bk in (2, 4, 5):
+                    for turn_f in (1, 2, 4):
+                        for plant_f in (0, 2, 4, 6):
+                            env.em.set_state(snap)
+                            p = RolloutSession(env)
+                            if run_l:
+                                hold(p, run_l, "LEFT", "B", reason="rl")
+                            if bk:
+                                hold(p, bk, reason="bk")
+                            hold(p, turn_f, "RIGHT", reason="tr")
+                            if plant_f:
+                                hold(p, plant_f, reason="pl")
+                            charged = False
+                            for idx, names in enumerate(short_charge_plan(stutter=True, direction="RIGHT")):
+                                hold(p, 1, *names, *(("X",) if idx in (14, 48) else ()), reason="sc")
+                                if p.state.room_id != ROOM_FAST_PILLARS or p.state.door_transition:
+                                    break
+                                if p.state.speed_boosting:
+                                    hold(p, 1, "DOWN", reason="st")
+                                    if p.state.shinesparking:
+                                        charged = True
+                                    break
+                            if not charged:
+                                continue
+                            hold(p, 1, "RIGHT", "X", reason="ox")
+                            for _ in range(42):
+                                hold(p, 1, "RIGHT", "B", reason="in")
+                                if p.state.room_id == ROOM_PILLAR_ROOM or p.state.door_transition:
+                                    key = (int(p.state.health >= e_bot), -p.frame)
+                                    if key > best_key:
+                                        best_key, best = key, (run_l, bk, turn_f, plant_f)
+                                    break
+                        if best is not None and best_key[0] == 1 and -best_key[1] <= 135:
                             break
+                    if best is not None and best_key[0] == 1 and -best_key[1] <= 135:
+                        break
+                if best is not None and best_key[0] == 1 and -best_key[1] <= 135:
+                    break
         finally:
             env.em.set_state(snap)
         if best is not None:
-            run_l, turn_f, plant_f = best
+            run_l, bk, turn_f, plant_f = best
             if run_l:
                 hold(session, run_l, "LEFT", "B", reason=f"{label}_rl")
-            hold(session, 5, reason=f"{label}_bk")
+            if bk:
+                hold(session, bk, reason=f"{label}_bk")
             hold(session, turn_f, "RIGHT", reason=f"{label}_tr")
             if plant_f:
                 hold(session, plant_f, reason=f"{label}_pl")
             for idx, names in enumerate(short_charge_plan(stutter=True, direction="RIGHT")):
-                hold(session, 1, *names, *(("X",) if idx == 14 else ()), reason=f"{label}_sc")
+                hold(session, 1, *names, *(("X",) if idx in (14, 48) else ()), reason=f"{label}_sc")
                 if session.state.speed_boosting:
                     break
             hold(session, 1, "DOWN", reason=f"{label}_store_spark")

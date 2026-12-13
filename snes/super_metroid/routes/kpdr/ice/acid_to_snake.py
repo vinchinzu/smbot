@@ -159,8 +159,11 @@ def play_ice_acid_to_snake(session: ControllerSession) -> SuperMetroidState:
     return state
 
 
+_ACID_LEFT_DOOR_TILE = 0x10002 + 2 * (6 * 32 + 1)  # r6, c1 blue exit door
+
+
 def play_ice_acid_to_snake_fast(session: ControllerSession) -> SuperMetroidState:
-    """Fast beam dash across Ice Beam Trippers (0xA75D -> 0xA8B9) instead of legacy RLE."""
+    """Fast beam dash across Ice Beam Trippers (0xA75D -> 0xA8B9) with door-tile reward."""
     from super_metroid.routes.controller_common import is_morph
     from super_metroid.routes.skills.beam import BeamSpec, play_door_leg
 
@@ -174,7 +177,7 @@ def play_ice_acid_to_snake_fast(session: ControllerSession) -> SuperMetroidState
             select_weapon(session, 0)
     st = session.state
     chords = (
-        "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
+        "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "L+B+l",
         "L+X", "L+B+X", "L+A+X", "L+A+B+X", "X",
     )
     spec = BeamSpec(
@@ -182,11 +185,13 @@ def play_ice_acid_to_snake_fast(session: ControllerSession) -> SuperMetroidState
         guide=((st.samus_x, st.samus_y), (350, 125), (210, 125), (90, 130), (16, 139)),
         chords=chords,
         goal="door",
-        goal_x=(0, 38),
+        goal_x=(0, 42),
         goal_y=(96, 168),
+        watch=((_ACID_LEFT_DOOR_TILE, 0x1000),),
+        reward=((_ACID_LEFT_DOOR_TILE, 0x1000, 0, 220.0),),
         chunk=3,
-        width=180,
-        jobs=16,
+        width=220,
+        per_cell=28,
         tube=95.0,
         no_damage=True,
         max_frames=240,

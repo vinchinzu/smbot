@@ -224,66 +224,80 @@ def play_green_pirates_to_statues(session: ControllerSession) -> SuperMetroidSta
 
 
 def play_tourian_first_room_direct(session: ControllerSession) -> SuperMetroidState:
-    """Tourian First Room elevator → Metroid Room 1 (0xDAE1) without Save Room."""
+    """Tourian First Room elevator → Metroid Room 1 (0xDAE1) without Save Room.
+
+    Preloads LEFT+B through elevator release, performs a midair morph-thread past
+    the r45/r49/r53 ledges without touching r53 or the acid pit, unmorphs onto
+    the r58 platform, and jumps/shoots directly into Metroid Room 1.
+    """
     label = "tourian_first_room_direct"
     require_room(session, ROOM_TOURIAN_FIRST, label)
 
-    # Ride the arriving elevator down until it settles at y=680.
-    stable_frames = 0
-    last_y = session.state.samus_y
+    # Ride the arriving elevator down, preloading LEFT+B so movement starts on the
+    # very first controllable frame (pose leaves POSE_ELEVATOR at y=680).
     for _ in range(700):
-        state = hold(session, 1, reason=f"{label}_elevator_settle")
-        if state.samus_y == last_y and state.samus_y >= 670 and state.velocity_y == 0:
-            stable_frames += 1
-            if stable_frames >= 12:
-                break
-        else:
-            stable_frames = 0
-            last_y = state.samus_y
+        st = session.state
+        if st.pose != POSE_ELEVATOR and st.samus_y < 60000:
+            break
+        hold(session, 1, "LEFT", "B", reason=f"{label}_elev_ride")
     else:
         raise TimeoutError(f"{label}: elevator did not settle: {session.state}")
 
-    # Step left off the elevator pad (x=128) and cancel any selected sub-weapon.
-    hold(session, 10, "LEFT", "B", reason=f"{label}_step_off")
     if session.state.selected_item != 0:
-        hold(session, 2, "LEFT", "B", "Y", reason=f"{label}_cancel_weapon")
-        hold(session, 4, "LEFT", "B", reason=f"{label}_cancel_settle")
-    if session.state.selected_item != 0:
-        select_weapon(session, 0)
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_cancel_weapon")
 
-    # Drop off the left side of the elevator pad (y < 760 -> LEFT) onto the
-    # y=827 shelf, run right off its edge (x=130, y=865), then Space-Jump left
-    # over the acid pit straight onto the (20, 907) left door into Metroid 1.
-    for frame in range(500):
-        state = session.state
-        if state.room_id == ROOM_METROID_1:
-            break
-        x, y = state.samus_x, state.samus_y
-        if y < 780:
-            inputs = ("LEFT", "B")
-        elif y < 860:
-            inputs = ("RIGHT", "B")
-        elif y > 908:
-            # Hold A while jumping/rising; step straight up when next to x=69 wall.
-            rising = state.vertical_direction == 1
-            can_start = state.vertical_direction == 0 and (frame % 24) < 16
-            sj = state.vertical_direction == 2 and (frame % 10) < 3
+    # Midair morph-thread past r45 (y=735), r49 (x>=128), and r53 (x<=111),
+    # landing cleanly on r58 (y=907) and jumping/shooting straight into (19, 907).
+    for k in range(420):
+        st = check_alive_and_room(session, (ROOM_TOURIAN_FIRST, ROOM_METROID_1), label=label)
+        if st.room_id == ROOM_METROID_1 or st.game_state != 8 or st.door_transition:
+            return wait_ordinary_room(session, ROOM_METROID_1, settle_frames=320, label=label)
+        x, y = st.samus_x, st.samus_y
+        if y > 915:
+            # Acid-pit recovery fallback (works with or without Space Jump).
+            if is_morph(st.pose) or st.pose in CROUCH_POSES:
+                hold(session, 1, "UP", "LEFT", reason=f"{label}_acid_stand")
+                continue
+            rising = st.vertical_direction == 1
+            can_start = st.vertical_direction == 0 and (k % 20) < 14
+            sj = bool(st.equipped_items & ITEM_SPACE_JUMP) and st.vertical_direction == 2 and (k % 10) < 3
             if rising or can_start or sj:
-                inputs = ("A",) if x < 82 else ("LEFT", "B", "A")
+                btns: tuple[str, ...] = ("A",) if x < 82 else ("LEFT", "B", "A")
             else:
-                inputs = ("RIGHT", "B") if x < 78 else ("LEFT", "B")
+                btns = ("RIGHT", "B") if x < 78 else ("LEFT", "B")
+            hold(session, 1, *btns, reason=f"{label}_acid_rec")
+            continue
+        if k in (23, 25):
+            hold(session, 1, "DOWN", reason=f"{label}_morph")
+        elif k == 24:
+            hold(session, 1, reason=f"{label}_morph_gap")
+        elif y <= 698:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_step_off")
+        elif y < 785:
+            if x < 115:
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_r49_r")
+            elif x > 117:
+                hold(session, 1, "LEFT", reason=f"{label}_r49_l")
+            else:
+                hold(session, 1, reason=f"{label}_r49_c")
+        elif y < 875:
+            if x < 130:
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_r53_r")
+            else:
+                hold(session, 1, reason=f"{label}_r53_c")
+        elif is_morph(st.pose) or st.pose in CROUCH_POSES:
+            hold(session, 1, "UP", "LEFT", reason=f"{label}_unmorph")
         else:
-            inputs = ("LEFT", "B", "X") if (frame % 10) < 3 else ("LEFT", "B")
-        hold(session, 1, *inputs, reason=f"{label}_to_metroid1")
-    else:
-        raise TimeoutError(f"{label}: Metroid Room 1 door missed: {session.state}")
-
-    return wait_ordinary_room(
-        session,
-        ROOM_METROID_1,
-        settle_frames=320,
-        label=label,
-    )
+            shoot = (k % 4 == 1) and y >= 870 and x <= 145
+            hop = (st.vertical_direction == 0 and 60 <= x <= 114) or (
+                st.vertical_direction == 1 and y > 872
+            )
+            hold(
+                session, 1, "LEFT", "B",
+                *(("A",) if hop else ()), *(("X",) if shoot else ()),
+                reason=f"{label}_door",
+            )
+    raise TimeoutError(f"{label}: Metroid Room 1 door missed: {session.state}")
 
 
 # ---------------------------------------------------------------------------
@@ -347,11 +361,26 @@ def play_crateria_kihunter_return(session: ControllerSession) -> SuperMetroidSta
 
 
 def play_crateria_tube_return(session: ControllerSession) -> SuperMetroidState:
-    """Crateria Tube (0x95D4 -> 0x91F8): flat west sprint to Landing Site."""
-    return run_corridor_to_door(
-        session, ROOM_CRATERIA_TUBE, ROOM_LANDING_SITE, "LEFT",
-        label="crateria_tube_return", door_x=24, shoot_range=150,
-    )
+    """Crateria Tube (0x95D4 -> 0x91F8): arm-pumped west sprint carrying blue speed to Landing Site."""
+    label = "crateria_tube_return"
+    require_room(session, ROOM_CRATERIA_TUBE, label)
+    ensure_beam_ready(session, label=label)
+    for frame in range(180):
+        st = check_alive_and_room(session, (ROOM_CRATERIA_TUBE, ROOM_LANDING_SITE), label=label)
+        if st.room_id == ROOM_LANDING_SITE or st.game_state != 8 or st.door_transition:
+            return wait_ordinary_room(session, ROOM_LANDING_SITE, settle_frames=340, label=label)
+        if st.vertical_direction == 0 and not st.facing_left:
+            hold(session, 1, "LEFT", reason=f"{label}_turn")
+            continue
+        shoot = frame in (0, 6) or (st.samus_x <= 56 and st.velocity_x == 0 and frame % 6 == 1)
+        # Only arm-pump once Speed Booster is already active so sc=3->4 ticks on time into R178!
+        pump = st.speed_boosting and (frame % 2 == 1) and st.vertical_direction == 0 and not shoot
+        hold(
+            session, 1, "LEFT", "B",
+            *(("L",) if pump else ()), *(("X",) if shoot else ()),
+            reason=label,
+        )
+    raise TimeoutError(f"{label}: timed out at ({session.state.samus_x},{session.state.samus_y})")
 
 
 def play_landing_site_direct(session: ControllerSession) -> SuperMetroidState:
@@ -526,10 +555,39 @@ def play_parlor_to_terminator(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_terminator_to_green_pirates(session: ControllerSession) -> SuperMetroidState:
-    """Terminator Room (0x990D -> 0x99BD): Speed Booster down-ramp sprint to Green Pirates."""
+    """Terminator Room (0x990D -> 0x99BD): searched arm-pump down-ramp sprint to Green Pirates."""
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
+
     label = "terminator_to_green_pirates"
     require_room(session, ROOM_TERMINATOR, label)
     ensure_beam_ready(session, label=label)
+    st0 = session.state
+    chords = with_pumps((
+        "-", "L", "L+B", "L+A", "L+B+A", "L+X", "L+B+X", "L+B+l+X", "L+A+B+X",
+    ))
+    try:
+        spec = BeamSpec(
+            room=ROOM_TERMINATOR,
+            guide=(
+                (st0.samus_x, st0.samus_y), (1340, 171), (1120, 266), (880, 385),
+                (640, 505), (400, 625), (160, 667), (16, 651),
+            ),
+            chords=chords,
+            goal="door",
+            goal_x=(-16, 40),
+            goal_y=(600, 680),
+            chunk=3,
+            width=110,
+            per_cell=22,
+            tube=95.0,
+            max_frames=235,
+            no_damage=True,
+            smooth=True,
+        )
+        play_beam(session, spec, label=label)
+        return wait_ordinary_room(session, ROOM_GREEN_PIRATES, settle_frames=320, label=label)
+    except (RuntimeError, TimeoutError):
+        pass
     for frame in range(360):
         st = check_alive_and_room(session, (ROOM_TERMINATOR, ROOM_GREEN_PIRATES), label=label)
         if st.room_id == ROOM_GREEN_PIRATES or st.game_state != 8 or st.door_transition:
@@ -564,7 +622,7 @@ def green_pirates_fast_target_x(y: int) -> int:
 
 
 def play_green_pirates_fast(session: ControllerSession) -> SuperMetroidState:
-    """Green Pirates Shaft (0x99BD -> 0xA5ED): fast inner-edge zigzag + pre-selected Super door."""
+    """Green Pirates Shaft (0x99BD -> 0xA5ED): tight air-turn arm-pump zigzag + pirate-clear + midair Super."""
     label = "green_pirates_fast"
     env = session.env
     door_open0 = not green_pirates_red_door_locked(env)
@@ -573,63 +631,86 @@ def play_green_pirates_fast(session: ControllerSession) -> SuperMetroidState:
         raise RuntimeError(f"{label}: entry guard failed: {'; '.join(failures)}")
     ensure_beam_ready(session, label=label)
 
+    ledge_ys = (1163, 1243, 1323, 1403, 1483, 1563)
     prev_xy = (session.state.samus_x, session.state.samus_y)
     stall = 0
-    select_held = False
-    super_fired = False
+    sel_cd = 0
+    fire_cd = 0
+    s0 = session.state.super_missiles
     for frame in range(520):
         st = check_alive_and_room(session, (ROOM_GREEN_PIRATES, ROOM_STATUES_HALLWAY), label=label)
         if st.room_id == ROOM_STATUES_HALLWAY or st.game_state != 8 or st.door_transition:
             return wait_ordinary_room(session, ROOM_STATUES_HALLWAY, settle_frames=320, label=label)
-        if st.samus_y >= 1668 and st.vertical_direction == 0 and st.samus_x >= 186:
-            break
         if abs(st.samus_x - prev_xy[0]) <= 1 and abs(st.samus_y - prev_xy[1]) <= 1:
             stall += 1
         else:
             stall = 0
             prev_xy = (st.samus_x, st.samus_y)
-        if stall >= 100:
-            raise TimeoutError(f"{label}: stalled at ({st.samus_x},{st.samus_y})")
-        tx = green_pirates_fast_target_x(st.samus_y)
-        btns = green_pirates_run_buttons(st, tx)
+        if stall >= 90:
+            break
+        x, y = st.samus_x, st.samus_y
+        locked = green_pirates_red_door_locked(env)
+        if y >= 1630 and locked and st.super_missiles >= 1:
+            if st.selected_item != 2 and sel_cd == 0:
+                hold(session, 1, "RIGHT", "B", "SELECT", reason=f"{label}_sel_s")
+                sel_cd = 2
+                continue
+            if sel_cd > 0:
+                sel_cd -= 1
+            if x >= 210 and st.super_missiles == s0:
+                hold(session, 1, "LEFT", reason=f"{label}_door_bk")
+                continue
+            if not st.facing_right:
+                hold(session, 1, "RIGHT", reason=f"{label}_door_fr")
+                continue
+            if fire_cd == 0:
+                hold(session, 1, "RIGHT", "X", reason=f"{label}_super_fire")
+                fire_cd = 16
+            else:
+                fire_cd -= 1
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_super_fly")
+            continue
+        if y >= 1630 and not locked:
+            if st.selected_item != 0:
+                hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_cancel")
+            elif frame % 5 == 2:
+                hold(session, 1, "RIGHT", "B", "X", reason=f"{label}_blue_shot")
+            else:
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_door_run")
+            continue
+        band = 6
+        for i, ly in enumerate(ledge_ys):
+            if y < ly + 78:
+                band = i
+                break
+        if band < 6:
+            ly = ledge_ys[band]
+            going_r = (band % 2 == 1)
+            want_r = (not going_r) if (y >= ly + 6) else going_r
+        else:
+            want_r = True
+        d = "RIGHT" if want_r else "LEFT"
+        if st.vertical_direction == 0 and ((want_r and not st.facing_right) or ((not want_r) and not st.facing_left)):
+            btns: tuple[str, ...] = (d,)
+        else:
+            sh = (frame % 6 == 1) and y < 1575 and st.selected_item == 0
+            pump = (frame % 2 == 0) and st.vertical_direction == 0 and not sh
+            btns = (d, "B") + (("L",) if pump else ()) + (("X",) if sh else ())
         if stall >= 16 and (stall % 18) < 7:
             btns = (*btns, "A")
-        # Pre-select Super Missile during the final drops (y>=1520) so it fires immediately on approach!
-        want_sel = (
-            st.samus_y >= 1520
-            and green_pirates_red_door_locked(env)
-            and st.super_missiles >= 1
-            and st.selected_item != 2
-            and not select_held
-        )
-        want_fire = (
-            st.samus_y >= 1666
-            and st.vertical_direction == 0
-            and st.samus_x >= 180
-            and st.facing_right
-            and st.selected_item == 2
-            and green_pirates_red_door_locked(env)
-            and not super_fired
-        )
-        if want_fire:
-            super_fired = True
-        hold(
-            session, 1, *btns,
-            *(("SELECT",) if want_sel else ()),
-            *(("X",) if want_fire else ()),
-            reason=f"{label}_desc",
-        )
-        select_held = want_sel
-    else:
-        raise TimeoutError(f"{label}: descent timed out at ({session.state.samus_x},{session.state.samus_y})")
+        if y >= 1575 and st.selected_item != 2 and st.super_missiles >= 1 and locked and st.super_missiles == s0 and sel_cd == 0:
+            btns = (*btns, "SELECT")
+            sel_cd = 2
+        elif sel_cd > 0:
+            sel_cd -= 1
+        if fire_cd > 0:
+            fire_cd -= 1
+        hold(session, 1, *btns, reason=f"{label}_desc")
 
-    if super_fired:
-        # Let the in-flight Super impact the red door cap before checking lock state.
-        for _ in range(14):
-            if not green_pirates_red_door_locked(env):
-                break
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_super_fly")
+    # Fallback if red door still locked (e.g. 0 Supers -> 5 Missiles fallback) or stalled.
     if green_pirates_red_door_locked(env):
+        if session.state.samus_x >= 210:
+            hold(session, 4, "LEFT", reason=f"{label}_fb_bk")
         if not session.state.facing_right:
             hold(session, 1, "RIGHT", reason=f"{label}_face_door")
         if session.state.super_missiles >= 1:
@@ -656,10 +737,11 @@ def play_green_pirates_fast(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_statues_hallway_sprint(session: ControllerSession) -> SuperMetroidState:
-    """Statues Hallway (0xA5ED -> 0xA66A): full Speed Booster east sprint + hop onto east sill."""
+    """Statues Hallway (0xA5ED -> 0xA66A): arm-pumped Speed Booster east sprint + early Wave shot + sill vault."""
     label = "statues_hallway_sprint"
     require_room(session, ROOM_STATUES_HALLWAY, label)
     ensure_beam_ready(session, label=label)
+    fired = False
     for frame in range(340):
         st = check_alive_and_room(session, (ROOM_STATUES_HALLWAY, ROOM_STATUES_ROOM), label=label)
         if st.room_id == ROOM_STATUES_ROOM or st.game_state != 8 or st.door_transition:
@@ -672,47 +754,99 @@ def play_statues_hallway_sprint(session: ControllerSession) -> SuperMetroidState
             hold(session, 2, "RIGHT", "X", reason=f"{label}_shot")
             continue
         # Vault up the 2-tile east sill step at c76 (x=1216, y=160) while carrying Speed Booster!
-        hop = st.samus_x >= 1110 and st.samus_y > 140 and st.vertical_direction in (0, 1)
-        shoot = st.samus_x >= 1060 and st.samus_y <= 156 and (frame % 7 == 0)
+        hop = st.samus_x >= 1090 and st.samus_y > 138 and st.vertical_direction in (0, 1)
+        shoot = ((not fired) and st.samus_x >= 580) or (
+            st.samus_x >= 1210 and st.velocity_x == 0 and (frame % 7 == 1)
+        )
+        if shoot:
+            fired = True
+        pump = (frame % 2 == 0) and st.vertical_direction == 0 and not shoot and not hop
         hold(
             session, 1, "RIGHT", "B",
-            *(("X",) if shoot else ()), *(("A",) if hop else ()),
+            *(("L",) if pump else ()), *(("X",) if shoot else ()), *(("A",) if hop else ()),
             reason=label,
         )
     raise TimeoutError(f"{label}: timed out at ({session.state.samus_x},{session.state.samus_y})")
 
 
 def play_statues_room_to_tourian(session: ControllerSession) -> SuperMetroidState:
-    """Golden Four Statues Room (0xA66A -> 0xDAAE): trigger unlock, drop around r21 bar, ride elevator to Tourian."""
+    """Golden Four Statues Room (0xA66A -> 0xDAAE): trigger unlock, tight drop onto elevator, instant board."""
     label = "statues_room_to_tourian"
     require_room(session, ROOM_STATUES_ROOM, label)
     ensure_beam_ready(session, label=label)
 
-    # 1. Sprint immediately onto center statue floor (x~128, y~173) so unlock cutscene begins ASAP.
+    # 1. Sprint onto center statue floor (x~128, y~171) braking cleanly even on blue-speed entry.
     for _ in range(90):
         st = check_alive_and_room(session, (ROOM_STATUES_ROOM,), label=label)
-        if abs(st.samus_x - 128) <= 8 and st.samus_y >= 165:
+        if 116 <= st.samus_x <= 136 and st.samus_y >= 165 and st.velocity_x == 0:
             break
-        hold(session, 1, *moonwalk_steer(st, 128, tol=6, dash=True), reason=f"{label}_center")
+        if st.samus_x < 118:
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_center_r")
+        elif st.samus_x > 134:
+            hold(session, 1, "LEFT", reason=f"{label}_center_l")
+        else:
+            hold(session, 1, reason=f"{label}_center_brake")
 
-    # 2. Wait for G4 statues to lower, steer around r21 c7..8 bar (x=84) while y<355, then land on elevator y=411.
+    # 2. Wait for G4 statues to lower, drop tightly past r21 (x=100 until y>=330), steer right in midair to x=124.
     for _ in range(3400):
         st = check_alive_and_room(session, (ROOM_STATUES_ROOM, ROOM_TOURIAN_FIRST), label=label)
         if st.room_id == ROOM_TOURIAN_FIRST:
             return wait_ordinary_room(session, ROOM_TOURIAN_FIRST, settle_frames=360, label=label)
-        if st.samus_y >= 400 and st.vertical_direction == 0:
+        if st.samus_y >= 408 and st.vertical_direction == 0:
             break
-        if 200 <= st.samus_y < 355:
-            # Steer west around the center r21 c7..8 bar (x=112..143) so Samus drops cleanly to the elevator!
-            hold(session, 1, *moonwalk_steer(st, 84, tol=4, dash=False), reason=f"{label}_clear_bar")
-        elif st.samus_y >= 355:
-            hold(session, 1, *moonwalk_steer(st, 128, tol=3, dash=False), reason=f"{label}_drop_align")
+        if st.samus_y < 198:
+            if st.samus_x < 114:
+                hold(session, 1, "RIGHT", reason=f"{label}_hold_r")
+            elif st.samus_x > 138:
+                hold(session, 1, "LEFT", reason=f"{label}_hold_l")
+            else:
+                hold(session, 1, reason=f"{label}_cutscene_wait")
+        elif st.samus_y < 330:
+            if st.samus_x > 100:
+                hold(session, 1, "LEFT", reason=f"{label}_clear_bar")
+            elif st.samus_y >= 265 and not st.facing_right:
+                # Face right in midair while staying clear of r21 so no turn lag at y=330.
+                hold(session, 1, "RIGHT", reason=f"{label}_face_r")
+            else:
+                hold(session, 1, reason=f"{label}_bar_hold")
         else:
-            hold(session, 1, reason=f"{label}_cutscene_wait")
+            if st.samus_x < 126:
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_drop_align")
+            else:
+                hold(session, 1, reason=f"{label}_drop_coast")
     else:
         raise TimeoutError(f"{label}: G4 statues floor did not open: {session.state}")
 
-    # 3. Trigger Tourian elevator DOWN and settle cleanly in Tourian First Room (0xDAAE).
+    # 3. Fast stop-and-board onto elevator pad (x=128): coast to zero momentum at x=126..130, then DOWN!
+    still_f = 0
+    for _ in range(40):
+        st = check_alive_and_room(session, (ROOM_STATUES_ROOM, ROOM_TOURIAN_FIRST), label=label)
+        if st.room_id == ROOM_TOURIAN_FIRST or st.game_state != 8 or st.door_transition:
+            return wait_ordinary_room(session, ROOM_TOURIAN_FIRST, settle_frames=360, label=label)
+        if st.pose == POSE_ELEVATOR:
+            break
+        if is_morph(st.pose) or st.pose in CROUCH_POSES:
+            break
+        if st.samus_x < 122:
+            still_f = 0
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_pad_r")
+        elif st.samus_x > 130:
+            still_f = 0
+            hold(session, 1, "LEFT", reason=f"{label}_pad_l")
+        elif 126 <= st.samus_x <= 130 and st.pose in (1, 2):
+            still_f += 1
+            if still_f >= 2 and st.momentum_x == 0:
+                hold(session, 1, "DOWN", reason=f"{label}_pad_down")
+            else:
+                hold(session, 1, reason=f"{label}_pad_settle")
+        elif st.samus_x < 126 and st.pose in (1, 2):
+            still_f = 0
+            hold(session, 1, "RIGHT", reason=f"{label}_pad_nudge")
+        else:
+            still_f = 0
+            hold(session, 1, reason=f"{label}_pad_rest")
+
+    # Ride elevator to Tourian First Room (or finish boarding via fallback if needed).
     return board_elevator(
         session,
         ROOM_TOURIAN_FIRST,
@@ -736,64 +870,128 @@ _PRKD_CRATERIA_CHORDS = (
 
 def play_prkd_crateria_kihunter_return(session: ControllerSession) -> SuperMetroidState:
     """PRKD Row 176: Crateria Kihunter Room (0x948C -> 0x95D4) without Space Jump."""
+    from super_metroid.routes.kpdr.tourian.searched import _runs_west
     from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+    from super_metroid.routes.skills.race import RolloutSession
 
     label = "prkd_crateria_kihunter_return"
     require_room(session, ROOM_CRATERIA_KIHUNTER, label)
     ensure_beam_ready(session, label=label)
     st0 = session.state
-    # Leg 1: climb shaft, shoot r13 c23 cap open on the way up (Wave+Spazer), and land on top hall (y=139).
+    # Leg 1: climb shaft, rewarding r13 c23 cap break (0x10510) on the way up, and land on top hall.
+    shaft_chords = (
+        "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
+        "U+X", "U+A", "U+A+X", "L+A+X", "R+A+X", "X",
+    )
     play_beam(
         session,
         BeamSpec(
             room=ROOM_CRATERIA_KIHUNTER,
             guide=(
                 (st0.samus_x, st0.samus_y), (344, 605), (408, 515), (344, 460),
-                (396, 370), (344, 290), (376, 240), (376, 160), (320, 139),
+                (396, 370), (344, 290), (376, 240), (376, 160), (320, 165),
             ),
-            chords=_PRKD_CRATERIA_CHORDS + ("U+A", "U+A+X"),
+            chords=shaft_chords,
             goal="region",
-            goal_x=(260, 415),
-            goal_y=(110, 180),
+            goal_x=(354, 374),
+            goal_y=(170, 192),
+            goal_grounded=True,
             chunk=3,
-            width=300,
-            per_cell=35,
+            width=220,
+            per_cell=30,
             tube=120.0,
-            max_frames=360,
+            max_frames=320,
             max_damage=20,
             energy_weight=14.0,
+            watch=((0x10510, 4096),),
+            reward=((0x10510, 4096, 0, 180.0),),
             smooth=True,
         ),
         label=f"{label}_shaft",
     )
-    from super_metroid.routes.kpdr.tourian.searched import _runs_west
 
+    # Leg 2: live save/restore lookahead for a zero-damage continuous LEFT+B sprint carrying
+    # speed_counter >= 3 into Crateria Tube (fires an early Wave shot to pre-open the west door,
+    # and optionally 1 angled-up Missile to one-shot the swooping Kihunter without stopping).
+    def _run_west_plan(
+        sess: ControllerSession, door_f: int, mis_f: int | None, *, limit: int = 96
+    ) -> tuple[bool, int, int, int]:
+        e0 = sess.state.health
+        for f in range(limit):
+            st = sess.state
+            if st.room_id == ROOM_CRATERIA_TUBE or st.game_state != 8 or st.door_transition:
+                return True, f, st.health - e0, st.speed_counter
+            if st.vertical_direction == 0 and not st.facing_left:
+                hold(sess, 1, "LEFT", reason=f"{label}_west_turn")
+                continue
+            sel = mis_f is not None and f == mis_f - 10 and st.selected_item == 0
+            canc = mis_f is not None and f == mis_f + 3 and st.selected_item != 0
+            r_btn = mis_f is not None and (mis_f - 2 <= f <= mis_f)
+            shoot = (f == door_f) or (mis_f is not None and f == mis_f)
+            hold(
+                sess, 1, "LEFT", "B",
+                *(("SELECT",) if sel else ()),
+                *(("Y",) if canc else ()),
+                *(("R",) if r_btn else ()),
+                *(("X",) if shoot else ()),
+                reason=f"{label}_west_run",
+            )
+        st = sess.state
+        return False, limit, st.health - e0, st.speed_counter
+
+    env = session.env
+    snap = env.em.get_state()
+    has_m = session.state.missiles >= 1
+    cands: list[tuple[int, int | None]] = [(14, None), (18, None)]
+    if has_m:
+        for mf in (40, 36, 44, 32, 48):
+            cands.append((14, mf))
+            cands.append((18, mf))
+    best: tuple[tuple[int, int, int, int], int, int | None] | None = None
+    try:
+        for df, mf in cands:
+            env.em.set_state(snap)
+            env.data.update_ram()
+            probe = RolloutSession(env)
+            ok, frames, de, sc = _run_west_plan(probe, df, mf)
+            if not ok:
+                continue
+            # Prefer zero damage, sc>=3, no missile when tied, then fewest frames.
+            key = (0 if de >= 0 else 1, 0 if sc >= 3 else 1, frames, 0 if mf is None else 1)
+            if best is None or key < best[0]:
+                best = (key, df, mf)
+                if key[0] == 0 and key[1] == 0 and frames <= 80:
+                    break
+    finally:
+        env.em.set_state(snap)
+        env.data.update_ram()
+
+    if best is not None and best[0][0] == 0 and best[0][1] == 0:
+        _, df, mf = best
+        _run_west_plan(session, df, mf, limit=110)
+        return wait_ordinary_room(session, ROOM_CRATERIA_TUBE, settle_frames=340, label=label)
+
+    # Fallback: searched door leg if no clean sprint cleared (e.g. M == 0 with Kihunter blocking).
     st1 = session.state
+    west_spec = BeamSpec(
+        room=ROOM_CRATERIA_KIHUNTER,
+        guide=((st1.samus_x, st1.samus_y), (260, 171), (160, 171), (80, 155), (16, 139)),
+        chords=_PRKD_CRATERIA_CHORDS,
+        goal="door",
+        goal_x=(-16, 36),
+        goal_y=(90, 175),
+        chunk=3,
+        width=200,
+        per_cell=35,
+        tube=115.0,
+        max_frames=160,
+        max_damage=20,
+        energy_weight=14.0,
+        smooth=True,
+    )
     return play_door_leg(
-        session,
-        (
-            BeamSpec(
-                room=ROOM_CRATERIA_KIHUNTER,
-                guide=((st1.samus_x, st1.samus_y), (220, 139), (120, 139), (16, 139)),
-                chords=_PRKD_CRATERIA_CHORDS,
-                goal="door",
-                goal_x=(-16, 36),
-                goal_y=(90, 175),
-                chunk=3,
-                width=220,
-                per_cell=35,
-                tube=120.0,
-                max_frames=220,
-                max_damage=20,
-                energy_weight=14.0,
-                smooth=True,
-            ),
-        ),
-        ROOM_CRATERIA_TUBE,
-        label=f"{label}_west",
-        settle_frames=340,
-        keep=12,
-        ready=_runs_west,
+        session, (west_spec,), ROOM_CRATERIA_TUBE,
+        label=f"{label}_west_fb", settle_frames=340, keep=12, ready=_runs_west,
     )
 
 
@@ -868,6 +1066,7 @@ def _play_prkd_landing_site_fast_skip(session: ControllerSession, label: str) ->
         _landing_site_short_charge_left(session, label)
 
     wall_stall = 0
+    fired_door = False
     for f in range(440):
         st = check_alive_and_room(session, (ROOM_LANDING_SITE, ROOM_PARLOR), label=label)
         if st.room_id == ROOM_PARLOR or st.game_state != 8 or st.door_transition:
@@ -894,10 +1093,27 @@ def _play_prkd_landing_site_fast_skip(session: ControllerSession, label: str) ->
                 continue
         else:
             wall_stall = 0
-        # Fire Wave Beam early at x<=580 so the Parlor hatch is already open when blue speed arrives,
-        # carrying full speed boost (vx=7, sc=4) through the door into R179 Parlor (461f e2e = WR #2)!
-        shoot = st.samus_x <= 580 and (f % 4 == 0)
-        hold(session, 1, "LEFT", "B", *(("X",) if shoot else ()), reason=f"{label}_skip_run")
+        # Fire Wave shot at x<=650 so the Parlor hatch opens before arrival, carrying vx=7, sb=True into R179.
+        shoot = ((not fired_door) and st.samus_x <= 650) or (
+            st.samus_x <= 650 and (f % 16 == 0)
+        ) or (
+            st.samus_x <= 48 and st.velocity_x == 0 and (f % 8 == 1)
+        )
+        if shoot:
+            fired_door = True
+        # Only arm-pump once past the east x=2024..1877 slope/speed-wall stretch so slopes never kill sb.
+        pump = (
+            st.speed_boosting
+            and 650 < st.samus_x < 1850
+            and (f % 2 == 0)
+            and st.vertical_direction == 0
+            and not shoot
+        )
+        hold(
+            session, 1, "LEFT", "B",
+            *(("L",) if pump else ()), *(("X",) if shoot else ()),
+            reason=f"{label}_skip_run",
+        )
     raise TimeoutError(f"{label}: fast-skip timed out at ({session.state.samus_x},{session.state.samus_y})")
 
 
@@ -1023,23 +1239,57 @@ _PRKD_PARLOR_EXIT_CHORDS = (
 
 
 def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 179: Parlor (0x92FD -> 0x990D) fast blue-aware crossing + no-bounce 1-bomb c15 + door beam."""
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+    """PRKD Row 179: Parlor (0x92FD -> 0x990D) 1-leg blue-speed blast through c15, with 2-leg bomb fallback."""
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     label = "prkd_parlor_to_terminator"
     require_room(session, ROOM_PARLOR, label)
     ensure_beam_ready(session, label=label)
     env = session.env
     st0 = session.state
-    # 1. Cross upper Parlor directly onto c17..18 ledge (x=268..286, y=147..158), morphing in motion.
-    # Exploits carried blue speed from R178 (~163f -> 475f total) and handles vx=0 entries (~226f -> 539f).
+
+    # 0. When entering with carried Speed Booster from R178, blast straight through c15 at blue speed
+    # in a single searched leg (~173f play = 346f total, -126f vs bomb wait!).
+    if st0.speed_boosting:
+        try:
+            one_leg_chords = with_pumps((
+                "-", "L", "R", "A", "L+A", "L+B", "L+A+B", "D", "L+D", "D+A", "L+D+A",
+                "U", "L+U", "L+X", "L+B+X", "L+A+B+X",
+            ))
+            one_leg = BeamSpec(
+                room=ROOM_PARLOR,
+                guide=(
+                    (st0.samus_x, st0.samus_y), (1120, 110), (960, 86), (760, 118),
+                    (540, 118), (360, 125), (255, 145), (150, 139), (16, 139),
+                ),
+                chords=one_leg_chords,
+                goal="door",
+                goal_x=(-16, 36),
+                goal_y=(90, 175),
+                chunk=3,
+                width=220,
+                per_cell=34,
+                tube=115.0,
+                max_frames=195,
+                no_damage=True,
+                watch=((0x105C0, 4096),),
+                reward=((0x105C0, 4096, 0, 250.0),),
+                smooth=True,
+            )
+            play_beam(session, one_leg, label=f"{label}_1leg")
+            return wait_ordinary_room(session, ROOM_TERMINATOR, settle_frames=320, label=label)
+        except (RuntimeError, TimeoutError):
+            pass
+
+    # 1. Fallback (e.g. vx=0 offset entry): cross upper Parlor onto c17..18 ledge, bomb c15, exit west.
+    st0 = session.state
     try:
         play_beam(
             session,
             BeamSpec(
                 room=ROOM_PARLOR,
                 guide=((st0.samus_x, st0.samus_y), (1120, 110), (960, 86), (760, 118), (540, 118), (360, 125), (277, 153)),
-                chords=_PRKD_PARLOR_CROSS_CHORDS,
+                chords=with_pumps(_PRKD_PARLOR_CROSS_CHORDS),
                 goal="region",
                 goal_x=(268, 286),
                 goal_y=(147, 158),
@@ -1061,7 +1311,7 @@ def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidSt
             BeamSpec(
                 room=ROOM_PARLOR,
                 guide=((st_fb.samus_x, st_fb.samus_y), (1120, 139), (960, 86), (820, 139), (560, 139), (285, 139)),
-                chords=_PRKD_CRATERIA_CHORDS,
+                chords=with_pumps(_PRKD_CRATERIA_CHORDS),
                 goal="region",
                 goal_x=(265, 315),
                 goal_y=(125, 150),
@@ -1076,8 +1326,7 @@ def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidSt
             ),
             label=f"{label}_cross_fb",
         )
-    # 2. If r09 c15 bomb wall is intact: lay 1 bomb at x<=279, dodge right onto c18 (x=290, no bounce /
-    # stays clear of c19 shaft), and roll straight through at age>=51 on the exact frame r09 c15 clears!
+    # 2. If r09 c15 bomb wall is intact: lay 1 bomb at x<=279, dodge right onto c18 (x=290), and roll through.
     if read_room_tile_type(env, 9, 15) != 0 or read_room_tile_type(env, 7, 15) != 0:
         if not is_morph(session.state.pose):
             hold(session, 1, reason=f"{label}_brake")
@@ -1093,7 +1342,7 @@ def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidSt
             if st.samus_x <= 232:
                 break
             age = session.frame - f_bomb
-            if read_room_tile_type(env, 9, 15) == 0 or age >= 51:
+            if read_room_tile_type(env, 9, 15) == 0 or age >= 46:
                 hold(session, 1, "LEFT", reason=f"{label}_roll_c15")
             elif age > 72 and st.samus_x <= 281:
                 hold(session, 1, "X", reason=f"{label}_rebomb_c15")
@@ -1102,13 +1351,13 @@ def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidSt
                 hold(session, 1, "RIGHT", reason=f"{label}_dodge_c15")
             else:
                 hold(session, 1, reason=f"{label}_wait_c15")
-    # 3. Fast unmorph-in-motion + door beam straight into Terminator (0x990D) (~64f vs 150f).
+    # 3. Fast unmorph-in-motion + arm-pumped door beam straight into Terminator (0x990D).
     st1 = session.state
     try:
         door_spec = BeamSpec(
             room=ROOM_PARLOR,
             guide=((st1.samus_x, st1.samus_y), (160, 139), (80, 135), (12, 139)),
-            chords=_PRKD_PARLOR_EXIT_CHORDS,
+            chords=with_pumps(_PRKD_PARLOR_EXIT_CHORDS),
             goal="door",
             goal_x=(-16, 36),
             goal_y=(90, 175),

@@ -208,21 +208,27 @@ _SKREE_WALL = 0x10002 + 2 * (6 * 32 + 30)
 SKREE_TO_BELOW_SPAZER = BeamSpec(
     room=ROOM_BAT,
     guide=((39, 139), (120, 185), (250, 140), (330, 150), (420, 150), (490, 130)),
-    chords=("R", "R+B", "R+A", "R+B+A", "R+X", "R+B+X", "R+A+X", "R+B+A+X", "-", "A", "L", "L+A"),
-    goal="door", goal_x=(480, 520), goal_y=(80, 170), chunk=3, width=250, per_cell=30,
-    tube=70.0, max_frames=500, max_damage=20, smooth=True,
-    watch=((_SKREE_WALL, 0x1000),), reward=((_SKREE_WALL, 0x1000, 0, 150.0),),
+    chords=("R", "R+B", "R+B/R+B+l", "R+A", "R+B+A", "R+X", "R+B+X", "R+A+X", "R+B+A+X", "-", "A", "L", "L+A"),
+    goal="door", goal_x=(480, 520), goal_y=(80, 170), chunk=3, width=260, per_cell=34,
+    tube=80.0, speed_weight=4.0, max_frames=360, extra_frames=4, max_damage=20, smooth=False,
+    watch=((_SKREE_WALL, 0x1000),), reward=((_SKREE_WALL, 0x1000, 0, 180.0),),
 )
 
 
 def play_prkd_skree_to_below_spazer(session: ControllerSession) -> SuperMetroidState:
     """Skree Boost Room east to Below Spazer: shoot the door's shot wall, take the door."""
+    from dataclasses import replace
+    from super_metroid.routes.controller_common import ensure_beam_ready, is_morph
+    from super_metroid.routes.skills.beam import play_door_leg
+
     label = "prkd_skree_to_below_spazer"
     require_room(session, ROOM_BAT, label)
-    unmorph(session)
-    select_weapon(session, 0)
-    play_beam(session, SKREE_TO_BELOW_SPAZER, label=label)
-    return wait_ordinary_room(session, ROOM_BELOW_SPAZER, settle_frames=280, label=label)
+    if is_morph(session.state.pose):
+        unmorph(session)
+    ensure_beam_ready(session, label=label)
+    st = session.state
+    spec = replace(SKREE_TO_BELOW_SPAZER, guide=((st.samus_x, st.samus_y), *SKREE_TO_BELOW_SPAZER.guide[1:]))
+    return play_door_leg(session, (spec,), ROOM_BELOW_SPAZER, label=label, keep=2, settle_frames=280)
 
 
 __all__ = [

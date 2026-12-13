@@ -537,14 +537,15 @@ def _farm_upper_gamets_scout(
         return False
 
     def _position_face_left() -> None:
-        for _ in range(90):
+        for f in range(90):
             st = session.state
             if st.samus_y > 149:
                 hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_dip_rec")
             elif st.samus_x < 116:
                 hold(session, 1, "RIGHT", "B", reason=f"{label}_pos_r")
             elif st.samus_x > 130:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_pos_l")
+                btns = ("LEFT", "B", "L") if (f % 2 == 1 and st.vertical_direction == 0) else ("LEFT", "B")
+                hold(session, 1, *btns, reason=f"{label}_pos_l")
             elif st.pose != 2:
                 if st.facing_left and st.pose in (10, 12, 136, 137):
                     hold(session, 1, reason=f"{label}_coast_l")
@@ -592,30 +593,37 @@ def _farm_upper_gamets_scout(
                 hold(session, 1, "X", reason=f"{label}_freeze")
                 hold(session, 9, reason=f"{label}_freeze_cd")
 
-        # Scout shatter delay d in 0..48 frames before firing X and collecting drops.
+        # Scout shatter delay d in O(d) by advancing cur_snap 1 idle frame per step.
         snap = env.em.get_state()
+        cur_snap = snap
         st0 = session.state
         pb0, s0, m0, e0 = st0.power_bombs, st0.super_missiles, st0.missiles, st0.health
         need_pb = max(0, min_pbs - pb0)
         need_s = max(0, min_supers - s0)
         need_m = max(0, min_missiles - m0)
         need_e = max(0, min_health - e0)
-        best = (-10_000, 0, 38, (0, 0, 0, 0))
+        e_drops0 = (need_e + 19) // 20 if need_e > 0 else 0
+        rem0 = need_pb + need_s + (need_m + 1) // 2 + e_drops0
+        waves0 = (rem0 + 4) // 5
+        best = (-100_000, 0, 38, (0, 0, 0, 0), rem0)
         d_limit = scout_frames
+        max_ext = min(112, max(scout_frames + 48, 96))
         try:
             d = 0
             while d < d_limit:
-                env.em.set_state(snap)
-                for _ in range(d):
+                env.em.set_state(cur_snap)
+                if d > 0:
                     env.step(act_none)
+                    cur_snap = env.em.get_state()
                 env.step(act_fire)
-                best_k_sc = -10_000
+                best_k_sc = -100_000
                 best_k = 38
                 best_delta = (0, 0, 0, 0)
-                for k in range(52):
-                    if k < 24:
+                best_rem = rem0
+                for k in range(48):
+                    if k < 20:
                         env.step(act_none)
-                    elif k < 40:
+                    elif k < 38:
                         st1 = _parse_state(env.get_ram())
                         env.step(act_l if st1.samus_x > 108 else act_none)
                     else:
@@ -629,80 +637,68 @@ def _farm_upper_gamets_scout(
                     dm = st1.missiles - m0
                     de = st1.health - e0
                     if dpb > 0 or ds > 0 or dm > 0 or de > 0:
+                        e_rem = (max(0, need_e - max(0, de)) + 19) // 20 if need_e > max(0, de) else 0
+                        rem_pb = max(0, need_pb - dpb)
                         rem_d = (
-                            max(0, need_pb - dpb)
+                            rem_pb
                             + max(0, need_s - ds)
                             + (max(0, need_m - dm) + 1) // 2
+                            + e_rem
                         )
+                        waves_rem = (rem_d + 4) // 5
+                        collected = rem0 - rem_d
+                        # Every saved wave is worth ~135f -> weight waves_rem heavily,
+                        # and weight frame cost (d + k) realistically (~18 pts/f) so we
+                        # never wait 80f unless it actually eliminates a full wave!
                         sc = (
-                            min(dpb, need_pb) * 2000
-                            + min(ds, need_s) * 420
-                            + min(dm, need_m) * 70
-                            + min(max(0, de), need_e) * 15
-                            + (260 if need_pb >= 2 and need_s >= 3 and rem_d <= 5 else 0)
-                            + dpb * 120
-                            + ds * 60
-                            + dm * 6
-                            - (d + k) * 2
+                            (waves0 - waves_rem) * 2600
+                            + (2200 if rem_d == 0 else 0)
+                            + collected * 520
+                            + min(dpb, need_pb) * 280
+                            - rem_pb * 220
+                            + dpb * 90
+                            + ds * 45
+                            + dm * 8
+                            - (d + k) * 18
                         )
                         if sc > best_k_sc:
                             best_k_sc = sc
                             best_k = k + 1
                             best_delta = (dpb, ds, dm, de)
+                            best_rem = rem_d
+                        if rem_d == 0:
+                            break
                 if best_k_sc > best[0]:
-                    best = (best_k_sc, d, best_k, best_delta)
+                    best = (best_k_sc, d, best_k, best_delta, best_rem)
                 dpb, ds, dm, de = best[3]
-                rem_best = (
-                    max(0, need_pb - dpb)
-                    + max(0, need_s - ds)
-                    + (max(0, need_m - dm) + 1) // 2
-                )
-                if (
-                    dpb >= need_pb
-                    and ds >= need_s
-                    and dm >= need_m
-                    and (need_e == 0 or de >= need_e)
-                ):
+                rem_best = best[4]
+                if rem_best == 0 and d <= 16:
                     break
-                if (
-                    need_pb >= 2
-                    and dpb >= 2
-                    and (need_s == 0 or ds >= min(need_s, 2))
-                    and (need_m == 0 or dm >= 2)
-                    and rem_best <= 5
-                ):
+                if rem_best == 0 and d >= best[1] + 8:
                     break
-                if need_pb == 1 and dpb >= 1 and (need_s == 0 or ds >= min(need_s, 2)) and rem_best <= 5:
+                pb_ok = (need_pb == 0) or (dpb >= need_pb) or (need_pb >= 2 and d >= 28 and dpb >= 1 and rem_best <= 4)
+                if rem0 > 5 and rem_best <= 4 and pb_ok and d >= 18:
                     break
-                if (
-                    need_pb == 0
-                    and need_s > 0
-                    and ds >= min(need_s, 3)
-                    and (need_m == 0 or dm >= min(need_m, 2))
-                    and (need_e == 0 or de >= need_e)
-                    and rem_best <= 5
-                ):
+                if rem0 > 5 and rem_best <= 5 and dpb >= need_pb and d >= 28:
                     break
                 d += 1
-                if d == d_limit and d_limit == scout_frames and (
-                    (need_pb >= 2 and (dpb < 2 or ds < min(need_s, 2) or rem_best > 5))
-                    or (need_pb == 0 and need_s >= 3 and (ds < need_s or dm < need_m))
-                ):
-                    d_limit = scout_frames + 48
+                if d == d_limit and d_limit < max_ext:
+                    if (rem0 <= 5 and rem_best > 0) or (rem0 > 5 and rem_best > 5):
+                        d_limit = max_ext
         finally:
             env.em.set_state(snap)
             env.data.update_ram()
 
-        sc, d, k_grab, _delta = best
-        if sc <= -9000:
+        sc, d, k_grab, _delta, _rem = best
+        if sc <= -90_000:
             break
         if d:
             hold(session, d, reason=f"{label}_scout_d")
         hold(session, 1, "X", reason=f"{label}_shatter")
         for k in range(k_grab):
-            if k < 24:
+            if k < 20:
                 hold(session, 1, reason=f"{label}_grab_w")
-            elif k < 40:
+            elif k < 38:
                 st1 = session.state
                 hold(session, 1, *(("LEFT",) if st1.samus_x > 108 else ()), reason=f"{label}_grab_l")
             else:
@@ -744,20 +740,20 @@ def _farm_upper_gamets_safe(
 def _descend_bat_cave_fast(session: ControllerSession, label: str) -> SuperMetroidState:
     """Fast searched shot-block descent (r10,c10 + r17,c9 are shot blocks, not bomb blocks)."""
     from super_metroid.routes.kpdr.wave.searched import block_addr, cap_open
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     b1 = 0x10002 + 2 * (10 * 16 + 10)
     b2 = 0x10002 + 2 * (17 * 16 + 9)
-    chords = (
+    chords = with_pumps((
         "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A",
         "D", "D+X", "D+A", "D+A+X", "L+D+X", "R+D+X", "l+X", "l+L+X", "l+R+X", "X",
-    )
+    ))
     st = session.state
     shaft = BeamSpec(
         room=ROOM_BAT_CAVE,
         guide=(
             (st.samus_x, st.samus_y),
-            (168, 139), (168, 175), (160, 225), (152, 255), (152, 315), (150, 360),
+            (168, 139), (168, 175), (160, 225), (152, 255), (152, 315), (144, 385),
         ),
         chords=chords,
         goal="region",
@@ -769,28 +765,31 @@ def _descend_bat_cave_fast(session: ControllerSession, label: str) -> SuperMetro
         width=180,
         per_cell=26,
         tube=76.0,
+        speed_weight=8.0,
         energy_weight=6.0,
-        max_frames=200,
+        max_frames=190,
         smooth=True,
     )
     play_beam(session, shaft, label=f"{label}_shaft")
     st = session.state
-    door_chords = (
+    door_chords = with_pumps((
         "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A",
         "L+X", "L+B+X", "L+A+X", "L+B+A+X", "X", "U", "U+L",
-    )
+    ))
     door = BeamSpec(
         room=ROOM_BAT_CAVE,
-        guide=((st.samus_x, st.samus_y), (118, 386), (84, 360), (48, 370), (19, 395)),
+        guide=((st.samus_x, st.samus_y), (112, 376), (80, 355), (46, 375), (19, 395)),
         chords=door_chords,
         goal="door",
         goal_x=(10, 38),
         goal_y=(367, 422),
-        chunk=3,
+        chunk=2,
         width=160,
         per_cell=24,
         tube=64.0,
-        max_frames=160,
+        max_damage=12,
+        energy_weight=12.0,
+        max_frames=140,
         smooth=True,
         **cap_open(block_addr(16, 368, 16)),
     )
@@ -934,10 +933,11 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
     """Fast searched Bat Cave climb (0xB07A -> 0xACF0) following the TAS line.
 
     Breaks the two vertical shot-block shafts (r17 c9 and r10 c10) while rising
-    with Hi-Jump, RNG-scouts 1 Super from upper Gamets when empty, and shoots
-    the right blue door (r6 c14) on the run.
+    with Hi-Jump, RNG-scouts 1 wave of upper Gamets (S>=2 + PB>=1 + full HP)
+    when empty so R100 finishes in <=2 waves, and shoots the right blue door
+    (r6 c14) on the run.
     """
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
 
     label = "bat_cave_to_speed_fast"
     require_room(session, ROOM_BAT_CAVE, label)
@@ -947,10 +947,10 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
     b2 = 0x10002 + 2 * (10 * 16 + 10)
     door_tile = 0x10002 + 2 * (6 * 16 + 14)
     need_ammo = session.state.super_missiles < 1 and session.state.missiles < 5
-    base_chords = (
+    base_chords = with_pumps((
         "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
         "U+X", "U+A", "U+A+X", "R+X", "R+B+X", "R+A+X", "X",
-    )
+    ))
     if need_ammo:
         shelf = BeamSpec(
             room=ROOM_BAT_CAVE,
@@ -963,8 +963,7 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
             energy_weight=8.0, max_frames=320, smooth=True,
         )
         play_beam(session, shelf, label=f"{label}_shelf")
-        # RNG-scout >=2 Supers and full energy (E==max_health removes energy drops in R100 Ridley stock)
-        # in 1 wave; 96f shatter window finds S>=2 + E=299 (+ bonus M/PB) on the first swarm.
+        # RNG-scout 1 wave for S>=2 + full HP (E==299 disables energy drops in R100 Ridley stock!).
         max_hp = session.state.max_health
         _farm_upper_gamets_scout(
             session,
@@ -974,8 +973,8 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
             min_pbs=0,
             min_health=max_hp,
             stocked=lambda st: st.super_missiles >= 2 and st.health >= st.max_health,
-            max_waves=3,
-            scout_frames=96,
+            max_waves=1,
+            scout_frames=84,
         )
         if session.state.super_missiles < 1 and session.state.missiles < 5:
             if not _farm_upper_gamets_safe(
@@ -993,7 +992,7 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
             watch=((door_tile, 0x1000), (0x0CCE, 1)),
             reward=((door_tile, 0x1000, 0, 180.0),),
             chunk=2, width=160, per_cell=22, tube=64.0, max_drop=48,
-            energy_weight=8.0, max_frames=140, smooth=True,
+            speed_weight=8.0, energy_weight=8.0, max_frames=130, smooth=True,
         )
         try:
             play_beam(session, BeamSpec(**exit_kwargs, no_damage=True), label=f"{label}_exit")

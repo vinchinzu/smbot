@@ -159,64 +159,86 @@ def _tile_addr(row: int, col: int, width: int) -> int:
 def play_hj_room_to_shaft_fast(session: ControllerSession) -> SuperMetroidState:
     """Exit Hi-Jump Boots room over the pillar with Hi-Jump + mid-air door shot."""
     from super_metroid.routes.skills.beam import BeamSpec, play_beam
-    from super_metroid.tas.breakdown import guide_from_slice
 
     label = "hj_room_to_shaft_fast"
     require_room(session, ROOM_HJ, label)
-    select_weapon(session, 0)
+    if session.state.selected_item != 0:
+        select_weapon(session, 0)
     door_tile = _tile_addr(6, 14, 16)
     pillar_top = _tile_addr(2, 8, 16)
     pillar_bot = _tile_addr(4, 8, 16)
     guide = ((70, 187), (95, 130), (112, 85), (140, 62), (175, 95), (205, 136), (230, 118))
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_HJ,
-            guide=guide,
-            chords=(
-                "-", "R", "R+B", "A", "R+A", "R+B+A", "X", "R+X", "R+A+X", "R+B+X",
-                "D+X", "D+A+X", "L", "L+B",
-            ),
-            goal="door",
-            goal_x=(180, 255),
-            goal_y=(80, 175),
-            watch=((door_tile, 0x1000), (pillar_top, 0x1000), (pillar_bot, 0x1000)),
-            reward=(
-                (door_tile, 0x1000, 0, 160.0),
-                (pillar_top, 0x1000, 0, 80.0),
-                (pillar_bot, 0x1000, 0, 80.0),
-            ),
-            chunk=3,
-            width=220,
-            per_cell=26,
-            tube=72.0,
-            max_frames=220,
-            smooth=True,
+    exit_spec = BeamSpec(
+        room=ROOM_HJ,
+        guide=guide,
+        chords=(
+            "-", "R", "R+B", "A", "R+A", "R+B+A", "X", "R+X", "R+A+X", "R+B+X",
+            "D+X", "D+A+X", "L", "L+B",
         ),
-        label=label,
+        goal="door",
+        goal_x=(180, 255),
+        goal_y=(80, 175),
+        watch=((door_tile, 0x1000), (pillar_top, 0x1000), (pillar_bot, 0x1000)),
+        reward=(
+            (door_tile, 0x1000, 0, 160.0),
+            (pillar_top, 0x1000, 0, 80.0),
+            (pillar_bot, 0x1000, 0, 80.0),
+        ),
+        chunk=3,
+        width=220,
+        per_cell=26,
+        tube=72.0,
+        max_frames=220,
+        smooth=True,
     )
+    try:
+        play_beam(session, exit_spec, label=label)
+    except TimeoutError:
+        from dataclasses import replace as _replace
+        play_beam(
+            session,
+            _replace(
+                exit_spec,
+                chords=(*exit_spec.chords, "R+r+X", "U+X", "D+R+X", "L+A"),
+                reward=(
+                    (door_tile, 0x1000, 0, 180.0),
+                    (pillar_top, 0x1000, 0, 160.0),
+                    (pillar_bot, 0x1000, 0, 160.0),
+                ),
+                width=260,
+                per_cell=30,
+                max_frames=260,
+            ),
+            label=f"{label}_fb",
+        )
     return wait_ordinary_room(session, ROOM_HJ_SHAFT, settle_frames=260, label=label)
 
 
 def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidState:
-    """Hi-Jump shaft return: fast climb -> Missile -> 1-bomb tunnel -> E-Tank -> blue right door.
+    """Hi-Jump shaft return: fast wall-kick climb (skip Missile) -> 1-bomb tunnel -> E-Tank -> blue right door.
 
     Assumes the Sova was killed on pass 1 (permanent door bit ``0x50``), so the
-    right door is already unlocked. Replaces ~1,835f open-loop climb/spam with
-    searched climb, prompt box dismissals, and single-bomb tunnel clear.
+    right door is already unlocked. Skips the optional Hi-Jump Missile pack at
+    ``r06,c09`` (saving ~400f fanfare + detour), clears ``r05,c13`` with a
+    single morph bomb, grabs the E-Tank standing, and shoots the unlocked right
+    door on the run.
     """
     from super_metroid.routes.skills.basic_moves import dismiss_item_box
     from super_metroid.routes.skills.beam import BeamSpec, play_beam
     from super_metroid.routes.skills.morph_bomb import bomb_block_and_roll
-    from super_metroid.tas.breakdown import guide_from_slice
 
     label = "hj_shaft_return_fast"
     require_room(session, ROOM_HJ_SHAFT, label)
-    select_weapon(session, 0)
+    if session.state.selected_item != 0:
+        hold(session, 1, "Y", reason=f"{label}_beam")
+    entry_max_m = session.state.max_missiles
 
-    # Leg 4a: Climb left shaft with Hi-Jump into r06 and collect the Missile pack.
-    want_missiles = session.state.max_missiles + 5
-    climb_guide = guide_from_slice("hijump_back_4010M/AA41", start=0, end=123, step_px=32.0)
+    # Leg 4a: Fast Hi-Jump wall-kick climb up the left shaft and morph-roll through
+    # r06,c5..c7 to c8 (x=118..134, y=105), leaving room to unmorph and jump over Missile at (152,104).
+    here = (session.state.samus_x, session.state.samus_y)
+    climb_guide = (
+        here, (62, 315), (72, 264), (62, 195), (56, 145), (58, 105), (96, 105), (128, 105),
+    )
     play_beam(
         session,
         BeamSpec(
@@ -224,88 +246,91 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
             guide=climb_guide,
             chords=(
                 "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A",
-                "D", "D+R", "D+A", "D+R+A", "U", "U+R",
+                "D", "D+R", "D+B+R", "D+A", "D+R+A", "U", "U+R",
             ),
-            goal="missiles",
-            goal_items=want_missiles,
-            goal_x=(0, 200),
-            goal_y=(0, 160),
-            chunk=3,
-            width=200,
-            per_cell=28,
+            goal="region",
+            goal_x=(118, 134),
+            goal_y=(96, 114),
+            need=((0x09C8, 1, entry_max_m),),
+            chunk=2,
+            width=260,
+            per_cell=32,
             tube=72.0,
             max_drop=64,
-            miss_cost=12.0,
-            max_frames=260,
+            miss_cost=10.0,
+            footing_quota=0.25,
+            segment_climbing=True,
+            max_frames=240,
             smooth=True,
         ),
-        label=f"{label}_climb_missile",
+        label=f"{label}_climb",
     )
-    dismiss_item_box(session, buttons=("RIGHT", "B"), label=f"{label}_missile")
 
-    # Leg 4b: Hop/morph into the r05 one-tile tunnel flush against bomb block c13
-    # (x >= 198 so the first morph bomb breaks r5,c13 immediately instead of missing and waiting 68f).
+    # Leg 4b: Unmorph and hop cleanly over the Missile pack at (152,104) straight
+    # into the r05 one-tile morph tunnel flush against bomb block c13 (x>=198, y~89).
     here = (session.state.samus_x, session.state.samus_y)
     play_beam(
         session,
         BeamSpec(
             room=ROOM_HJ_SHAFT,
-            guide=(here, (172, 88), (202, 89)),
-            chords=("-", "R", "R+B", "A", "R+A", "R+B+A", "D", "D+R", "D+A", "D+R+A", "L"),
+            guide=(here, (138, 86), (160, 74), (184, 86), (202, 89)),
+            chords=("-", "R", "R+B", "A", "R+A", "R+B+A", "U", "U+R", "U+R+A", "D", "D+R", "D+A", "D+R+A", "L"),
             goal="region",
             goal_x=(196, 206),
             goal_y=(84, 96),
-            chunk=3,
-            width=160,
-            per_cell=24,
-            tube=48.0,
-            max_frames=120,
+            need=((0x09C8, 1, entry_max_m),),
+            chunk=2,
+            width=220,
+            per_cell=30,
+            tube=56.0,
+            max_frames=110,
             smooth=True,
         ),
-        label=f"{label}_tunnel_entry",
+        label=f"{label}_skip_missile",
     )
     bomb_block_and_roll(
         session,
         direction="RIGHT",
         tile_addr=_tile_addr(5, 13, 32),
-        exit_x=295,
+        exit_x=282,
         label=f"{label}_bomb",
     )
 
-    # Leg 4c: Roll/drop out of r05 onto the Energy Tank (if not yet collected).
-    if session.state.max_health < 399:
+    # Leg 4c: Drop out of r05 onto the Energy Tank (if present).
+    _low_poses = (29, 30, 31, 39, 40, 41, 42, 49, 50, 61, 62, 65, 121, 122)
+    env = getattr(session, "env", None)
+    etank_addr = _tile_addr(8, 23, 32)
+    etank_present = (
+        bool((int(env.data.memory.blocks[0x7E0000][etank_addr]) | (int(env.data.memory.blocks[0x7E0000][etank_addr + 1]) << 8)) >> 12)
+        if env is not None
+        else session.state.max_health < 399
+    )
+    if etank_present:
         want_energy = session.state.max_health + 100
-        for _ in range(95):
-            st = session.state
-            if st.max_health >= want_energy:
-                break
-            if st.samus_x >= 380:
-                break
-            hold(session, 1, "RIGHT", reason=f"{label}_etank_roll")
-        if session.state.max_health < want_energy:
-            here = (session.state.samus_x, session.state.samus_y)
-            play_beam(
-                session,
-                BeamSpec(
-                    room=ROOM_HJ_SHAFT,
-                    guide=(here, (335, 105), (366, 137)),
-                    chords=("-", "R", "R+B", "L", "U", "U+R", "A", "R+A"),
-                    goal="energy",
-                    goal_items=want_energy,
-                    goal_x=(320, 420),
-                    goal_y=(80, 175),
-                    chunk=3,
-                    width=140,
-                    per_cell=20,
-                    tube=64.0,
-                    max_frames=120,
-                    smooth=True,
-                ),
-                label=f"{label}_etank",
-            )
+        here = (session.state.samus_x, session.state.samus_y)
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_HJ_SHAFT,
+                guide=(here, (315, 100), (345, 135), (372, 137)),
+                chords=("-", "R", "R+B", "U", "U+R", "A", "R+A", "R+B+A", "L"),
+                goal="energy",
+                goal_items=want_energy,
+                goal_x=(320, 420),
+                goal_y=(80, 175),
+                chunk=2,
+                width=160,
+                per_cell=24,
+                speed_weight=12.0,
+                tube=64.0,
+                max_frames=100,
+                smooth=True,
+            ),
+            label=f"{label}_etank",
+        )
         dismiss_item_box(session, buttons=("RIGHT", "B", "UP"), label=f"{label}_etank")
 
-    # Leg 4d: Unmorph, shoot the already-unlocked right door, enter Business Center.
+    # Leg 4d: Unmorph, shoot the already-unlocked right door on the run, enter Business Center.
     door_tile = _tile_addr(6, 30, 32)
     here = (session.state.samus_x, session.state.samus_y)
     play_beam(
@@ -313,12 +338,15 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
         BeamSpec(
             room=ROOM_HJ_SHAFT,
             guide=(here, (415, 139), (465, 130), (488, 120)),
-            chords=("-", "R", "R+B", "U", "U+R", "A", "R+A", "R+B+A", "X", "R+X", "R+B+X", "R+A+X", "R+B+A+X"),
+            chords=(
+                "-", "R", "R+B", "U", "U+R", "A", "R+A", "R+B+A",
+                "X", "R+X", "R+B+X", "R+A+X", "R+B+A+X",
+            ),
             goal="door",
             goal_x=(440, 512),
             goal_y=(80, 175),
             watch=((door_tile, 0x1000),),
-            reward=((door_tile, 0x1000, 0, 140.0),),
+            reward=((door_tile, 0x1000, 0, 180.0),),
             chunk=3,
             width=180,
             per_cell=24,

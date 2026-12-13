@@ -866,130 +866,319 @@ def play_eye_to_kraid_searched(session: ControllerSession) -> SuperMetroidState:
         play_beam(session, _EYE_CROSSING, label=label)
         return _open_eye_and_enter(session, label)
 
-    # Fast Hi-Jump path: select Supers on the run, trigger Gadora eye early with
-    # optional 1-HP Gravity Zeb boost, kill on first vulnerable frame, and sprint
-    # through the blue door as soon as the eye clears.
+    # Fast Hi-Jump path: cross with ceiling-spike mx=5 damage boost (no early
+    # weapon-select delay and no backwards-speed lures), select Supers mid-boost,
+    # hit Gadora on the earliest 0xD8D7 frame, and overlap the Wave beam door
+    # shot with the final frames of the eye death animation.
+    from super_metroid.dev.common import make_search_env
+    from super_metroid.routes.skills.race import RolloutSession
+
     unmorph(session)
     s0 = session.state.super_missiles
     eye_pid_addr = 0x1C37 + eye_slot * 2
     eye_ip_addr = 0x1D27 + eye_slot * 2
-    for f in range(10):
-        st = session.state
-        if st.selected_item == 2:
-            break
-        keys = ["RIGHT", "B"]
-        if f % 2 == 0:
-            keys.append("SELECT" if st.selected_item < 2 else "Y")
-        hold(session, 1, *keys, reason=f"{label}_sel_s")
 
     st = session.state
     has_grav = bool(st.collected_items & 0x0020)
-    allow_zeb_boost = has_grav and st.health >= 25
+    allow_boost = has_grav and st.health >= 25
     cross_spec = BeamSpec(
         room=ROOM_KRAID_EYE,
-        guide=((st.samus_x, st.samus_y), (115, 395), (175, 390), (255, 368), (345, 368), (415, 385), (452, 395)),
+        guide=(
+            (st.samus_x, st.samus_y),
+            (100, 395),
+            (170, 405),
+            (244, 357),
+            (330, 360),
+            (405, 382),
+            (450, 395),
+        ),
         chords=with_pumps((
-            "R+B", "R+B+A", "R+A", "R", "A", "-", "L", "L+A", "L+B", "L+B+A",
+            "R+B", "R+B+A", "R+A", "R", "A", "-",
+            "L+A", "A+l", "L+A+l", "L",
         )),
         goal="region",
-        goal_x=(386, 472),
-        goal_y=(320, 402),
+        goal_x=(380, 472),
+        goal_y=(320, 418),
         goal_words=((eye_ip_addr, 0xD83C, 1),),
         chunk=2,
         width=280,
         per_cell=30,
-        tube=120.0,
-        speed_weight=24.0,
-        energy_weight=0.0 if allow_zeb_boost else 40.0,
-        no_damage=not allow_zeb_boost,
-        max_damage=4 if allow_zeb_boost else 0,
-        max_frames=180,
-        extra_frames=4,
-        watch=((0x18A8, 4), (0x0B46, 1), (0x0F7E, 16), (eye_ip_addr, 1)),
-        reward=(
-            (0x0A1C, 1, 84, 160.0),
-            (0x0A1C, 1, 79, 90.0),
-            (0x0B46, 1, 4, 90.0),
-            (0x0B46, 1, 5, 160.0),
-            (eye_ip_addr, 0xD83C, 1, 300.0),
-        ),
+        tube=160.0,
+        speed_weight=10.0,
+        energy_weight=0.0 if allow_boost else 40.0,
+        no_damage=not allow_boost,
+        max_damage=4 if allow_boost else 0,
+        max_frames=165,
+        extra_frames=0,
+        watch=((0x18A8, 4), (0x0B46, 1), (eye_ip_addr, 1)),
+        reward=((eye_ip_addr, 0xD83C, 1, 600.0),),
     )
     play_beam(session, cross_spec, label=f"{label}_cross")
 
-    st = session.state
-    shoot_spec = BeamSpec(
-        room=ROOM_KRAID_EYE,
-        guide=((st.samus_x, st.samus_y), (448, 395), (456, 395)),
-        chords=(
-            "-", "R", "L", "A", "U", "R+B", "R+A", "R+B+A",
-            "R+X", "R+B+X", "X", "U+X", "R+r+X", "R+l+X", "R+B+r+X", "R+U",
-        ),
-        goal="region",
-        goal_x=(350, 472),
-        goal_y=(320, 418),
-        goal_words=((eye_ip_addr, 0xD874, 1), (0x09CA, 1, s0 - 1)),
-        chunk=2,
-        width=200,
-        per_cell=26,
-        tube=120.0,
-        speed_weight=4.0,
-        no_damage=True,
-        max_frames=60,
-        extra_frames=2,
-        watch=((0x09CA, 1), (eye_ip_addr, 1), (0x0CCE, 1)),
-        reward=(
-            (0x09CA, 1, s0 - 1, 60.0),
-            (eye_ip_addr, 0xD846, 1, 80.0),
-            (eye_ip_addr, 0xD874, 1, 500.0),
-        ),
-        need=((0x09CA, 1, s0), (0x09CA, 1, s0 - 1)),
-    )
-    play_beam(session, shoot_spec, label=f"{label}_shoot")
-
-    if session.state.selected_item != 0:
-        hold(session, 1, "RIGHT", "Y", reason=f"{label}_cancel")
-    for _ in range(58):
-        if read_wram_u16(env, eye_pid_addr) != 0xDB56:
-            break
+    # Select Supers while continuing pose=79 boost flight (0 frames lost).
+    for f in range(8):
         st = session.state
-        if st.samus_y > 416:
-            hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_up")
-        elif st.samus_x > 426:
-            hold(session, 1, "LEFT", "B", reason=f"{label}_back")
-        elif st.samus_x < 414:
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_fwd")
-        elif not st.facing_right and st.vertical_direction == 0:
-            hold(session, 1, "RIGHT", reason=f"{label}_face")
-        else:
-            hold(session, 1, reason=f"{label}_wait")
+        if st.selected_item == 2:
+            break
+        keys = ["RIGHT", "A"] if st.pose == 79 else (["RIGHT", "B"] if st.samus_x < 448 else [])
+        if f % 2 == 0:
+            keys.append("SELECT" if st.selected_item < 2 else "Y")
+        hold(session, 1, *keys, reason=f"{label}_sel_s")
 
-    st = session.state
-    door_cap = 0x10002 + 2 * (22 * 32 + 30)
-    door_spec = BeamSpec(
-        room=ROOM_KRAID_EYE,
-        guide=((st.samus_x, st.samus_y), (455, 395), (480, 395), (496, 395)),
-        chords=with_pumps((
-            "-", "L", "R", "A", "R+B", "L+B", "R+A", "R+B+A",
-            "R+X", "R+B+X", "R+A+X", "R+B+A+X", "X", "R+r+X", "R+B+r+X",
-        )),
-        goal="door",
-        goal_x=(472, 512),
-        goal_y=(350, 420),
-        chunk=2,
-        width=200,
-        per_cell=26,
-        tube=90.0,
-        speed_weight=12.0,
-        no_damage=True,
-        max_frames=70,
-        extra_frames=4,
-        watch=((eye_pid_addr, 1), (door_cap, 0x1000), (0x0CCE, 1)),
-        reward=((eye_pid_addr, 1, 0, 80.0), (door_cap, 0x1000, 0, 250.0)),
-    )
+    # Fast local lookahead for the earliest Super shot landing on 0xD8D7 and
+    # the fastest running-start Wave-beam door entry; reuse one fastcore env.
+    from super_metroid.routes.skills.beam import chord as _chord
+
+    def _mask(text: str) -> int:
+        row = _chord(text)
+        m = 0
+        for idx in range(12):
+            if row[idx]:
+                m |= 1 << idx
+        return m
+
+    m_none = 0
+    m_l = _mask("L")
+    m_r = _mask("R")
+    m_lb = _mask("L+B")
+    m_rb = _mask("R+B")
+    m_ra = _mask("R+A")
+    m_rx = _mask("R+X")
+
+    def _u16_wram(wram: memoryview, addr: int) -> int:
+        return int.from_bytes(wram[addr:addr + 2], "little")
+
+    def _door_step_keys(
+        t: int, x: int, y: int, vd: int, facing: int, jcnt: int,
+        back_x: int, run_w: int, shot_w: int,
+    ) -> tuple[list[str], int]:
+        if t < run_w:
+            if back_x >= 444:
+                if y > 398:
+                    if x > 436 and vd == 0:
+                        return ["LEFT"], jcnt
+                    if vd == 0 and jcnt == 0:
+                        jcnt = 10
+                    if jcnt > 0:
+                        return ["RIGHT", "A"], jcnt - 1
+                    return ["RIGHT"], jcnt
+                if x > back_x + 2:
+                    return ["LEFT"], jcnt
+                if x < back_x - 2:
+                    return ["RIGHT"], jcnt
+                return (["RIGHT"] if facing != 8 else []), jcnt
+            if x > back_x + 2:
+                return ["LEFT", "B"], jcnt
+            if x < back_x - 2:
+                return ["RIGHT"], jcnt
+            return (["RIGHT"] if facing != 8 else []), jcnt
+        keys = ["RIGHT", "B"]
+        if y > 398 and x >= 412 and vd == 0 and jcnt == 0:
+            jcnt = 10
+        if jcnt > 0:
+            jcnt -= 1
+            keys.append("A")
+        if t in (shot_w, shot_w + 1) or (t >= shot_w + 8 and (t - shot_w) % 6 == 0):
+            keys.append("X")
+        return keys, jcnt
+
+    best_fire_t: int | None = None
+    best_door_params: tuple[int, int, int] | None = None
+    search_env = None
     try:
-        return play_door_leg(session, (door_spec,), ROOM_KRAID, label=f"{label}_door", keep=6)
-    except TimeoutError:
-        return _open_eye_and_enter(session, label)
+        if not hasattr(env.em, "step_mask"):
+            search_env = make_search_env()
+            search_env.reset()
+        look_env = search_env if search_env is not None else env
+        fast_step = hasattr(look_env.em, "step_mask") and hasattr(look_env, "wram")
+
+        snap_sel = env.em.get_state()
+        best_hit_f = 999
+        for fire_t in range(0, 22):
+            look_env.em.set_state(snap_sel)
+            if fast_step:
+                w = look_env.wram
+                for t in range(min(34, best_hit_f)):
+                    pose = _u16_wram(w, 0x0A1C)
+                    sm = _u16_wram(w, 0x09CA)
+                    m = m_ra if (pose == 79 and t < fire_t) else m_r
+                    if t in (fire_t, fire_t + 1) and sm == s0:
+                        m |= m_rx
+                    look_env.em.step_mask(m)
+                    if _u16_wram(w, eye_ip_addr) >= 0xD8D7 and _u16_wram(w, 0x09CA) == s0 - 1:
+                        if t + 1 < best_hit_f:
+                            best_hit_f = t + 1
+                            best_fire_t = fire_t
+                        break
+            else:
+                look_env.data.update_ram()
+                probe = RolloutSession(look_env)
+                for t in range(min(34, best_hit_f)):
+                    pst = probe.state
+                    pkeys = ["RIGHT", "A"] if (pst.pose == 79 and t < fire_t) else ["RIGHT"]
+                    if t in (fire_t, fire_t + 1) and pst.super_missiles == s0:
+                        pkeys.append("X")
+                    hold(probe, 1, *pkeys, reason="probe_eye")
+                    if read_wram_u16(look_env, eye_ip_addr) >= 0xD8D7 and probe.state.super_missiles == s0 - 1:
+                        if t + 1 < best_hit_f:
+                            best_hit_f = t + 1
+                            best_fire_t = fire_t
+                        break
+        if search_env is None:
+            env.em.set_state(snap_sel)
+            if not hasattr(env, "wram"):
+                env.data.update_ram()
+
+        if best_fire_t is not None:
+            for t in range(34):
+                st = session.state
+                keys = ["RIGHT", "A"] if (st.pose == 79 and t < best_fire_t) else ["RIGHT"]
+                if t in (best_fire_t, best_fire_t + 1) and st.super_missiles == s0:
+                    keys.append("X")
+                hold(session, 1, *keys, reason=f"{label}_super")
+                if read_wram_u16(env, eye_ip_addr) >= 0xD8D7:
+                    break
+        else:
+            st = session.state
+            shoot_spec = BeamSpec(
+                room=ROOM_KRAID_EYE,
+                guide=((st.samus_x, st.samus_y), (448, 395), (456, 395)),
+                chords=(
+                    "-", "R", "L", "A", "U", "R+B", "R+A", "R+B+A",
+                    "R+X", "R+B+X", "X", "U+X", "R+r+X", "R+l+X", "R+B+r+X", "R+U",
+                ),
+                goal="region",
+                goal_x=(350, 472),
+                goal_y=(320, 418),
+                goal_words=((eye_ip_addr, 0xD8D7, 1), (0x09CA, 1, s0 - 1)),
+                chunk=2,
+                width=200,
+                per_cell=26,
+                tube=120.0,
+                speed_weight=4.0,
+                no_damage=True,
+                max_frames=60,
+                extra_frames=0,
+                watch=((0x09CA, 1), (eye_ip_addr, 1), (0x0CCE, 1)),
+                reward=(
+                    (0x09CA, 1, s0 - 1, 60.0),
+                    (eye_ip_addr, 0xD846, 1, 80.0),
+                    (eye_ip_addr, 0xD8D7, 1, 500.0),
+                ),
+                need=((0x09CA, 1, s0), (0x09CA, 1, s0 - 1)),
+            )
+            play_beam(session, shoot_spec, label=f"{label}_shoot")
+
+        for f in range(8):
+            if session.state.selected_item == 0:
+                break
+            hold(session, 1, *(("Y",) if f % 2 == 0 else ()), reason=f"{label}_cancel")
+
+        # Fast running-start Wave-beam door lookahead (typically 94f from 0xD8D7
+        # to door transition, ~0.05s wall time on fastcore).
+        snap_d8 = env.em.get_state()
+        door_candidates = (
+            (428, 40, 60),
+            (428, 42, 62),
+            (428, 44, 62),
+            (428, 46, 64),
+            (428, 48, 66),
+            (428, 52, 66),
+            (444, 60, 64),
+            (452, 66, 66),
+        )
+        best_door_f = 106
+        for back_x, run_w, shot_w in door_candidates:
+            look_env.em.set_state(snap_d8)
+            jcnt = 0
+            if fast_step:
+                w = look_env.wram
+                for t in range(best_door_f):
+                    if _u16_wram(w, 0x079B) == ROOM_KRAID or _u16_wram(w, 0x0998) in (9, 10, 11):
+                        best_door_f = t
+                        best_door_params = (back_x, run_w, shot_w)
+                        break
+                    x = _u16_wram(w, 0x0AF6)
+                    y = _u16_wram(w, 0x0AFA)
+                    vd = _u16_wram(w, 0x0B36)
+                    facing = _u16_wram(w, 0x0A1E)
+                    if t < run_w:
+                        if back_x >= 444:
+                            if y > 398:
+                                if x > 436 and vd == 0:
+                                    m = m_l
+                                else:
+                                    if vd == 0 and jcnt == 0:
+                                        jcnt = 10
+                                    if jcnt > 0:
+                                        jcnt -= 1
+                                        m = m_ra
+                                    else:
+                                        m = m_r
+                            elif x > back_x + 2:
+                                m = m_l
+                            elif x < back_x - 2:
+                                m = m_r
+                            else:
+                                m = m_r if facing != 8 else m_none
+                        else:
+                            if x > back_x + 2:
+                                m = m_lb
+                            elif x < back_x - 2:
+                                m = m_r
+                            else:
+                                m = m_r if facing != 8 else m_none
+                    else:
+                        m = m_rb
+                        if y > 398 and x >= 412 and vd == 0 and jcnt == 0:
+                            jcnt = 10
+                        if jcnt > 0:
+                            jcnt -= 1
+                            m |= m_ra
+                        if t in (shot_w, shot_w + 1) or (t >= shot_w + 8 and (t - shot_w) % 6 == 0):
+                            m |= m_rx
+                    look_env.em.step_mask(m)
+            else:
+                look_env.data.update_ram()
+                probe = RolloutSession(look_env)
+                for t in range(best_door_f):
+                    pst = probe.state
+                    if pst.room_id == ROOM_KRAID or pst.door_transition:
+                        best_door_f = t
+                        best_door_params = (back_x, run_w, shot_w)
+                        break
+                    pkeys, jcnt = _door_step_keys(
+                        t, pst.samus_x, pst.samus_y, pst.vertical_direction,
+                        8 if pst.facing_right else 4, jcnt, back_x, run_w, shot_w,
+                    )
+                    hold(probe, 1, *pkeys, reason="probe_door")
+        if search_env is None:
+            env.em.set_state(snap_d8)
+            if not hasattr(env, "wram"):
+                env.data.update_ram()
+    finally:
+        if search_env is not None:
+            search_env.close()
+
+    if best_door_params is not None:
+        back_x, run_w, shot_w = best_door_params
+        jcnt = 0
+        for t in range(115):
+            st = session.state
+            if st.room_id == ROOM_KRAID or st.door_transition:
+                break
+            keys, jcnt = _door_step_keys(
+                t, st.samus_x, st.samus_y, st.vertical_direction,
+                8 if st.facing_right else 4, jcnt, back_x, run_w, shot_w,
+            )
+            hold(session, 1, *keys, reason=f"{label}_door")
+        for _ in range(300):
+            st = session.state
+            if st.room_id == ROOM_KRAID and st.game_state == 8 and not st.door_transition:
+                return st
+            hold(session, 1, reason=f"{label}_settle")
+
+    return _open_eye_and_enter(session, label)
 
 
 def play_eye_to_kraid_reactive(session: ControllerSession) -> SuperMetroidState:
@@ -1140,7 +1329,10 @@ def _open_eye_and_enter(session: ControllerSession, label: str) -> SuperMetroidS
             hold(session, 1, reason=f"{label}_settle")
             continue
         if st.samus_y > 400:
-            hold(session, 1, "RIGHT", "B", *(("A",) if f % 20 < 14 else ()), reason=f"{label}_up")
+            if st.samus_x > 436 and st.vertical_direction == 0:
+                hold(session, 1, "LEFT", reason=f"{label}_lip")
+            else:
+                hold(session, 1, "RIGHT", "B", *(("A",) if f % 20 < 14 else ()), reason=f"{label}_up")
         elif _eye_alive():
             # Stay at x=448..458 (avoiding lip-pin pose 137) and pulse beam as eye finishes dying.
             keys = []

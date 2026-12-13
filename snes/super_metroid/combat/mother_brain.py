@@ -670,10 +670,14 @@ def play_mother_brain_phase12_v8_fast_entry(session: ControllerSession) -> Super
 
 def _lookahead_hyper_kill(
     session: ControllerSession, hp_address: int, *,
-    horizon: int = 38, home: int = 152, health_weight: float = 0.04, timeout_frames: int = 2200,
+    horizon: int = 38, home: int = 152, health_weight: float = 0.12, timeout_frames: int = 2200,
 ) -> int:
     """Play each Hyper shot along the soonest-hitting input; return lookahead restores."""
-    env = session.env
+    from super_metroid.dev.common import make_search_env
+
+    live_env = session.env
+    search_env = None if hasattr(live_env, "wram") else make_search_env()
+    env = search_env if search_env is not None else live_env
     steer_specs: tuple[tuple[tuple[str, ...], int], ...] = (
         ((), 3),
         (("LEFT",), 3),
@@ -690,50 +694,59 @@ def _lookahead_hyper_kill(
             *(("X",) if i % 2 == phase else ()),
         ) for i in range(horizon)])
     restores = spent = 0
-    hp = _mb_u16(_mb_wram7e(env), hp_address)
-    while hp:
-        if spent >= timeout_frames:
-            raise TimeoutError("Hyper Beam did not defeat Mother Brain")
-        snapshot = env.em.get_state()
-        health = _mb_u16(_mb_wram7e(env), ADDR_HEALTH)
-        # Preserve enough energy for the Tourian escape Climb shinespark (~150 HP).
-        min_hp = 215 if health > 235 else (80 if health > 120 else 1)
-        best = None  # (rank, frames to use, inputs, hit)
-        for inputs in options:
-            env.em.set_state(snapshot)
-            restores += 1
-            limit = horizon if best is None or best[0][0] else min(horizon, best[1] + 2)
-            hit = 0
-            for i, action in enumerate(inputs[:limit]):
-                env.em.set_button_mask(action, 0)
-                env.em.step()
-                if _mb_u16(_mb_wram7e(env), hp_address) < hp:
-                    hit = i + 1
+    hp = _mb_u16(_mb_wram7e(live_env), hp_address)
+    try:
+        while hp:
+            if spent >= timeout_frames:
+                raise TimeoutError("Hyper Beam did not defeat Mother Brain")
+            snapshot = live_env.em.get_state()
+            if search_env is not None:
+                search_env.em.set_state(snapshot)
+                snapshot = search_env.em.get_state()
+            health = _mb_u16(_mb_wram7e(env), ADDR_HEALTH)
+            # Preserve enough energy for the Tourian escape Climb shinespark (~150 HP + safety margin).
+            high_floor = 310 if health > 325 else (215 if health > 235 else (80 if health > 120 else 1))
+            min_hp = 215 if health > 235 else (80 if health > 120 else 1)
+            best = None  # (rank, frames to use, inputs, hit)
+            for inputs in options:
+                env.em.set_state(snapshot)
+                restores += 1
+                limit = horizon if best is None or best[0][0] or best[0][1] else min(horizon, int(best[0][2]) + 1)
+                hit = 0
+                for i, action in enumerate(inputs[:limit]):
+                    env.em.set_button_mask(action, 0)
+                    env.em.step()
+                    if _mb_u16(_mb_wram7e(env), hp_address) < hp:
+                        hit = i + 1
+                        break
+                wram = _mb_wram7e(env)
+                left = _mb_u16(wram, ADDR_HEALTH)
+                if left < min_hp:
+                    continue
+                sx_now = _mb_u16(wram, ADDR_SAMUS_X)
+                used = hit or horizon
+                cost = used + health_weight * (health - left) + 0.05 * abs(sx_now - home)
+                rank = (0 if left >= high_floor else 1, 0 if hit else 1, cost)
+                if best is None or rank < best[0]:
+                    best = (rank, used, inputs, hit)
+                if hit and hit <= 19 and left == health and abs(sx_now - home) <= 45:
                     break
-            wram = _mb_wram7e(env)
-            left = _mb_u16(wram, ADDR_HEALTH)
-            if left < min_hp:
-                continue
-            sx_now = _mb_u16(wram, ADDR_SAMUS_X)
-            used = hit or horizon
-            cost = used + health_weight * (health - left) + 0.05 * abs(sx_now - home)
-            rank = (0 if hit else 1, cost)
-            if best is None or rank < best[0]:
-                best = (rank, used, inputs, hit)
-            if hit and hit <= 19 and left == health and abs(sx_now - home) <= 45:
-                break
-        env.em.set_state(snapshot)
-        env.data.update_ram()
-        if best is None:
-            raise RuntimeError("no Mother Brain lookahead candidate survives")
-        for action in best[2][: best[1] if best[3] else 5]:
-            session.step(action, "mother_brain_closeout_lookahead")
-            spent += 1
-            if session.state.health <= 0 or session.state.phase is GameplayPhase.DEATH_OR_GAME_OVER:
-                raise RuntimeError("Samus died during Mother Brain closeout")
-            if _mb_u16(_mb_wram7e(env), hp_address) == 0:
-                break
-        hp = _mb_u16(_mb_wram7e(env), hp_address)
+            if search_env is None:
+                live_env.em.set_state(snapshot)
+                live_env.data.update_ram()
+            if best is None:
+                raise RuntimeError("no Mother Brain lookahead candidate survives")
+            for action in best[2][: best[1] if best[3] else 5]:
+                session.step(action, "mother_brain_closeout_lookahead")
+                spent += 1
+                if session.state.health <= 0 or session.state.phase is GameplayPhase.DEATH_OR_GAME_OVER:
+                    raise RuntimeError("Samus died during Mother Brain closeout")
+                if _mb_u16(_mb_wram7e(live_env), hp_address) == 0:
+                    break
+            hp = _mb_u16(_mb_wram7e(live_env), hp_address)
+    finally:
+        if search_env is not None:
+            search_env.close()
     return restores
 
 
@@ -829,7 +842,7 @@ def _mb_escape_step(
         or state.vertical_direction == 1
         or (fall_frames >= 2 and not jump_held)
     )
-    fire = x < 85 and y <= 155 and frame % (10 if prepos else 8) == 0
+    fire = x < 85 and y <= 155 and frame % 4 == 0
     if prepos and x <= 24 and y <= 142:
         step("LEFT", *(("X",) if fire else ()))  # type: ignore[operator]
     else:
@@ -1505,6 +1518,9 @@ def play_mb1_standing_r(session: ControllerSession) -> SuperMetroidState:
             want_sel = WEAPON_MISSILES
         elif s.super_missiles > 0:
             want_sel = WEAPON_SUPERS
+        elif any((_mb_u16(_mb_wram7e(env), 0x0C18 + 2 * j) & 0x0F00) in (0x0100, 0x0200) for j in range(5)):
+            hold(session, 1, "R", reason="mb_mb1_wait_flight")
+            continue
         else:
             raise RuntimeError(f"mother_brain[mb1]: out of ammo (gh={gh}, mb_hp={hp})")
         if s.selected_item != want_sel:
@@ -1767,9 +1783,15 @@ def play_mb2_wide(session: ControllerSession) -> tuple[int, int, int, int]:
 
 def play_mb2_adaptive(session: ControllerSession, *, wide_shots: bool = False) -> tuple[int, int, int, int]:
     """High-cadence adaptive MB2 (works with Plasma or Spazer, Space Jump or Hi-Jump) -> Rainbow Kneel."""
-    env = session.env
+    from super_metroid.dev.common import make_search_env
+
+    live_env = session.env
     f0 = session.frame
-    mb2_entry_snap = env.em.get_state()
+    mb2_entry_snap = live_env.em.get_state()
+    search_env = None if hasattr(live_env, "wram") else make_search_env()
+    env = search_env if search_env is not None else live_env
+    if search_env is not None:
+        search_env.em.set_state(mb2_entry_snap)
     buf: list[np.ndarray] = []
     ckpts: list[tuple[int, bytes, int]] = []
     rewinds_at: set[int] = set()
@@ -1783,162 +1805,168 @@ def play_mb2_adaptive(session: ControllerSession, *, wide_shots: bool = False) -
         env.em.step()
         buf.append(action)
 
-    for _ in range(12_000):
-        sx, sy, cur_e, vdir, pose, face, charge, mhp, _, _ = _read_mb2_fast(env)
-        if mhp == 0:
-            break
-        if cur_e <= 0:
-            raise RuntimeError(f"mother_brain[mb2]: Samus died at ({sx},{sy})")
-        if cur_e < last_e:
-            need_rewind = cur_e < hp_floor
-            hit_loss = last_e - cur_e
-            if need_rewind:
-                rewound = False
-                for idx_c, snap_c, e_c in reversed(ckpts):
-                    age = len(buf) - idx_c
-                    if not (30 <= age <= 220) or idx_c in rewinds_at or e_c < last_e:
-                        continue
-                    rewinds_at.add(idx_c)
-                    best_ev: tuple[int, int] | None = None
-                    for ev_i, ev_acts in enumerate(_MB2_REWIND_ACTS):
-                        env.em.set_state(snap_c)
-                        loss_ev, _, _, _, _ = _mb2_rollout_fast(env, ev_acts, horizon=len(ev_acts) + 35)
-                        if best_ev is None or loss_ev < best_ev[0]:
-                            best_ev = (loss_ev, ev_i)
-                        if loss_ev == 0:
-                            break
-                    if best_ev is not None and best_ev[0] < hit_loss and (cur_e > 300 or e_c - best_ev[0] > 300):
-                        env.em.set_state(snap_c)
-                        buf = buf[:idx_c]
-                        ckpts = [c for c in ckpts if c[0] <= idx_c]
-                        for action in _MB2_REWIND_ACTS[best_ev[1]]:
-                            _step_buf(action)
-                            if _read_mb2_fast(env)[7] == 0:
+    try:
+        for _ in range(12_000):
+            sx, sy, cur_e, vdir, pose, face, charge, mhp, _, _ = _read_mb2_fast(env)
+            if mhp == 0:
+                break
+            if cur_e <= 0:
+                raise RuntimeError(f"mother_brain[mb2]: Samus died at ({sx},{sy})")
+            if cur_e < last_e:
+                need_rewind = cur_e < hp_floor
+                hit_loss = last_e - cur_e
+                if need_rewind:
+                    rewound = False
+                    for idx_c, snap_c, e_c in reversed(ckpts):
+                        age = len(buf) - idx_c
+                        if not (30 <= age <= 220) or idx_c in rewinds_at or e_c < last_e:
+                            continue
+                        rewinds_at.add(idx_c)
+                        best_ev: tuple[int, int] | None = None
+                        for ev_i, ev_acts in enumerate(_MB2_REWIND_ACTS):
+                            env.em.set_state(snap_c)
+                            loss_ev, _, _, _, _ = _mb2_rollout_fast(env, ev_acts, horizon=len(ev_acts) + 35)
+                            if best_ev is None or loss_ev < best_ev[0]:
+                                best_ev = (loss_ev, ev_i)
+                            if loss_ev == 0:
                                 break
-                        last_e = _read_mb2_fast(env)[2]
-                        check_cd = 0
-                        dodges += 1
-                        rewound = True
+                        if best_ev is not None and best_ev[0] < hit_loss and (cur_e > 300 or e_c - best_ev[0] > 300):
+                            env.em.set_state(snap_c)
+                            buf = buf[:idx_c]
+                            ckpts = [c for c in ckpts if c[0] <= idx_c]
+                            for action in _MB2_REWIND_ACTS[best_ev[1]]:
+                                _step_buf(action)
+                                if _read_mb2_fast(env)[7] == 0:
+                                    break
+                            last_e = _read_mb2_fast(env)[2]
+                            check_cd = 0
+                            dodges += 1
+                            rewound = True
+                            break
+                        if age <= 85 and cur_e > 300:
+                            break
+                    if rewound:
+                        continue
+                last_e = cur_e
+
+            if not ckpts or len(buf) - ckpts[-1][0] >= 25:
+                ckpts.append((len(buf), env.em.get_state(), cur_e))
+                if len(ckpts) > 12:
+                    ckpts.pop(0)
+
+            ai = _mb_u16(_mb_wram7e(env), _MB2_AI)
+            # Spend 3 leftover Missiles right after pre-charged shot #1 while MB2 has no projectiles
+            # (300 dmg in ~25f vs 61f charge, resuming beam charge while the 3rd Missile is in flight).
+            if (
+                wide_shots
+                and not spent_opener_missiles
+                and mhp == 17700
+                and _mb_u16(_mb_wram7e(env), 0x09C6) >= 3
+                and not _mb_active_projs(env)
+            ):
+                spent_opener_missiles = True
+                _step_buf(_mb_act("SELECT", "R"))
+                verified = 0
+                for _ in range(55):
+                    if verified >= 3 or _mb_u16(_mb_wram7e(env), 0x09C6) == 0 or _mb_active_projs(env):
                         break
-                    if age <= 85 and cur_e > 300:
-                        break
-                if rewound:
+                    if _mb_u16(_mb_wram7e(env), 0x09D2) != WEAPON_MISSILES:
+                        _step_buf(_mb_act("SELECT", "R"))
+                        continue
+                    if _mb_u16(_mb_wram7e(env), 0x0CCC) == 0 and _verify_standing_r_shot(
+                        env, expect_glass=False, is_super=False
+                    ):
+                        _step_buf(_mb_act("R", "X"))
+                        verified += 1
+                    else:
+                        _step_buf(_mb_act("R"))
+                _step_buf(_mb_act("Y", "R", "X"))
+                continue
+
+            vulnerable = (len(buf) >= 580 and ai in (0x8EAA, 0x8EF5, 0x8F14, 0x8F33)) or ai >= 0xB605
+            # Fire fully charged shots aggressively BEFORE falling into long dodge chains!
+            if shot_cd > 0:
+                shot_cd -= 1
+            elif wide_shots and vulnerable and charge >= 60 and mhp <= 300:
+                plan = _mb2_plan_kill(env)
+                if plan is None:  # no candidate keeps E > 305: take any hitting shot
+                    _, pat = _find_mb2_shot_wide(env, vdir, face)
+                    plan = (0, 0, pat) if pat is not None else None
+                if plan is not None:
+                    to_rainbow, wait, pat = plan
+                    print(f"[mb2_kill] wait {wait}f then shot; Rainbow charge in {to_rainbow}f", flush=True)
+                    for _ in range(wait):
+                        sx, sy, _, vdir, pose, face, _, _, _, _ = _read_mb2_fast(env)
+                        _step_buf(_mb2_reactive_act(sx, sy, vdir, pose, face, _mb_active_projs(env)))
+                    for action in pat:
+                        _step_buf(action)
+                    shots += 1
+                    shot_cd = 2
                     continue
-            last_e = cur_e
-
-        if not ckpts or len(buf) - ckpts[-1][0] >= 25:
-            ckpts.append((len(buf), env.em.get_state(), cur_e))
-            if len(ckpts) > 12:
-                ckpts.pop(0)
-
-        ai = _mb_u16(_mb_wram7e(env), _MB2_AI)
-        # Spend 3 leftover Missiles right after pre-charged shot #1 while MB2 has no projectiles
-        # (300 dmg in ~25f vs 61f charge, resuming beam charge while the 3rd Missile is in flight).
-        if (
-            wide_shots
-            and not spent_opener_missiles
-            and mhp == 17700
-            and _mb_u16(_mb_wram7e(env), 0x09C6) >= 3
-            and not _mb_active_projs(env)
-        ):
-            spent_opener_missiles = True
-            _step_buf(_mb_act("SELECT", "R"))
-            verified = 0
-            for _ in range(55):
-                if verified >= 3 or _mb_u16(_mb_wram7e(env), 0x09C6) == 0 or _mb_active_projs(env):
-                    break
-                if _mb_u16(_mb_wram7e(env), 0x09D2) != WEAPON_MISSILES:
-                    _step_buf(_mb_act("SELECT", "R"))
-                    continue
-                if _mb_u16(_mb_wram7e(env), 0x0CCC) == 0 and _verify_standing_r_shot(
-                    env, expect_glass=False, is_super=False
-                ):
-                    _step_buf(_mb_act("R", "X"))
-                    verified += 1
-                else:
-                    _step_buf(_mb_act("R"))
-            _step_buf(_mb_act("Y", "R", "X"))
-            continue
-
-        vulnerable = (len(buf) >= 580 and ai in (0x8EAA, 0x8EF5, 0x8F14, 0x8F33)) or ai >= 0xB605
-        # Fire fully charged shots aggressively BEFORE falling into long dodge chains!
-        if shot_cd > 0:
-            shot_cd -= 1
-        elif wide_shots and vulnerable and charge >= 60 and mhp <= 300:
-            plan = _mb2_plan_kill(env)
-            if plan is None:  # no candidate keeps E > 305: take any hitting shot
+                shot_cd = 3
+            elif wide_shots and vulnerable and charge >= 60:
                 _, pat = _find_mb2_shot_wide(env, vdir, face)
-                plan = (0, 0, pat) if pat is not None else None
-            if plan is not None:
-                to_rainbow, wait, pat = plan
-                print(f"[mb2_kill] wait {wait}f then shot; Rainbow charge in {to_rainbow}f", flush=True)
-                for _ in range(wait):
-                    sx, sy, _, vdir, pose, face, _, _, _, _ = _read_mb2_fast(env)
-                    _step_buf(_mb2_reactive_act(sx, sy, vdir, pose, face, _mb_active_projs(env)))
-                for action in pat:
-                    _step_buf(action)
-                shots += 1
-                shot_cd = 2
-                continue
-            shot_cd = 3
-        elif wide_shots and vulnerable and charge >= 60:
-            _, pat = _find_mb2_shot_wide(env, vdir, face)
-            if pat is not None:
-                for action in pat:
-                    _step_buf(action)
-                shots += 1
-                shot_cd = 2
-                continue
-            shot_cd = 3
-        elif vulnerable and charge >= 60 and face == 4 and (vdir == 0 or sy <= 188):
-            _, pat = _find_mb2_hitting_shot(env, vdir)
-            if pat is not None:
-                for action in pat:
-                    _step_buf(action)
-                shots += 1
-                shot_cd = 2
-                continue
-            shot_cd = 3
-
-        projs = _mb_active_projs(env)
-        has_laser = any(pid in (MB2_LASER_BEAM_PID, MB2_LASER_CHARGE_PID) for pid, _, _ in projs)
-        if len(projs) != prev_n_projs or has_laser:
-            check_cd = 0
-        prev_n_projs = len(projs)
-
-        if projs and check_cd <= 0:
-            snap = env.em.get_state()
-            base_loss, _, _, _, _ = _mb2_rollout_fast(env, ())
-            env.em.set_state(snap)
-            if base_loss > 0 and (cur_e - base_loss < hp_floor or base_loss >= 30):
-                best: tuple[tuple[int, int, int, int, int, int], int] | None = None
-                for idx, m_acts in enumerate(_MB2_DODGE_ACTS):
-                    loss, dealt, air, fx, chg1 = _mb2_rollout_fast(env, m_acts)
-                    env.em.set_state(snap)
-                    key = (loss, -dealt, -(chg1 >= 60), -chg1 // 10, air // 15, abs(fx - _MB_TARGET_X))
-                    if best is None or key < best[0]:
-                        best = (key, idx)
-                    if loss == 0 and air == 0 and chg1 >= 60 and abs(fx - _MB_TARGET_X) <= 12:
-                        break
-                if best is not None and best[0][0] < base_loss:
-                    dodges += 1
-                    commit = 2 if charge >= 55 else (_MB2_DODGE_COMMIT if best[0][0] == 0 else 2)
-                    for act in _MB2_DODGE_ACTS[best[1]][:commit]:
-                        _step_buf(act)
-                    check_cd = 0
+                if pat is not None:
+                    for action in pat:
+                        _step_buf(action)
+                    shots += 1
+                    shot_cd = 2
                     continue
+                shot_cd = 3
+            elif vulnerable and charge >= 60 and face == 4 and (vdir == 0 or sy <= 188):
+                _, pat = _find_mb2_hitting_shot(env, vdir)
+                if pat is not None:
+                    for action in pat:
+                        _step_buf(action)
+                    shots += 1
+                    shot_cd = 2
+                    continue
+                shot_cd = 3
+
+            projs = _mb_active_projs(env)
+            has_laser = any(pid in (MB2_LASER_BEAM_PID, MB2_LASER_CHARGE_PID) for pid, _, _ in projs)
+            if len(projs) != prev_n_projs or has_laser:
+                check_cd = 0
+            prev_n_projs = len(projs)
+
+            if projs and check_cd <= 0:
+                snap = env.em.get_state()
+                base_loss, _, _, _, _ = _mb2_rollout_fast(env, ())
+                env.em.set_state(snap)
+                if base_loss > 0 and (cur_e - base_loss < hp_floor or base_loss >= 30):
+                    best: tuple[tuple[int, int, int, int, int, int], int] | None = None
+                    for idx, m_acts in enumerate(_MB2_DODGE_ACTS):
+                        loss, dealt, air, fx, chg1 = _mb2_rollout_fast(env, m_acts)
+                        env.em.set_state(snap)
+                        key = (loss, -dealt, -(chg1 >= 60), -chg1 // 10, air // 15, abs(fx - _MB_TARGET_X))
+                        if best is None or key < best[0]:
+                            best = (key, idx)
+                        if loss == 0 and air == 0 and chg1 >= 60 and abs(fx - _MB_TARGET_X) <= 12:
+                            break
+                    if best is not None and best[0][0] < base_loss:
+                        dodges += 1
+                        commit = 2 if charge >= 55 else (_MB2_DODGE_COMMIT if best[0][0] == 0 else 2)
+                        for act in _MB2_DODGE_ACTS[best[1]][:commit]:
+                            _step_buf(act)
+                        check_cd = 0
+                        continue
+                else:
+                    check_cd = 2
             else:
-                check_cd = 2
+                check_cd = max(0, check_cd - 1)
+
+            sx, sy, _, vdir, pose, face, _, _, _, _ = _read_mb2_fast(env)
+            _step_buf(_mb2_reactive_act(sx, sy, vdir, pose, face, projs))
         else:
-            check_cd = max(0, check_cd - 1)
+            if search_env is None:
+                live_env.em.set_state(mb2_entry_snap)
+                live_env.data.update_ram()
+            raise TimeoutError(f"mother_brain[mb2]: timed out (hp={_mb_head_hp(env)})")
+    finally:
+        if search_env is not None:
+            search_env.close()
 
-        sx, sy, _, vdir, pose, face, _, _, _, _ = _read_mb2_fast(env)
-        _step_buf(_mb2_reactive_act(sx, sy, vdir, pose, face, projs))
-    else:
-        env.em.set_state(mb2_entry_snap)
-        env.data.update_ram()
-        raise TimeoutError(f"mother_brain[mb2]: timed out (hp={_mb_head_hp(env)})")
-
+    env = live_env
     env.em.set_state(mb2_entry_snap)
     env.data.update_ram()
     for action in buf:
@@ -2015,6 +2043,13 @@ def play_mother_brain_full(
     mb3_f0 = session.frame
     play_mother_brain_closeout(session, lookahead=closeout_lookahead)
     mb3_frames = session.frame - mb3_f0
+    total_frames = session.frame - start_f
+    print(
+        f"[mb_full] stage1={stage1_frames}f mb1={mb1_frames}f mb2={mb2_frames}f "
+        f"rainbow={rainbow_frames - stage1_frames - mb1_frames - mb2_frames}f "
+        f"mb3={mb3_frames}f total={total_frames}f E={session.state.health}",
+        flush=True,
+    )
 
     return MotherBrainFullResult(
         zeb1_frames=zeb1_frames, zeb1_hp=zeb1_hp,
@@ -2025,7 +2060,7 @@ def play_mother_brain_full(
         mb2_dodges=dodges, mb2_shots=shots,
         rainbow_frames=rainbow_frames, rainbow_hp=rainbow_hp,
         mb3_frames=mb3_frames, final_hp=session.state.health,
-        total_frames=session.frame - start_f,
+        total_frames=total_frames,
     )
 
 

@@ -331,6 +331,7 @@ class DraygonCleanConfig:
     allow_beam_exit: bool = True
     skip_intro: bool = False
     max_goop_bx: int = 425
+    fast_stand_s3: bool = False
 
 
 @dataclass(frozen=True)
@@ -772,7 +773,7 @@ def _clear_intro_turrets(session: ControllerSession, *, break_br: bool, min_miss
                 _guard_turret_shot(session, ("RIGHT", "B") if session.state.samus_x < 130 else (("LEFT", "B") if session.state.samus_x > 160 else ()), 1, "draygon_intro_wait")
 
 
-def _do_short_charge(session: ControllerSession, direction: str) -> bool:
+def _do_short_charge(session: ControllerSession, direction: str, *, fast_stand: bool = False) -> bool:
     env = session.env
     _fast_stand(session)
     for _ in range(45):
@@ -805,13 +806,28 @@ def _do_short_charge(session: ControllerSession, direction: str) -> bool:
             _morph_dodge_swoop(session); return False
         hold(session, 1, *btns, reason="draygon_short_charge")
     timer = _u16(env.get_ram(), 0x0A68)
-    _fast_stand(session)
+    (_fast_stand_now if fast_stand else _fast_stand)(session)
     return timer > 0 and _u16(env.get_ram(), 0x0A68) > 0
 
 
-def _launch_horizontal_spark(session: ControllerSession, spark_dir: str, target_y: int) -> int:
+def _fast_stand_now(session: ControllerSession) -> None:
+    """Stand from crouch/morph in 2 frames by edge-toggling UP."""
+    for _ in range(6):
+        st = session.state
+        if st.pose not in _MORPH_POSES and st.pose not in _CROUCH_POSES and st.samus_y <= DRAYGON_FLOOR_Y:
+            return
+        hold(session, 1, "UP", reason="draygon_fstand")
+        st = session.state
+        if st.pose not in _MORPH_POSES and st.pose not in _CROUCH_POSES and st.samus_y <= DRAYGON_FLOOR_Y:
+            return
+        hold(session, 1, reason="draygon_fstand")
+
+
+def _launch_horizontal_spark(
+    session: ControllerSession, spark_dir: str, target_y: int, *, fast_stand: bool = False,
+) -> int:
     env, hp0, want_right = session.env, _u16(session.env.get_ram(), 0x0F8C), (spark_dir == "RIGHT")
-    _fast_stand(session)
+    (_fast_stand_now if fast_stand else _fast_stand)(session)
     for _ in range(8):
         if bool(_u16(env.get_ram(), 0x0A1E) & 0x08) == want_right: break
         hold(session, 1, spark_dir, reason="draygon_spark_turn")
@@ -1166,7 +1182,10 @@ def play_draygon_clean_fight_and_exit(
                 if has_blue_suit(env):
                     if not blue_suit_store_spark(session):
                         continue
-                elif not _do_short_charge(session, "RIGHT" if sx <= 240 else "LEFT"):
+                elif not _do_short_charge(
+                    session, "RIGHT" if sx <= 240 else "LEFT",
+                    fast_stand=(config.fast_stand_s3 and len(spark_damages) >= 2),
+                ):
                     continue
             else:
                 _pop_goop_step(session, tick, collect_drops=True)
@@ -1273,7 +1292,10 @@ def play_draygon_clean_fight_and_exit(
                 hold(session, 1, reason="draygon_spark_hold")
                 continue
             if window is not None:
-                spark_damages.append(_launch_horizontal_spark(session, window[0], window[1] + y_off))
+                spark_damages.append(_launch_horizontal_spark(
+                    session, window[0], window[1] + y_off,
+                    fast_stand=(config.fast_stand_s3 and len(spark_damages) >= 2),
+                ))
                 min_health = min(min_health, session.state.health)
                 break
             if phase in ("swoop_lr_desc", "swoop_rl_desc") and dy >= 300 and abs(dx - sx) < 135:
@@ -1453,7 +1475,7 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
             intro_spark_frame=isf, max_goop_bx=bx, spark_plan=((y1, d1),),
         )
         for isf in (1348, 1356, 1368)
-        for y1 in (-5, 2)
+        for y1 in (-5, 2, 6)
         for d1 in (0, 4)
         for bx in (425, 442, 458)
     ]
@@ -1500,9 +1522,9 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
     s2_jobs = [
         replace(cfg, max_fight_frames=cap2, max_goop_bx=bx, spark_plan=cfg.spark_plan + ((y2, d2),))
         for cfg in top_s1
-        for bx in (442, 450, 458)
+        for bx in (442, 450, 458, 466)
         for y2 in (-16, -8, 0, 8)
-        for d2 in (0, 3, 6, 9)
+        for d2 in (0, 3, 6, 9, 12)
     ]
     s2_hits = _run_batch(s2_jobs)
     if s2_hits and s2_hits[0][0] < best_f:
@@ -1513,10 +1535,11 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
     top_s2: list[DraygonCleanConfig] = [cfg for _, _, cfg in s2_hits[:2]] if s2_hits else [best_cfg]
     cap3 = best_f + 15
     s3_jobs = [
-        replace(cfg, max_fight_frames=cap3, spark_plan=cfg.spark_plan[:2] + ((y3, d3),))
+        replace(cfg, max_fight_frames=cap3, fast_stand_s3=fs3, spark_plan=cfg.spark_plan[:2] + ((y3, d3),))
         for cfg in top_s2
-        for y3 in (-6, 0, 6, 12, 18)
-        for d3 in (0, 3, 6)
+        for fs3 in (False, True)
+        for y3 in (-10, -4, 0, 6, 12, 18)
+        for d3 in (0, 2, 4, 7)
     ]
     s3_hits = _run_batch(s3_jobs)
     if s3_hits and s3_hits[0][0] < best_f:

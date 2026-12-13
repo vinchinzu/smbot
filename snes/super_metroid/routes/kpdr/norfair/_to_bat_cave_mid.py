@@ -1036,8 +1036,13 @@ def _open_bat_door(session: ControllerSession, label: str) -> SuperMetroidState:
                 if sel_cd == 0:
                     btns.append("SELECT")
                     sel_cd = 2
-            elif st.samus_x >= 425 and st.samus_y <= 144 and st.facing == 8 and st.pose != 17:
-                btns.append("X")
+            elif st.samus_x >= 425 and 130 <= st.samus_y <= 144 and st.facing == 8 and st.pose != 17:
+                if f % 2 == 0:
+                    btns.append("X")
+                if st.samus_x >= 470:
+                    btns = [b for b in btns if b not in ("RIGHT", "B")]
+            elif st.samus_x >= 468 and 130 <= st.samus_y <= 144 and st.pose == 17:
+                btns = ["RIGHT"]
         else:
             if st.selected_item != 0:
                 btns.append("Y")
@@ -1050,4 +1055,8 @@ def _open_bat_door(session: ControllerSession, label: str) -> SuperMetroidState:
         st2 = hold(session, 1, *btns, reason=f"{label}_in")
         if not fired and st2.super_missiles < s0:
             fired = True
-    raise TimeoutError(f"{label}: Bat Cave door missed at ({session.state.samus_x},{session.state.samus_y})")
+    raise TimeoutError(
+        f"{label}: Bat Cave door missed at ({session.state.samus_x},{session.state.samus_y}) "
+        f"s0={s0} S={session.state.super_missiles} sel={session.state.selected_item} "
+        f"pose={session.state.pose} facing={session.state.facing} fired={fired}"
+    )

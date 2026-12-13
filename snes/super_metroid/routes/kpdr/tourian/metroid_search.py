@@ -22,7 +22,7 @@ import numpy as np
 from super_metroid.ram import SuperMetroidState
 from super_metroid.routes.controller_common import require_room, wait_ordinary_room
 from super_metroid.routes.runtime import ControllerSession
-from super_metroid.routes.skills.beam import chord
+from super_metroid.routes.skills.beam import chord, chord_cycle
 
 METROID_ID = 0xDD7F
 ROOM_METROID_1 = 0xDAE1
@@ -41,10 +41,13 @@ class MetroidRoom:
     door_y: tuple[int, int]
     cap: tuple[int, int, int]  # (column, row, room width in blocks) of the hatch's shot cap
     min_supers: int = 0  # Supers a clear must leave with
-    chunk: int = 8
-    width: int = 180
-    max_frames: int = 1600
-    settle: int = 4  # layers kept open after a new kill before slower paths are dropped
+    min_energy: int = 0  # minimum Energy on exit (capped to max_E - 25)
+    full_missiles: bool = False  # require M == max_M on exit
+    full_supers: bool = False  # require S == max_S on exit
+    chunk: int = 6
+    width: int = 170
+    max_frames: int = 540
+    settle: int = 6  # layers kept open after a new kill before slower paths are dropped (6*6=36f)
     jobs: int = 0
 
 
@@ -53,43 +56,84 @@ ROOMS = (
         ROOM_METROID_1, ROOM_METROID_2,
         ((1496, 139), (1300, 170), (1100, 185), (900, 190), (700, 190), (450, 170), (250, 160),
          (80, 139), (16, 139)),
-        (-16, 40), (90, 190), (1, 6, 96), min_supers=6,
+        (-16, 40), (90, 190), (1, 6, 96), min_supers=5, chunk=8, width=180, settle=4, max_frames=460,
     ),
     MetroidRoom(
         ROOM_METROID_2, ROOM_METROID_3,
-        ((216, 139), (120, 160), (60, 230), (60, 300), (120, 310), (190, 330), (200, 390), (150, 430),
-         (200, 400), (252, 376)),
-        (222, 280), (330, 430), (14, 22, 16), min_supers=8, max_frames=480,
+        ((216, 139), (176, 175), (202, 240), (195, 290), (195, 355), (202, 395), (242, 395)),
+        (222, 280), (330, 430), (14, 22, 16), min_supers=4, chunk=6, width=170, settle=6, max_frames=340,
     ),
     MetroidRoom(
         ROOM_METROID_3, ROOM_METROID_4,
         ((40, 139), (250, 150), (500, 150), (700, 170), (850, 180), (1100, 160), (1300, 150),
          (1480, 139), (1520, 139)),
-        (1495, 1560), (90, 190), (94, 6, 96), min_supers=8,
+        (1495, 1560), (90, 190), (94, 6, 96), min_supers=8, chunk=6, width=170, settle=6, max_frames=460,
     ),
     MetroidRoom(
         ROOM_METROID_4, ROOM_HOPPER,
         ((40, 139), (180, 150), (200, 220), (130, 240), (60, 260), (60, 330), (150, 340), (200, 400),
          (140, 430), (125, 460), (125, 500)),
-        (90, 170), (420, 540), (6, 30, 16), min_supers=9,
+        (90, 170), (420, 540), (6, 30, 16), min_supers=9, min_energy=350,
+        full_missiles=True, full_supers=True, chunk=6, width=170, settle=6, max_frames=440,
     ),
 )
 
-# Held for a whole chunk.
-_HOLDS = ("-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A", "D")
-# (held, tapped on the second frame): shots on every aim line, then weapon changes.
-_AIMS = ("-", "L", "R", "L+r", "R+r", "L+l", "R+l", "U", "D", "L+B", "R+B", "A", "L+A", "R+A", "A+D")
-_TAPS = tuple((held, "X") for held in _AIMS) + tuple(
-    (held, "SE") for held in ("-", "L+B", "R+B")
-) + (("-", "Y"), ("L+B", "Y"), ("R+B", "Y"))
+# Held for a whole chunk (plain dash + TAS arm-pump run cycles).
+_HOLDS = (
+    "-", "L", "R", "L+B", "R+B", "L+B/L+B+l", "R+B/R+B+l",
+    "A", "L+A", "R+A", "L+B+A", "R+B+A", "D",
+)
+# Frame 0 sets the aim pose, frame 1 fires X (essential for diagonal/up/down shots).
+_AIMS = (
+    "-", "L", "R", "L+r", "R+r", "L+l", "R+l", "U", "D",
+    "L+B", "R+B", "L+B+A", "R+B+A", "A+D",
+)
+# Combo lines: f0 aim, f1 X, f2+f4 SE (freeze + switch to Super in 1 chunk) or f3 Y (Super + cancel).
+_COMBO_HELD = ("-", "L+B", "R+B", "L+l", "R+l", "L+r", "R+r")
+
+
+def _combo_row(held: str, press: str) -> np.ndarray:
+    return chord(press if held == "-" else f"{held}+{press}")
 
 
 def macros(length: int) -> list[np.ndarray]:
-    out = [np.repeat(chord(held)[None], length, axis=0) for held in _HOLDS]
-    for held, pressed in _TAPS:
+    out: list[np.ndarray] = []
+    for held in _HOLDS:
+        cyc = chord_cycle(held)
+        out.append(np.vstack([cyc[i % len(cyc)] for i in range(length)]))
+    for held in _AIMS:
         body = np.repeat(chord(held)[None], length, axis=0)
-        body[1] = chord(pressed if held == "-" else f"{held}+{pressed}")
+        body[1] = _combo_row(held, "X")
         out.append(body)
+    for held in _COMBO_HELD:
+        # Aim (f0) + Ice shot (f1) + switch Beam -> Super (SE at f2 and f4) in 1 chunk.
+        body = np.repeat(chord(held)[None], length, axis=0)
+        body[1] = _combo_row(held, "X")
+        if length >= 5:
+            body[2] = _combo_row(held, "SE")
+            body[4] = _combo_row(held, "SE")
+        out.append(body)
+        # Aim (f0) + Super shot (f1) + cancel back to Beam (Y at f3) in 1 chunk.
+        body2 = np.repeat(chord(held)[None], length, axis=0)
+        body2[1] = _combo_row(held, "X")
+        if length >= 4:
+            body2[3] = _combo_row(held, "Y")
+        out.append(body2)
+    for held in ("-", "L+B", "R+B"):
+        # Fast Beam -> Super switch (double-SE in 1 chunk).
+        b_se2 = np.repeat(chord(held)[None], length, axis=0)
+        b_se2[1] = _combo_row(held, "SE")
+        if length >= 4:
+            b_se2[3] = _combo_row(held, "SE")
+        out.append(b_se2)
+        # Fast cancel back to Beam.
+        b_y = np.repeat(chord(held)[None], length, axis=0)
+        b_y[1] = _combo_row(held, "Y")
+        out.append(b_y)
+    # Single-SELECT fallback (e.g. if Missiles == 0 so 1 SELECT goes Beam -> Super).
+    b_se1 = np.repeat(chord("-")[None], length, axis=0)
+    b_se1[1] = chord("SE")
+    out.append(b_se1)
     return out
 
 
@@ -112,8 +156,12 @@ def features(ram: Any, spec: MetroidRoom) -> dict[str, Any]:
                          _u16(ram, base + 0x26)))
     return {
         "x": _u16(ram, 0x0AF6), "y": _u16(ram, 0x0AFA), "pose": _u16(ram, 0x0A1C),
+        "vx": _u16(ram, 0x0B42),
         "vdir": _u16(ram, 0x0B36) & 0xFF, "gs": _u16(ram, 0x0998), "room": _u16(ram, 0x079B),
-        "E": _u16(ram, 0x09C2), "M": _u16(ram, 0x09C6), "S": _u16(ram, 0x09CA), "PB": _u16(ram, 0x09CE),
+        "E": _u16(ram, 0x09C2), "max_E": _u16(ram, 0x09C4),
+        "M": _u16(ram, 0x09C6), "max_M": _u16(ram, 0x09C8),
+        "S": _u16(ram, 0x09CA), "max_S": _u16(ram, 0x09CC),
+        "PB": _u16(ram, 0x09CE),
         "selected": _u16(ram, 0x09D2), "killed": _u16(ram, 0x0E50), "need": _u16(ram, 0x0E52),
         "foes": tuple(foes), "cap": _cap_open(ram, spec), "shots": _u16(ram, 0x0CCE),
     }
@@ -140,10 +188,21 @@ def _aim_error(dx: int, dy: int) -> int:
 
 
 def score(spec: MetroidRoom, f: dict[str, Any], start: dict[str, Any]) -> float:
-    value = 5000.0 * f["killed"]
-    value += 9.0 * (f["E"] - start["E"])
-    value += 260.0 * (f["S"] - start["S"]) + 30.0 * (f["M"] - start["M"])
+    value = 5000.0 * f["killed"] + 22.0 * f.get("vx", 0.0)
+    if spec.full_missiles or spec.full_supers:
+        value += 10.0 * (f["E"] - start["E"])
+        value += 300.0 * (f["S"] - start["S"]) + 55.0 * (f["M"] - start["M"])
+    else:
+        value += 8.0 * (f["E"] - start["E"])
+        value += 240.0 * (f["S"] - start["S"]) + 28.0 * (f["M"] - start["M"])
     value -= 600.0 * max(0, spec.min_supers - f["S"])
+    if spec.full_missiles:
+        value -= 220.0 * max(0, f.get("max_M", f["M"]) - f["M"])
+    if spec.full_supers:
+        value -= 700.0 * max(0, f.get("max_S", f["S"]) - f["S"])
+    if spec.min_energy:
+        e_floor = min(spec.min_energy, f.get("max_E", f["E"]) - 25)
+        value -= 20.0 * max(0, e_floor - f["E"])
     for _slot, hp, _x, _y, frozen in f["foes"]:
         value += 3.0 * (500 - hp)
         if frozen:
@@ -153,12 +212,12 @@ def score(spec: MetroidRoom, f: dict[str, Any], start: dict[str, Any]) -> float:
         end = spec.guide[-1]
         # Guide progress cannot see a hatch open, so the shot cap earns its own points.
         value += 2500.0 * f["cap"]
-        return value + 6000.0 + 4.0 * here - 1.0 * off - 0.5 * math.hypot(end[0] - f["x"], end[1] - f["y"])
+        return value + 6000.0 + 6.0 * here - 1.0 * off - 0.5 * math.hypot(end[0] - f["x"], end[1] - f["y"])
     # The Metroid met first on the way to the hatch is the one to deal with next.
     ahead = min(f["foes"], key=lambda m: _along(spec.guide, m[2], m[3])[0])
     _slot, _hp, mx, my, frozen = ahead
     there = _along(spec.guide, mx, my)[0]
-    value += 3.0 * min(here, there)
+    value += 5.0 * min(here, there)
     dx, dy = mx - f["x"], my - (f["y"] - 6)
     value -= 3.0 * max(0.0, math.hypot(dx, dy) - 90.0)
     weapon = 2 if frozen else 0
@@ -183,11 +242,19 @@ def _build_ctx(spec: MetroidRoom) -> dict[str, Any]:
 
 
 def _is_exit(spec: MetroidRoom, f: dict[str, Any]) -> bool:
-    return (
+    if not (
         f["room"] == spec.room and f["gs"] in (9, 11) and f["killed"] >= f["need"]
         and spec.door_x[0] <= f["x"] <= spec.door_x[1] and spec.door_y[0] <= f["y"] <= spec.door_y[1]
         and f["S"] >= spec.min_supers
-    )
+    ):
+        return False
+    if spec.min_energy and f["E"] < min(spec.min_energy, f["max_E"] - 25):
+        return False
+    if spec.full_missiles and f["M"] < f["max_M"]:
+        return False
+    if spec.full_supers and f["S"] < f["max_S"]:
+        return False
+    return True
 
 
 def _restore_bytes(em: Any, blob: bytes) -> None:
@@ -322,8 +389,9 @@ def search_room(
                         # With the room clear a shot at the hatch pays off later: keep it distinct.
                         after = (f["shots"], f["cap"]) if f["killed"] >= f["need"] else ()
                         key = (f["x"] // 10, f["y"] // 14, f["pose"], f["vdir"], f["selected"], f["killed"], after,
-                               f["S"], tuple((m[0], m[1] // 100, min(m[4], 1), m[2] // 24, m[3] // 24)
-                                             for m in f["foes"]))
+                               f["S"], f["M"] // 2 if spec.full_missiles else 0,
+                               tuple((m[0], m[1] // 100, min(m[4], 1), m[2] // 24, m[3] // 24)
+                                     for m in f["foes"]))
                         cands.append((score(spec, f, first), key, f["killed"], (parent, idx, path + (idx,)), f))
                 if best is not None:
                     break
@@ -374,8 +442,13 @@ def play_metroid_room_searched(session: ControllerSession, spec: MetroidRoom) ->
     start = env.em.get_state()
     env.data.update_ram()
     first = features(env.data.memory.blocks[0x7E0000], spec)
-    # Keep ROOM_METROID_4 at min_supers=9 (drops refill Supers) so MB1 always gets M+3*S>=38.
-    eff_min_s = spec.min_supers if spec.room == ROOM_METROID_4 else min(spec.min_supers, first["S"])
+    # Keep ROOM_METROID_3 (>=8) and ROOM_METROID_4 (full) stocked so R188 always tops off S=10, M=max, E>=350.
+    if spec.room in (ROOM_METROID_3, ROOM_METROID_4):
+        eff_min_s = min(spec.min_supers, first["max_S"])
+    elif spec.room == ROOM_METROID_1:
+        eff_min_s = min(spec.min_supers, first["max_S"])
+    else:
+        eff_min_s = min(spec.min_supers, first["S"])
     spec = replace(spec, min_supers=eff_min_s)
     actions = last = None
     win_delay = 0

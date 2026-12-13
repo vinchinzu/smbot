@@ -151,7 +151,11 @@ def play_kihunter_to_moat(session: ControllerSession) -> SuperMetroidState:
 
 def play_prkd_kihunter_to_moat(session: ControllerSession) -> SuperMetroidState:
     """Climb from the elevator, bomb the yellow door, and dash into the Moat."""
+    from super_metroid.routes.controller_common import place_power_bomb
     from super_metroid.routes.kpdr.wrecked_ship.moat import (
+        _CLIMB_CHORDS,
+        _CLIMB_GUIDE,
+        _KIHUNTER_FLOOR_SHOTS,
         lay_kihunter_door_bomb,
         play_kihunter_climb,
     )
@@ -160,15 +164,62 @@ def play_prkd_kihunter_to_moat(session: ControllerSession) -> SuperMetroidState:
     label = "prkd_kihunter_to_moat"
     require_room(session, ROOM_CRATERIA_KIHUNTER, label)
     energy = session.state.health
-    play_kihunter_climb(session)
-    state = lay_kihunter_door_bomb(session)
+    try:
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_CRATERIA_KIHUNTER,
+                guide=_CLIMB_GUIDE + ((505, 171),),
+                chords=_CLIMB_CHORDS + ("R+B/R+B+l",),
+                goal="region",
+                goal_x=(494, 535),
+                goal_y=(120, 196),
+                goal_grounded=True,
+                chunk=3,
+                width=360,
+                per_cell=36,
+                tube=85.0,
+                speed_weight=8.0,
+                max_frames=360,
+                extra_frames=6,
+                no_damage=True,
+                smooth=True,
+                max_drop=40,
+                miss_cost=60.0,
+                footing_quota=0.25,
+                watch=tuple((word, 0x1000) for word in _KIHUNTER_FLOOR_SHOTS),
+                reward=tuple((word, 0x1000, 0, 60.0) for word in _KIHUNTER_FLOOR_SHOTS),
+            ),
+            label=f"{label}_climb",
+        )
+    except TimeoutError:
+        play_kihunter_climb(session)
+    if session.state.selected_item == 3 and session.state.power_bombs >= 1:
+        for _ in range(90):
+            if session.state.samus_x >= 494 and session.state.vertical_direction == 0:
+                break
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_to_pb")
+        pb0 = session.state.power_bombs
+        for btns in (("DOWN",), (), ("DOWN",), (), ("X",), ("X",)):
+            if session.state.power_bombs < pb0:
+                break
+            hold(session, 1, *btns, reason=f"{label}_fast_pb")
+        if session.state.power_bombs == pb0:
+            place_power_bomb(session, label=f"{label}_pb", cancel_beam=False)
+        for _ in range(20):
+            if not is_morph(session.state.pose):
+                break
+            hold(session, 1, "UP", "RIGHT", "B", reason=f"{label}_unmorph")
+        state = session.state
+    else:
+        state = lay_kihunter_door_bomb(session)
     play_beam(
         session,
         BeamSpec(
             room=ROOM_CRATERIA_KIHUNTER,
             guide=((state.samus_x, state.samus_y), (552, 165), (600, 122),
                    (657, 115), (705, 139), (735, 139)),
-            chords=("-", "L", "R", "R+B", "R+A", "R+B+A", "A"),
+            chords=("-", "L", "R", "R+B", "R+B/R+B+l", "R+A", "R+B+A", "A"),
             goal_x=(705, 735), goal_y=(138, 140), goal_grounded=True,
             chunk=3, width=120, per_cell=20, tube=85, no_damage=True, max_frames=210,
         ),
@@ -380,15 +431,109 @@ def _ride_caterpillar_elevator(session: ControllerSession, *, label: str, energy
     raise TimeoutError(f"{label}: Caterpillar elevator ride timed out: {session.state}")
 
 
+_CATERPILLAR_GUIDE_LOWER_FAST = (
+    (39, 1931), (78, 1895), (105, 1845), (72, 1795), (50, 1744),
+    (52, 1690), (88, 1640), (88, 1595), (58, 1552), (88, 1500),
+    (88, 1456), (88, 1405), (108, 1365),
+)
+
+
 def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMetroidState:
     """Caterpillar Room (0xA322 -> 0x962A) damage-free wall-kick climb and elevator ride."""
-    from super_metroid.routes.skills.beam import play_climb
+    from super_metroid.routes.skills.beam import BeamSpec, play_climb
 
     label = "caterpillar_to_elevator_searched"
     require_room(session, ROOM_CATERPILLAR, label)
     energy = session.state.health
     ensure_beam_ready(session, label=label)
     started = session.frame
+    env = getattr(session, "env", None)
+    if env is not None:
+        snap = env.em.get_state()
+        try:
+            from super_metroid.routes.skills.race import RolloutSession
+            import numpy as np
+
+            class _Cap(RolloutSession):
+                def __init__(self, e: Any) -> None:
+                    super().__init__(e)
+                    self.actions: list[np.ndarray] = []
+
+                def step(self, action: np.ndarray, reason: str = "") -> Any:
+                    self.actions.append(np.asarray(action, dtype=np.int8).copy())
+                    return super().step(action, reason)
+
+            cap = _Cap(env)
+            lower = BeamSpec(
+                room=ROOM_CATERPILLAR,
+                guide=_CATERPILLAR_GUIDE_LOWER_FAST,
+                chords=_CATERPILLAR_CHORDS_LOWER + ("U+L+X", "U+R+X"),
+                goal="region",
+                goal_x=(30, 165),
+                goal_y=(1335, 1415),
+                goal_grounded=False,
+                chunk=2,
+                width=320,
+                per_cell=34,
+                tube=88.0,
+                speed_weight=10.0,
+                max_frames=300,
+                extra_frames=4,
+                no_damage=True,
+                smooth=True,
+                max_drop=32,
+                miss_cost=60.0,
+                footing_quota=0.25,
+                watch=_CATERPILLAR_WATCH_LOWER,
+                reward=_CATERPILLAR_REWARD_LOWER,
+            )
+            play_climb(cap, (lower,), label=f"{label}_low")
+            st1 = cap.state
+            guide_hi = ((st1.samus_x, st1.samus_y),) + _CATERPILLAR_GUIDE_UPPER[1:]
+            upper = BeamSpec(
+                room=ROOM_CATERPILLAR,
+                guide=guide_hi,
+                chords=_CATERPILLAR_CHORDS_UPPER,
+                goal="region",
+                goal_x=(123, 133),
+                goal_y=(680, 686),
+                goal_grounded=True,
+                chunk=2,
+                width=320,
+                per_cell=34,
+                tube=100.0,
+                speed_weight=10.0,
+                max_frames=400,
+                extra_frames=4,
+                no_damage=True,
+                smooth=True,
+                max_drop=32,
+                miss_cost=60.0,
+                footing_quota=0.25,
+            )
+            snap_hi = env.em.get_state()
+            n_low = len(cap.actions)
+            try:
+                play_climb(cap, (upper,), label=f"{label}_hi")
+            except TimeoutError as exc:
+                print(f"[{label}] fast upper fallback to chunk=3: {exc}", flush=True)
+                env.em.set_state(snap_hi)
+                env.data.update_ram()
+                del cap.actions[n_low:]
+                from dataclasses import replace
+
+                _, base_upper = _caterpillar_climb_legs()
+                play_climb(cap, (replace(base_upper, guide=guide_hi, tube=100.0),), label=f"{label}_hi_fb")
+            actions = cap.actions
+            env.em.set_state(snap)
+            env.data.update_ram()
+            for act in actions:
+                session.step(act, label)
+            return _ride_caterpillar_elevator(session, label=label, energy=energy, started=started)
+        except TimeoutError as exc:
+            print(f"[{label}] fast climb fallback: {exc}", flush=True)
+            env.em.set_state(snap)
+            env.data.update_ram()
     play_climb(session, _caterpillar_climb_legs(), label=label)
     return _ride_caterpillar_elevator(session, label=label, energy=energy, started=started)
 

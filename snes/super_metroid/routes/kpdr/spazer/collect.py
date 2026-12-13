@@ -189,7 +189,7 @@ def play_prkd_spazer_collect_return(session: ControllerSession) -> SuperMetroidS
     """PRKD row 73, one leg: fast run-shoot Spazer grab, instant message close, beam exit to Below Spazer."""
     from super_metroid.routes.controller_common import is_morph
     from super_metroid.routes.kpdr.wave.searched import wait_message
-    from super_metroid.routes.skills.beam import BeamSpec, play_door_leg
+    from super_metroid.routes.skills.beam import BeamSpec, play_door_leg, with_pumps
 
     label = "prkd_spazer_fast"
     require_room(session, ROOM_SPAZER, label)
@@ -204,16 +204,18 @@ def play_prkd_spazer_collect_return(session: ControllerSession) -> SuperMetroidS
             if has_spazer(st):
                 break
             shoot = ("X",) if f % 5 == 0 else ()
-            hold(session, 1, "RIGHT", "B", *shoot, reason=f"{label}_approach")
+            pump = ("L",) if (not shoot and st.vertical_direction == 0 and f % 2 == 0) else ()
+            hold(session, 1, "RIGHT", "B", *shoot, *pump, reason=f"{label}_approach")
         if not has_spazer(session.state):
             play_spazer_collect(session)
     wait_message(session, label=f"{label}_msg", held=("LEFT", "B"))
     # Beam jump left onto the west door sill, shoot blue door, and exit straight to Below Spazer!
     st = session.state
-    chords = (
+    chords = with_pumps((
         "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
         "L+X", "L+B+X", "L+A+X", "L+A+B+X", "X",
-    )
+    ))
+    door_cap = 0x10002 + 2 * (6 * 16 + 1)
     spec = BeamSpec(
         room=ROOM_SPAZER,
         guide=((st.samus_x, st.samus_y), (110, 145), (56, 139), (16, 139)),
@@ -222,15 +224,19 @@ def play_prkd_spazer_collect_return(session: ControllerSession) -> SuperMetroidS
         goal_x=(0, 38),
         goal_y=(96, 168),
         chunk=3,
-        width=180,
-        jobs=16,
+        width=200,
+        per_cell=28,
         tube=95.0,
+        speed_weight=4.0,
         no_damage=True,
-        max_frames=180,
-        smooth=True,
+        max_frames=160,
+        extra_frames=4,
+        watch=((door_cap, 0x1000),),
+        reward=((door_cap, 0x1000, 8, 60.0), (door_cap, 0x1000, 0, 140.0)),
+        smooth=False,
     )
     try:
-        play_door_leg(session, (spec,), ROOM_BELOW_SPAZER, label=f"{label}_exit", settle_frames=240)
+        play_door_leg(session, (spec,), ROOM_BELOW_SPAZER, label=f"{label}_exit", keep=2, settle_frames=240)
     except (RuntimeError, TimeoutError):
         return play_spazer_return_to_below(session)
     # Clear the open green door edge so Below Spazer starts unobstructed.

@@ -631,7 +631,14 @@ def play_parlor_alcatraz_tas(session: ControllerSession) -> SuperMetroidState:
     """
     from super_metroid.paths import TAS_SLICE_DIR
     from super_metroid.routes.kpdr.wave.searched import block_addr, cap_open
-    from super_metroid.routes.skills.tas_follow import Finish, Follow, TasRoom, play_tas_room
+    from super_metroid.routes.skills.tas_follow import (
+        LEGAL_TRACK_CHORDS,
+        Finish,
+        Follow,
+        Replay,
+        TasRoom,
+        play_tas_room,
+    )
 
     state = session.state
     if not (
@@ -665,23 +672,44 @@ def play_parlor_alcatraz_tas(session: ControllerSession) -> SuperMetroidState:
         ),
     )
     try:
-        ref = TasRoom.load(ROOM_PARLOR, slice_dir)
-        play_tas_room(
-            session,
-            ref,
-            (
-                Follow(goal=268, max_frames=320, width=140, per_cell=16),
-                Finish(finish_legs, seeds=2, kept=2),
+        ref = TasRoom.load(ROOM_PARLOR, slice_dir).sanitized()
+        fast_plan = (
+            Follow(
+                goal=25, max_frames=65, width=140, per_cell=18, near=28.0,
+                chords=LEGAL_TRACK_CHORDS, retries=((40.0, 200, 22),),
             ),
-            dest=ROOM_TERMINATOR,
-            label="parlor_alcatraz_tas",
-            gap_weight=2.0,
-            door_limit=48,
+            Replay(goal=268, near=32.0),
+            Follow(
+                goal=276, max_frames=36, chunk=1, width=120, per_cell=16, near=28.0,
+                chords=LEGAL_TRACK_CHORDS, retries=((38.0, 180, 20),),
+            ),
+            Replay(goal=380, near=32.0),
+            Follow(
+                goal=None, max_frames=55, width=120, per_cell=16, near=32.0,
+                chords=LEGAL_TRACK_CHORDS, retries=((44.0, 180, 20),),
+            ),
         )
-        return session.state
-    except (FileNotFoundError, TimeoutError) as exc:
+        fallback_plan = (
+            Follow(goal=268, max_frames=320, width=140, per_cell=16),
+            Finish(finish_legs, seeds=2, kept=2),
+        )
+        for idx, steps in enumerate((fast_plan, fallback_plan), start=1):
+            try:
+                play_tas_room(
+                    session,
+                    ref,
+                    steps,
+                    dest=ROOM_TERMINATOR,
+                    label="parlor_alcatraz_tas",
+                    gap_weight=2.0,
+                    door_limit=48,
+                )
+                return session.state
+            except TimeoutError as exc:
+                print(f"[parlor_alcatraz_tas] plan {idx} failed: {exc}", flush=True)
+    except FileNotFoundError as exc:
         print(f"[parlor_alcatraz_tas] {exc}; falling back to play_parlor_alcatraz_beam", flush=True)
-        return play_parlor_alcatraz_beam(session)
+    return play_parlor_alcatraz_beam(session)
 
 
 __all__ = [

@@ -344,7 +344,7 @@ def play_dachora_entry_charge_fast(
                 (551, 652), (820, 652), (920, 650), (952, 745), (942, 921),
                 (950, 962), (953, 1036), (954, 1210), (953, 1375), (951, 1452),
             ),
-            chords=leg1.chords + ("R+A", "L+A", "R+X", "L+X", "R+B+X", "L+B+X", "R+B+r"),
+            chords=leg1.chords + ("R+B/R+B+l", "R+A", "L+A", "R+X", "L+X", "R+B+X", "L+B+X", "R+B+r"),
             goal_y=(1451, 1453),
             goal_grounded=True,
             no_damage=True,
@@ -364,7 +364,7 @@ def play_dachora_entry_charge_fast(
                 (780, 1451), (645, 1448), (575, 1520),
                 (588, 1595), (552, 1659),
             ),
-            chords=("L+B", "L+B+l", "L+B+r", "L+B+A", "L+A", "L", "R", "R+B", "D", "D+A", "A", "-"),
+            chords=("L+B", "L+B/L+B+l", "L+B+l", "L+B+r", "L+B+A", "L+A", "L", "R", "R+B", "D", "D+A", "A", "-"),
             goal="missiles",
             goal_items=want_missiles,
             goal_x=(530, 580),
@@ -381,14 +381,15 @@ def play_dachora_entry_charge_fast(
         leg2_post = BeamSpec(
             room=ROOM_BIG_PINK,
             guide=((552, 1659), (605, 1665), (672, 1689)),
-            chords=("R+B", "R+B+A", "R+A", "R", "A", "D", "D+A", "R+D", "L", "-"),
+            chords=("R+B", "R+B/R+B+l", "R+B+A", "R+A", "R", "A", "D", "D+A", "R+D", "L", "-"),
             goal_x=(655, 686),
             goal_y=(1670, 1695),
             goal_grounded=True,
-            chunk=3,
+            chunk=2,
             width=180,
-            per_cell=16,
+            per_cell=18,
             tube=72.0,
+            speed_weight=6.0,
             max_frames=140,
             no_damage=True,
         )
@@ -427,7 +428,7 @@ def play_dachora_entry_charge_fast(
             if read_room_tile_type(env, 105, 43) != 0xF:
                 break
             if t < 44:
-                if session.state.samus_x > bx - 24:
+                if session.state.samus_x > bx - 18:
                     hold(session, 1, "LEFT", reason=f"{label}_backoff")
                 else:
                     hold(session, 1, reason=f"{label}_fuse")
@@ -458,6 +459,78 @@ def play_dachora_entry_charge_fast(
     )
     play_beam(session, leg3, label=f"{label}_l3")
     wait_message(session, label=f"{label}_fanfare", held=("RIGHT", "B"))
+
+    # Fast TAS-followed pit climb + beam tunnel/Super-door exit (~497f vs 557f).
+    if tas_drop and session.state.super_missiles >= 1:
+        from super_metroid.paths import TAS_SLICE_DIR
+        from super_metroid.routes.skills.tas_follow import (
+            LEGAL_TRACK_CHORDS,
+            Finish,
+            Follow,
+            TasRoom,
+            play_tas_room,
+        )
+
+        exit_slice = TAS_SLICE_DIR / "charge_exit_3273M" / "9D19.json"
+        if exit_slice.exists():
+            ref_exit = TasRoom.load_file(exit_slice).sanitized()
+            ghz_cap = 0x10002 + 2 * (102 * 80 + 62)
+            supers_cur = int(session.state.super_missiles)
+            leg_tunnel = BeamSpec(
+                room=ROOM_BIG_PINK,
+                guide=((703, 1690), (676, 1689), (682, 1640), (688, 1611), (725, 1607), (785, 1618), (845, 1675)),
+                chords=("L", "L+B", "A", "R+A", "R+B+A", "R+B", "R", "R+D", "D", "D+A", "U", "U+R", "U+R+B", "-"),
+                goal_x=(835, 895),
+                goal_y=(1665, 1685),
+                goal_grounded=True,
+                chunk=2,
+                width=220,
+                per_cell=20,
+                tube=80.0,
+                speed_weight=8.0,
+                max_frames=165,
+                max_drop=80,
+                miss_cost=15.0,
+                footing_quota=0.25,
+                no_damage=True,
+            )
+            leg_door = BeamSpec(
+                room=ROOM_BIG_PINK,
+                guide=((835, 1675), (890, 1675), (960, 1675), (1008, 1675)),
+                chords=("R+B", "R+B/R+B+l", "R+B+l/R+B", "R+B+X", "R+B+SE", "R+SE", "U+R+B", "U", "R", "X", "-"),
+                goal="door",
+                goal_x=(990, 1024),
+                goal_y=(1655, 1685),
+                chunk=2,
+                width=180,
+                per_cell=20,
+                tube=64.0,
+                speed_weight=10.0,
+                max_frames=110,
+                extra_frames=6,
+                no_damage=True,
+                watch=((ghz_cap, 0x1000), (0x09D2, 1), (0x09CA, 1), (0x0B64, 8)),
+                reward=((0x09D2, 1, 2, 25.0), (ghz_cap, 0x1000, 8, 80.0), (ghz_cap, 0x1000, 0, 200.0)),
+                goal_words=((0x09CA, 1, supers_cur - 1),),
+            )
+            try:
+                play_tas_room(
+                    session,
+                    ref_exit,
+                    (
+                        Follow(goal=95, max_frames=135, width=140, per_cell=18, near=40.0, chords=LEGAL_TRACK_CHORDS, retries=((56.0, 220, 24),)),
+                        Finish((leg_tunnel, leg_door), seeds=3, kept=4),
+                    ),
+                    dest=ROOM_GHZ,
+                    label=f"{label}_tas_exit",
+                    gap_weight=2.0,
+                    door_limit=16,
+                )
+                if not (session.state.collected_beams & CHARGE_BEAM_MASK):
+                    raise RuntimeError(f"{label}: reached Green Hill Zone without Charge Beam")
+                return session.state
+            except TimeoutError as exc:
+                print(f"[{label}] TAS exit fallback: {exc}", flush=True)
 
     leg4a = BeamSpec(
         room=ROOM_BIG_PINK,

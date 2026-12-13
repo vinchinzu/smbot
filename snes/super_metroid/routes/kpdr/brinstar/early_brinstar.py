@@ -476,7 +476,7 @@ def play_dachora_to_big_pink_fast(session: ControllerSession) -> SuperMetroidSta
             if read_room_tile_type(env, 11, target_col) != 0xF:
                 break
             if t < 44:
-                hold(session, 1, *(("LEFT",) if session.state.samus_x > bx - 22 else ()), reason=f"{label}_fuse")
+                hold(session, 1, *(("LEFT",) if session.state.samus_x > bx - 18 else ()), reason=f"{label}_fuse")
             else:
                 hold(session, 1, "RIGHT", reason=f"{label}_approach")
     for _ in range(40):
@@ -618,21 +618,21 @@ def play_ghz_to_noob_v5(session: ControllerSession) -> SuperMetroidState:
         )
         leg_door = BeamSpec(
             room=ROOM_GHZ,
-            guide=((1440, 880), (1545, 939), (1650, 939), (1815, 939), (1955, 896), (2032, 912)),
+            guide=((1500, 939), (1650, 939), (1815, 939), (1955, 896), (2032, 912)),
             chords=(
                 "R+B", "R+B/R+B+l", "R+B+l/R+B", "R+B+A", "R+B+X", "R+B+A+X",
-                "R+X", "R+A", "A", "R", "-",
+                "U+R+B", "U", "R+X", "R+A", "A", "R", "-",
             ),
             goal="door",
             goal_x=(2010, 2048),
             goal_y=(880, 940),
             chunk=2,
-            width=320,
-            per_cell=30,
+            width=260,
+            per_cell=26,
             tube=128.0,
             speed_weight=10.0,
-            energy_weight=2.0,
-            max_frames=220,
+            energy_weight=35.0,
+            max_frames=170,
             extra_frames=8,
             max_damage=20,
             watch=((_GHZ_EAST_CAP, 0x1000), (0x0B64, 8), (0x18A8, 8)),
@@ -641,6 +641,25 @@ def play_ghz_to_noob_v5(session: ControllerSession) -> SuperMetroidState:
                 (_GHZ_EAST_CAP, 0x1000, 0, 140.0),
             ),
         )
+        try:
+            play_tas_room(
+                session,
+                ref,
+                (
+                    Follow(goal=105, max_frames=165, width=140, per_cell=18, near=40.0, chords=LEGAL_TRACK_CHORDS, retries=((56.0, 220, 24),)),
+                    Follow(goal=220, max_frames=165, width=140, per_cell=18, near=44.0, chords=LEGAL_TRACK_CHORDS, retries=((64.0, 220, 24),)),
+                    Follow(goal=340, max_frames=165, width=140, per_cell=18, near=44.0, chords=LEGAL_TRACK_CHORDS, retries=((64.0, 220, 24),)),
+                    Follow(goal=415, max_frames=120, width=140, per_cell=18, near=48.0, chords=LEGAL_TRACK_CHORDS, retries=((68.0, 220, 24),)),
+                    Finish((leg_door,), seeds=3, kept=4),
+                ),
+                dest=ROOM_NOOB,
+                label=label,
+                gap_weight=2.0,
+                door_limit=16,
+            )
+            return session.state
+        except TimeoutError as exc:
+            print(f"[{label}] TAS gate-skip failed: {exc}; trying 2-leg Finish", flush=True)
         try:
             play_tas_room(
                 session,

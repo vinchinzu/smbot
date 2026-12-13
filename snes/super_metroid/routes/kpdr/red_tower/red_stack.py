@@ -442,19 +442,57 @@ def play_below_spazer_to_west(session: ControllerSession) -> SuperMetroidState:
 
     return play_spazer_detour(session)
 
+def _fast_arm_pump_corridor(
+    session: ControllerSession,
+    from_room: int,
+    to_room: int,
+    direction: str,
+    cap_rc: tuple[int, int],
+    *,
+    label: str,
+    settle_frames: int = 360,
+) -> SuperMetroidState:
+    """Unspin-shoot early, arm-pump sprint across a flat corridor, and enter the open door."""
+    require_room(session, from_room, label)
+    want_r = direction == "RIGHT"
+    fired_at = -99
+    for f in range(360):
+        st = check_alive_and_room(session, (from_room, to_room), label=label)
+        if st.room_id == to_room or st.game_state != 8 or st.door_transition:
+            return wait_ordinary_room(session, to_room, settle_frames=settle_frames, label=label)
+        if is_morph(st.pose) or st.pose in (39, 40, 55, 56):
+            hold(session, 1, direction, "B", *(("UP",) if f % 2 == 0 else ()), reason=f"{label}_unmorph")
+            continue
+        if st.selected_item != 0:
+            hold(session, 1, direction, "B", "Y", reason=f"{label}_beam")
+            continue
+        facing_ok = st.facing_right if want_r else st.facing_left
+        if st.vertical_direction == 0 and not facing_ok:
+            hold(session, 1, direction, reason=f"{label}_turn")
+            continue
+        cap_closed = read_room_tile_type(session.env, cap_rc[0], cap_rc[1]) == 12
+        if st.movement_type == 3:
+            if facing_ok and cap_closed:
+                hold(session, 1, direction, "B", "X" if want_r else "R", reason=f"{label}_unspin")
+            else:
+                hold(session, 1, direction, "B", reason=f"{label}_spin")
+            continue
+        btns = [direction, "B"]
+        if cap_closed and facing_ok and st.pose not in (19, 20, 105, 106, 107, 108, 157, 158) and f - fired_at >= 10:
+            btns.append("X")
+            fired_at = f
+        elif st.vertical_direction == 0 and f % 2 == 0:
+            if not (cap_closed and facing_ok and f - fired_at >= 9):
+                btns.append("L")
+        hold(session, 1, *btns, reason=label)
+    raise TimeoutError(f"{label}: did not reach 0x{to_room:04X}: {session.state}")
+
+
 def play_west_to_glass(session: ControllerSession) -> SuperMetroidState:
     """West Tunnel → Glass Tunnel."""
-    return play_run_shoot_exit(
-        session,
-        from_room=ROOM_WEST_TUNNEL,
-        to_room=ROOM_GLASS,
-        direction="RIGHT",
-        label="west_to_glass",
-        run_frames=80,
-        shoot_frames=5,
-        spin_frames=50,
-        hold_frames=300,
-        settle_frames=260,
+    return _fast_arm_pump_corridor(
+        session, ROOM_WEST_TUNNEL, ROOM_GLASS, "RIGHT", (6, 14),
+        label="west_to_glass", settle_frames=260,
     )
 
 def play_glass_to_east(session: ControllerSession) -> SuperMetroidState:
@@ -474,23 +512,9 @@ def play_glass_to_east(session: ControllerSession) -> SuperMetroidState:
 
 def play_east_to_warehouse(session: ControllerSession) -> SuperMetroidState:
     """East Tunnel → natural Warehouse Entrance spawn."""
-    require_room(session, ROOM_EAST_TUNNEL, "east_to_warehouse")
-    for frame in range(1600):
-        phase = frame % 25
-        if phase < 5:
-            buttons = ("RIGHT", "B", "X")
-        elif phase >= 18:
-            buttons = ("RIGHT", "B", "A")
-        else:
-            buttons = ("RIGHT", "B")
-        state = hold(session, 1, *buttons, reason="east_tunnel_right")
-        if state.room_id == ROOM_WAREHOUSE:
-            break
-    else:
-        raise TimeoutError(f"east_to_warehouse: Warehouse not reached: {state}")
-    # This multi-screen room commonly remains in game state 11 for >100f.
-    return wait_ordinary_room(
-        session, ROOM_WAREHOUSE, settle_frames=900, label="east_to_warehouse"
+    return _fast_arm_pump_corridor(
+        session, ROOM_EAST_TUNNEL, ROOM_WAREHOUSE, "RIGHT", (22, 14),
+        label="east_to_warehouse", settle_frames=900,
     )
 
 def play_red_tower_to_warehouse(session: ControllerSession) -> SuperMetroidState:
@@ -614,10 +638,10 @@ def play_warehouse_return_to_boyon(session: ControllerSession) -> SuperMetroidSt
 
 
 def play_boyon_return_to_tube(session: ControllerSession) -> SuperMetroidState:
-    """Boyon Gate Hall lower tunnel (0xCF80 -> 0xCEFB): sprint west."""
-    return run_corridor_to_door(
-        session, ROOM_EAST_TUNNEL, ROOM_GLASS, "LEFT",
-        label="boyon_return", door_x=24, shoot_range=150,
+    """Boyon Gate Hall lower tunnel (0xCF80 -> 0xCEFB): fast arm-pump sprint west."""
+    return _fast_arm_pump_corridor(
+        session, ROOM_EAST_TUNNEL, ROOM_GLASS, "LEFT", (22, 1),
+        label="boyon_return", settle_frames=320,
     )
 
 
@@ -1062,7 +1086,7 @@ def _r70_start_moonfall(session: ControllerSession, label: str) -> bool:
     env = session.env
     for f in range(45):
         st = session.state
-        if st.samus_y > 142:
+        if st.samus_y > 152:
             return False
         if st.samus_x <= 158 or read_room_tile_type(env, 10, 7) == 0:
             break
@@ -1074,7 +1098,7 @@ def _r70_start_moonfall(session: ControllerSession, label: str) -> bool:
         hold(session, 1, *btns, reason=f"{label}_r10_run")
     for f in range(25):
         st = session.state
-        if st.samus_y > 142:
+        if st.samus_y > 152:
             return False
         opened = read_room_tile_type(env, 10, 7) == 0
         if opened and st.facing_right and st.velocity_x == 0 and st.samus_x >= 145:
@@ -1084,7 +1108,7 @@ def _r70_start_moonfall(session: ControllerSession, label: str) -> bool:
         else:
             hold(session, 1, "RIGHT", reason=f"{label}_r10_brake")
     st = session.state
-    if st.samus_y > 142 or not st.facing_right or read_room_tile_type(env, 10, 7) != 0:
+    if st.samus_y > 152 or not st.facing_right or read_room_tile_type(env, 10, 7) != 0:
         return False
     hold(session, 1, "X", "L", reason=f"{label}_mf_aim")
     for _ in range(25):
@@ -1111,15 +1135,15 @@ def _r70_clear_r102_r104(session: ControllerSession, label: str) -> None:
             continue
         if st.vertical_direction == 0 and st.samus_y >= 1600:
             if not (146 <= st.samus_x <= 162):
-                hold(session, 1, *moonwalk_steer(st, 152, tol=3, dash=True), reason=f"{label}_mid_align")
+                hold(session, 1, *moonwalk_steer(st, 154, tol=3, dash=True), reason=f"{label}_mid_align")
             else:
-                hold(session, 4, "A", reason=f"{label}_mid_hop")
+                hold(session, 3, "A", reason=f"{label}_mid_hop")
         else:
-            if st.samus_x < 144:
-                btns = ["RIGHT", "B"] if not st.facing_right else ["RIGHT", "L", *(("X",) if f % 2 == 0 else ())]
+            if st.samus_x < 145:
+                btns = ["RIGHT", "B"] if not st.facing_right else ["RIGHT", "B", "L", *(("X",) if f % 2 == 0 else ())]
                 hold(session, 1, *btns, reason=f"{label}_mid_diag")
             else:
-                steer = ("LEFT",) if st.samus_x > 154 else (("RIGHT",) if st.samus_x < 148 else ())
+                steer = ("LEFT",) if st.samus_x > 156 else (("RIGHT",) if st.samus_x < 149 else ())
                 hold(session, 1, *steer, "DOWN", *(("X",) if f % 2 == 0 else ()), reason=f"{label}_mid_down")
     raise TimeoutError(f"{label}: stalled clearing r102/r104 ({session.state.samus_x},{session.state.samus_y})")
 
@@ -1130,7 +1154,7 @@ def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidStat
     Falls back to :func:`play_red_tower_hellway_to_skree_maridia` if the beam misses.
     """
     from super_metroid.routes.controller_common import is_morph
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     label = "prkd_red_tower_to_skree"
     require_room(session, ROOM_RED_TOWER, label)
@@ -1175,6 +1199,7 @@ def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidStat
             max_damage=10,
             max_frames=440,
             moonfall=True,
+            smooth=False,
         )
         play_beam(session, leg1, label=f"{label}_top")
         _r70_clear_r102_r104(session, label)
@@ -1201,12 +1226,13 @@ def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidStat
             energy_weight=25.0,
             max_damage=10,
             max_frames=260,
-            extra_frames=8,
+            extra_frames=6,
             moonfall=True,
             watch=((_R70_BOT_DOOR_CAP, 0x1000), (0x0B64, 8)),
             reward=((_R70_BOT_DOOR_CAP, 0x1000, 8, 60.0), (_R70_BOT_DOOR_CAP, 0x1000, 0, 150.0)),
+            smooth=False,
         )
-        return play_door_leg(session, (leg2,), dest=ROOM_BAT, label=f"{label}_bot", settle_frames=260)
+        return play_door_leg(session, (leg2,), dest=ROOM_BAT, label=f"{label}_bot", keep=2, settle_frames=260)
     except TimeoutError as exc:
         print(f"[{label}] fast drop failed ({exc}); falling back", flush=True)
         return play_red_tower_hellway_to_skree_maridia(

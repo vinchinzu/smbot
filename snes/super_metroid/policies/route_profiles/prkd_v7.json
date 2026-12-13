@@ -18,20 +18,7 @@
         "etanks": 1,
         "max_energy": 199
       },
-      "83": {
-        "max_missiles": 20
-      },
-      "84": {
-        "max_missiles": 20
-      },
-      "85": {
-        "max_missiles": 20
-      },
-      "86": {
-        "max_missiles": 20
-      },
       "87": {
-        "max_missiles": 20,
         "beams_mask": "0x1006",
         "upgrades": [
           "Morph Ball",
@@ -43,53 +30,302 @@
           "Ice Beam"
         ]
       },
-      "88": {
-        "max_missiles": 20
+      "104": {
+        "max_missiles": 15
       },
-      "89": {
-        "max_missiles": 20
+      "105": {
+        "max_missiles": 15
       },
-      "90": {
-        "max_missiles": 20
+      "106": {
+        "max_missiles": 15
       },
-      "91": {
-        "max_missiles": 20
+      "107": {
+        "max_missiles": 15
       },
-      "92": {
-        "max_missiles": 20
+      "108": {
+        "max_missiles": 15
       },
-      "93": {
-        "max_missiles": 20
+      "109": {
+        "max_missiles": 15
       },
-      "94": {
-        "max_missiles": 20
+      "110": {
+        "max_missiles": 15
       },
-      "95": {
-        "max_missiles": 20
+      "111": {
+        "max_missiles": 15
       },
-      "96": {
-        "max_missiles": 20
+      "112": {
+        "max_missiles": 15
       },
-      "97": {
-        "max_missiles": 20
+      "113": {
+        "max_missiles": 15
       },
-      "98": {
-        "max_missiles": 20
+      "114": {
+        "max_missiles": 15
       },
-      "99": {
-        "max_missiles": 20
+      "115": {
+        "max_missiles": 15
       },
-      "100": {
-        "max_missiles": 20
+      "116": {
+        "max_missiles": 15
       },
-      "101": {
-        "max_missiles": 20
+      "117": {
+        "max_missiles": 15
       },
-      "102": {
-        "max_missiles": 20
+      "118": {
+        "max_missiles": 15
       },
-      "103": {
-        "max_missiles": 20
+      "119": {
+        "max_missiles": 15
+      },
+      "120": {
+        "max_missiles": 15
+      },
+      "121": {
+        "max_missiles": 15
+      },
+      "122": {
+        "max_missiles": 15
+      },
+      "123": {
+        "max_missiles": 15
+      },
+      "124": {
+        "max_missiles": 15
+      },
+      "125": {
+        "max_missiles": 15
+      },
+      "126": {
+        "max_missiles": 15
+      },
+      "127": {
+        "max_missiles": 15
+      },
+      "128": {
+        "max_missiles": 15
+      },
+      "129": {
+        "max_missiles": 15
+      },
+      "130": {
+        "max_missiles": 15
+      },
+      "131": {
+        "max_missiles": 15
+      },
+      "132": {
+        "max_missiles": 15
+      },
+      "133": {
+        "max_missiles": 15
+      },
+      "134": {
+        "max_missiles": 15
+      },
+      "135": {
+        "max_missiles": 15
+      },
+      "136": {
+        "max_missiles": 15
+      },
+      "137": {
+        "max_missiles": 15
+      },
+      "138": {
+        "max_missiles": 15
+      },
+      "139": {
+        "max_missiles": 15
+      },
+      "140": {
+        "max_missiles": 15
+      },
+      "141": {
+        "max_missiles": 15
+      },
+      "142": {
+        "max_missiles": 15
+      },
+      "143": {
+        "max_missiles": 15
+      },
+      "144": {
+        "max_missiles": 15
+      },
+      "145": {
+        "max_missiles": 15
+      },
+      "146": {
+        "max_missiles": 15
+      },
+      "147": {
+        "max_missiles": 15
+      },
+      "148": {
+        "max_missiles": 15
+      },
+      "149": {
+        "max_missiles": 15
+      },
+      "150": {
+        "max_missiles": 15
+      },
+      "151": {
+        "max_missiles": 15
+      },
+      "152": {
+        "max_missiles": 15
+      },
+      "153": {
+        "max_missiles": 15
+      },
+      "154": {
+        "max_missiles": 15
+      },
+      "155": {
+        "max_missiles": 15
+      },
+      "156": {
+        "max_missiles": 15
+      },
+      "157": {
+        "max_missiles": 15
+      },
+      "158": {
+        "max_missiles": 15
+      },
+      "159": {
+        "max_missiles": 15
+      },
+      "160": {
+        "max_missiles": 15
+      },
+      "161": {
+        "max_missiles": 15
+      },
+      "162": {
+        "max_missiles": 15
+      },
+      "163": {
+        "max_missiles": 15
+      },
+      "164": {
+        "max_missiles": 15
+      },
+      "165": {
+        "max_missiles": 15
+      },
+      "166": {
+        "max_missiles": 15
+      },
+      "167": {
+        "max_missiles": 15
+      },
+      "168": {
+        "max_missiles": 15
+      },
+      "169": {
+        "max_missiles": 15
+      },
+      "170": {
+        "max_missiles": 15
+      },
+      "171": {
+        "max_missiles": 15
+      },
+      "172": {
+        "max_missiles": 15
+      },
+      "173": {
+        "max_missiles": 15
+      },
+      "174": {
+        "max_missiles": 15
+      },
+      "175": {
+        "max_missiles": 15
+      },
+      "176": {
+        "max_missiles": 15
+      },
+      "177": {
+        "max_missiles": 15
+      },
+      "178": {
+        "max_missiles": 15
+      },
+      "179": {
+        "max_missiles": 15
+      },
+      "180": {
+        "max_missiles": 15
+      },
+      "181": {
+        "max_missiles": 15
+      },
+      "182": {
+        "max_missiles": 15
+      },
+      "183": {
+        "max_missiles": 15
+      },
+      "184": {
+        "max_missiles": 15
+      },
+      "185": {
+        "max_missiles": 15
+      },
+      "186": {
+        "max_missiles": 15
+      },
+      "187": {
+        "max_missiles": 15
+      },
+      "188": {
+        "max_missiles": 15
+      },
+      "189": {
+        "max_missiles": 15
+      },
+      "190": {
+        "max_missiles": 15
+      },
+      "191": {
+        "max_missiles": 15
+      },
+      "192": {
+        "max_missiles": 15
+      },
+      "193": {
+        "max_missiles": 15
+      },
+      "194": {
+        "max_missiles": 15
+      },
+      "195": {
+        "max_missiles": 15
+      },
+      "196": {
+        "max_missiles": 15
+      },
+      "197": {
+        "max_missiles": 15
+      },
+      "198": {
+        "max_missiles": 15
+      },
+      "199": {
+        "max_missiles": 15
+      },
+      "200": {
+        "max_missiles": 15
+      },
+      "201": {
+        "max_missiles": 15
+      },
+      "202": {
+        "max_missiles": 15
       }
     },
     "allowed_detour_rooms": {}

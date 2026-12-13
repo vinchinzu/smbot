@@ -49,6 +49,7 @@ from super_metroid.routes.skills.beam import (
     live_drops,
     play_beam,
     play_climb,
+    play_door_leg,
     with_pumps,
 )
 
@@ -121,12 +122,47 @@ BASEMENT_HATCH = BeamSpec(
 )
 
 
+BASEMENT_TUNNEL_FAST = replace(
+    BASEMENT_TUNNEL,
+    guide=((1240, 139), (1165, 165), (1120, 201), (1088, 201), (1040, 201), (978, 201)),
+    chords=with_pumps(("-", "L", "L+B", "L+A", "L+A+B", "D", "D+L", "D+L+B", "D+A", "D+L+A", "X", "L+X", "A", "U", "R")),
+    goal_x=(945, 990), goal_y=(170, 215),
+    chunk=2, width=280, per_cell=60, tube=64.0, speed_weight=5.0, max_frames=240, extra_frames=6,
+    reward=_TUNNEL_OPEN + ((_BOMB_X, 16, 67, 50.0), (_BOMB_X, 16, 68, 50.0)),
+    smooth=False,
+)
+_HATCH_CAP_WORD = _LEVEL_DATA + 2 * (2 * _BASEMENT_WIDTH + 38)
+_HATCH_FAST_CHORDS = with_pumps(("-", "L", "L+B", "L+A", "L+A+B", "A", "R", "R+A", "U", "U+X",
+                                 "U+A", "U+A+X", "U+L+A+X", "U+L+A+B+X", "U+R+A+X", "L+X", "L+B+X",
+                                 "L+A+X", "L+A+B+X", "r+L+B+X", "r+L+A+X", "r+L+A+B+X", "X"))
+BASEMENT_HATCH_FAST = (
+    replace(
+        BASEMENT_HATCH,
+        guide=((978, 195), (930, 191), (875, 128), (800, 191), (725, 130), (660, 111), (645, 55), (640, 20)),
+        chords=_HATCH_FAST_CHORDS,
+        chunk=2, width=320, per_cell=44, tube=96.0, speed_weight=10.0, lookahead_segs=2,
+        max_frames=220, extra_frames=6,
+        watch=_HATCH_WATCH,
+        reward=((_HATCH_CAP_WORD, 0x1000, 8, 160.0), (_HATCH_CAP_WORD, 0x1000, 0, 240.0)),
+        smooth=False,
+    ),
+)
+
+
 def play_basement_to_main(session: ControllerSession) -> SuperMetroidState:
     """Phantoon door to the Main Shaft: bomb the tunnel, jump up through the hatch."""
     label = "gravity_basement"
     _enter(session, ROOM_WS_BASEMENT, label)
-    play_beam(session, BASEMENT_TUNNEL, label=f"{label}_tunnel")
-    return _through_door(session, BASEMENT_HATCH, ROOM_WS_MAIN, f"{label}_hatch")
+    try:
+        play_beam(session, BASEMENT_TUNNEL_FAST, label=f"{label}_tunnel_fast")
+    except TimeoutError:
+        play_beam(session, BASEMENT_TUNNEL, label=f"{label}_tunnel")
+    here = (session.state.samus_x, session.state.samus_y)
+    try:
+        specs = tuple(replace(s, guide=(here, *s.guide[1:])) for s in BASEMENT_HATCH_FAST)
+        return play_door_leg(session, specs, ROOM_WS_MAIN, label=f"{label}_hatch_fast", settle_frames=_DOOR_SETTLE)
+    except TimeoutError:
+        return _through_door(session, BASEMENT_HATCH, ROOM_WS_MAIN, f"{label}_hatch")
 
 
 # ------------------------------------------------------- Main Shaft (powered)
@@ -223,7 +259,9 @@ _SHAFT_BOUT_W1, _SHAFT_BOUT_R1 = _blocks(
     _SHAFT_WIDTH, ((73, 32), (71, 32), (69, 32), (67, 32), (67, 30)), 45.0
 )
 _SHAFT_BOUT_W2, _SHAFT_BOUT_R2 = _blocks(_SHAFT_WIDTH, ((67, 29),), 220.0)
-_SHAFT_HATCH_W, _SHAFT_HATCH_R = _blocks(_SHAFT_WIDTH, ((70, 2),), 260.0)
+_SHAFT_HATCH_WORD = _LEVEL_DATA + 2 * (2 * _SHAFT_WIDTH + 70)
+_SHAFT_HATCH_W = ((_SHAFT_HATCH_WORD, 0x1000),)
+_SHAFT_HATCH_R = ((_SHAFT_HATCH_WORD, 0x1000, 8, 180.0), (_SHAFT_HATCH_WORD, 0x1000, 0, 260.0))
 
 _SHAFT_LOWER_MID_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
@@ -241,7 +279,7 @@ _SHAFT_LOWER_MID_FAST = BeamSpec(
     per_cell=38,
     tube=100.0,
     speed_weight=2.5,
-    max_frames=540,
+    max_frames=560,
     extra_frames=10,
     smooth=False,
     no_damage=True,
@@ -296,18 +334,18 @@ _SHAFT_BOUT_FAST = BeamSpec(
 )
 _SHAFT_E1_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
-    guide=((1077, 455), (1075, 375), (1075, 285), (1160, 230), (1225, 175), (1140, 145), (1072, 110)),
+    guide=((1077, 455), (1075, 375), (1075, 285), (1160, 230), (1220, 175), (1216, 110)),
     chords=_SHAFT_MOVE_CHORDS,
-    goal_x=(1055, 1110),
-    goal_y=(85, 130),
+    goal_x=(1188, 1240),
+    goal_y=(75, 128),
     goal_grounded=False,
     chunk=2,
     width=320,
     per_cell=40,
-    tube=115.0,
-    speed_weight=2.5,
-    max_frames=200,
-    extra_frames=8,
+    tube=108.0,
+    speed_weight=3.0,
+    max_frames=180,
+    extra_frames=6,
     smooth=False,
     no_damage=True,
     lookahead_segs=2,
@@ -317,8 +355,8 @@ _SHAFT_E1_FAST = BeamSpec(
 )
 _SHAFT_E2_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
-    guide=((1070, 127), (1120, 75), (1152, 48), (1152, 20)),
-    chords=_SHAFT_MOVE_CHORDS + ("U+X", "U+A+X", "U+L+A+X", "U+R+A+X", "r+A+X"),
+    guide=((1216, 110), (1180, 72), (1152, 48), (1152, 20)),
+    chords=_SHAFT_MOVE_CHORDS + ("U+X", "U+A+X", "U+L+A+X", "U+R+A+X", "r+L+A+X", "r+A+X"),
     goal="door",
     goal_x=(1100, 1215),
     goal_y=(0, 70),
@@ -328,8 +366,8 @@ _SHAFT_E2_FAST = BeamSpec(
     per_cell=40,
     tube=115.0,
     speed_weight=2.5,
-    max_frames=140,
-    extra_frames=8,
+    max_frames=130,
+    extra_frames=6,
     smooth=False,
     no_damage=True,
     watch=_SHAFT_HATCH_W + _SHAFT_PROJ_WATCH,
@@ -376,65 +414,176 @@ _PB_MAX_Y = 1885  # 3px under the probed limit
 _POSE_AIR_BALL = frozenset({0x31, 0x32})
 
 
-def _lay_trial(session, lead: int, rise: int, drift: str, *, record: list | None = None):
-    """Hold Left ``lead`` frames, jump ``rise`` frames, tap Down twice, tap X until a lay.
+def _lay_trial(
+    session,
+    lead: int,
+    rise: int,
+    drift: tuple[str, ...],
+    *,
+    dir0: tuple[str, ...] = ("LEFT",),
+    select_pb: bool = False,
+    max_after: int = 36,
+    limit: int = 999,
+):
+    """Run ``lead`` frames, jump ``rise`` frames, tap Down twice, tap X until a lay.
 
-    ``drift`` is held with A from the first Down. Returns ``(frame, x, y)`` of the lay,
-    or None if Samus never laid one in 40 frames.
+    Optionally taps SELECT on alternate frames during the jump so selecting PB costs 0f.
+    Returns ``(frame, x, y)`` of the lay, or None if Samus never laid one.
     """
     stock = session.state.power_bombs
-    plan = [("LEFT",)] * lead + [("LEFT", "A")] * rise
+    plan: list[tuple[str, ...]] = [dir0] * lead + [(*dir0, "A")] * rise
     plan += [("DOWN", "A", *drift), ("A", *drift), ("A", *drift), ("DOWN", "A", *drift)]
-    for buttons in plan:
+    for idx, buttons in enumerate(plan):
+        if session.frame >= limit:
+            return None
+        if select_pb and session.state.selected_item != _PB_SELECTED and (idx & 1) == 0:
+            buttons = (*buttons, "SELECT")
         hold(session, 1, *buttons, reason="prkd_shaft_pb_lay")
-        if record is not None:
-            record.append(buttons)
-    for frame in range(40):
+    for frame in range(max_after):
+        if session.frame >= limit:
+            return None
         state = session.state
-        if state.pose in _POSE_AIR_BALL and frame % 2 == 0:
-            buttons = ("A", "X", *drift)
+        extra: tuple[str, ...] = ()
+        if select_pb and state.selected_item != _PB_SELECTED and (frame & 1) == 0:
+            extra = ("SELECT",)
+        if state.pose in _POSE_AIR_BALL and state.selected_item == _PB_SELECTED and (frame & 1) == 0:
+            buttons = ("A", "X", *drift, *extra)
         else:
-            buttons = ("A", *drift)
+            buttons = ("A", *drift, *extra)
         hold(session, 1, *buttons, reason="prkd_shaft_pb_lay")
-        if record is not None:
-            record.append(buttons)
         state = session.state
         if state.power_bombs < stock:
             return session.frame, state.samus_x, state.samus_y
     return None
 
 
+def _lay_probe_fast(
+    env: Any,
+    lead: int,
+    rise: int,
+    drift: tuple[str, ...],
+    dir0: tuple[str, ...],
+    limit: int,
+) -> tuple[int, int, int] | None:
+    """Direct-RAM fast probe of ``_lay_trial`` (~100x faster than RolloutSession)."""
+    r0 = env.get_ram()
+    stock = int(r0[_PB_COUNT]) | (int(r0[_PB_COUNT + 1]) << 8)
+    plan_len = lead + rise + 4
+    total = min(limit, plan_len + 36)
+    for f in range(total):
+        r = env.get_ram()
+        sel = int(r[0x09D2])
+        if f < lead:
+            btns = dir0
+        elif f < lead + rise:
+            btns = (*dir0, "A")
+        elif f == lead + rise or f == lead + rise + 3:
+            btns = ("DOWN", "A", *drift)
+        elif f < plan_len:
+            btns = ("A", *drift)
+        else:
+            pose = int(r[0x0A1C]) | (int(r[0x0A1D]) << 8)
+            if pose in _POSE_AIR_BALL and sel == _PB_SELECTED and ((f - plan_len) & 1) == 0:
+                btns = ("A", "X", *drift)
+            else:
+                btns = ("A", *drift)
+        if sel != _PB_SELECTED and (f & 1) == 0:
+            btns = (*btns, "SELECT")
+        env.em.set_button_mask(_attic_act(*btns), 0)
+        env.em.step()
+        r2 = env.get_ram()
+        pb = int(r2[_PB_COUNT]) | (int(r2[_PB_COUNT + 1]) << 8)
+        if pb < stock:
+            x = int(r2[0x0AF6]) | (int(r2[0x0AF7]) << 8)
+            y = int(r2[0x0AFA]) | (int(r2[0x0AFB]) << 8)
+            return f + 1, x, y
+    return None
+
+
 def _lay_shaft_power_bomb(session: ControllerSession, label: str) -> None:
-    """Search the run-up, jump length and drift from the live snapshot; play the first lay."""
+    """Direct-RAM search for the fastest mid-air Power Bomb at y <= 1885."""
+    from super_metroid.dev import common
+
+    # If entering airborne (e.g. rising out of the floor hatch), land on the floor while
+    # tapping SELECT so PB is already selected on the first grounded frame.
+    for k in range(36):
+        st = session.state
+        if st.vertical_direction == 0 and st.velocity_y == 0:
+            break
+        btns = ("LEFT", "SELECT") if (st.selected_item != _PB_SELECTED and (k & 1) == 0) else ("LEFT",)
+        hold(session, 1, *btns, reason=f"{label}_land")
     env = session.env
     start = env.em.get_state()
+    search_env = None
+    try:
+        search_env = common.make_search_env(skip_dsp=True)
+        probe_env = search_env
+    except Exception:
+        probe_env = env
     best = None
-    for lead in range(0, 10):
-        for rise in range(8, 34):
-            for drift in ((), ("LEFT",), ("RIGHT",)):
-                env.em.set_state(start)
-                env.data.update_ram()
-                hit = _lay_trial(RolloutSession(env), lead, rise, drift)
-                if hit and hit[2] <= _PB_MAX_Y and (best is None or hit[0] < best[0]):
-                    best = (hit[0], lead, rise, drift, hit[1], hit[2])
+    try:
+        # Coarse scan (~96 trials, <2s), then ±1 fine refine around the winner.
+        def try_one(dir0, lead, rise, drift, lim):
+            nonlocal best
+            probe_env.em.set_state(start)
+            hit = _lay_probe_fast(probe_env, lead, rise, drift, dir0, limit=lim)
+            if hit and hit[2] <= _PB_MAX_Y:
+                # Earliest lay, leaning right toward the climb column (x~1170..1210).
+                score = hit[0] - max(0, min(hit[1], 1210) - 1140) // 14
+                key = (score, hit[0])
+                if best is None or key < best[0]:
+                    best = (key, hit[0], dir0, lead, rise, drift, hit[1], hit[2])
+
+        for dir0 in (("LEFT",), ("RIGHT",)):
+            for lead in (0, 1, 2, 4):
+                for rise in range(20, 34, 2):
+                    if best is not None and lead + rise + 4 >= best[1] + 2:
+                        continue
+                    for drift in ((), ("RIGHT",)):
+                        try_one(dir0, lead, rise, drift, best[1] + 2 if best else 58)
+        if best is not None:
+            _, _, bdir, blead, brise, bdrift, _, _ = best
+            for lead in range(max(0, blead - 1), blead + 2):
+                for rise in range(max(12, brise - 2), min(35, brise + 3)):
+                    for drift in ((), ("RIGHT",), ("LEFT",)):
+                        try_one(bdir, lead, rise, drift, best[1] + 2)
+        if best is None:
+            for lead in range(0, 10, 2):
+                for rise in range(10, 34, 2):
+                    for drift in ((), ("RIGHT",), ("LEFT",)):
+                        try_one(("LEFT",), lead, rise, drift, 66)
+    finally:
+        if search_env is not None:
+            search_env.close()
     env.em.set_state(start)
     env.data.update_ram()
     if best is None:
         raise RuntimeError(f"{label}: no mid-air Power Bomb at y <= {_PB_MAX_Y}: {session.state}")
-    frames, lead, rise, drift, x, y = best
-    hit = _lay_trial(session, lead, rise, drift)
+    _sc, frames, dir0, lead, rise, drift, x, y = best
+    hit = _lay_trial(session, lead, rise, drift, dir0=dir0, select_pb=True)
     if hit is None or hit[2] > _PB_MAX_Y:
         raise RuntimeError(f"{label}: the searched lay did not replay: {hit}")
     print(f"[{label}] Power Bomb laid at ({x},{y}) after {frames}f "
-          f"(lead {lead}, rise {rise}, drift {drift or 'none'})", flush=True)
+          f"(dir {dir0 or 'none'}, lead {lead}, rise {rise}, drift {drift or 'none'})", flush=True)
 
 
+_WEST_SUPER_DOOR_WORD = _LEVEL_DATA + 2 * (102 * _SHAFT_WIDTH + 65)
+_WEST_SUPER_DOOR_W = ((_WEST_SUPER_DOOR_WORD, 0x1000),)
+_WEST_SUPER_DOOR_R = ((_WEST_SUPER_DOOR_WORD, 0x1000, 8, 150.0), (_WEST_SUPER_DOOR_WORD, 0x1000, 0, 220.0))
 SHAFT_PB_PIT = BeamSpec(
     room=ROOM_WS_MAIN,
     guide=((1210, 1860), (1225, 1830), (1222, 1795), (1200, 1765), (1185, 1752), (1140, 1752)),
     chords=_PIT_CHORDS, goal_x=(1110, 1172), goal_y=(1744, 1763),
     chunk=2, width=260, per_cell=60, tube=64.0, max_frames=400,
     watch=_PIT_WATCH, reward=_PIT_OPEN, goal_words=_PIT_EXIT_OPEN, smooth=True,
+)
+_PIT_TUNNEL_ENTRY_OPEN = _open_words(_SHAFT_WIDTH, ((74, 109),))
+SHAFT_PB_PIT_FAST = replace(
+    SHAFT_PB_PIT,
+    goal_x=(1110, 1172), goal_y=(1744, 1763),
+    goal_words=_PIT_TUNNEL_ENTRY_OPEN,
+    chunk=2, width=320, per_cell=64, tube=72.0, speed_weight=6.0,
+    max_frames=250, extra_frames=6, smooth=False,
 )
 # Out of the tunnel's left end, up the opened column, left to the West Super door.
 SHAFT_WEST_DOOR = BeamSpec(
@@ -443,6 +592,15 @@ SHAFT_WEST_DOOR = BeamSpec(
     chords=_PIT_CHORDS + ("L+A+X", "r+L+A+X"), goal="door", goal_x=(1000, 1052),
     goal_y=(1620, 1700), chunk=2, width=240, per_cell=50, tube=56.0, max_frames=300,
     smooth=True,
+)
+SHAFT_WEST_DOOR_FAST = replace(
+    SHAFT_WEST_DOOR,
+    guide=((1140, 1752), (1096, 1752), (1090, 1710), (1085, 1665), (1055, 1650), (1035, 1648)),
+    chords=with_pumps(_PIT_CHORDS + ("L+B", "L+A+B", "L+B+X", "L+A+X", "L+A+B+X", "r+L+A+X")),
+    chunk=2, width=280, per_cell=48, tube=72.0, speed_weight=6.0, max_frames=180, extra_frames=6,
+    watch=_WEST_SUPER_DOOR_W + _PIT_WATCH,
+    reward=_WEST_SUPER_DOOR_R + _PIT_OPEN,
+    smooth=False,
 )
 
 
@@ -453,16 +611,23 @@ def play_prkd_main_to_west_super(session: ControllerSession) -> SuperMetroidStat
     stock = session.state.power_bombs
     if stock < 1:
         raise RuntimeError(f"{label}: the pit needs a Power Bomb: {session.state}")
-    for _ in range(_PB_SELECTED):
-        if session.state.selected_item == _PB_SELECTED:
-            break
-        hold(session, 1, "SELECT", reason=f"{label}_select_pb")
-        hold(session, 1, reason=f"{label}_select_pb")
     _lay_shaft_power_bomb(session, label)
     hold(session, 1, "Y", reason=f"{label}_item_cancel")  # X in the tunnel must not lay the last one
     here = (session.state.samus_x, session.state.samus_y)
-    play_beam(session, replace(SHAFT_PB_PIT, guide=(here, *SHAFT_PB_PIT.guide)), label=f"{label}_pit")
-    return _through_door(session, SHAFT_WEST_DOOR, ROOM_WS_WEST_SUPER, label)
+    try:
+        play_beam(session, replace(SHAFT_PB_PIT_FAST, guide=(here, *SHAFT_PB_PIT_FAST.guide)), label=f"{label}_pit_fast")
+    except TimeoutError:
+        play_beam(session, replace(SHAFT_PB_PIT, guide=(here, *SHAFT_PB_PIT.guide)), label=f"{label}_pit")
+    here = (session.state.samus_x, session.state.samus_y)
+    try:
+        return _through_door(
+            session,
+            replace(SHAFT_WEST_DOOR_FAST, guide=(here, *SHAFT_WEST_DOOR_FAST.guide[1:])),
+            ROOM_WS_WEST_SUPER,
+            f"{label}_door_fast",
+        )
+    except TimeoutError:
+        return _through_door(session, SHAFT_WEST_DOOR, ROOM_WS_WEST_SUPER, label)
 
 
 # ------------------------------------------------------- West Super Room (PRKD)
@@ -486,7 +651,23 @@ WEST_SUPER_EXIT = BeamSpec(
 )
 
 
-def _close_message_box(session: ControllerSession, label: str) -> int:
+WEST_SUPER_PACK_FAST = replace(
+    WEST_SUPER_PACK,
+    guide=((216, 108), (195, 138), (145, 130), (95, 118), (56, 118), (40, 118)),
+    chords=with_pumps(("-", "L", "L+B", "L+A", "L+B+A", "A", "R", "R+B", "R+A", "D", "D+L", "D+A")),
+    chunk=2, width=280, per_cell=44, tube=96.0, speed_weight=10.0, max_frames=130, extra_frames=6,
+    smooth=False,
+)
+WEST_SUPER_EXIT_FAST = replace(
+    WEST_SUPER_EXIT,
+    guide=((58, 118), (84, 132), (145, 125), (205, 122), (242, 120)),
+    chords=with_pumps(("-", "R", "R+B", "R+A", "R+B+A", "A", "L", "R+X", "R+B+X", "R+A+X", "R+B+A+X", "r+R+B+X", "X")),
+    chunk=2, width=280, per_cell=44, tube=96.0, speed_weight=10.0, max_frames=130, extra_frames=6,
+    smooth=False,
+)
+
+
+def _close_message_box(session: ControllerSession, label: str, *, hold_btns: tuple[str, ...] = ()) -> int:
     """Tap item cancel until the clock runs again; returns the frames it took.
 
     Y, not A: a held or tapped A would jump the moment the box lets Samus go.
@@ -495,7 +676,8 @@ def _close_message_box(session: ControllerSession, label: str) -> int:
     clock = read_wram_u16(session.env, _GAME_CLOCK)
     frozen = 0
     for frame in range(600):
-        hold(session, 1, *(("Y",) if frame % 2 == 0 else ()), reason=f"{label}_message")
+        btns = (*hold_btns, "Y") if frame % 2 == 0 else hold_btns
+        hold(session, 1, *btns, reason=f"{label}_message")
         now = read_wram_u16(session.env, _GAME_CLOCK)
         if now == clock:
             frozen += 1
@@ -510,12 +692,20 @@ def play_prkd_west_super(session: ControllerSession) -> SuperMetroidState:
     label = "prkd_west_super"
     _enter(session, ROOM_WS_WEST_SUPER, label)
     capacity = read_wram_u16(session.env, _MAX_SUPERS)
-    pack = replace(WEST_SUPER_PACK, goal_words=((_MAX_SUPERS, 1, capacity + 5),))
-    play_beam(session, pack, label=f"{label}_pack")
-    print(f"[{label}] forced wait: message box {_close_message_box(session, label)}f", flush=True)
+    pack_fast = replace(WEST_SUPER_PACK_FAST, goal_words=((_MAX_SUPERS, 1, capacity + 5),))
+    try:
+        play_beam(session, pack_fast, label=f"{label}_pack_fast")
+    except TimeoutError:
+        pack = replace(WEST_SUPER_PACK, goal_words=((_MAX_SUPERS, 1, capacity + 5),))
+        play_beam(session, pack, label=f"{label}_pack")
+    print(f"[{label}] forced wait: message box {_close_message_box(session, label, hold_btns=('RIGHT', 'B'))}f", flush=True)
     here = (session.state.samus_x, session.state.samus_y)
-    exit_spec = replace(WEST_SUPER_EXIT, guide=(here, *WEST_SUPER_EXIT.guide[1:]))
-    return _through_door(session, exit_spec, ROOM_WS_MAIN, label)
+    try:
+        exit_fast = replace(WEST_SUPER_EXIT_FAST, guide=(here, *WEST_SUPER_EXIT_FAST.guide[1:]))
+        return play_door_leg(session, (exit_fast,), ROOM_WS_MAIN, label=f"{label}_exit_fast", settle_frames=_DOOR_SETTLE)
+    except TimeoutError:
+        exit_spec = replace(WEST_SUPER_EXIT, guide=(here, *WEST_SUPER_EXIT.guide[1:]))
+        return _through_door(session, exit_spec, ROOM_WS_MAIN, label)
 
 
 # ------------------------------------------------------- Attic
@@ -1229,12 +1419,12 @@ def play_ocean_to_pancakes(session: ControllerSession) -> SuperMetroidState:
                 OCEAN_HILL,
                 chords=with_pumps(OCEAN_HILL.chords),
                 chunk=2,
-                width=260,
-                per_cell=32,
+                width=300,
+                per_cell=34,
                 tube=110.0,
-                speed_weight=4.0,
+                speed_weight=6.0,
                 smooth=False,
-                max_frames=680,
+                max_frames=660,
             ),
             label=f"{label}_hill",
         )
@@ -1293,14 +1483,17 @@ GEEMER_DOOR = BeamSpec(
 
 PANCAKES_DOOR_FAST = replace(
     PANCAKES_DOOR,
-    chords=with_pumps(_RIGHT_CHORDS),
+    guide=((40, 139), (95, 122), (155, 142), (220, 122), (288, 139), (355, 122), (425, 139), (500, 139)),
+    chords=with_pumps(_RIGHT_CHORDS + ("R+A+X", "R+B+A+X", "r+R+A+X")),
     chunk=3,
-    width=260,
-    per_cell=32,
-    tube=80.0,
-    speed_weight=3.0,
+    width=320,
+    per_cell=40,
+    tube=44.0,
+    speed_weight=12.0,
+    max_frames=220,
+    watch=((0x0B46, 1),),
     smooth=False,
-    extra_frames=8,
+    extra_frames=6,
 )
 
 
@@ -1308,7 +1501,8 @@ def play_pancakes_to_geemer(session: ControllerSession) -> SuperMetroidState:
     label = "gravity_pancakes"
     _enter(session, ROOM_PANCAKES, label)
     try:
-        return _through_door(session, PANCAKES_DOOR_FAST, ROOM_HOMING_GEEMER, f"{label}_fast")
+        return play_door_leg(session, (PANCAKES_DOOR_FAST,), ROOM_HOMING_GEEMER,
+                             label=f"{label}_fast", settle_frames=_DOOR_SETTLE)
     except TimeoutError:
         return _through_door(session, PANCAKES_DOOR, ROOM_HOMING_GEEMER, label)
 

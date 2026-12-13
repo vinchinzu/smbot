@@ -61,47 +61,48 @@ def ws_entrance_main_settled(state: SuperMetroidState) -> bool:
 
 
 def play_ws_entrance_to_main(session: ControllerSession) -> SuperMetroidState:
-    """Unpowered 4-screen hallway. Walk/run right. Coverns only. Blue door into Main Shaft.
+    """Unpowered 4-screen hallway: arm-pumped dash + early door beam shot into Main Shaft.
 
-    https://wiki.supermetroid.run/Wrecked_Ship_Entrance
-
-    Do not invent a fight. Energy assist is on — tank Coverns if they touch.
-    Shoot the blue door (beam, not Super). Lands ordinary ``gs=8`` in Main
-    Shaft ``0xCAF6`` (game state 11 can last 50–100+f).
-
-    Source: ``scratch/post_ws_poweron.state`` ``0xCA08`` ~(57,139) p1 gs=8.
+    Cancels any selected special weapon on the first running frame without
+    losing momentum, alternates L arm-pumps while holding RIGHT+B, fires a
+    long-carry horizontal beam around x>=660 (plus safety taps near the door)
+    so Samus runs straight through the already-open blue door into ``0xCAF6``.
     """
+    from super_metroid.routes.controller_common import hold
+
     label = "ws_entrance_to_main"
     require_room(session, ROOM_WS_ENTRANCE, label)
-    select_weapon(session, WEAPON_BEAM)
 
-    def _at_seat_or_main(state: SuperMetroidState) -> bool:
-        return int(state.room_id) == ROOM_WS_MAIN or at_ws_entrance_door_seat(state)
+    fired_early = False
+    pump = 0
+    for frame in range(_WS_ENTRANCE_RUN_TIMEOUT):
+        st = session.state
+        if int(st.room_id) == ROOM_WS_MAIN or int(st.game_state) != 8 or int(st.door_transition) != 0:
+            break
+        x = int(st.samus_x)
+        btns = ["RIGHT", "B"]
+        if int(st.selected_item) != WEAPON_BEAM:
+            btns.append("Y")
+            if pump % 2 == 0:
+                btns.append("L")
+            pump += 1
+        elif not fired_early and x >= 655 and pump % 2 == 0:
+            btns.append("X")
+            fired_early = True
+            pump += 1
+        elif x >= 880 and frame % 8 == 0:
+            btns.append("X")
+            pump += 1
+        else:
+            if pump % 2 == 0:
+                btns.append("L")
+            pump += 1
+        hold(session, 1, *btns, reason=f"{label}_pump")
+    else:
+        raise TimeoutError(f"{label}: did not reach Main Shaft door: {session.state}")
 
-    hold_until(
-        session,
-        _at_seat_or_main,
-        "RIGHT",
-        "B",
-        timeout=_WS_ENTRANCE_RUN_TIMEOUT,
-        reason=f"{label}_run",
-    )
-    if int(session.state.room_id) == ROOM_WS_MAIN:
-        return wait_ordinary_room(
-            session, ROOM_WS_MAIN, settle_frames=_WS_ENTRANCE_SETTLE, label=label
-        )
-    return play_run_shoot_exit(
-        session,
-        from_room=ROOM_WS_ENTRANCE,
-        to_room=ROOM_WS_MAIN,
-        direction="RIGHT",
-        label=label,
-        run_frames=0,
-        shoot_frames=10,
-        spin_frames=0,
-        hold_frames=200,
-        settle_frames=_WS_ENTRANCE_SETTLE,
-        super_door=False,
+    return wait_ordinary_room(
+        session, ROOM_WS_MAIN, settle_frames=_WS_ENTRANCE_SETTLE, label=label
     )
 
 

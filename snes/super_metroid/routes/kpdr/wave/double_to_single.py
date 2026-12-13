@@ -13,6 +13,8 @@ Tape recon: ``docs/tasks/SM-SPEED-ICE-MOAT-HUMAN.md`` Phase B hop 9.
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from super_metroid.ram import SuperMetroidState
 from super_metroid.routes.controller_common import (
     ensure_morph,
@@ -43,7 +45,7 @@ from super_metroid.routes.kpdr.wave.geometry import (
     DTS_SINGLE_SETTLE,
 )
 from super_metroid.routes.kpdr.wave.searched import MOVE, SHOOT_LEFT, block_addr, cap_open
-from super_metroid.routes.skills.beam import BeamSpec, play_beam
+from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
 from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.knockback import escape_kb, is_knockback
 
@@ -384,22 +386,25 @@ _DROP = BeamSpec(
     room=ROOM_DOUBLE_CHAMBER,
     guide=((984, 139), (940, 139), (912, 139), (875, 150), (835, 180), (800, 220), (775, 275), (755, 330), (748, 370),
            (748, 420), (735, 457)),
-    chords=MOVE + ("D", "L+D"), goal="region", goal_x=(560, 780), goal_y=(425, 475),
-    chunk=3, width=300, per_cell=30, tube=80.0, speed_weight=5.0, max_frames=300, extra_frames=18, energy_weight=40.0,
+    chords=with_pumps(MOVE + ("D", "L+D")), goal="region", goal_x=(560, 780), goal_y=(425, 475),
+    chunk=3, width=300, per_cell=30, tube=84.0, speed_weight=8.0, max_frames=280, extra_frames=12, energy_weight=16.0,
+    smooth=True,
 )
 _TUNNEL = BeamSpec(
     room=ROOM_DOUBLE_CHAMBER,
     guide=((735, 457), (680, 451), (620, 451), (560, 450), (545, 457), (515, 457), (489, 457), (466, 445), (440, 443)),
-    chords=("-", "L", "L+B", "D", "L+D", "U", "A", "L+A", "L+B+A"), goal="region", goal_x=(380, 462), goal_y=(420, 470),
-    chunk=3, width=240, per_cell=30, tube=72.0, speed_weight=4.0, max_frames=330, extra_frames=15, energy_weight=40.0,
+    chords=with_pumps(("-", "L", "L+B", "D", "L+D", "U", "A", "L+A", "L+B+A")),
+    goal="region", goal_x=(380, 462), goal_y=(420, 470),
+    chunk=3, width=240, per_cell=30, tube=78.0, speed_weight=8.0, max_frames=300, extra_frames=12, energy_weight=16.0,
+    smooth=True,
 )
 _DOOR = BeamSpec(
     room=ROOM_DOUBLE_CHAMBER,
     guide=((466, 443), (416, 451), (364, 451), (315, 443), (265, 451), (214, 447), (180, 447), (150, 440), (124, 413),
            (100, 390), (60, 394), (5, 398)),
-    chords=MOVE + SHOOT_LEFT + ("L+B+D+A", "L+D+A+X", "U"), goal="door", goal_x=(0, 40), goal_y=(355, 420),
-    chunk=3, width=300, per_cell=30, tube=72.0, speed_weight=5.0, max_frames=450, extra_frames=15, smooth=True,
-    energy_weight=40.0, **cap_open(block_addr(16, 352, 64)),
+    chords=with_pumps(MOVE + SHOOT_LEFT + ("L+B+D+A", "L+D+A+X", "U")), goal="door", goal_x=(0, 40), goal_y=(355, 420),
+    chunk=3, width=300, per_cell=30, tube=78.0, speed_weight=8.0, max_frames=400, extra_frames=12, smooth=True,
+    energy_weight=16.0, **cap_open(block_addr(16, 352, 64)),
 )
 
 
@@ -410,7 +415,9 @@ def play_double_to_single_chamber_searched(session: ControllerSession) -> SuperM
     if session.state.selected_item:
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
     for leg, name in ((_DROP, "drop"), (_TUNNEL, "tunnel"), (_DOOR, "door")):
-        play_beam(session, leg, label=f"{label}_{name}")
+        st = session.state
+        spec = replace(leg, guide=((st.samus_x, st.samus_y),) + leg.guide[1:]) if name != "drop" else leg
+        play_beam(session, spec, label=f"{label}_{name}")
     return wait_ordinary_room(session, ROOM_SINGLE_CHAMBER, settle_frames=DTS_SINGLE_SETTLE, label=label)
 
 

@@ -908,9 +908,11 @@ def play_kihunter_spark_to_ws(session: ControllerSession) -> SuperMetroidState:
     return session.state
 
 
-def _prkd_moat_missile(session: ControllerSession, run: int) -> bool:
+def _prkd_moat_missile(session: ControllerSession, run: int, back: int = 0) -> bool:
     label = "prkd_moat_missile"
     capacity = session.state.max_missiles
+    if back > 0:
+        hold(session, back, "LEFT", "B", reason=f"{label}_back")
     launch = hold(session, run, "RIGHT", "B", reason=f"{label}_run")
     if launch.samus_x > 68 or launch.vertical_direction != 0:
         return False
@@ -939,15 +941,21 @@ def _prkd_moat_cwj(session: ControllerSession, coast: int) -> bool:
     return False
 
 
-def _find_prkd_moat_jumps(session: ControllerSession) -> tuple[int, int]:
+def _find_prkd_moat_jumps(
+    session: ControllerSession, *, max_run: int = 18
+) -> tuple[int, int] | None:
     env = session.env
     entry = env.em.get_state()
+    best: tuple[int, int, int] | None = None
     try:
-        for run in range(18):
+        for run in range(max_run):
             env.em.set_state(entry)
             env.data.update_ram()
             trial = RolloutSession(env)
             if not _prkd_moat_missile(trial, run):
+                continue
+            f_msl = trial.frame
+            if best is not None and f_msl >= best[0]:
                 continue
             # The Missile box freezes the approach pose and speed. Resume the
             # same spin to pass the pedestal, then press Jump without turning.
@@ -957,29 +965,86 @@ def _find_prkd_moat_jumps(session: ControllerSession) -> tuple[int, int]:
                 env.em.set_state(pickup)
                 env.data.update_ram()
                 if _prkd_moat_cwj(RolloutSession(env), coast):
-                    return run, coast
+                    cand = (f_msl + coast, run, coast)
+                    if best is None or cand < best:
+                        best = cand
+                    break
     finally:
         env.em.set_state(entry)
         env.data.update_ram()
-    raise TimeoutError(f"prkd_moat: no Missile-to-wall-jump line from {session.state}")
+    return (best[1], best[2]) if best is not None else None
 
 
 def play_prkd_moat_to_west_ocean(session: ControllerSession) -> SuperMetroidState:
-    """Carry door speed to the Moat Missile, then continuous wall-jump east."""
+    """Carry door speed to the Moat Missile, CWJ east, and beam-search the door exit.
+
+    When entry speed is lost (e.g. non-zero idle entry offsets), backs up to the
+    west ledge edge (x<=38) and searches a longer run-up for the same Missile + CWJ.
+    """
+    from super_metroid.routes.controller_common import wait_ordinary_room
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
+
     label = "prkd_moat"
     require_room(session, ROOM_MOAT, label)
     energy = session.state.health
-    run, coast = _find_prkd_moat_jumps(session)
+    found = _find_prkd_moat_jumps(session)
+    if found is None:
+        # Standing / slowed entry lost door speed on the 31px west ledge: step back
+        # into Kihunter, stay on the y=139 door ledge, and dash back through at speed.
+        if session.state.selected_item != 0:
+            hold(session, 1, "Y", reason=f"{label}_beam")
+        play_leave_moat_to_kihunter(session)
+        for _ in range(14):
+            if session.state.samus_x <= 700:
+                break
+            hold(session, 1, "LEFT", "B", reason=f"{label}_kihunter_back")
+        for f in range(260):
+            st = session.state
+            if st.room_id == ROOM_MOAT and st.game_state == 8 and st.door_transition == 0:
+                break
+            if st.room_id == ROOM_KIHUNTER and st.game_state == 8:
+                if f < 4 or f % 8 == 0:
+                    hold(session, 1, "RIGHT", "B", "X", reason=f"{label}_reenter_shoot")
+                else:
+                    hold(session, 1, "RIGHT", "B", reason=f"{label}_reenter_run")
+            else:
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_reenter_trans")
+        found = _find_prkd_moat_jumps(session)
+    if found is None:
+        raise TimeoutError(f"{label}: no Missile + CWJ jump from {session.state}")
+    run, coast = found
     if not _prkd_moat_missile(session, run):
         raise RuntimeError(f"{label}: live jump missed the Missile: {session.state}")
     dismiss_item_box(session, buttons=("Y",), label=label)
-    if not _prkd_moat_cwj(session, coast):
-        raise RuntimeError(f"{label}: live wall jump missed the east bank: {session.state}")
+    hold(session, coast, "RIGHT", reason=f"{label}_coast")
+    kick = hold(session, 1, "RIGHT", "A", reason=f"{label}_kick")
+    if kick.pose != 0x83:
+        raise RuntimeError(f"{label}: live wall jump missed kick pose: {kick}")
+    hold(session, 14, "RIGHT", "A", reason=f"{label}_rise")
     print(f"[{label}] run-up {run}f, post-pickup coast {coast}f", flush=True)
-    leave = beam_door_exit(
-        session, ROOM_WEST_OCEAN, "RIGHT", label=label,
-        shoot_y=(112, 150), allowed_rooms=(ROOM_MOAT,),
+    here = (int(session.state.samus_x), int(session.state.samus_y))
+    play_beam(
+        session,
+        BeamSpec(
+            room=ROOM_MOAT,
+            guide=(here, (360, 105), (430, 139), (500, 139)),
+            chords=with_pumps(("R+A", "R+B", "R+B+A", "R", "R+B+X", "R+A+X", "R+X")),
+            goal="door",
+            goal_x=(470, 512),
+            goal_y=(100, 165),
+            chunk=2,
+            width=180,
+            per_cell=30,
+            tube=110.0,
+            speed_weight=8.0,
+            no_damage=True,
+            max_frames=120,
+            extra_frames=6,
+            watch=((0x0CCE, 1),),
+        ),
+        label=f"{label}_door",
     )
+    leave = wait_ordinary_room(session, ROOM_WEST_OCEAN, settle_frames=320, label=label)
     if leave.health < energy or leave.game_state != 8 or leave.door_transition:
         raise RuntimeError(f"{label}: damaged or unsettled West Ocean arrival: {leave}")
     return leave
