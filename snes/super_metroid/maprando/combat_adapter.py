@@ -16,6 +16,8 @@ from super_metroid.combat.enemies.scan import Enemy, list_enemies
 from super_metroid.combat.primitives import Pickup, list_pickups
 from super_metroid.ram import (
     ADDR_BOSS_BITS,
+    ADDR_EVENT_FLAGS,
+    ADDR_TIMER_TYPE,
     EVENT_MOTHER_BRAIN_DEFEATED,
     GameplayPhase,
     SuperMetroidState,
@@ -36,6 +38,10 @@ ROOM_CROCOMIRE = 0xA98D
 ROOM_GOLDEN_TORIZO = 0xB283
 ROOM_RIDLEY = 0xB32E
 ROOM_MOTHER_BRAIN = 0xDD58
+
+# Canonical sm-json-data Mother Brain defeat flag (matches Mother Brain Room.json & world.py).
+FLAG_MOTHER_BRAIN = "f_DefeatedMotherBrain"
+_MOTHER_BRAIN_LEGACY_FLAGS: frozenset[str] = frozenset({FLAG_MOTHER_BRAIN, "f_BeatSuperMetroid"})
 
 # Equipment bitmasks ($7E:09A2/$09A4 items, $7E:09A6/$09A8 beams)
 ITEM_VARIA = 0x0001
@@ -137,7 +143,7 @@ BOSS_ROOM_MAP: dict[int, BossMeta] = {
     ROOM_CROCOMIRE: BossMeta("crocomire", ROOM_CROCOMIRE, "f_DefeatedCrocomire", 2, 0x02),
     ROOM_GOLDEN_TORIZO: BossMeta("golden_torizo", ROOM_GOLDEN_TORIZO, "f_DefeatedGoldenTorizo", 2, 0x04),
     ROOM_RIDLEY: BossMeta("ridley", ROOM_RIDLEY, "f_DefeatedRidley", 2, 0x01),
-    ROOM_MOTHER_BRAIN: BossMeta("mother_brain", ROOM_MOTHER_BRAIN, "f_BeatSuperMetroid", 5, 0x02),
+    ROOM_MOTHER_BRAIN: BossMeta("mother_brain", ROOM_MOTHER_BRAIN, FLAG_MOTHER_BRAIN, 5, 0x02),
 }
 
 
@@ -232,21 +238,39 @@ def _resolve_rom_path(env: Any, rom_path: str | None = None) -> str | None:
     return str(val) if val else None
 
 
+def _mb_event_defeated_wram(wram: Any) -> bool:
+    length = len(wram)
+    if length > ADDR_TIMER_TYPE and int(wram[ADDR_TIMER_TYPE]) != 0:
+        return True
+    byte_idx, bit_idx = divmod(EVENT_MOTHER_BRAIN_DEFEATED, 8)
+    ev_addr = ADDR_EVENT_FLAGS + byte_idx
+    return length > ev_addr and bool(int(wram[ev_addr]) & (1 << bit_idx))
+
+
 def is_boss_defeated(env_or_wram: Any, room_id: int) -> bool:
-    """Return True when the boss for ``room_id`` has its ``$7E:D828 + area_idx`` bit set."""
-    meta = BOSS_ROOM_MAP.get(int(room_id))
+    """Return True when the boss for ``room_id`` is defeated in RAM or state."""
+    rid = int(room_id)
+    meta = BOSS_ROOM_MAP.get(rid)
     if meta is None or env_or_wram is None:
         return False
 
     # Unwrap ControllerSession if passed directly
     if hasattr(env_or_wram, "env") and getattr(env_or_wram, "env") is not None:
-        return is_boss_defeated(env_or_wram.env, room_id)
+        if is_boss_defeated(env_or_wram.env, rid):
+            return True
+        if rid == ROOM_MOTHER_BRAIN:
+            sess_state = getattr(env_or_wram, "state", None)
+            if sess_state is not None and _mb_event_defeated(sess_state):
+                return True
+        return False
 
     # SuperMetroidState (or duck-typed state with boss_bits tuple)
     boss_bits = getattr(env_or_wram, "boss_bits", None)
     if boss_bits is not None and not hasattr(env_or_wram, "data"):
-        if len(boss_bits) > meta.boss_area_idx:
-            return bool(int(boss_bits[meta.boss_area_idx]) & meta.boss_bit_mask)
+        if len(boss_bits) > meta.boss_area_idx and bool(int(boss_bits[meta.boss_area_idx]) & meta.boss_bit_mask):
+            return True
+        if rid == ROOM_MOTHER_BRAIN and _mb_event_defeated(env_or_wram):
+            return True
         return False
 
     addr = ADDR_BOSS_BITS + meta.boss_area_idx
@@ -254,17 +278,21 @@ def is_boss_defeated(env_or_wram: Any, room_id: int) -> bool:
     # Raw WRAM buffer (bytes / bytearray / memoryview / ndarray / sequence)
     if hasattr(env_or_wram, "__len__") and hasattr(env_or_wram, "__getitem__") and not isinstance(env_or_wram, (str, dict)):
         length = len(env_or_wram)
-        if length > addr:
-            return bool(int(env_or_wram[addr]) & meta.boss_bit_mask)
-        if meta.boss_area_idx < length <= 16:
-            return bool(int(env_or_wram[meta.boss_area_idx]) & meta.boss_bit_mask)
+        if length > addr and bool(int(env_or_wram[addr]) & meta.boss_bit_mask):
+            return True
+        if meta.boss_area_idx < length <= 16 and bool(int(env_or_wram[meta.boss_area_idx]) & meta.boss_bit_mask):
+            return True
+        if rid == ROOM_MOTHER_BRAIN and _mb_event_defeated_wram(env_or_wram):
+            return True
         return False
 
     # Emulator environment (stable-retro or fastcore)
     try:
         wram = read_bank7e_wram(env_or_wram)
-        if len(wram) > addr:
-            return bool(int(wram[addr]) & meta.boss_bit_mask)
+        if len(wram) > addr and bool(int(wram[addr]) & meta.boss_bit_mask):
+            return True
+        if rid == ROOM_MOTHER_BRAIN and _mb_event_defeated_wram(wram):
+            return True
     except Exception:
         pass
     return False
@@ -304,10 +332,11 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
             missiles >= 10
             or ammo_eq >= 1000
             or has_charge
-            or (missiles >= 5 and (has_space_jump or has_morph))
+            or has_space_jump
+            or (missiles >= 5 and has_morph)
         )
         if not has_offense:
-            missing.append("Missiles>=10 or Charge or (Missiles>=5 + Morph/SpaceJump)")
+            missing.append("Missiles>=10 or Charge or SpaceJump or (Missiles>=5 + Morph)")
         if not missing:
             strategy = "bomb_torizo_clean" if (has_bombs and missiles >= 10) else "generic_variable"
         else:
@@ -320,7 +349,7 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
             strategy=strategy,
             missing_requirements=tuple(missing),
             min_energy=99,
-            min_ammo_eq=0 if has_charge else (500 if (has_space_jump or has_morph) else 1000),
+            min_ammo_eq=0 if (has_charge or has_space_jump) else (500 if has_morph else 1000),
         )
 
     if room_id == ROOM_SPORE_SPAWN:
@@ -571,6 +600,8 @@ def ready_boss_rooms(
     for room_id, meta in BOSS_ROOM_MAP.items():
         if meta.flag_name in defeated or meta.boss_id in defeated:
             continue
+        if room_id == ROOM_MOTHER_BRAIN and (defeated & _MOTHER_BRAIN_LEGACY_FLAGS):
+            continue
         if boss_readiness(room_id, state_or_inv).ready:
             ready.append(room_id)
     return frozenset(ready)
@@ -605,10 +636,11 @@ def choose_generic_weapon(state_or_inv: Any, room_id: int, target_hp: int) -> in
 
 
 def _mb_event_defeated(state: SuperMetroidState) -> bool:
-    if state.timer_type != 0:
+    if int(getattr(state, "timer_type", 0) or 0) != 0:
         return True
+    event_flags = getattr(state, "event_flags", ()) or ()
     byte_idx, bit_idx = divmod(EVENT_MOTHER_BRAIN_DEFEATED, 8)
-    return len(state.event_flags) > byte_idx and bool(int(state.event_flags[byte_idx]) & (1 << bit_idx))
+    return len(event_flags) > byte_idx and bool(int(event_flags[byte_idx]) & (1 << bit_idx))
 
 
 def _boss_cleared(session: ControllerSession, room_id: int) -> bool:
@@ -665,9 +697,52 @@ def generic_boss_step_action(
     toward = "RIGHT" if dx >= 0 else "LEFT"
     away = "LEFT" if dx >= 0 else "RIGHT"
 
+    # Bomb Torizo (0xEEFF) dedicated grounded/cross-over kite: keeps Samus firing instead
+    # of spinning harmlessly overhead with Space Jump, and wakes BT via left wall if dormant.
+    if room_id == ROOM_BOMB_TORIZO and int(target.enemy_id) == 0xEEFF:
+        if target.x >= 210 and target.y >= 175 and sx > 56:
+            return ("LEFT", "B"), "generic_fight"
+        btns_bt: list[str] = []
+        if state.vertical_direction != 0 and dist_x < 60:
+            btns_bt.append(toward)
+            if has_space_jump and space_jump_want_a(state, jump_held):
+                btns_bt.append("A")
+        elif dist_x < 82:
+            if (away == "LEFT" and sx < 68) or (away == "RIGHT" and sx > 190):
+                btns_bt.append(toward)
+                if state.vertical_direction == 0 or (has_space_jump and space_jump_want_a(state, jump_held)):
+                    btns_bt.append("A")
+            else:
+                btns_bt.extend((away, "B"))
+        elif dist_x > 135:
+            btns_bt.extend((toward, "B"))
+            if want_weapon == WEAPON_BEAM and not has_charge and frame_index % 2 == 0:
+                btns_bt.append("X")
+        else:
+            facing_ok = (toward == "RIGHT" and state.facing_right) or (toward == "LEFT" and state.facing_left)
+            if not facing_ok:
+                btns_bt.append(toward)
+            else:
+                if (frame_index % 40) < 12:
+                    btns_bt.append("R")
+                if want_weapon in (WEAPON_SUPERS, WEAPON_MISSILES):
+                    if frame_index % 10 == 0:
+                        btns_bt.append("X")
+                elif has_charge:
+                    if charge < _CHARGE_READY:
+                        btns_bt.append("X")
+                elif frame_index % 2 == 0:
+                    btns_bt.append("X")
+        return tuple(dict.fromkeys(btns_bt)), "generic_fight"
+
     # Sweep safe nearby pickups when low on energy or dry on ammo without Charge
     low_hp = int(state.health) < max(60, int(state.max_health) // 3)
-    dry_ammo = int(state.missiles) == 0 and int(state.super_missiles) == 0 and not has_charge
+    dry_ammo = (
+        room_id != ROOM_BOMB_TORIZO
+        and int(state.missiles) == 0
+        and int(state.super_missiles) == 0
+        and not has_charge
+    )
     if pickups and (low_hp or dry_ammo):
         safe_drops = [p for p in pickups if abs(p.x - sx) <= 96 and abs(p.x - target.x) > 36]
         if safe_drops:
@@ -769,7 +844,9 @@ def play_generic_boss_fight(
         if int(st.room_id) != int(room_id):
             return st
         if _boss_cleared(session, room_id):
-            return st
+            if int(room_id) == ROOM_BOMB_TORIZO:
+                hold(session, 25, reason="generic_bt_unlock_settle")
+            return session.state
 
         if int(st.door_transition) != 0 or int(st.game_state) != 8:
             jump_held = False
@@ -791,7 +868,8 @@ def play_generic_boss_fight(
             empty_frames = 0
         elif seen_enemies:
             empty_frames += 1
-            if empty_frames >= 60:
+            empty_limit = 720 if int(room_id) in BOSS_ROOM_MAP else 60
+            if empty_frames >= empty_limit:
                 return session.state
 
         charge = charge_fallback
@@ -945,6 +1023,7 @@ __all__ = [
     "BEAM_SPAZER",
     "BEAM_WAVE",
     "BOSS_ROOM_MAP",
+    "FLAG_MOTHER_BRAIN",
     "ITEM_BOMBS",
     "ITEM_GRAPPLE",
     "ITEM_GRAVITY",

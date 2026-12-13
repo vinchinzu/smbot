@@ -58,8 +58,12 @@ WEAPON_SUPERS = 2
 # Maridia boss bits ($7E:D82C); bit 1 (0x02) = Botwoon.
 ADDR_MARIDIA_BOSS_BITS = 0xD82C
 BOTWOON_BOSS_BIT = 0x02
-# Bank $7F:0002 room tilemap (32x16 tiles in 0xD95E); col 15 row 11 is the
-# breakable east arena wall at floor height.
+# Bank $7F:0002 room tilemap (32x16 tiles in 0xD95E); col 15 is the breakable
+# east arena wall, crumbling top-to-bottom from row 4 down to row 12 (16f/tile).
+ADDR_BOTWOON_WALL_ROW4 = 0x10002 + (4 * 32 + 15) * 2
+ADDR_BOTWOON_WALL_ROW5 = 0x10002 + (5 * 32 + 15) * 2
+ADDR_BOTWOON_WALL_ROW8 = 0x10002 + (8 * 32 + 15) * 2
+ADDR_BOTWOON_WALL_ROW10 = 0x10002 + (10 * 32 + 15) * 2
 ADDR_BOTWOON_WALL_TILE = 0x10002 + (11 * 32 + 15) * 2
 
 # Low-WRAM combat telemetry addresses.
@@ -285,6 +289,10 @@ class BotwoonRamSnapshot:
     pickups: tuple[tuple[int, int, int], ...]
     boss_bit: bool = False
     wall_open: bool = False
+    wall_row4_open: bool = False
+    wall_row5_open: bool = False
+    wall_row8_open: bool = False
+    wall_row10_open: bool = False
 
 
 @dataclass(frozen=True)
@@ -385,11 +393,19 @@ def read_botwoon_ram(env: Any, *, check_post_kill: bool = False) -> BotwoonRamSn
 
     boss_bit = False
     wall_open = False
+    wall_row4_open = False
+    wall_row5_open = False
+    wall_row8_open = False
+    wall_row10_open = False
     if env is not None and (check_post_kill or bhp == 0):
         try:
             boss_bit = bool(read_wram_u8(env, ADDR_MARIDIA_BOSS_BITS) & BOTWOON_BOSS_BIT)
             wall_tile = read_wram_u16(env, ADDR_BOTWOON_WALL_TILE)
             wall_open = ((wall_tile >> 12) & 0xF) == 0
+            wall_row4_open = ((read_wram_u16(env, ADDR_BOTWOON_WALL_ROW4) >> 12) & 0xF) == 0
+            wall_row5_open = ((read_wram_u16(env, ADDR_BOTWOON_WALL_ROW5) >> 12) & 0xF) == 0
+            wall_row8_open = ((read_wram_u16(env, ADDR_BOTWOON_WALL_ROW8) >> 12) & 0xF) == 0
+            wall_row10_open = ((read_wram_u16(env, ADDR_BOTWOON_WALL_ROW10) >> 12) & 0xF) == 0
         except Exception:
             pass
 
@@ -409,20 +425,42 @@ def read_botwoon_ram(env: Any, *, check_post_kill: bool = False) -> BotwoonRamSn
         pickups=tuple(pickups),
         boss_bit=boss_bit,
         wall_open=wall_open,
+        wall_row4_open=wall_row4_open,
+        wall_row5_open=wall_row5_open,
+        wall_row8_open=wall_row8_open,
+        wall_row10_open=wall_row10_open,
     )
+
+
+def _is_super_drop(il: int) -> bool:
+    return 0xEDD3 <= il <= 0xEDEB
+
+
+def _is_pb_drop(il: int) -> bool:
+    return 0xEDEF <= il <= 0xEDFF
+
+
+def _is_missile_drop(il: int) -> bool:
+    return 0xEDB9 <= il <= 0xEDCF
+
+
+def _is_energy_drop(il: int) -> bool:
+    return 0xED8D <= il <= 0xEDB5
 
 
 def _pickup_priority(
     il: int, health: int, max_health: int, missiles: int, max_missiles: int, supers: int, max_supers: int
 ) -> float:
-    if 0xEDE1 <= il <= 0xEDF5:
+    if _is_super_drop(il):
         return 5.0 if supers < max_supers else 0.05
     if 0xEDA3 <= il <= 0xEDB5:
         return 4.0 if health < max_health else 0.05
-    if 0xEDB9 <= il <= 0xEDCF:
+    if _is_missile_drop(il):
         return 2.5 if missiles < max_missiles else 0.05
     if 0xED8D <= il <= 0xED9F:
         return 1.5 if health < max_health else 0.05
+    if _is_pb_drop(il):
+        return 2.0
     return 0.5
 
 
@@ -890,14 +928,18 @@ class BotwoonFastConfig:
     super_reserve: int = 0
     missile_reserve: int = 0
     c1_missile_reserve: int = 0  # hold extra Missiles in Cycle 1 so Charge #2 lands before HIDE
+    retreat_on_supers_done: bool = False
+    prefire_charge: bool = True
+    final_delay: int = 0
     finish_ammo_first: bool = True
     horizon_ammo: int = 28
     horizon_beam: int = 26
-    harvest_min_supers: int = 6
+    harvest_min_supers: int = 5
     harvest_min_missiles: int = 2
-    harvest_min_health: int = 90
-    harvest_until_dt: int = 245
-    max_fight_frames: int = 1_750
+    harvest_min_health: int = 55
+    harvest_min_pb: int = 2
+    harvest_until_dt: int = 340
+    max_fight_frames: int = 1_650
 
 
 def _pose_matches_crouch(pose: int, aim: tuple[str, ...], crouched: bool) -> bool:
@@ -1024,12 +1066,24 @@ def _no_shot_min_hp(
     return min_hp
 
 
+def _fast_drop_priority(il: int, health: int, missiles: int, supers: int, pb: int, cfg: BotwoonFastConfig) -> float:
+    if _is_super_drop(il):
+        return 10.0 if supers < cfg.harvest_min_supers else 0.05
+    if _is_energy_drop(il):
+        return 6.0 if health < cfg.harvest_min_health else 0.05
+    if _is_missile_drop(il):
+        return 4.0 if missiles < cfg.harvest_min_missiles else 0.05
+    if _is_pb_drop(il):
+        return 3.0 if pb < cfg.harvest_min_pb else 0.05
+    return 0.05
+
+
 def play_botwoon_verified_fight(
     session: ControllerSession,
     *,
     config: BotwoonFastConfig | None = None,
 ) -> BotwoonCleanResult:
-    """Shot-verified Clean Botwoon fight with crouch/hop lookahead and fast east exit."""
+    """Shot-verified Clean Botwoon fight with pre-fired charge openers and wall-top east exit."""
     cfg = config or BotwoonFastConfig()
     require_room(session, ROOM_BOTWOON, "botwoon_fast")
     env = getattr(session, "env", None)
@@ -1050,7 +1104,10 @@ def play_botwoon_verified_fight(
     retreated = cfg.open_x >= cfg.wall_x - 3
     a_prev = down_prev = up_prev = sel_prev = x_prev = False
     last_fired_f = -99
+    ever_vuln = False
     saw_hide = False
+    prefired_intro = False
+    delay_left = cfg.final_delay
     plan: list[tuple[tuple[str, ...], str]] = []
 
     for f in range(cfg.max_fight_frames):
@@ -1094,6 +1151,8 @@ def play_botwoon_verified_fight(
 
         snap = read_botwoon_ram(env, check_post_kill=(kill_frame is not None))
         cd_ram = _u16_buf(env.get_ram(), ADDR_SAMUS_COOLDOWN)
+        if snap.vulnerable:
+            ever_vuln = True
         if snap.boss_hp < prev_bhp:
             hits += 1
             prev_bhp = snap.boss_hp
@@ -1134,7 +1193,9 @@ def play_botwoon_verified_fight(
                 hold(session, 1, reason=preason)
             continue
 
-        # Post-kill: dodge falling corpse, sweep Super/Missile/Health drops, stage at x=234, sprint out east!
+        # Post-kill: dodge falling corpse, sweep needed drops while wall is closed,
+        # leap through top of crumbling east wall (rows 4..6) once row 5 opens,
+        # short-hop the three east steps, and gate door entry on boss_bit.
         if snap.boss_hp == 0:
             assert kill_frame is not None
             dt = f - kill_frame
@@ -1146,25 +1207,45 @@ def play_botwoon_verified_fight(
                 up_prev = True
                 hold(session, 1, "UP", reason="botwoon_pk_stand")
                 continue
-            has_super_drop = any(0xEDE1 <= p[0] <= 0xEDF5 for p in snap.pickups)
-            want_s_now = 4 if snap.wall_open else cfg.harvest_min_supers
-            need_stock = (
-                (int(st.super_missiles) < want_s_now and (has_super_drop or (not snap.wall_open and dt < 220)))
-                or (int(st.missiles) < cfg.harvest_min_missiles and any(0xEDB9 <= p[0] <= 0xEDCF for p in snap.pickups))
-                or (int(st.health) < cfg.harvest_min_health and any(0xED8D <= p[0] <= 0xEDB5 for p in snap.pickups))
+            super_drops = [p for p in snap.pickups if _is_super_drop(p[0])]
+            need_s_drop = bool(super_drops) and int(st.super_missiles) < cfg.harvest_min_supers and (
+                not snap.wall_row5_open or (int(st.super_missiles) < 5 and not snap.wall_open)
             )
-            if snap.wall_open and (not need_stock or not snap.pickups or dt > cfg.harvest_until_dt):
+            need_other_drop = (not snap.wall_row4_open) and bool(snap.pickups) and (
+                (int(st.health) < cfg.harvest_min_health and any(_is_energy_drop(p[0]) for p in snap.pickups))
+                or (int(st.missiles) < cfg.harvest_min_missiles and any(_is_missile_drop(p[0]) for p in snap.pickups))
+                or (int(st.power_bombs) < cfg.harvest_min_pb and any(_is_pb_drop(p[0]) for p in snap.pickups))
+            )
+            if (snap.wall_row4_open or snap.wall_row5_open) and not need_s_drop and not need_other_drop:
+                if sx >= 474 and sy <= 142 and not snap.boss_bit:
+                    a_prev = False
+                    hold(session, 1, *(("X",) if f % 8 == 0 else ()), reason="botwoon_wait_bit")
+                    continue
                 btns: list[str] = ["RIGHT", "B"]
-                need_jump = (
-                    grounded and (
-                        (254 <= sx <= 290 and sy >= 180)
-                        or (340 <= sx <= 375 and sy >= 164)
-                        or (410 <= sx <= 452 and sy >= 148)
-                    )
-                ) or (vdir == 1 and ((sx < 368 and sy > 142) or (sx >= 368 and sy > 124)))
-                if need_jump and (not grounded or not a_prev):
-                    btns.append("A")
-                if sx >= 340 and sy <= 165 and f % 6 == 0:
+                if sx < 252:
+                    if not snap.wall_row5_open and sx >= 176:
+                        a_prev = False
+                        st_btn = ("LEFT",) if sx > 184 else (("RIGHT",) if facing != 8 else ())
+                        hold(session, 1, *st_btn, reason="botwoon_stage_r5")
+                        continue
+                    peak_y = 152 if snap.wall_row10_open else (126 if snap.wall_row8_open else 88)
+                    if not snap.wall_open and ((grounded and sx >= 178 and not a_prev) or (vdir == 1 and sy > peak_y)):
+                        btns.append("A")
+                else:
+                    need_jump = (
+                        grounded and (
+                            (252 <= sx <= 274 and sy >= 178)
+                            or (336 <= sx <= 368 and sy >= 162)
+                            or (420 <= sx <= 448 and sy >= 146)
+                        )
+                    ) or (vdir == 1 and (
+                        (sx < 280 and sy > 164)
+                        or (280 <= sx < 370 and sy > 150)
+                        or (sx >= 370 and sy > 134)
+                    ))
+                    if need_jump and (not grounded or not a_prev):
+                        btns.append("A")
+                if sx >= 355 and sy <= 148 and f % 7 == 0:
                     btns.append("X")
                 a_prev = "A" in btns
                 hold(session, 1, *btns, reason="botwoon_exit_east")
@@ -1173,30 +1254,40 @@ def play_botwoon_verified_fight(
                 a_prev = False
                 hold(session, 1, "LEFT" if bx >= sx else "RIGHT", "B", reason="botwoon_avoid_corpse")
                 continue
-            if snap.pickups and dt < cfg.harvest_until_dt and need_stock:
-                _, px, py = max(
-                    snap.pickups,
-                    key=lambda p: _pickup_priority(
-                        p[0], int(st.health), int(st.max_health), int(st.missiles), int(st.max_missiles),
-                        int(st.super_missiles), int(st.max_super_missiles),
-                    ) * 100.0 - abs(p[1] - sx) - abs(p[2] - sy) * 0.5,
-                )
+            if need_s_drop or need_other_drop:
+                if need_s_drop:
+                    # Sweep Super drops west-to-east so Samus finishes right next to the east wall.
+                    _, px, py = min(super_drops, key=lambda p: (p[1], p[2]))
+                else:
+                    _, px, py = max(
+                        snap.pickups,
+                        key=lambda p: _fast_drop_priority(
+                            p[0], int(st.health), int(st.missiles), int(st.super_missiles), int(st.power_bombs), cfg,
+                        ) * 100.0 - abs(p[1] - sx) - abs(p[2] - sy) * 0.5,
+                    )
                 btns = ["RIGHT", "B"] if px > sx + 5 else (["LEFT", "B"] if px < sx - 5 else [])
                 if py < sy - 18 and abs(px - sx) < 34 and ((grounded and not a_prev) or (not grounded and vdir == 1 and sy > py)):
                     btns.append("A")
                 a_prev = "A" in btns
                 hold(session, 1, *btns, reason="botwoon_harvest_drop")
                 continue
+            # Pre-stage near the center-west drop zone before drops spawn if we still need Supers,
+            # then stage at x=176 facing east ready to leap through rows 4..6 as soon as row 5 opens.
+            target_x = 104 if (not snap.wall_row4_open and not snap.pickups and int(st.super_missiles) < cfg.harvest_min_supers and dt < 220) else 176
             a_prev = False
-            if sx < BOTWOON_WALL_X:
+            if sx < target_x - 4:
                 hold(session, 1, "RIGHT", "B", reason="botwoon_stage_wall")
+            elif sx > target_x + 4:
+                hold(session, 1, "LEFT", "B", reason="botwoon_stage_wall")
             else:
                 hold(session, 1, *(("RIGHT",) if facing != 8 else ()), reason="botwoon_stage_wall")
             continue
 
-        # Retreat from opening spot to right wall once Botwoon pushes east or hides
-        if not retreated and f > 275 and (
-            not snap.vulnerable
+        # Retreat from opening spot to right wall once Supers finish (overlapping
+        # with the 20f Super cooldown) or once Botwoon pushes east / hides.
+        if not retreated and ever_vuln and (
+            (cfg.retreat_on_supers_done and int(st.super_missiles) <= cfg.super_reserve and cd_ram > 0)
+            or not snap.vulnerable
             or bx >= cfg.retreat_bx
             or any(px >= sx - 42 and py >= 145 for px, py in snap.body_segments)
         ):
@@ -1230,6 +1321,7 @@ def play_botwoon_verified_fight(
                 hold(session, 1, *btns, reason="botwoon_dodge_spit_crouch")
                 continue
 
+        eff_m_res = cfg.missile_reserve if saw_hide else max(cfg.missile_reserve, cfg.c1_missile_reserve)
         if sx < anchor_x - 3 or (cfg.reapproach_x is not None and anchor_x == cfg.reapproach_x and sx > anchor_x + 12):
             if crouched and not up_prev:
                 up_prev = True
@@ -1244,46 +1336,137 @@ def play_botwoon_verified_fight(
             btns = [mv_dir, "B"]
             if path_blk and grounded and not a_prev:
                 btns.append("A")
-            if sel == WEAPON_BEAM and snap.charge >= 1:
-                btns.append("X")
+            if (
+                retreated
+                and cfg.retreat_on_supers_done
+                and int(st.super_missiles) <= cfg.super_reserve
+                and int(st.missiles) > eff_m_res
+                and sel != WEAPON_MISSILES
+            ):
+                if not sel_prev:
+                    btns.append("SELECT")
+                    sel_prev = True
+                else:
+                    sel_prev = False
+            else:
+                sel_prev = False
+                if sel == WEAPON_BEAM and (snap.charge >= 1 or not ever_vuln):
+                    btns.append("X")
             a_prev, x_prev = ("A" in btns), ("X" in btns)
-            down_prev = up_prev = sel_prev = False
+            down_prev = up_prev = False
             hold(session, 1, *btns, reason="botwoon_to_anchor")
             continue
 
         if facing != 4:
             btns = ["LEFT"]
-            if sel == WEAPON_BEAM and snap.charge >= CHARGE_FULL and grounded and not a_prev:
+            if sel == WEAPON_BEAM and snap.charge >= CHARGE_FULL and grounded and not a_prev and snap.vulnerable:
                 btns.extend(("A", "X"))
-            elif sel == WEAPON_BEAM and snap.charge >= 1:
+            elif sel == WEAPON_BEAM and (snap.charge >= 1 or not ever_vuln):
                 btns.append("X")
+            elif (
+                retreated
+                and cfg.retreat_on_supers_done
+                and int(st.super_missiles) <= cfg.super_reserve
+                and int(st.missiles) > eff_m_res
+                and sel != WEAPON_MISSILES
+                and not sel_prev
+            ):
+                btns.append("SELECT")
+                sel_prev = True
+            else:
+                sel_prev = False
             a_prev, x_prev = ("A" in btns), ("X" in btns)
-            down_prev = up_prev = sel_prev = False
+            down_prev = up_prev = False
             hold(session, 1, *btns, reason="botwoon_face_left")
             continue
 
+        chg = snap.charge
+        has_charged = sel == WEAPON_BEAM and chg >= CHARGE_FULL
+
         if not snap.vulnerable:
-            if f > 320:
+            if ever_vuln:
                 saw_hide = True
-            down_prev = up_prev = sel_prev = a_prev = False
+            # Pre-fire a charged shot during intro or hide whenever lookahead confirms
+            # it hits right as Botwoon becomes vulnerable (overlapping 20f+ of cooldown).
+            check_pf = (f >= 180 and (f % 2 == 0 or f >= 230)) if not saw_hide else (f % 2 == 0)
+            if cfg.prefire_charge and has_charged and cd_ram == 0 and check_pf:
+                if snap.boss_hp <= 300 and delay_left > 0:
+                    delay_left -= 1
+                else:
+                    state_snap = env.em.get_state()
+                    best_plan: list[tuple[tuple[str, ...], str]] | None = None
+                    best_t = 999
+                    pf_cands = (
+                        [(("R",), False), ((), False), (("UP",), False)]
+                        if not saw_hide
+                        else [(("R",), False), ((), False), (("UP",), False), ((), True)]
+                    )
+                    for aim, wc in pf_cands:
+                        dt_hit = _verify_botwoon_shot(
+                            env, state_snap, snap.boss_hp, int(st.health), aim, wc, crouched, pose,
+                            is_charge_release=True, horizon=24,
+                        )
+                        if dt_hit is not None and dt_hit < best_t:
+                            best_t = dt_hit
+                            seq: list[tuple[tuple[str, ...], str]] = []
+                            if wc and not crouched:
+                                seq.append((("DOWN", "X"), "botwoon_pf_crouch"))
+                            elif not wc and crouched:
+                                seq.append((("UP", "X"), "botwoon_pf_stand"))
+                            elif not _pose_matches_crouch(pose, aim, crouched):
+                                seq.append(((*aim, "X"), "botwoon_pf_aim"))
+                            seq.append((aim, "botwoon_pf_fire"))
+                            best_plan = seq
+                    env.em.set_state(state_snap)
+                    env.data.update_ram()
+                    if best_plan is not None:
+                        if not saw_hide:
+                            prefired_intro = True
+                        last_fired_f = f + len(best_plan) - 1
+                        plan.extend(best_plan)
+                        pbtns, preason = plan.pop(0)
+                        a_prev, down_prev, up_prev, x_prev = (
+                            "A" in pbtns, "DOWN" in pbtns, "UP" in pbtns, "X" in pbtns
+                        )
+                        if pbtns:
+                            hold(session, 1, *pbtns, reason=preason)
+                        else:
+                            hold(session, 1, reason=preason)
+                        continue
+
+            down_prev = up_prev = a_prev = False
+            if prefired_intro and not saw_hide:
+                want_w = WEAPON_SUPERS if int(st.super_missiles) > cfg.super_reserve else (
+                    WEAPON_MISSILES if int(st.missiles) > eff_m_res else WEAPON_BEAM
+                )
+                if sel != want_w and want_w != WEAPON_BEAM:
+                    btns = ["SELECT", "R"] if not sel_prev else ["R"]
+                    sel_prev = not sel_prev
+                    x_prev = False
+                    hold(session, 1, *btns, reason="botwoon_intro_sel")
+                    continue
+                if sel == want_w and want_w != WEAPON_BEAM:
+                    sel_prev = False
+                    x_prev = False
+                    hold(session, 1, "R", reason="botwoon_intro_cd_wait")
+                    continue
+
+            sel_prev = False
             # Always pre-charge beam during HIDE for a free 300-dmg opener when Botwoon emerges.
             if sel != WEAPON_BEAM:
-                x_prev = False
-                hold(session, 1, "Y", reason="botwoon_hide_beam")
+                x_prev = True
+                hold(session, 1, "Y", "X", reason="botwoon_hide_beam")
                 continue
             if crouched:
                 x_prev = True
                 up_prev = True
                 hold(session, 1, "UP", "X", reason="botwoon_hide_stand")
                 continue
-            pre_aim = ("R",) if f < 273 else ()
+            pre_aim = ("R",) if not saw_hide else ()
             x_prev = True
             hold(session, 1, *pre_aim, "X", reason="botwoon_hide_precharge")
             continue
 
-        chg = snap.charge
-        has_charged = sel == WEAPON_BEAM and chg >= CHARGE_FULL
-        eff_m_res = cfg.missile_reserve if saw_hide else max(cfg.missile_reserve, cfg.c1_missile_reserve)
         want_super = int(st.super_missiles) > cfg.super_reserve and snap.boss_hp >= 200
         want_missile = (not want_super) and int(st.missiles) > eff_m_res
         desired_sel = WEAPON_BEAM if has_charged else (
@@ -1291,11 +1474,13 @@ def play_botwoon_verified_fight(
         )
 
         if sel != desired_sel:
-            a_prev = down_prev = up_prev = x_prev = False
+            a_prev = down_prev = up_prev = False
             if desired_sel == WEAPON_BEAM:
                 sel_prev = False
-                hold(session, 1, "Y", reason="botwoon_sel_beam")
+                x_prev = True
+                hold(session, 1, "Y", "X", reason="botwoon_sel_beam")
             else:
+                x_prev = False
                 btns = ["SELECT"] if not sel_prev else []
                 sel_prev = not sel_prev
                 hold(session, 1, *btns, reason=f"botwoon_sel_w{desired_sel}")
@@ -1305,6 +1490,9 @@ def play_botwoon_verified_fight(
         ready_fire = (has_charged and cd_ram == 0) or (
             desired_sel in (WEAPON_SUPERS, WEAPON_MISSILES) and cd_ram == 0 and not x_prev
         )
+        if ready_fire and snap.boss_hp <= 300 and delay_left > 0:
+            delay_left -= 1
+            ready_fire = False
         if ready_fire:
             is_chg = has_charged
             horizon = cfg.horizon_beam if is_chg else cfg.horizon_ammo
@@ -1316,7 +1504,7 @@ def play_botwoon_verified_fight(
                     if (f - last_fired_f) <= 28
                     else snap.boss_hp
                 )
-                best_plan: list[tuple[tuple[str, ...], str]] | None = None
+                best_plan = None
                 best_t = 999
                 if base_hp > 0:
                     for aim, wc in cands:
@@ -1326,7 +1514,7 @@ def play_botwoon_verified_fight(
                         )
                         if dt_hit is not None and dt_hit < best_t:
                             best_t = dt_hit
-                            seq: list[tuple[tuple[str, ...], str]] = []
+                            seq = []
                             if wc and not crouched:
                                 seq.append((("DOWN", "X") if is_chg else ("DOWN",), "botwoon_v_crouch"))
                             elif not wc and crouched:
@@ -1340,7 +1528,7 @@ def play_botwoon_verified_fight(
                     if best_plan is None and grounded and not crouched and by < sy - 22 and (f % 2 == 0) and _sky_clear_at_wall(
                         sx, sy, max(82.0, float(by)), snap, bvx, bvy, spit_vel
                     ):
-                        for jf in (6, 12, 18):
+                        for jf in (5, 10, 16, 22):
                             for h_aim in ((), ("R",)):
                                 dt_hit = _verify_botwoon_hop_shot(
                                     env, state_snap, base_hp, int(st.health), jf, h_aim,
@@ -1416,50 +1604,59 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
     from super_metroid.routes.skills.race import race_map
 
     # Fast shot-verified candidate grid (raced in parallel via fastcore).
+    # Targets S>=5 exit stock (R161 spends 1S, R162 spends 1S for the fast eye door,
+    # R163 breaks both TR & BR turrets with 2S leaving S>=1 for R174).
     fast_jobs: list[BotwoonFastConfig] = []
-    for wx, ox, rx, rbx, sr, mr, c1m in (
-        (218, 134, None, 110, 0, 0, 0),
-        (218, 134, None, 110, 0, 0, 1),
-        (218, 134, 168, 110, 0, 0, 0),
-        (218, 134, 168, 110, 0, 0, 1),
-        (218, 144, None, 120, 0, 0, 0),
-        (218, 144, None, 120, 0, 0, 1),
-        (218, 156, None, 132, 0, 0, 0),
-        (218, 156, None, 132, 0, 0, 1),
-        (218, 168, None, 142, 0, 0, 0),
-        (218, 168, None, 142, 0, 0, 1),
-        (218, 168, None, 142, 0, 0, 2),
-        (218, 180, None, 154, 0, 0, 0),
-        (218, 180, None, 154, 0, 0, 1),
-        (218, 218, None, 190, 0, 0, 0),
-        (218, 218, None, 190, 0, 0, 1),
-        (210, 210, None, 184, 0, 0, 0),
-        (210, 210, None, 184, 0, 0, 1),
-        (224, 168, None, 142, 0, 0, 0),
-        (224, 168, None, 142, 0, 0, 1),
-        (224, 224, None, 196, 0, 0, 0),
-        (224, 224, None, 196, 0, 0, 1),
-        (234, 168, None, 142, 0, 0, 1),
-        (234, 234, None, 200, 0, 0, 0),
-        (234, 234, None, 200, 0, 0, 1),
-        (218, 134, None, 110, 1, 0, 0),
-        (218, 134, None, 110, 3, 0, 0),
-        (218, 156, None, 132, 3, 0, 0),
-        (218, 168, None, 142, 3, 0, 0),
-        (218, 168, None, 142, 4, 0, 0),
-        (218, 134, None, 110, 4, 0, 0),
-        (218, 218, None, 190, 4, 0, 0),
-        (224, 168, None, 142, 4, 0, 0),
+    for ox, wx, rbx, sr, c1m, rsd, fd, pf in (
+        # Fast sr=1 lines (4 Supers spent; hits S>=5 when 4 Super drops spawn -> ~1,411f!)
+        (144, 216, 128, 1, 0, True, 0, True),
+        (156, 216, 140, 1, 0, True, 0, True),
+        (168, 216, 152, 1, 0, True, 0, True),
+        (174, 220, 158, 1, 0, False, 0, True),
+        (168, 224, 150, 1, 0, False, 0, True),
+        (168, 224, 150, 1, 0, False, 2, True),
+        (168, 226, 150, 1, 0, True, 0, True),
+        (156, 226, 146, 1, 0, True, 0, True),
+        (156, 226, 146, 1, 0, True, 2, True),
+        (156, 218, 142, 1, 0, False, 0, True),
+        (144, 220, 134, 1, 0, True, 0, True),
+        # Balanced sr=2 lines (3 Supers spent; only needs 3 Super drops for S>=5)
+        (168, 224, 150, 2, 0, False, 0, True),
+        (168, 224, 150, 2, 0, False, 2, True),
+        (168, 226, 150, 2, 0, True, 0, True),
+        (168, 218, 148, 2, 0, False, 0, True),
+        (156, 224, 146, 2, 0, False, 0, True),
+        (156, 224, 146, 2, 0, True, 0, True),
+        (156, 218, 132, 2, 0, False, 0, False),
+        (168, 224, 142, 2, 0, False, 0, False),
+        # Reliable sr=3 lines (2 Supers spent; only needs 2 Super drops for S>=5 across offsets)
+        (156, 218, 132, 3, 0, False, 0, False),
+        (156, 218, 132, 3, 0, False, 2, False),
+        (168, 218, 142, 3, 0, False, 0, False),
+        (168, 224, 142, 3, 0, False, 0, False),
+        (168, 224, 150, 3, 0, False, 0, True),
+        (156, 224, 146, 3, 0, True, 0, True),
+        (218, 218, 190, 3, 0, False, 0, True),
+        (218, 218, 190, 3, 0, False, 2, True),
+        (224, 224, 196, 3, 0, False, 0, True),
+        # Safe sr=4 fallback (only needs 1 Super drop for S>=5)
+        (168, 218, 142, 4, 0, False, 0, False),
+        (156, 218, 132, 4, 0, False, 0, False),
+        (218, 218, 190, 4, 0, False, 0, False),
+        # Aggressive sr=0 line (for entries with abundant Supers or 5-drop seeds)
+        (156, 218, 142, 0, 0, False, 0, True),
     ):
         fast_jobs.append(
             BotwoonFastConfig(
                 open_x=ox,
                 wall_x=wx,
                 retreat_bx=rbx,
-                reapproach_x=rx,
                 super_reserve=min(sr, st0.super_missiles),
-                missile_reserve=min(mr, st0.missiles),
+                missile_reserve=0,
                 c1_missile_reserve=min(c1m, st0.missiles),
+                retreat_on_supers_done=rsd,
+                prefire_charge=pf,
+                final_delay=fd,
                 finish_ammo_first=True,
                 max_fight_frames=1_750,
             )
@@ -1472,20 +1669,21 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
         if out is None:
             continue
         frames, s_out, m_out, e_out, pb_out = out
-        # R159 is Botwoon E-Tank (heals to full 399 HP), so e_out >= 45 is completely safe;
-        # after R156 Aqueduct only 1 PB is needed for R175 (PB>=2 gives full cushion).
+        # R159 heals to full 399 HP (e_out >= 45 is safe). Downstream R161..R163 strongly
+        # prefers S>=5 (R161 -1S, R162 -1S fast eye door, R163 -2S TR+BR turrets -> S=1 for R174);
+        # dropping to S=3 costs +195f at R162 and +900f+ at R163.
         if s_out >= 5 and pb_out >= 1 and e_out >= 45:
             rank = (0, frames)
         elif s_out >= 4 and pb_out >= 1 and e_out >= 45:
-            rank = (0, frames + 25)
-        elif s_out >= 3 and pb_out >= 1 and e_out >= 45:
-            rank = (0, frames + 65)
-        elif s_out >= 3 and e_out >= 35:
             rank = (1, frames)
-        elif s_out >= 2 and e_out >= 30:
+        elif s_out >= 3 and m_out >= 3 and pb_out >= 1 and e_out >= 45:
             rank = (2, frames)
-        else:
+        elif s_out >= 3 and e_out >= 35:
+            rank = (2, frames + 80)
+        elif s_out >= 2 and e_out >= 30:
             rank = (3, frames)
+        else:
+            rank = (4, frames)
         if rank < best_fast_rank:
             best_fast_rank = rank
             best_fast = cfg

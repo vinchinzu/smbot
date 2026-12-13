@@ -37,7 +37,7 @@ def _u16(ram: Any, addr: int) -> int:
 
 
 def ram_from(source: object) -> Any | None:
-    """Session ``env.get_ram()``, a RAM buffer, or None."""
+    """Session ``env.get_ram()``, env ``get_ram()``, a RAM buffer, or None."""
     env = getattr(source, "env", None)
     if env is not None:
         get_ram = getattr(env, "get_ram", None)
@@ -46,6 +46,9 @@ def ram_from(source: object) -> Any | None:
         return get_ram()
     if source is None:
         return None
+    direct_get_ram = getattr(source, "get_ram", None)
+    if callable(direct_get_ram):
+        return direct_get_ram()
     try:
         _ = source[0]  # type: ignore[index]
     except Exception:  # noqa: BLE001

@@ -128,53 +128,39 @@ def _leave_speed_room(session: ControllerSession, label: str) -> SuperMetroidSta
 def _dash_speed_hall_return(
     session: ControllerSession, label: str
 ) -> SuperMetroidState:
-    """Right lip → LEFT+B across incline → ordinary Bat Cave top-right."""
+    """Right lip → arm-pump LEFT+B across incline + early door shot → ordinary Bat Cave top-right."""
     require_room(session, ROOM_SPEED_HALL, label)
 
-    for _ in range(30):
-        state = hold(session, 1, reason=f"{label}_hall_land")
-        if state.velocity_y == 0 and state.pose in STANDING_POSES:
-            break
-
-    select_weapon(session, 0)
+    if session.state.selected_item != 0:
+        select_weapon(session, 0)
     min_x = session.state.samus_x
+    fired = False
     for frame in range(_HALL_DASH_FRAMES):
-        state = hold(session, 1, "LEFT", "B", reason=f"{label}_hall_dash")
-        min_x = min(min_x, state.samus_x)
-        if state.room_id == ROOM_BAT_CAVE:
+        st = session.state
+        if st.room_id == ROOM_BAT_CAVE or st.door_transition:
             break
-        if state.room_id != ROOM_SPEED_HALL:
+        if st.room_id != ROOM_SPEED_HALL:
             break
-        # At left door band: add shot pulses for the blue door.
-        if state.samus_x <= _HALL_LEFT_DOOR_X:
-            if frame % 12 < 3:
-                hold(session, 1, "LEFT", "X", reason=f"{label}_hall_door_shot")
-            else:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_hall_door_push")
-            if session.state.room_id == ROOM_BAT_CAVE:
-                break
+        min_x = min(min_x, st.samus_x)
+        want_shot = (
+            (not fired and st.samus_x <= 340 and st.samus_y <= 145 and st.pose != 18)
+            or (st.samus_x <= _HALL_LEFT_DOOR_X and st.pose != 18 and frame % 8 == 0)
+        )
+        btns: list[str] = ["LEFT", "B"]
+        if want_shot:
+            btns.append("X")
+            fired = True
+        elif st.pose in (10, 12):
+            btns.append("L")
+        state = hold(session, 1, *btns, reason=f"{label}_hall_dash")
+        if state.room_id == ROOM_BAT_CAVE or state.door_transition:
+            break
     else:
         state = session.state
         raise TimeoutError(
             f"{label}: Speed Hall left door missed; room=0x{state.room_id:04X} "
             f"pose={state.pose} xy=({state.samus_x},{state.samus_y}) min_x={min_x}"
         )
-
-    if session.state.room_id != ROOM_BAT_CAVE:
-        # Extra door attempt if still on left lip.
-        for frame in range(200):
-            state = hold(session, 1, "LEFT", "B", reason=f"{label}_hall_retry")
-            if state.room_id == ROOM_BAT_CAVE:
-                break
-            if frame % 20 == 0:
-                hold(session, 2, "LEFT", "X", reason=f"{label}_hall_retry_shot")
-        else:
-            state = session.state
-            raise TimeoutError(
-                f"{label}: Bat Cave not reached from Hall; "
-                f"room=0x{state.room_id:04X} pose={state.pose} "
-                f"xy=({state.samus_x},{state.samus_y})"
-            )
 
     return wait_ordinary_room(
         session, ROOM_BAT_CAVE, settle_frames=_BAT_SETTLE, label=label
@@ -522,6 +508,7 @@ def _farm_upper_gamets_scout(
     min_health: int,
     stocked,
     max_waves: int = 8,
+    scout_frames: int = 48,
 ) -> bool:
     """RNG-scouted Bat Cave Gamet swarm farm using 2-shot Ice+Spazer freeze/shatter.
 
@@ -614,8 +601,10 @@ def _farm_upper_gamets_scout(
         need_m = max(0, min_missiles - m0)
         need_e = max(0, min_health - e0)
         best = (-10_000, 0, 38, (0, 0, 0, 0))
+        d_limit = scout_frames
         try:
-            for d in range(48):
+            d = 0
+            while d < d_limit:
                 env.em.set_state(snap)
                 for _ in range(d):
                     env.step(act_none)
@@ -640,11 +629,17 @@ def _farm_upper_gamets_scout(
                     dm = st1.missiles - m0
                     de = st1.health - e0
                     if dpb > 0 or ds > 0 or dm > 0 or de > 0:
+                        rem_d = (
+                            max(0, need_pb - dpb)
+                            + max(0, need_s - ds)
+                            + (max(0, need_m - dm) + 1) // 2
+                        )
                         sc = (
                             min(dpb, need_pb) * 2000
                             + min(ds, need_s) * 420
                             + min(dm, need_m) * 70
-                            + min(max(0, de), need_e) * 4
+                            + min(max(0, de), need_e) * 15
+                            + (260 if need_pb >= 2 and need_s >= 3 and rem_d <= 5 else 0)
                             + dpb * 120
                             + ds * 60
                             + dm * 6
@@ -657,6 +652,11 @@ def _farm_upper_gamets_scout(
                 if best_k_sc > best[0]:
                     best = (best_k_sc, d, best_k, best_delta)
                 dpb, ds, dm, de = best[3]
+                rem_best = (
+                    max(0, need_pb - dpb)
+                    + max(0, need_s - ds)
+                    + (max(0, need_m - dm) + 1) // 2
+                )
                 if (
                     dpb >= need_pb
                     and ds >= need_s
@@ -664,12 +664,31 @@ def _farm_upper_gamets_scout(
                     and (need_e == 0 or de >= need_e)
                 ):
                     break
-                if need_pb >= 2 and dpb >= 2 and (need_s == 0 or ds >= 1) and (need_m == 0 or dm >= 2):
+                if (
+                    need_pb >= 2
+                    and dpb >= 2
+                    and (need_s == 0 or ds >= min(need_s, 2))
+                    and (need_m == 0 or dm >= 2)
+                    and rem_best <= 5
+                ):
                     break
-                if need_pb == 1 and dpb >= 1 and (need_s == 0 or ds >= 2):
+                if need_pb == 1 and dpb >= 1 and (need_s == 0 or ds >= min(need_s, 2)) and rem_best <= 5:
                     break
-                if need_pb == 0 and need_s > 0 and ds >= min(need_s, 3) and (need_m == 0 or dm >= min(need_m, 2)):
+                if (
+                    need_pb == 0
+                    and need_s > 0
+                    and ds >= min(need_s, 3)
+                    and (need_m == 0 or dm >= min(need_m, 2))
+                    and (need_e == 0 or de >= need_e)
+                    and rem_best <= 5
+                ):
                     break
+                d += 1
+                if d == d_limit and d_limit == scout_frames and (
+                    (need_pb >= 2 and (dpb < 2 or ds < min(need_s, 2) or rem_best > 5))
+                    or (need_pb == 0 and need_s >= 3 and (ds < need_s or dm < need_m))
+                ):
+                    d_limit = scout_frames + 48
         finally:
             env.em.set_state(snap)
             env.data.update_ram()
@@ -915,15 +934,15 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
     """Fast searched Bat Cave climb (0xB07A -> 0xACF0) following the TAS line.
 
     Breaks the two vertical shot-block shafts (r17 c9 and r10 c10) while rising
-    with Hi-Jump and shoots the right blue door (r6 c14) on the way in, cutting
-    ~600f of open-loop moonwalk/aim stalls.
+    with Hi-Jump, RNG-scouts 1 Super from upper Gamets when empty, and shoots
+    the right blue door (r6 c14) on the run.
     """
-    from super_metroid.routes.kpdr.norfair.to_speed import _farm_upper_gamets
     from super_metroid.routes.skills.beam import BeamSpec, play_beam
 
     label = "bat_cave_to_speed_fast"
     require_room(session, ROOM_BAT_CAVE, label)
-    select_weapon(session, 0)
+    if session.state.selected_item != 0:
+        select_weapon(session, 0)
     b1 = 0x10002 + 2 * (17 * 16 + 9)
     b2 = 0x10002 + 2 * (10 * 16 + 10)
     door_tile = 0x10002 + 2 * (6 * 16 + 14)
@@ -944,24 +963,42 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
             energy_weight=8.0, max_frames=320, smooth=True,
         )
         play_beam(session, shelf, label=f"{label}_shelf")
-        if not _farm_upper_gamets(
-            session, label,
-            stocked=lambda st: st.super_missiles >= 1 or st.missiles >= 5,
-            frames=900,
-        ):
-            raise TimeoutError(f"{label}: Gamets did not drop 1 Super or 5 Missiles: {session.state}")
+        # RNG-scout >=2 Supers and full energy (E==max_health removes energy drops in R100 Ridley stock)
+        # in 1 wave; 96f shatter window finds S>=2 + E=299 (+ bonus M/PB) on the first swarm.
+        max_hp = session.state.max_health
+        _farm_upper_gamets_scout(
+            session,
+            label,
+            min_supers=2,
+            min_missiles=0,
+            min_pbs=0,
+            min_health=max_hp,
+            stocked=lambda st: st.super_missiles >= 2 and st.health >= st.max_health,
+            max_waves=3,
+            scout_frames=96,
+        )
+        if session.state.super_missiles < 1 and session.state.missiles < 5:
+            if not _farm_upper_gamets_safe(
+                session, label,
+                stocked=lambda st: st.super_missiles >= 1 or st.missiles >= 5,
+                frames=600,
+            ):
+                raise TimeoutError(f"{label}: Gamets did not drop 1 Super or 5 Missiles: {session.state}")
         st = session.state
-        exit_door = BeamSpec(
+        exit_kwargs = dict(
             room=ROOM_BAT_CAVE,
-            guide=((st.samus_x, st.samus_y), (168, 139), (195, 139), (228, 120)),
+            guide=((st.samus_x, st.samus_y), (140, 139), (168, 139), (195, 139), (228, 120)),
             chords=base_chords,
             goal="door", goal_x=(195, 255), goal_y=(88, 170),
             watch=((door_tile, 0x1000), (0x0CCE, 1)),
-            reward=((door_tile, 0x1000, 0, 160.0),),
-            chunk=3, width=180, per_cell=24, tube=64.0, max_drop=48,
-            energy_weight=8.0, max_frames=180, smooth=True,
+            reward=((door_tile, 0x1000, 0, 180.0),),
+            chunk=2, width=160, per_cell=22, tube=64.0, max_drop=48,
+            energy_weight=8.0, max_frames=140, smooth=True,
         )
-        play_beam(session, exit_door, label=f"{label}_exit")
+        try:
+            play_beam(session, BeamSpec(**exit_kwargs, no_damage=True), label=f"{label}_exit")
+        except (RuntimeError, TimeoutError):
+            play_beam(session, BeamSpec(**exit_kwargs), label=f"{label}_exit_fb")
         return wait_ordinary_room(session, ROOM_SPEED_HALL, settle_frames=260, label=label)
     door = BeamSpec(
         room=ROOM_BAT_CAVE,
@@ -969,9 +1006,9 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
         chords=base_chords,
         goal="door", goal_x=(195, 255), goal_y=(88, 170),
         watch=((b1, 0x1000), (b2, 0x1000), (door_tile, 0x1000), (0x0CCE, 1)),
-        reward=((b1, 0x1000, 0, 180.0), (b2, 0x1000, 0, 180.0), (door_tile, 0x1000, 0, 160.0)),
-        chunk=3, width=260, per_cell=28, tube=72.0, max_drop=56, miss_cost=12.0,
-        energy_weight=8.0, max_frames=320, smooth=True,
+        reward=((b1, 0x1000, 0, 200.0), (b2, 0x1000, 0, 200.0), (door_tile, 0x1000, 0, 180.0)),
+        chunk=3, width=220, per_cell=26, tube=72.0, max_drop=56, miss_cost=12.0,
+        energy_weight=2.0, max_damage=40, max_frames=260, smooth=True,
     )
     play_beam(session, door, label=label)
     return wait_ordinary_room(session, ROOM_SPEED_HALL, settle_frames=260, label=label)

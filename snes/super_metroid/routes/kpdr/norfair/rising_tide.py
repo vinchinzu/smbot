@@ -204,6 +204,73 @@ def _play_rising_tide_tunnel(
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
 
+    if gravity_route:
+        from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
+
+        # Fast searched drop into the morph tunnel past Dragon #1 (x=251), roll to x=1110
+        # (before Dragon #4 at x=1128), unmorph, and beam-search the Hi-Jump + door shot.
+        st0 = session.state
+        entry_spec = BeamSpec(
+            room=ROOM_RISING_TIDE,
+            guide=((st0.samus_x, st0.samus_y), (85, 145), (125, 195), (165, 217), (225, 217), (285, 217)),
+            chords=("-", "R", "R+B", "A", "R+A", "R+B+A", "D", "R+D", "D+A", "D/-/-"),
+            goal="region",
+            goal_x=(268, 320),
+            goal_y=(205, 224),
+            watch=((0x0B42, 1), (0x0B46, 1)),
+            chunk=2,
+            width=120,
+            per_cell=18,
+            tube=96.0,
+            energy_weight=2.0,
+            max_damage=20,
+            max_frames=140,
+            smooth=True,
+        )
+        try:
+            play_beam(session, entry_spec, label=f"{label}_entry")
+            for _ in range(420):
+                st = session.state
+                if st.samus_x >= 1110:
+                    break
+                hold(session, 1, "RIGHT", reason=f"{label}_tunnel")
+            else:
+                raise TimeoutError(f"{label}: lava tunnel stalled at ({st.samus_x}, {st.samus_y})")
+            for _ in range(4):
+                if session.state.pose not in (29, 30, 31, 32, 49, 50, 55, 56, 65):
+                    break
+                hold(session, 2, "UP", reason=f"{label}_unmorph")
+                hold(session, 2, reason=f"{label}_unmorph_gap")
+            st = session.state
+            door_tile = 0x10002 + 2 * (6 * 80 + 78)
+            exit_spec = BeamSpec(
+                room=ROOM_RISING_TIDE,
+                guide=((st.samus_x, st.samus_y), (1145, 130), (1195, 135), (1230, 139), (1260, 139)),
+                chords=with_pumps((
+                    "-", "R", "L", "R+B", "A", "R+A", "R+B+A",
+                    "U", "R+X", "R+B+X", "R+A+X", "R+B+A+X", "X",
+                )),
+                goal="door",
+                goal_x=(1220, 1280),
+                goal_y=(96, 168),
+                watch=((door_tile, 0x1000), (0x0CCE, 1)),
+                reward=((door_tile, 0x1000, 0, 180.0),),
+                chunk=2,
+                width=120,
+                per_cell=18,
+                tube=110.0,
+                energy_weight=2.0,
+                max_damage=35,
+                max_frames=150,
+                smooth=True,
+            )
+            play_beam(session, exit_spec, label=f"{label}_exit")
+            return wait_ordinary_room(
+                session, ROOM_BUBBLE, settle_frames=_RISING_TO_BUBBLE_SETTLE_FRAMES, label=label,
+            )
+        except (RuntimeError, TimeoutError):
+            pass
+
     # Drop into the bottom morph tunnel before the lava rises, then roll to its exit.
     if gravity_route:
         # Down during the door drop can be swallowed by the landing pose.

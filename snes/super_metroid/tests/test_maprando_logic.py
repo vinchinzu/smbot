@@ -440,3 +440,65 @@ def test_cross_check_all_5_seeds_logic_step_1(logic_index: RoomLogicIndex) -> No
                 checked_segments += 1
 
     assert checked_segments >= 10
+
+
+# ---------------------------------------------------------------------------
+# Safe-return tracking: return_to_entry, return_exit_nodes, min_energy_damage
+# ---------------------------------------------------------------------------
+
+
+def test_node_reach_return_to_entry_exits_and_energy_damage(
+    logic_index: RoomLogicIndex,
+) -> None:
+    inv0 = InventorySnapshot()
+
+    # Seed 3 Bubble Mountain (0xACB3) from Middle Right Door (n6) without Space Jump:
+    # - n7 (Top Right Door) can return directly to n6.
+    # - n8 (Bottom Right Item) CANNOT return to n6, only reaches alternate exit n3 (and n2 if blue).
+    bm_no_sj = logic_index.reachable_in_room(
+        0xACB3, 6, inv0, door_locks={1: "yellow", 2: "red"}
+    )
+    assert bm_no_sj.reachable_nodes[7].return_to_entry is True
+    assert 6 in bm_no_sj.reachable_nodes[7].return_exit_nodes
+    assert bm_no_sj.reachable_nodes[7].can_return is True
+
+    assert bm_no_sj.reachable_nodes[8].return_to_entry is False
+    assert bm_no_sj.reachable_nodes[8].return_exit_nodes == (3,)
+    assert bm_no_sj.reachable_nodes[8].can_return is True
+
+    assert bm_no_sj.reachable_nodes[9].return_to_entry is False
+    assert bm_no_sj.reachable_nodes[9].return_exit_nodes == (3,)
+
+    # With Space Jump, n8 CAN return specifically to entry n6.
+    bm_sj = logic_index.reachable_in_room(
+        0xACB3, 6, inv0.with_item("SpaceJump"), door_locks={1: "yellow", 2: "red"}
+    )
+    assert bm_sj.reachable_nodes[8].return_to_entry is True
+    assert 6 in bm_sj.reachable_nodes[8].return_exit_nodes
+
+    # Non-door entry (item n8): return_to_entry accurately checks reaching n8 itself.
+    bm_from_item = logic_index.reachable_in_room(
+        0xACB3, 8, inv0, door_locks={1: "yellow", 2: "red"}
+    )
+    assert bm_from_item.reachable_nodes[3].return_to_entry is True
+    assert bm_from_item.reachable_nodes[9].return_to_entry is True
+    assert bm_from_item.reachable_nodes[8].return_to_entry is True
+
+    # Mission Impossible (0x9E11): item n3 escapes via blue door n2 only (cannot return to n1).
+    inv_mi = inv0.with_item("Super").with_item("Morph").with_item("Bombs")
+    mi = logic_index.reachable_in_room(0x9E11, 1, inv_mi)
+    assert mi.reachable_nodes[3].return_to_entry is False
+    assert mi.reachable_nodes[3].return_exit_nodes == (2,)
+    assert mi.reachable_nodes[3].can_return is True
+    assert mi.reachable_nodes[2].return_to_entry is False
+    assert mi.reachable_nodes[2].can_return is False
+
+    # Direct energy damage is carried on NodeReach (Gauntlet Entrance 0x92B3 n1 -> n2).
+    inv_tank = InventorySnapshot(
+        items=frozenset({"Varia", "Morph", "Bombs", "SpaceJump"}),
+        energy=499,
+        max_energy=499,
+    )
+    gauntlet = logic_index.reachable_in_room(0x92B3, 1, inv_tank)
+    assert 2 in gauntlet.reachable_nodes
+    assert gauntlet.reachable_nodes[2].min_energy_damage > 0

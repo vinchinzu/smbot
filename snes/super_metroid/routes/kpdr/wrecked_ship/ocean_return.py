@@ -32,6 +32,7 @@ from super_metroid.routes.skills.beam import (
     play_beam,
     play_door_leg,
     smooth_actions,
+    with_pumps,
 )
 
 ROOM_MOAT = 0x95FF
@@ -120,14 +121,33 @@ OCEAN_WEST = (
 )
 
 
+OCEAN_WEST_FAST = (
+    replace(
+        OCEAN_WEST[0],
+        chords=with_pumps(_WEST),
+        chunk=3,
+        width=320,
+        per_cell=32,
+        speed_weight=4.0,
+        max_frames=700,
+        extra_frames=8,
+        smooth=False,
+    ),
+)
+
+
 def play_west_ocean_to_moat(session: ControllerSession) -> SuperMetroidState:
     """Row 150: from the Gravity Suit door down and across to the Moat."""
     label = "ocean_return"
     _enter(session, ROOM_WEST_OCEAN, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_item_cancel")
-    return play_door_leg(session, OCEAN_WEST, ROOM_MOAT, label=label, settle_frames=_DOOR_SETTLE,
-                         ready=_runs_west)
+    try:
+        return play_door_leg(session, OCEAN_WEST_FAST, ROOM_MOAT, label=f"{label}_fast",
+                             settle_frames=_DOOR_SETTLE, ready=_runs_west)
+    except TimeoutError:
+        return play_door_leg(session, OCEAN_WEST, ROOM_MOAT, label=label,
+                             settle_frames=_DOOR_SETTLE, ready=_runs_west)
 
 
 # ------------------------------------------------------------ Moat (row 151)
@@ -143,14 +163,36 @@ MOAT_WEST = (
         per_cell=40, tube=90.0, max_frames=700, extra_frames=15, smooth=True,
     ),
 )
+MOAT_WEST_FAST = (
+    BeamSpec(
+        room=ROOM_MOAT,
+        guide=((472, 139), (415, 135), (330, 85), (244, 155), (232, 95), (140, 120), (50, 139), (20, 139)),
+        chords=with_pumps(_WEST + ("L+A+B+X", "R+A+B", "R+A")),
+        goal="door", goal_x=(-10, 30), goal_y=(90, 175),
+        chunk=2, width=340, per_cell=40, tube=96.0, speed_weight=3.0,
+        watch=((0x0CCE, 1),),
+        max_frames=280, extra_frames=8, smooth=False,
+    ),
+    replace(
+        MOAT_WEST[0],
+        chords=with_pumps(_WEST),
+        speed_weight=3.0,
+        smooth=False,
+        extra_frames=8,
+    ),
+)
 
 
 def play_moat_to_kihunter(session: ControllerSession) -> SuperMetroidState:
     """Row 151: west over the Moat."""
     label = "moat_return"
     _enter(session, ROOM_MOAT, label)
-    return play_door_leg(session, MOAT_WEST, ROOM_KIHUNTER, label=label, settle_frames=_DOOR_SETTLE,
-                         ready=_runs_west)
+    try:
+        return play_door_leg(session, MOAT_WEST_FAST, ROOM_KIHUNTER, label=f"{label}_fast",
+                             settle_frames=_DOOR_SETTLE, ready=_runs_west)
+    except TimeoutError:
+        return play_door_leg(session, MOAT_WEST, ROOM_KIHUNTER, label=label,
+                             settle_frames=_DOOR_SETTLE, ready=_runs_west)
 
 
 # ----------------------------------------------- Crateria Kihunter (row 152)
@@ -228,20 +270,83 @@ def _power_bomb_drops(session: ControllerSession) -> list[tuple[int, int]]:
     return drops
 
 
+_KIHUNTER_SHAFT_FAST = BeamSpec(
+    room=ROOM_KIHUNTER,
+    guide=((728, 139), (610, 150), (490, 170), (384, 175), (376, 230), (350, 275)),
+    chords=with_pumps(("-", "L", "L+B", "L+A", "L+A+B", "A", "R", "R+A", "L+X", "L+A+X", "L+B+X",
+                       "X", "D+X", "A+D+X", "L+A+D+X", "l+L+B+X")),
+    goal_x=(330, 395), goal_y=(240, 285),
+    chunk=2, width=280, per_cell=36, tube=76.0, speed_weight=6.0,
+    max_frames=190, extra_frames=4, no_damage=True,
+    watch=((_SHAFT_BLOCK, 0x1000),), reward=((_SHAFT_BLOCK, 0x1000, 0, 140.0),),
+    smooth=False,
+)
+_KIHUNTER_DESCENT_FAST = BeamSpec(
+    room=ROOM_KIHUNTER,
+    guide=((373, 242), (336, 320), (394, 405), (355, 480), (396, 545)),
+    chords=("-", "L", "R", "L+B", "R+B", "D", "D+L", "D+R", "L+A", "R+A"),
+    goal_x=(345, 440), goal_y=(535, 580),
+    chunk=2, width=280, per_cell=36, tube=90.0, speed_weight=6.0,
+    max_frames=180, extra_frames=4, no_damage=True,
+    watch=((0x0B2E, 2),), smooth=False,
+)
+_KIHUNTER_HATCH_FAST = BeamSpec(
+    room=ROOM_KIHUNTER,
+    guide=((370, 537), (392, 575), (355, 640), (376, 700), (376, 750)),
+    chords=("-", "L", "R", "A", "L+A", "R+A", "D", "U", "L+B", "R+B"),
+    goal="door", goal_x=(340, 420), goal_y=(690, 780),
+    chunk=2, width=260, per_cell=40, tube=96.0, max_frames=240, extra_frames=6,
+    no_damage=True,
+    watch=((_POWER_BOMB_RADIUS, 0x800), (_SHAFT_CAP, 0x1000), (_POWER_BOMB_FUSE, 8)),
+    reward=((_SHAFT_CAP, 0x1000, 0, 160.0),), smooth=False,
+)
+
+
+def _lay_power_bomb_fast(session: ControllerSession, label: str) -> None:
+    """Morph (if needed) and lay one Power Bomb with minimal frames (PB already selected)."""
+    bombs = session.state.power_bombs
+    if bombs < 1:
+        raise RuntimeError(f"{label}: the hatch needs one Power Bomb")
+    for k in range(28):
+        st = session.state
+        if st.power_bombs < bombs:
+            return
+        btns: list[str] = []
+        if st.selected_item != _ITEM_POWER_BOMB and (k & 1) == 0:
+            btns.append("SELECT")
+        if st.pose not in MORPH_POSES:
+            if (k & 1) == 0:
+                btns.append("DOWN")
+        elif st.selected_item == _ITEM_POWER_BOMB and (k & 1) == 0:
+            btns.append("X")
+        hold(session, 1, *btns, reason=f"{label}_lay_fast")
+    _lay_power_bomb(session, label)
+
+
 def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidState:
-    """KPDR's shaft, descent and hatch bomb, then the shaft crabs' Power Bomb drops."""
+    """KPDR's shaft, descent and hatch bomb, then the shaft crabs' Power Bomb drops if PB < 2."""
     label = "prkd_kihunter_return"
     _enter(session, ROOM_KIHUNTER, label)
     _select_running(session, _ITEM_POWER_BOMB, "LEFT", label)
-    play_beam(session, KIHUNTER_TO_SHAFT, label=f"{label}_shaft")
-    play_beam(session, KIHUNTER_DESCENT, label=f"{label}_descent")
-    _lay_power_bomb(session, label)
+    try:
+        here = (session.state.samus_x, session.state.samus_y)
+        play_beam(session, replace(_KIHUNTER_SHAFT_FAST, guide=(here, *_KIHUNTER_SHAFT_FAST.guide[1:])),
+                  label=f"{label}_shaft_fast")
+    except TimeoutError:
+        play_beam(session, KIHUNTER_TO_SHAFT, label=f"{label}_shaft")
+    try:
+        here = (session.state.samus_x, session.state.samus_y)
+        play_beam(session, replace(_KIHUNTER_DESCENT_FAST, guide=(here, *_KIHUNTER_DESCENT_FAST.guide[1:])),
+                  label=f"{label}_descent_fast")
+    except TimeoutError:
+        play_beam(session, KIHUNTER_DESCENT, label=f"{label}_descent")
+    _lay_power_bomb_fast(session, label)
     left = session.state.power_bombs
-    if left < 3:
+    if left < 2:
         if int(session.state.selected_item) != 0:
             hold(session, 1, "Y", reason=f"{label}_cancel_pb")
         here = (session.state.samus_x, session.state.samus_y)
-        # Fast path: grab the lower shaft crab's PB drop (~341, 568) when it spawns (~140f),
+        # Fast path: grab the lower shaft crab's PB drop (~341, 568) when it spawns (~136f),
         # then drop straight through the already-open yellow hatch.
         try:
             play_beam(
@@ -249,19 +354,27 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
                 replace(
                     KIHUNTER_UPPER_DROP,
                     guide=(here, (365, 568), (341, 568)),
-                    goal_x=(315, 420),
-                    goal_y=(520, 610),
+                    chords=KIHUNTER_UPPER_DROP.chords + ("X", "L+X", "R+X"),
+                    goal_x=(310, 440),
+                    goal_y=(500, 650),
                     goal_words=((_POWER_BOMBS, 1, left + 1),),
-                    watch=((_POWER_BOMB_RADIUS, 0x800), (_POWER_BOMB_FUSE, 8), (_POWER_BOMBS, 1), (0x05B6, 6)),
+                    watch=((_POWER_BOMB_RADIUS, 0x800), (_POWER_BOMB_FUSE, 8), (_POWER_BOMBS, 1), (0x05B6, 6), (0x05E5, 32)),
                     reward=((_POWER_BOMBS, 1, left + 1, 600.0),),
+                    chunk=2,
+                    width=300,
                     max_frames=200,
                     no_damage=True,
+                    smooth=False,
                 ),
                 label=f"{label}_lower_pb",
             )
             print(f"[{label}] Fast lower PB grab: E={session.state.health} PB={session.state.power_bombs}", flush=True)
             here = (session.state.samus_x, session.state.samus_y)
-            play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
+            try:
+                play_beam(session, replace(_KIHUNTER_HATCH_FAST, guide=(here, *_KIHUNTER_HATCH_FAST.guide[1:])),
+                          label=f"{label}_hatch_fast")
+            except TimeoutError:
+                play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
             return wait_ordinary_room(session, ROOM_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
         except TimeoutError:
             pass
@@ -306,7 +419,11 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
                 pass
     print(f"[{label}] After drops: E={session.state.health} PB={session.state.power_bombs}", flush=True)
     here = (session.state.samus_x, session.state.samus_y)
-    play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
+    try:
+        play_beam(session, replace(_KIHUNTER_HATCH_FAST, guide=(here, (355, 635), (376, 700), (376, 750))),
+                  label=f"{label}_hatch_fast")
+    except TimeoutError:
+        play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
     return wait_ordinary_room(session, ROOM_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
 
 

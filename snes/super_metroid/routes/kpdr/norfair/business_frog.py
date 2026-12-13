@@ -513,97 +513,119 @@ def play_business_center_to_warehouse(session: ControllerSession) -> SuperMetroi
 
 
 def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Bubble Mountain (0xACB3 -> 0xAF72) without Space Jump: wall-jump chimney + 1 PB direct exit."""
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    """PRKD Bubble Mountain (0xACB3 -> 0xAF72) without Space Jump: fast chimney + mid-air PB + direct door beam."""
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
 
     label = "prkd_bubble_direct_to_farm"
     require_room(session, ROOM_BUBBLE, label)
     env = session.env
     ensure_beam_ready(session, label=label)
+
+    # 1. If east of the dividing pillar and above the PB floor, climb over the top (x<=234, y<=165).
     if session.state.samus_x > 245 and session.state.samus_y < 672:
         st = session.state
-        chords = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "U")
+        chords = (
+            "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B",
+            "L+A+B", "R+A+B", "L+B+X", "L+A+X", "L+X", "U",
+        )
         climb = BeamSpec(
             room=ROOM_BUBBLE,
             guide=(
-                (st.samus_x, st.samus_y), (420, 389), (380, 350), (360, 290), (400, 230),
-                (360, 175), (360, 130), (260, 130), (210, 139),
+                (st.samus_x, st.samus_y),
+                (420, 360), (365, 290), (385, 215), (355, 132), (270, 118), (218, 132),
             ),
             chords=chords,
             goal="region",
-            goal_x=(120, 235),
-            goal_y=(90, 170),
+            goal_x=(180, 234),
+            goal_y=(90, 165),
             goal_grounded=False,
-            chunk=3,
-            width=140,
-            jobs=24,
+            chunk=2,
+            width=160,
             per_cell=20,
-            tube=92.0,
-            max_frames=450,
-            smooth=True,
+            tube=110.0,
+            speed_weight=5.0,
+            no_damage=True,
+            max_frames=290,
+            watch=((0x0F8C + 7 * 0x40, 1),),
+            reward=((0x0F8C + 7 * 0x40, 1, 0, 50.0),),
         )
         play_beam(session, climb, label=f"{label}_chimney")
-    if session.state.samus_y < 672:
-        prev_y, ground_stall = -1, 0
-        for _ in range(360):
+
+    # 2. Pure freefall down the left shaft, morphing + arming PB in mid-air, laying 1 PB immediately on r42 c04..05,
+    # canceling back to beam and aligning to c04 (x=71..72) during the fuse.
+    if session.state.samus_y < 674:
+        pb0 = session.state.power_bombs
+        pb_laid = read_room_tile_type(env, 42, 4) == 0
+        down_t = 0
+        for _ in range(260):
             st = check_alive_and_room(session, (ROOM_BUBBLE,), label=label)
-            if st.samus_y >= 672:
+            if st.samus_y >= 674:
                 break
-            if st.samus_y >= 646 and st.vertical_direction == 0 and 66 <= st.samus_x <= 94:
-                break
-            tx = 128 if st.samus_y < 515 else (122 if st.samus_y < 570 else (90 if st.samus_y < 605 else 80))
-            ground_stall = (
-                ground_stall + 1
-                if (st.vertical_direction == 0 and abs(st.samus_y - prev_y) <= 2 and st.samus_y < 645)
-                else 0
-            )
-            prev_y = st.samus_y
-            keys = moonwalk_steer(st, tx, tol=4, dash=False)
-            if ground_stall >= 10:
-                hold(session, 1, *(keys or ("RIGHT",)), "A", reason=f"{label}_drop_hop")
-                ground_stall = 0
+            if pb_laid:
+                steer = ("LEFT",) if st.samus_x > 72 else ("RIGHT",) if st.samus_x < 71 else ()
+                if st.selected_item != 0:
+                    hold(session, 1, "Y", *steer, reason=f"{label}_pb_cancel")
+                else:
+                    hold(session, 1, *steer, reason=f"{label}_pb_wait")
+                continue
+            if st.samus_y < 250:
+                tx = 195
+            elif st.samus_y < 535:
+                tx = 128
+            elif st.samus_y < 595:
+                tx = 96
             else:
-                hold(session, 1, *keys, reason=f"{label}_drop")
+                tx = 72
+            dash = st.samus_y < 540
+            if st.samus_x > tx + 3:
+                steer = ("LEFT", "B") if dash else ("LEFT",)
+            elif st.samus_x < tx - 3:
+                steer = ("RIGHT", "B") if dash else ("RIGHT",)
+            else:
+                steer = ()
+            if st.samus_y >= 460 and not is_morph(st.pose):
+                btns = ("DOWN", *steer) if down_t % 2 == 0 else steer
+                down_t += 1
+                hold(session, 1, *btns, reason=f"{label}_morph_fall")
+                continue
+            if st.samus_y >= 540 and is_morph(st.pose) and st.selected_item != 3:
+                hold(session, 1, "SELECT", *steer, reason=f"{label}_sel_pb")
+                hold(session, 1, *steer, reason=f"{label}_sel_rel")
+                continue
+            if st.samus_y >= 648 and is_morph(st.pose) and st.selected_item == 3 and 66 <= st.samus_x <= 93:
+                hold(session, 1, "X", *steer, reason=f"{label}_lay_pb")
+                if session.state.power_bombs < pb0:
+                    pb_laid = True
+                continue
+            hold(session, 1, *steer, reason=f"{label}_freefall")
         else:
-            raise TimeoutError(f"{label}: failed to reach r42 PB floor at ({session.state.samus_x},{session.state.samus_y})")
-        if read_room_tile_type(env, 42, 4) != 0:
-            for _ in range(60):
-                st = session.state
-                if 68 <= st.samus_x <= 90 and st.vertical_direction == 0:
-                    break
-                hold(session, 1, *moonwalk_steer(st, 78, tol=4, dash=False), reason=f"{label}_pb_align")
-            place_power_bomb(session, label=f"{label}_pb")
-            for _ in range(180):
-                st = check_alive_and_room(session, (ROOM_BUBBLE,), label=label)
-                if st.samus_y >= 672:
-                    break
-                keys = moonwalk_steer(st, 76, tol=4, dash=False)
-                hold(session, 1, *keys, reason=f"{label}_pb_wait")
-    stand_fully(session, label=f"{label}_stand_mid")
-    prev_y, ground_stall = -1, 0
-    for _ in range(420):
-        st = check_alive_and_room(session, (ROOM_BUBBLE,), label=label)
-        if st.samus_y >= 888 and st.vertical_direction == 0:
-            break
-        tx = 72 if st.samus_y < 765 else (140 if st.samus_y < 860 else 80)
-        ground_stall = (
-            ground_stall + 1
-            if (st.vertical_direction == 0 and abs(st.samus_y - prev_y) <= 2)
-            else 0
-        )
-        prev_y = st.samus_y
-        keys = moonwalk_steer(st, tx, tol=4, dash=False)
-        if ground_stall >= 10:
-            hold(session, 10, *(keys or ("RIGHT",)), "A", reason=f"{label}_lower_hop")
-            ground_stall = 0
-        else:
-            hold(session, 1, *keys, reason=f"{label}_lower_drop")
-    stand_fully(session, label=f"{label}_stand")
-    ensure_beam_ready(session, label=label)
-    return beam_door_exit(
-        session, ROOM_UPPER_NORFAIR_FARM, "LEFT", label=label, shoot_y=(864, 924), keep_y=904,
-        allowed_rooms=(ROOM_BUBBLE, ROOM_UPPER_NORFAIR_FARM),
+            raise TimeoutError(
+                f"{label}: failed to break r42 PB floor at ({session.state.samus_x},{session.state.samus_y})"
+            )
+
+    # 3. Thread r47 c04, curve east past r52 c05 (dense waypoints prevent seg-skip stall on r52),
+    # unmorph, shoot bottom-left door, and exit to Farming Room.
+    st_l = session.state
+    door_spec = BeamSpec(
+        room=ROOM_BUBBLE,
+        guide=(
+            (st_l.samus_x, st_l.samus_y),
+            (72, 752), (96, 805), (118, 830), (122, 865), (105, 895), (65, 907), (20, 907),
+        ),
+        chords=("-", "L", "R", "U", "L+U", "R+U", "L+B", "L+B+X", "L+X", "L+A", "L+A+B", "R+B", "D"),
+        goal="door",
+        goal_x=(10, 48),
+        goal_y=(875, 920),
+        chunk=2,
+        width=160,
+        per_cell=18,
+        tube=85.0,
+        speed_weight=6.0,
+        no_damage=True,
+        max_frames=240,
+        watch=((0x0B64, 16), (0x0B66, 16)),
     )
+    return play_door_leg(session, (door_spec,), ROOM_UPPER_NORFAIR_FARM, label=f"{label}_door", keep=3)
 
 
 def play_prkd_business_center_to_warehouse(session: ControllerSession) -> SuperMetroidState:
@@ -639,104 +661,377 @@ def play_prkd_business_center_to_warehouse(session: ControllerSession) -> SuperM
     return board_elevator(session, ROOM_WAREHOUSE, pad_x=128, direction="UP", label=label)
 
 
+_FAST_CRUMBLE_DROP_SEQ: tuple[tuple[int, tuple[str, ...]], ...] = (
+    (1, ("LEFT", "B", "A")),
+    (4, ("LEFT", "B")),
+    (1, ("DOWN", "B")),
+    (4, ("RIGHT", "B")),
+    (2, ("B",)),
+    (4, ()),
+    (1, ("LEFT",)),
+    (8, ()),
+    (4, ("RIGHT",)),
+    (3, ()),
+    (1, ("DOWN", "RIGHT")),
+    (6, ()),
+    (1, ("LEFT",)),
+    (1, ("LEFT", "A")),
+    (7, ()),
+    (1, ("UP",)),
+    (4, ()),
+)
+
+
+def _search_fast_crumble_drop(session: ControllerSession, *, room_id: int, label: str) -> None:
+    """Live save/restore search for the ~48f 1-frame-hop + crouch-clip crumble drop on c79..80."""
+    import numpy as np
+    from super_metroid.routes.skills.race import RolloutSession
+
+    class _ProbeRec(RolloutSession):
+        def __init__(self, e):
+            super().__init__(e)
+            self.acts: list[np.ndarray] = []
+
+        def step(self, action, reason=""):
+            a = np.asarray(action, dtype=np.int8)
+            self.acts.append(a.copy())
+            return super().step(a, reason)
+
+    env = session.env
+    saved = env.em.get_state()
+    best_acts: list[np.ndarray] | None = None
+
+    for hop_x in (1314, 1312, 1310, 1308, 1306, 1304, 1302, 1298):
+        env.em.set_state(saved)
+        env.data.update_ram()
+        rec = _ProbeRec(env)
+        for _ in range(32):
+            if rec.state.samus_x <= hop_x:
+                break
+            hold(rec, 1, "LEFT", "B", reason="run_c81")
+        landed = False
+        for count, btns in _FAST_CRUMBLE_DROP_SEQ:
+            for _ in range(count):
+                hold(rec, 1, *btns, reason="fast_crumble")
+                st = rec.state
+                if (
+                    st.room_id == room_id
+                    and st.samus_y >= 186
+                    and st.vertical_direction == 0
+                    and not is_morph(st.pose)
+                    and st.pose not in (39, 40, 61, 62)
+                ):
+                    landed = True
+                    break
+            if landed:
+                break
+        if landed and rec.state.samus_x >= 1270:
+            if best_acts is None or len(rec.acts) < len(best_acts):
+                best_acts = rec.acts
+
+    env.em.set_state(saved)
+    env.data.update_ram()
+    if best_acts is not None:
+        for act in best_acts:
+            session.step(act, f"{label}_crumble")
+        return
+
+    # Fallback: step onto c79..80 and drop cleanly.
+    for _ in range(160):
+        st = check_alive_and_room(session, (room_id,), label=label)
+        if st.samus_y >= 186 and st.vertical_direction == 0:
+            return
+        hold(session, 1, *moonwalk_steer(st, 1280, tol=4, dash=False), reason=f"{label}_crumble_fb")
+    raise TimeoutError(f"{label}: did not drop through c79..80 crumble: {session.state}")
+
+
+def _search_bomb_wall_pass(
+    session: ControllerSession,
+    *,
+    room_id: int,
+    jump_x_range: tuple[int, ...],
+    j_frames_range: tuple[int, ...],
+    wall_col: int,
+    wall_x: int,
+    pass_x: int,
+    sprint_ats: tuple[int, ...],
+    label: str,
+) -> bool:
+    """Live save/restore search: 1-jump over twin pillars, mid-air morph, dual r10/r11 bomb, sprint through."""
+    import numpy as np
+    from super_metroid.routes.skills.race import RolloutSession
+
+    class _ProbeRec(RolloutSession):
+        def __init__(self, e):
+            super().__init__(e)
+            self.acts: list[np.ndarray] = []
+
+        def step(self, action, reason=""):
+            a = np.asarray(action, dtype=np.int8)
+            self.acts.append(a.copy())
+            return super().step(a, reason)
+
+    env = session.env
+    saved = env.em.get_state()
+    jump_cands: list[tuple[int, list[np.ndarray], bytes]] = []
+
+    for jx in jump_x_range:
+        for jf in j_frames_range:
+            env.em.set_state(saved)
+            env.data.update_ram()
+            rec = _ProbeRec(env)
+            ok = False
+            for _ in range(70):
+                st = rec.state
+                if st.samus_x <= jx and st.vertical_direction == 0:
+                    ok = True
+                    break
+                hold(rec, 1, "LEFT", "B", reason="run")
+            if not ok:
+                continue
+            hold(rec, 1, "LEFT", "B", "A", reason="j0")
+            for _ in range(jf):
+                hold(rec, 1, "DOWN", "B", "A", reason="ju")
+            hold(rec, 1, "A", reason="rel_d")
+            hold(rec, 1, "DOWN", "LEFT", reason="m1")
+            b1_frame: int | None = None
+            laid2 = False
+            for _ in range(110):
+                st = rec.state
+                if st.room_id != room_id or st.health <= 0:
+                    break
+                if st.samus_y >= 165 and st.vertical_direction == 0 and st.samus_x > wall_x + 30:
+                    break
+                if b1_frame is None and st.samus_x <= wall_x + 12 and 154 <= st.samus_y <= 182 and is_morph(st.pose):
+                    b1_frame = len(rec.acts)
+                    hold(rec, 2, "LEFT", "X", reason="bomb1")
+                    continue
+                if (
+                    b1_frame is not None
+                    and len(rec.acts) - b1_frame >= 16
+                    and st.samus_x <= wall_x + 8
+                    and st.samus_y >= 190
+                    and is_morph(st.pose)
+                ):
+                    hold(rec, 2, "LEFT", "X", reason="bomb2")
+                    laid2 = True
+                    break
+                hold(rec, 1, "LEFT", reason="sail")
+            if b1_frame is not None and laid2:
+                jump_cands.append((len(rec.acts), rec.acts, env.em.get_state()))
+
+    jump_cands.sort(key=lambda t: t[0])
+    best_frames: int | None = None
+    best_actions: list[np.ndarray] | None = None
+
+    for arr_f, pre_acts, st_after_bomb in jump_cands:
+        if best_frames is not None and arr_f + 60 >= best_frames:
+            break
+        for sprint_at in sprint_ats:
+            if best_frames is not None and arr_f + sprint_at + 6 >= best_frames:
+                break
+            env.em.set_state(st_after_bomb)
+            env.data.update_ram()
+            rec = _ProbeRec(env)
+            ut = 0
+            for _ in range(sprint_at):
+                st = rec.state
+                crouched_or_m = is_morph(st.pose) or st.pose in (39, 40, 61, 62)
+                need_right = st.samus_x < wall_x + 28
+                if crouched_or_m:
+                    btns = (
+                        ("UP", "RIGHT")
+                        if (ut % 2 == 0 and need_right)
+                        else (("UP",) if ut % 2 == 0 else (("RIGHT",) if need_right else ()))
+                    )
+                    hold(rec, 1, *btns, reason="unm")
+                    ut += 1
+                elif need_right:
+                    hold(rec, 1, "RIGHT", reason="retreat")
+                else:
+                    hold(rec, 1, reason="wait")
+            passed = False
+            for _ in range(48):
+                st = rec.state
+                if st.samus_x <= pass_x and st.samus_y >= 182 and st.vertical_direction == 0:
+                    passed = True
+                    break
+                hold(rec, 1, "LEFT", "B", reason="sprint")
+            if passed:
+                tot = arr_f + len(rec.acts)
+                if best_frames is None or tot < best_frames:
+                    best_frames = tot
+                    best_actions = pre_acts + rec.acts
+
+    env.em.set_state(saved)
+    env.data.update_ram()
+    if best_actions is None:
+        return False
+    for act in best_actions:
+        session.step(act, label)
+    return True
+
+
 def play_prkd_single_chamber_return(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 131 (0xAD5E -> 0xACB3): Single Chamber return without Space Jump."""
+    """PRKD Row 131 (0xAD5E -> 0xACB3): fast Single Chamber return without Space Jump.
+
+    Uses a 2f-chunk staircase beam + 48f crouch-clip crumble drop, live save/restore
+    1-jump + dual-bomb sprints through c61 and c48, a 5 px/f mockball beam through
+    the r08 west tunnel, and a fast door leg into Bubble Mountain.
+    """
     from super_metroid.routes.controller_common import morph_pose_confirmed
     from super_metroid.routes.kpdr.norfair import ridley_return as rr
     from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
 
     label = "prkd_single_chamber_return"
-    require_room(session, rr.ROOM_SINGLE_CHAMBER, label)
-    ensure_beam_ready(session, label=label)
-    chords = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "U+X", "R+X", "L+X")
-
-    # 1. Reach c79..80 crumble stack (x~1276) and drop into r10..12 (y>=175).
-    st = session.state
-    play_beam(
-        session,
-        BeamSpec(
-            room=rr.ROOM_SINGLE_CHAMBER,
-            guide=((st.samus_x, st.samus_y), (1390, 128), (1315, 118), (1276, 118)),
-            chords=chords, goal_x=(1266, 1292), goal_y=(88, 125),
-            chunk=3, width=120, jobs=24, tube=95, no_damage=True, max_frames=180,
-        ),
-        label=f"{label}_to_crumble",
-    )
-    for _ in range(160):
-        st = check_alive_and_room(session, (rr.ROOM_SINGLE_CHAMBER,), label=label)
-        if st.samus_y >= 175:
-            break
-        hold(session, 1, *moonwalk_steer(st, 1276, tol=4, dash=False), reason=f"{label}_crumble")
-    else:
-        raise TimeoutError(f"{label}: did not drop through c79 crumble: {session.state}")
-
-    # 2. Cross under c76..78 and hop over c71/c67 pillars to c62 floor (x~1004, y~187), bomb c61.
-    st = session.state
-    play_beam(
-        session,
-        BeamSpec(
-            room=rr.ROOM_SINGLE_CHAMBER,
-            guide=((st.samus_x, st.samus_y), (1210, 185), (1140, 110), (1075, 110), (1004, 187)),
-            chords=chords, goal_x=(994, 1020), goal_y=(176, 196), goal_grounded=True,
-            chunk=3, width=180, jobs=24, tube=110, no_damage=True, max_frames=340,
-        ),
-        label=f"{label}_to_c61",
-    )
-    rr._morph_bomb_through(
-        session, tile_row=11, tile_col=61, approach_x=1004, direction="LEFT",
-        pass_x=970, label=f"{label}_b61",
-    )
-    stand_fully(session, label=f"{label}_s61")
+    room = rr.ROOM_SINGLE_CHAMBER
+    require_room(session, room, label)
     ensure_beam_ready(session, label=label)
 
-    # 3. Hop over c57/c53 pillars to c49 floor (x~796, y~187), bomb c48.
+    # 1. Climb 3-step stairs onto c81 runway and fast-drop through c79..80 crumble stack.
     st = session.state
     play_beam(
         session,
         BeamSpec(
-            room=rr.ROOM_SINGLE_CHAMBER,
-            guide=((st.samus_x, st.samus_y), (920, 110), (855, 110), (796, 187)),
-            chords=chords, goal_x=(786, 812), goal_y=(176, 196), goal_grounded=True,
-            chunk=3, width=180, jobs=24, tube=110, no_damage=True, max_frames=300,
+            room=room,
+            guide=((st.samus_x, st.samus_y), (1440, 123), (1405, 107), (1350, 91), (1320, 91)),
+            chords=("-", "L", "L+B", "L+B/L+A+B", "L+A+B", "L+A", "A", "L+l", "L+B+l", "L+B+X"),
+            goal="region",
+            goal_x=(1316, 1344),
+            goal_y=(86, 95),
+            goal_grounded=True,
+            chunk=2,
+            width=120,
+            tube=85.0,
+            speed_weight=6.0,
+            no_damage=True,
+            max_frames=140,
         ),
-        label=f"{label}_to_c48",
+        label=f"{label}_stairs",
     )
-    rr._morph_bomb_through(
-        session, tile_row=11, tile_col=48, approach_x=796, direction="LEFT",
-        pass_x=762, label=f"{label}_b48",
-    )
-    stand_fully(session, label=f"{label}_s48")
-    ensure_beam_ready(session, label=label)
+    _search_fast_crumble_drop(session, room_id=room, label=f"{label}_drop")
 
-    # 4. Climb stairs onto r09 floor (x~556, y~139) and morph roll west through r08 tunnel to c14.
-    st = session.state
-    play_beam(
+    # 2. Jump over c71/c67, dual-bomb c61 (r10 + r11/r12), sprint through at full speed.
+    if not _search_bomb_wall_pass(
         session,
-        BeamSpec(
-            room=rr.ROOM_SINGLE_CHAMBER,
-            guide=((st.samus_x, st.samus_y), (660, 155), (596, 132), (556, 139)),
-            chords=chords, goal_x=(544, 572), goal_y=(115, 146), goal_grounded=True,
-            chunk=3, width=120, jobs=24, tube=95, no_damage=True, max_frames=180,
-        ),
-        label=f"{label}_to_tunnel",
-    )
-    morph_pose_confirmed(session, label=f"{label}_morph_w")
-    for _ in range(240):
-        st = check_alive_and_room(session, (rr.ROOM_SINGLE_CHAMBER,), label=label)
-        if st.samus_x <= 228:
-            break
-        hold(session, 1, "LEFT", reason=f"{label}_roll_w")
-    else:
-        raise TimeoutError(f"{label}: stalled in r08 west tunnel at ({session.state.samus_x},{session.state.samus_y})")
+        room_id=room,
+        jump_x_range=(1214, 1208, 1202, 1196),
+        j_frames_range=(18, 20, 22, 24, 26),
+        wall_col=61,
+        wall_x=1008,
+        pass_x=990,
+        sprint_ats=(40, 44, 48, 52),
+        label=f"{label}_c61",
+    ):
+        st = session.state
+        fb_chords = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B")
+        play_beam(
+            session,
+            BeamSpec(
+                room=room,
+                guide=((st.samus_x, st.samus_y), (1210, 185), (1140, 110), (1075, 110), (1004, 187)),
+                chords=fb_chords, goal_x=(994, 1020), goal_y=(176, 196), goal_grounded=True,
+                chunk=3, width=180, tube=110, no_damage=True, max_frames=340,
+            ),
+            label=f"{label}_to_c61_fb",
+        )
+        rr._morph_bomb_through(
+            session, tile_row=11, tile_col=61, approach_x=1004, direction="LEFT",
+            pass_x=970, label=f"{label}_b61_fb",
+        )
+        stand_fully(session, label=f"{label}_s61_fb")
+        ensure_beam_ready(session, label=label)
 
-    # 5. Roll out of r08, unmorph/jump west across the c9..13 shaft onto the west sill, exit to Bubble.
+    # 3. Jump over c57/c53, dual-bomb c48 (r10 + r11/r12), sprint through to x<=780.
+    if not _search_bomb_wall_pass(
+        session,
+        room_id=room,
+        jump_x_range=(990, 984, 978, 972),
+        j_frames_range=(18, 20, 22, 24, 26),
+        wall_col=48,
+        wall_x=800,
+        pass_x=780,
+        sprint_ats=(48, 52, 56, 60),
+        label=f"{label}_c48",
+    ):
+        st = session.state
+        fb_chords = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B")
+        play_beam(
+            session,
+            BeamSpec(
+                room=room,
+                guide=((st.samus_x, st.samus_y), (920, 110), (855, 110), (796, 187)),
+                chords=fb_chords, goal_x=(786, 812), goal_y=(176, 196), goal_grounded=True,
+                chunk=3, width=180, tube=110, no_damage=True, max_frames=300,
+            ),
+            label=f"{label}_to_c48_fb",
+        )
+        rr._morph_bomb_through(
+            session, tile_row=11, tile_col=48, approach_x=796, direction="LEFT",
+            pass_x=762, label=f"{label}_b48_fb",
+        )
+        stand_fully(session, label=f"{label}_s48_fb")
+        ensure_beam_ready(session, label=label)
+
+    # 4. Climb stairs and mockball west through the r08 tunnel at 4-5 px/frame to c14.
+    st = session.state
+    try:
+        play_beam(
+            session,
+            BeamSpec(
+                room=room,
+                guide=((st.samus_x, st.samus_y), (725, 165), (665, 122), (615, 137), (480, 137), (340, 137), (216, 137)),
+                chords=("-", "L", "L+B", "L+B+A", "L+A", "A", "D", "L+D", "D+A", "L+B+D"),
+                goal="region",
+                goal_x=(206, 224),
+                goal_y=(130, 148),
+                goal_grounded=False,
+                chunk=2,
+                width=180,
+                per_cell=20,
+                tube=95.0,
+                speed_weight=10.0,
+                no_damage=True,
+                max_frames=220,
+            ),
+            label=f"{label}_mockball",
+        )
+    except TimeoutError:
+        st = session.state
+        fb_chords = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B")
+        play_beam(
+            session,
+            BeamSpec(
+                room=room,
+                guide=((st.samus_x, st.samus_y), (660, 155), (596, 132), (556, 139)),
+                chords=fb_chords, goal_x=(544, 572), goal_y=(115, 146), goal_grounded=True,
+                chunk=3, width=120, tube=95, no_damage=True, max_frames=180,
+            ),
+            label=f"{label}_to_tunnel_fb",
+        )
+        morph_pose_confirmed(session, label=f"{label}_morph_fb")
+        for _ in range(240):
+            st = check_alive_and_room(session, (room,), label=label)
+            if st.samus_x <= 228:
+                break
+            hold(session, 1, "LEFT", reason=f"{label}_roll_fb")
+
+    # 5. Exit r08 tunnel, cross c9..13 onto the west sill, shoot blue door, and settle in Bubble Mountain.
     st = session.state
     door_spec = BeamSpec(
-        room=rr.ROOM_SINGLE_CHAMBER,
-        guide=((st.samus_x, st.samus_y), (185, 128), (110, 125), (36, 132)),
-        chords=chords + ("U", "L+U", "U+A", "L+B+X", "L+A+X"),
-        goal="door", goal_x=(12, 56), goal_y=(90, 160),
-        chunk=3, width=160, jobs=24, tube=110, no_damage=True, max_frames=220,
+        room=room,
+        guide=((st.samus_x, st.samus_y), (195, 144), (140, 139), (20, 139)),
+        chords=("-", "L", "R", "U", "L+U", "L+A", "R+A", "L+B", "L+A+B", "L+B+X", "L+X", "L+B+l", "L+B+r"),
+        goal="door",
+        goal_x=(12, 52),
+        goal_y=(100, 155),
+        chunk=2,
+        width=160,
+        tube=95.0,
+        speed_weight=6.0,
+        no_damage=True,
+        max_frames=195,
+        watch=((0x0B64, 16), (0x0B66, 16)),
     )
     return play_door_leg(session, (door_spec,), ROOM_BUBBLE, label=f"{label}_door", keep=3)
 

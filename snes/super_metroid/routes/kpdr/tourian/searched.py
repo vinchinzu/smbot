@@ -17,7 +17,15 @@ from super_metroid.ram import SuperMetroidState, read_wram_u8, read_wram_u16
 from super_metroid.routes.controller_common import MORPH_POSES, hold, require_room, wait_ordinary_room
 from super_metroid.routes.kpdr.tourian.metroid_rooms import drain_by_big_boy
 from super_metroid.routes.runtime import ControllerSession
-from super_metroid.routes.skills.beam import BeamSpec, beam_search, chord, play_beam, play_door_leg, smooth_actions
+from super_metroid.routes.skills.beam import (
+    BeamSpec,
+    beam_search,
+    chord,
+    play_beam,
+    play_door_leg,
+    smooth_actions,
+    with_pumps,
+)
 from super_metroid.routes.skills.race import RolloutSession, race
 
 ROOM_HOPPER = 0xDC19
@@ -74,7 +82,7 @@ HOPPER_WEST = (
 # Dust Torizo Room: a straight corridor with a dip around the statue.
 DUST_WEST = (
     _door(ROOM_DUST_TORIZO, ((471, 142), (400, 150), (300, 150), (200, 150), (120, 130), (60, 132), (20, 139)),
-          _WEST, (-10, 30)),
+          with_pumps(_WEST), (-10, 30)),
 )
 # Big Boy Room after the drain: west over the mid-room pillar and up the shot
 # block stairs to the hatch, high or along the floor.
@@ -122,7 +130,7 @@ _HATCH_RUNS = tuple(
 # already selected for the eye.
 _FLY_EAST = ("-", "R", "R+B", "R+A", "R+A+B", "A", "L", "L+A", "D")
 EYE_APPROACH = tuple(
-    BeamSpec(room=ROOM_EYE_DOOR, guide=guide, chords=_FLY_EAST, goal_x=(864, 892), goal_y=(110, 165),
+    BeamSpec(room=ROOM_EYE_DOOR, guide=guide, chords=with_pumps(_FLY_EAST), goal_x=(864, 892), goal_y=(110, 165),
              chunk=3, width=250, per_cell=40, tube=75.0, max_frames=700, energy_weight=12.0, smooth=True)
     for guide in (
         ((39, 141), (140, 100), (300, 100), (450, 110), (600, 105), (750, 100), (878, 139)),
@@ -217,12 +225,12 @@ def _runs_west(session: ControllerSession) -> bool:
     return state.samus_x <= start - 16
 
 
-def _enter(session: ControllerSession, room: int, label: str) -> None:
+def _enter(session: ControllerSession, room: int, label: str, *, keep_selected: int | None = None) -> None:
     require_room(session, room, label)
     state = session.state
     if state.game_state != 8 or state.door_transition:
         raise RuntimeError(f"{label}: entry must have settled: {state}")
-    if state.selected_item:
+    if state.selected_item and state.selected_item != keep_selected:
         hold(session, 1, "Y", reason=f"{label}_item_cancel")
 
 
@@ -550,13 +558,25 @@ def play_big_boy_skip(session: ControllerSession) -> SuperMetroidState:
     # Shot x (0 skips the shot), takeoff x, jump hold. Try the fast lines
     # first. A low-speed landing on the dust can need a much later takeoff.
     approaches = (
-        (865, 826, 23), (915, 830, 23), (840, 826, 16), (830, 830, 16),
+        (865, 830, 16), (865, 826, 23), (915, 830, 23), (840, 826, 16), (830, 830, 16),
         (830, 834, 16), (0, 860, 23), (840, 834, 12), (822, 834, 9),
         (0, 790, 23), (865, 826, 10), (865, 826, 11), (865, 826, 13), (865, 840, 10),
         (0, 725, 10), (0, 750, 13),
     )
-    error = None
+    # Scout all valid wake approaches first and try the fastest wakes first.
+    ranked: list[tuple[int, tuple[int, int, int]]] = []
     for approach in approaches:
+        trial = _Recorder(env)
+        ok = _baby_approach(trial, *approach) and trial.state.health == session.state.health
+        woke_f = trial.frame
+        env.em.set_state(start)
+        env.data.update_ram()
+        if ok:
+            ranked.append((woke_f, approach))
+    ranked.sort(key=lambda item: item[0])
+
+    error = None
+    for _, approach in ranked:
         try:
             trial = _Recorder(env)
             if not _baby_approach(trial, *approach) or trial.state.health != session.state.health:
@@ -676,8 +696,9 @@ def play_seaweed_to_eye_direct(session: ControllerSession) -> SuperMetroidState:
 def play_eye_door_searched(session: ControllerSession) -> SuperMetroidState:
     """Row 327: cross to the Gadora, one Super in the eye, through its hatch."""
     label = "eye_door"
-    _enter(session, ROOM_EYE_DOOR, label)
-    _select_running(session, _ITEM_SUPER, "RIGHT", label)
+    _enter(session, ROOM_EYE_DOOR, label, keep_selected=_ITEM_SUPER)
+    if session.state.selected_item != _ITEM_SUPER:
+        _select_running(session, _ITEM_SUPER, "RIGHT", label)
     start = session.env.em.get_state()
     found = []
     for number, spec in enumerate(EYE_APPROACH, start=1):

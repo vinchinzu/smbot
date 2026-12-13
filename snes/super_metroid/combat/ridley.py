@@ -1109,27 +1109,29 @@ def _ru16(ram: Any, addr: int) -> int:
 def _read_ridley_obs(env: Any) -> tuple[int, ...]:
     r = _live_ram(env)
     rx, ry = _ru16(r, 0x0F7A), _ru16(r, 0x0F7E)
-    in_flight = 0
+    sup_fl = mis_fl = beam_fl = 0
     if _ru16(r, 0x0CCE) > 0:
         for i in range(5):
             dmg = _ru16(r, 0x0C2C + 2 * i)
             if dmg <= 0:
                 continue
-            if abs(_ru16(r, 0x0B64 + 2 * i) - rx) + abs(_ru16(r, 0x0B78 + 2 * i) - ry) > 220:
+            if abs(_ru16(r, 0x0B64 + 2 * i) - rx) + abs(_ru16(r, 0x0B78 + 2 * i) - ry) > 190:
                 continue
             ptype = _ru16(r, 0x0C18 + 2 * i)
             if (ptype & 0x0F00) == 0x0200:
-                in_flight += 600
+                sup_fl = max(sup_fl, 600)
             elif (ptype & 0x0F00) == 0x0100:
-                in_flight += 100
+                mis_fl = max(mis_fl, 100)
             elif (ptype & 0x0010) and dmg >= 150:
-                in_flight += min(dmg, 300)
+                # Spazer spawns 3 projectiles per volley; only one hit registers on Ridley.
+                beam_fl = max(beam_fl, min(dmg, 900))
+    cap = 900 if (_ru16(r, 0x09A6) & BEAM_PLASMA_BIT) else 600
     return (
         _ru16(r, 0x0AF6), _ru16(r, 0x0AFA), _ru16(r, 0x09C2), _ru16(r, 0x09C6),
         _ru16(r, 0x09CA), _ru16(r, 0x09CE), int(r[0x09D2]), _ru16(r, 0x0A1C),
         _ru16(r, 0x0A1E), int(r[0x0B36]), _ru16(r, 0x0CD0), _ru16(r, 0x0CCC),
         _ru16(r, 0x0F8C), _ru16(r, 0x0FA8), rx, ry,
-        _ru16(r, 0x0998), _ru16(r, 0x09A2), min(in_flight, 600),
+        _ru16(r, 0x0998), _ru16(r, 0x09A2), min(sup_fl + mis_fl + beam_fl, cap),
     )
 
 
@@ -1151,11 +1153,11 @@ def _ridley_aim_dir(sx: int, sy: int, rx: int, ry: int, face: int) -> str | None
     dx = rx - sx
     dy_diag = (sy - 20) - ry
     dy_h = (sy - 14) - ry
-    if abs(dx) <= 32 and ry < sy - 6:
+    if abs(dx) <= 44 and ry < sy - 4:
         return "UP"
-    if dy_diag > 4 and (dx * face) > 4 and abs(abs(dx) - dy_diag) <= 38:
+    if dy_diag > 2 and (dx * face) > 0 and abs(abs(dx) - dy_diag) <= 50:
         return "DIAG"
-    if (dx * face) > 4 and abs(dy_h) <= 32:
+    if (dx * face) > 0 and abs(dy_h) <= 42:
         return "H"
     return None
 
@@ -1200,31 +1202,47 @@ def _run_ridley_macro(
 
         btns: tuple[str, ...]
         turn_dir = "LEFT" if want_left else "RIGHT"
-        if macro_id == 0:  # Charge + fire UP
+        rhp = _ru16(r, 0x0F8C)
+        if macro_id == 0:  # Charge + fire UP (pre-aim at chg>=58)
             if sel != 0:
                 btns = ("Y",)
             elif not fired_chg and chg >= 60:
                 btns, fired_chg = (("UP",), True) if pose in UP_POSES else (("UP", "X"), False)
             else:
                 btns = ("UP", "X")
-        elif macro_id == 1:  # Charge + fire DIAG toward Ridley (preserve charge if chg>=15!)
+        elif macro_id == 1:  # Stationary Best-Aim / Unconditional DIAG/H + Charge Fire (turn only when chg<=3)
             if sel != 0:
                 btns = ("Y",)
-            elif (want_left != facing_left or mv == MV_MOONWALK) and chg < 15:
+            elif (want_left != facing_left or mv == MV_MOONWALK) and chg <= 3:
                 btns = (turn_dir,)
             elif not fired_chg and chg >= 60:
-                if pose in DIAG_UP_POSES and want_left == facing_left:
-                    btns, fired_chg = ("R",), True
-                elif want_left != facing_left and abs(dx) <= 36 and pose in UP_POSES:
-                    btns, fired_chg = ("UP",), True
-                elif want_left != facing_left:
-                    btns = (turn_dir,)
+                if aim == "UP":
+                    btns, fired_chg = (("UP",), True) if pose in UP_POSES else (("UP", "X"), False)
+                elif aim == "H" or (want_left == facing_left and abs((sy - 14) - ry) <= 44):
+                    btns, fired_chg = (), True
+                elif want_left == facing_left:
+                    btns, fired_chg = (("R",), True) if pose in DIAG_UP_POSES else (("R", "X"), False)
                 else:
+                    btns, fired_chg = (("UP",), True) if pose in UP_POSES else (("UP", "X"), False)
+            elif not fired_chg and chg >= 58:
+                if aim == "UP":
+                    btns = ("UP", "X")
+                elif want_left == facing_left and abs((sy - 14) - ry) > 44:
                     btns = ("R", "X")
+                else:
+                    btns = ("X",)
             else:
-                btns = ("R", "X")
-        elif macro_id == 2:  # Smart Line-Up + Charge Fire: sprint to UP/DIAG line holding X!
-            if sel != 0:
+                btns = ("UP", "X") if (abs(dx) <= 40 and ry < sy - 4) else ("R", "X")
+        elif macro_id == 2:  # Smart Line-Up + Charge Fire (or low-c538 death-grab seek when rhp==0!)
+            if rhp == 0 and rai >= AI_INTRO_MAX and rai not in AI_STEER_PEN:
+                # Stand on the floor near (128, 411) under Ridley so 0xBAB7 grabs near (128, 328) -> c538 ~ 10f!
+                tx_g = max(104, min(152, rx))
+                if abs(tx_g - sx) > 8:
+                    d_g = "LEFT" if tx_g < sx else "RIGHT"
+                    btns = (d_g, "B")
+                else:
+                    btns = ()
+            elif sel != 0:
                 btns = ("Y",)
             elif not fired_chg and chg >= 60 and aim is not None:
                 if aim == "UP":
@@ -1238,16 +1256,16 @@ def _run_ridley_macro(
             else:
                 dy_d = max(0, (sy - 20) - ry)
                 cands_x = [max(78, min(198, rx))]
-                if dy_d > 10 and (want_left == facing_left or chg < 12):
+                if dy_d > 10 and (want_left == facing_left or chg <= 3):
                     cands_x.extend((max(78, min(198, rx - dy_d)), max(78, min(198, rx + dy_d))))
                 tx = min(cands_x, key=lambda cx: abs(cx - sx))
                 if abs(tx - sx) > 10:
                     d = "LEFT" if tx < sx else "RIGHT"
                     ok_f = ((d == "LEFT") == facing_left) and mv != MV_MOONWALK
-                    btns = (d, "B", "X") if ok_f else ((d, "B") if chg < 12 else (d, "X"))
-                elif abs(dx) <= 34 and ry < sy - 6:
+                    btns = (d, "B", "X") if ok_f else ((d, "B") if chg <= 3 else (d, "X"))
+                elif abs(dx) <= 40 and ry < sy - 4:
                     btns = ("UP", "X")
-                elif (want_left != facing_left or mv == MV_MOONWALK) and chg < 12:
+                elif (want_left != facing_left or mv == MV_MOONWALK) and chg <= 3:
                     btns = (turn_dir,)
                 else:
                     btns = ("R", "X")
@@ -1266,40 +1284,83 @@ def _run_ridley_macro(
                         btns = (d, "B", "R", "X") if ok_face else ("R", "X")
                 else:
                     btns, fired_chg = ((d, "B") if ok_face else ()), True
-            elif not fired_chg and chg >= 56 and aim in ("UP", "DIAG"):
+            elif not fired_chg and chg >= 58 and aim in ("UP", "DIAG"):
                 btns = ("UP", "X") if aim == "UP" else ((d, "B", "R", "X") if ok_face else ("R", "X"))
             elif ok_face:
-                btns = (d, "B", "R", "X") if (chg >= 45 and (dx * face) > 0) else (d, "B", "X")
+                btns = (d, "B", "R", "X") if (chg >= 48 and (dx * face) > 0) else (d, "B", "X")
             else:
-                btns = (d, "B") if chg < 15 else (d, "X")
-        elif macro_id in (5, 6):  # Emergency sprint LEFT/RIGHT (keeps X when facing ok)
+                btns = (d, "B") if chg <= 3 else (d, "X")
+        elif macro_id in (5, 6):  # Emergency sprint LEFT/RIGHT (keeps X when facing ok; fires if chg>=60 & aimed!)
             d = ("LEFT" if sx > 72 else "RIGHT") if macro_id == 5 else ("RIGHT" if sx < 204 else "LEFT")
             keep_x = sel == 0 and ((d == "LEFT") == facing_left) and mv != MV_MOONWALK
-            btns = (d, "B", "X") if keep_x else (d, "B")
-        elif macro_id in (7, 8):  # Spin jump LEFT/RIGHT (holds X if beam)
+            if keep_x and not fired_chg and chg >= 60 and aim is not None:
+                if aim == "UP":
+                    btns, fired_chg = (("UP",), True) if pose in UP_POSES else (("UP", "X"), False)
+                elif aim == "DIAG":
+                    btns, fired_chg = ((d, "B", "R"), True) if pose in DIAG_UP_POSES else ((d, "B", "R", "X"), False)
+                else:
+                    btns, fired_chg = (d, "B"), True
+            else:
+                btns = (d, "B", "X") if keep_x else (d, "B")
+        elif macro_id in (7, 8):  # Spin jump LEFT/RIGHT (breaks spin to fire if chg>=58 & aimed!)
             d = ("LEFT" if sx > 78 else "RIGHT") if macro_id == 7 else ("RIGHT" if sx < 198 else "LEFT")
             hx = ("X",) if sel == 0 else ()
-            if vd == 0 and k < 4:
+            if sel == 0 and not fired_chg and chg >= 60 and aim is not None:
+                if aim == "UP":
+                    btns, fired_chg = (("UP",), True) if pose in UP_POSES else (("UP", "X"), False)
+                elif aim == "DIAG":
+                    btns, fired_chg = (("R",), True) if pose in DIAG_UP_POSES else (("R", "X"), False)
+                else:
+                    btns, fired_chg = (), True
+            elif sel == 0 and not fired_chg and chg >= 58 and aim in ("UP", "DIAG"):
+                btns = ("UP", "X") if aim == "UP" else ("R", "X")
+            elif vd == 0 and k < 4:
                 btns = (d, "B", "A") + hx
             elif vd == 1 and k < 12:
                 btns = (d, "A") + hx
             else:
                 btns = (d,) + hx
-        elif macro_id == 9:  # Straight jump UP + Charge fire (keeps chg ticking!)
-            if sy > 413:
+        elif macro_id == 9:  # Non-spin jump UP + air drift + Charge fire (or jump grab-seek when rhp==0)
+            if rhp == 0 and rai >= AI_INTRO_MAX and rai not in AI_STEER_PEN:
+                if abs(dx) > 16:
+                    btns = (turn_dir, "A") if (vd == 0 or (vd == 1 and k < 7)) else (turn_dir,)
+                elif vd == 0 or (vd == 1 and k < 8):
+                    btns = ("A",)
+                else:
+                    btns = ()
+            elif sy > 413:
                 d = "RIGHT" if sx < 136 else "LEFT"
                 btns = (d, "A") if (vd != 2 and k < 10) else (d,)
             elif sel != 0:
                 btns = ("Y", "A") if k < 3 else ("Y",)
-            elif not fired_chg and chg >= 60 and (vd != 0 or k >= 2):
-                btns = ("UP",) if (abs(dx) <= 34 and ry < sy) else (("R",) if (ry < sy - 14 and want_left == facing_left) else (turn_dir,))
-                fired_chg = True
-            elif vd == 0 and k < 4 or vd == 1 and k < 8:
+            elif not fired_chg and chg >= 60 and aim is not None and (vd != 0 or k >= 2):
+                if aim == "UP":
+                    btns, fired_chg = (("UP",), True) if pose in UP_POSES else (("UP", "X"), False)
+                elif aim == "DIAG":
+                    btns, fired_chg = (("R",), True) if pose in DIAG_UP_POSES else (("R", "X"), False)
+                else:
+                    btns, fired_chg = (), True
+            elif not fired_chg and chg >= 58 and aim in ("UP", "DIAG"):
+                btns = ("UP", "X") if aim == "UP" else ("R", "X")
+            elif vd == 0 and k < 2:
                 btns = ("UP", "A", "X")
+            elif vd == 1 and k < 7:
+                # Only air-drift in facing direction (or chg<=3): mid-air turn freezes charge for 6f!
+                drift = (turn_dir,) if (abs(dx) > 22 and (want_left == facing_left or chg <= 3)) else ()
+                btns = drift + ("UP", "A", "X")
             else:
-                btns = ("UP", "X")
-        elif macro_id == 10:  # Crouch + charge
-            btns = ("DOWN", "X") if sel == 0 else ("Y", "DOWN")
+                drift = (turn_dir,) if (vd != 0 and abs(dx) > 22 and (want_left == facing_left or chg <= 3)) else ()
+                btns = drift + ("UP", "X")
+        elif macro_id == 10:  # Crouch + charge (fires H/DIAG when aimed & ready!)
+            if sel != 0:
+                btns = ("Y", "DOWN")
+            elif not fired_chg and chg >= 60 and aim in ("H", "DIAG"):
+                if aim == "DIAG":
+                    btns, fired_chg = (("R",), True) if pose in DIAG_UP_POSES else (("R", "X"), False)
+                else:
+                    btns, fired_chg = (), True
+            else:
+                btns = ("DOWN", "X")
         elif macro_id == 11:  # Rapid-fire Super / Missile aim-first (dash to close!)
             want_w = 2 if supers > super_floor else (1 if missiles > missile_floor else 0)
             if want_w == 0:
@@ -1342,7 +1403,7 @@ def _run_ridley_macro(
             else:
                 am = "UP" if abs(dx) <= 36 else "R"
                 btns, prev_x = ((am, "A") if (vd == 1 and k < 8) else (am,)), False
-        else:  # macro_id == 13: Point-blank PB (when stocked) or straight jump DIAG + Charge fire
+        else:  # macro_id == 13: Point-blank PB (when stocked) or non-spin jump DIAG + Charge fire
             if pbs > pb_floor and ry > 300 and abs(dx) < 95:
                 if sel != 3:
                     btns = ("SELECT",) if k % 2 == 0 else ()
@@ -1352,16 +1413,18 @@ def _run_ridley_macro(
                     btns = ("X",) if k % 3 == 0 else ()
             elif sel != 0:
                 btns = ("Y",)
-            elif not fired_chg and chg >= 60:
-                if abs(dx) <= 34 and ry < sy:
-                    btns, fired_chg = ("UP",), True
-                elif want_left == facing_left and abs((sy - 14) - ry) <= 32:
-                    btns, fired_chg = (), True
-                elif want_left == facing_left:
-                    btns, fired_chg = ("R",), True
+            elif not fired_chg and chg >= 60 and aim is not None:
+                if aim == "UP":
+                    btns, fired_chg = (("UP",), True) if pose in UP_POSES else (("UP", "X"), False)
+                elif aim == "DIAG":
+                    btns, fired_chg = (("R",), True) if pose in DIAG_UP_POSES else (("R", "X"), False)
                 else:
-                    btns, fired_chg = (turn_dir,), True
-            elif vd == 0 and k < 4 or vd == 1 and k < 8:
+                    btns, fired_chg = (), True
+            elif not fired_chg and chg >= 58 and aim in ("UP", "DIAG"):
+                btns = ("UP", "X") if aim == "UP" else ("R", "X")
+            elif vd == 0 and k < 2:
+                btns = ("R", "A", "X")
+            elif vd == 1 and k < 7:
                 btns = ("R", "A", "X")
             else:
                 btns = ("R", "X")
@@ -1380,7 +1443,7 @@ def _run_ridley_macro(
     return seq, alive, killed
 
 
-def _eval_ridley_obs(obs: tuple[int, ...]) -> float:
+def _eval_ridley_obs(obs: tuple[int, ...], *, has_plasma: bool = False) -> float:
     sx, sy, hp, _m, _s, _pb, sel, pose, _, _, chg, _, rhp, rai, rx, ry, _, _ = obs[:18]
     in_flight = obs[18] if len(obs) > 18 else 0
     if hp <= 0:
@@ -1389,20 +1452,32 @@ def _eval_ridley_obs(obs: tuple[int, ...]) -> float:
         return 1e7 + hp * 80.0
     acid_pen = 1100.0 if sy > 415 else 0.0
     grab_pen = 1600.0 if (pose in GRABBED_POSES or (rai in AI_GRAB_CHAIN and sy < 395)) else 0.0
-    edge_pen = 120.0 if (sx < 76 or sx > 200) else 0.0
+    edge_pen = 100.0 if (sx < 76 or sx > 200) else 0.0
     dist = abs(rx - sx) + abs(ry - sy)
-    prox_pen = (72 - dist) * 2.5 if (dist < 72 and hp < 85) else 0.0
-    kill_bonus = 250_000.0 if (rhp == 0 and rai >= AI_INTRO_MAX) else 0.0
-    if hp < 70:
-        hp_score = hp * 95.0
-    elif hp < 120:
-        hp_score = 70 * 95.0 + (hp - 70) * 24.0
+    prox_pen = (72 - dist) * 2.5 if (dist < 72 and hp < 75) else 0.0
+    dead_boss = rhp == 0 and rai >= AI_INTRO_MAX
+    if dead_boss:
+        kill_bonus = 0.0 if rai in AI_STEER_PEN else 250_000.0
     else:
-        hp_score = 70 * 95.0 + 50 * 24.0 + (hp - 120) * 8.0
-    chg_bonus = min(chg, 60) * 17.5 if sel == 0 else 0.0
+        kill_bonus = 0.0
+    if hp < 34:
+        hp_score = hp * 130.0
+    elif hp < 65:
+        hp_score = 34 * 130.0 + (hp - 34) * 14.0
+    else:
+        hp_score = 34 * 130.0 + 31 * 14.0 + (hp - 65) * 4.0
+    if dead_boss:
+        if rai not in AI_STEER_PEN:
+            grab_seek = -dist * 6.0 - abs(rx - 128) * 2.0 + (1200.0 if rai in (0xB321, 0xBAB7) else 0.0)
+        else:
+            grab_seek = 0.0
+        return kill_bonus + 90_000.0 + hp_score + grab_seek - acid_pen - edge_pen
+    chg_w = 57.5 if has_plasma else 23.25
+    chg_bonus = min(chg, 60) * chg_w if sel == 0 else 0.0
+    stall_pen = min(max(0, chg - 60), 25) * 12.5 if sel == 0 else 0.0
     return (
         kill_bonus + (18000 - rhp) * 5.0 + in_flight * 4.7 + hp_score + chg_bonus
-        - acid_pen - grab_pen - edge_pen - prox_pen
+        - stall_pen - acid_pen - grab_pen - edge_pen - prox_pen
     )
 
 
@@ -1413,9 +1488,42 @@ AI_STEER_PEN: dict[int, float] = {
     **dict.fromkeys((0xB3EC, 0xB3F8), 2000.0),
 }
 
+
+def _measure_c538_and_drops(env: Any) -> tuple[int, int, int, int]:
+    """Step live worker env from ``0xC538`` to ``0xC551`` (inputs ignored while grabbed) for exact duration and drops."""
+    step_mask = getattr(env.em, "step_mask", None)
+    r = _live_ram(env)
+    c538 = 0
+    while _ru16(r, 0x0FA8) == 0xC538 and c538 < 180:
+        if step_mask is not None:
+            step_mask(0)
+        else:
+            env.em.set_button_mask(_sact(), 0)
+            env.em.step()
+        c538 += 1
+        r = _live_ram(env)
+    cur_e = _ru16(r, 0x09C2)
+    if _ru16(r, 0x0FA8) != 0xC551:
+        return c538, 0, 0, cur_e
+    drops = predict_c551_drops(
+        _ru16(r, 0x05E5),
+        energy=cur_e, max_energy=_ru16(r, 0x09C4),
+        reserve=_ru16(r, 0x09D6), max_reserve=_ru16(r, 0x09D4),
+        missiles=_ru16(r, 0x09C6), max_missiles=_ru16(r, 0x09C8),
+        supers=_ru16(r, 0x09CA), max_supers=_ru16(r, 0x09CC),
+        power_bombs=_ru16(r, 0x09CE), max_power_bombs=_ru16(r, 0x09D0),
+    )
+    n_pb = sum(1 for k, _, _ in drops if k == DROP_POWER_BOMB)
+    n_s = sum(1 for k, _, _ in drops if k == DROP_SUPER_MISSILE)
+    n_be = sum(1 for k, _, _ in drops if k == DROP_BIG_ENERGY)
+    n_se = sum(1 for k, _, _ in drops if k == DROP_SMALL_ENERGY)
+    pred_e = min(_ru16(r, 0x09C4), cur_e + 20 * n_be + 5 * n_se)
+    return c538, n_pb, n_s, pred_e
+
+
 def _ridley_slot_expand(
     task: tuple[int, Any, int | None, int | None, str | None, int, int, int, int, int],
-) -> tuple[int, bytes | None, list[tuple[int, tuple[int, ...], bool, int]]]:
+) -> tuple[int, bytes | None, list[tuple[int, tuple[int, ...], bool, int, int, int, int, int]]]:
     node_idx, src, last_mid, dst_slot, slots_path, chunk, super_floor, missile_floor, pb_floor, n_macros = task
     env = worker_env()
     slots = None if slots_path is None else StateSlots.attach(slots_path)
@@ -1442,20 +1550,16 @@ def _ridley_slot_expand(
         if not first_macro:
             restore(node)
         first_macro = False
-        _, alive, killed = _run_ridley_macro(
+        seq, alive, killed = _run_ridley_macro(
             env, mid, chunk, super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor,
         )
         if not alive:
             continue
         obs = _read_ridley_obs(env)
-        c538 = 0
+        c538 = n_pb = n_s = pred_e = 0
         if killed:
-            r = _live_ram(env)
-            c538 = sim_c538_duration(
-                _ru16(r, 0x0F7A), _ru16(r, 0x0F7C), _ru16(r, 0x0F7E), _ru16(r, 0x0F80),
-                _ru16(r, 0x0FAA), _ru16(r, 0x0FAC), half_x=_ru16(r, 0x0F82), half_y=_ru16(r, 0x0F84),
-            )
-        out.append((mid, obs, killed, c538))
+            c538, n_pb, n_s, pred_e = _measure_c538_and_drops(env)
+        out.append((mid, obs, killed, len(seq), c538, n_pb, n_s, pred_e))
     return node_idx, blob, out
 
 
@@ -1475,6 +1579,7 @@ def _plan_ridley_fight(
     """Parallel StateSlots DPS-first macro-beam search from post-opener state to Ridley death grab."""
     t0 = time.time()
     start_state = env.em.get_state()
+    has_plasma = bool(read_wram_u16(env, 0x09A6) & BEAM_PLASMA_BIT)
     backend = common.state_backend(start_state)
     skip_dsp = backend == "snes9x"
     n_jobs = max(1, min(jobs, common.rollout_jobs(backend, jobs)))
@@ -1486,15 +1591,26 @@ def _plan_ridley_fight(
         common.SearchEnvFactory(backend, skip_dsp=skip_dsp, rom_path=resolved_rom),
     )
     slots = None
-    best_win: tuple[tuple[int, int, int], tuple[int, ...], tuple[int, ...], int] | None = None
+    best_win: tuple[tuple[int, int, int, int], tuple[int, ...], tuple[int, ...], int, int, int, int] | None = None
     first_kill_step: int | None = None
     last_obs: list[tuple[int, ...]] = [_read_ridley_obs(env)]
+    chg_eff_w = 13.0 if has_plasma else 4.65
 
     def eff_rhp(obs: tuple[int, ...]) -> float:
         pen = (AI_STEER_PEN.get(obs[13], 0.0) / 4.0) if steer else 0.0
+        if obs[12] == 0 and obs[13] >= AI_INTRO_MAX:
+            if obs[13] in AI_STEER_PEN:
+                # Never let a swoop kill outrank a live hover branch!
+                return 400.0 + pen
+            dist_g = abs(obs[14] - obs[0]) + abs(obs[15] - obs[1])
+            grab_rdy = -200.0 if obs[13] in (0xB321, 0xBAB7) else 0.0
+            return -600.0 + grab_rdy + dist_g * 1.0 + abs(obs[14] - 128) * 0.4 + pen
+        if steer and obs[12] > 0 and obs[15] < 220:
+            pen += (220 - obs[15]) * 1.5
         if obs[7] in GRABBED_POSES or (obs[13] in AI_GRAB_CHAIN and obs[1] < 395):
             pen += 500.0
-        return obs[12] - obs[18] * 0.94 - (min(obs[10], 60) * 4.5 if obs[6] == 0 else 0.0) + pen
+        chg_term = (min(obs[10], 60) * chg_eff_w - min(max(0, obs[10] - 60), 25) * 2.5) if obs[6] == 0 else 0.0
+        return obs[12] - obs[18] * 0.94 - chg_term + pen
 
     try:
         if backend == "snes9x":
@@ -1514,19 +1630,46 @@ def _plan_ridley_fight(
             for node_idx, blob, children in results:
                 path = frontier[node_idx][2]
                 cur_node: Any = blob if slots is None else slots.slot(bank, node_idx)
-                for mid, obs, killed, c538 in children:
-                    sc = _eval_ridley_obs(obs) - (AI_STEER_PEN.get(obs[13], 0.0) if steer else 0.0)
+                for mid, obs, killed, tail_f, c538, n_pb, n_s, pred_e in children:
+                    hi_pen = ((220 - obs[15]) * 7.5) if (steer and obs[12] > 0 and obs[15] < 220) else 0.0
+                    sc = _eval_ridley_obs(obs, has_plasma=has_plasma) - (AI_STEER_PEN.get(obs[13], 0.0) if steer else 0.0) - hi_pen
                     new_path = path + (mid,)
                     if killed:
-                        rk = (1 if obs[2] < 50 else 0, len(new_path) * chunk + c538, -obs[2])
+                        total_c551 = (len(new_path) - 1) * chunk + tail_f + c538
+                        if steer:
+                            if obs[2] >= 32 and n_pb >= 3 and n_s >= 1 and pred_e >= 130:
+                                tier = 0
+                                pb_bonus = 35 if (n_pb >= 4 and pred_e >= 135) else 0
+                            elif obs[2] >= 32 and n_pb >= 2:
+                                tier = 1
+                                pb_bonus = 0
+                            else:
+                                tier = 2
+                                pb_bonus = 0
+                        else:
+                            tier = 0 if obs[2] >= 50 else 1
+                            pb_bonus = 0
+                        rk = (tier, total_c551 - pb_bonus, -n_pb, -pred_e)
                         if best_win is None or rk < best_win[0]:
-                            best_win = (rk, new_path, obs, c538)
+                            best_win = (rk, new_path, obs, c538, n_pb, n_s, pred_e)
                         if first_kill_step is None:
                             first_kill_step = step_idx
                     else:
-                        cands.append((sc, cur_node, mid, new_path, obs))
-            if best_win is not None and (first_kill_step is not None and step_idx >= first_kill_step + 3 or not cands):
-                _, win_path, wobs, wc538 = best_win
+                        cands.append((sc, cur_node, mid, new_path, obs, node_idx))
+            fast_win_ready = (
+                best_win is not None
+                and first_kill_step is not None
+                and step_idx >= first_kill_step + 5
+                and best_win[0][0] == 0
+                and best_win[3] <= 22
+                and (not steer or best_win[4] >= 4)
+            )
+            if best_win is not None and (
+                fast_win_ready
+                or (first_kill_step is not None and step_idx >= first_kill_step + (16 if (best_win[0][0] > 0 or best_win[3] > 35) else 10))
+                or not cands
+            ):
+                _, win_path, wobs, wc538, wpb, ws, wpe = best_win
                 _restore_state(env, start_state)
                 flat: list[tuple[str, ...]] = []
                 for mid in win_path:
@@ -1536,8 +1679,8 @@ def _plan_ridley_fight(
                     flat.extend(seq)
                 _restore_state(env, start_state)
                 print(
-                    f"[ridley_search] KILL planned at chunk {step_idx} ({len(flat)}f, c538~{wc538}f, "
-                    f"{time.time()-t0:.1f}s): E={wobs[2]} S={wobs[4]} M={wobs[3]} PB={wobs[5]}",
+                    f"[ridley_search] KILL planned at chunk {step_idx} ({len(flat)}f, c538={wc538}f, "
+                    f"pred_drops PB={wpb} S={ws} E~{wpe}, {time.time()-t0:.1f}s): E={wobs[2]} S={wobs[4]} M={wobs[3]} PB={wobs[5]}",
                     flush=True,
                 )
                 return flat
@@ -1547,28 +1690,43 @@ def _plan_ridley_fight(
             next_f: list[tuple[Any, int | None, tuple[int, ...]]] = []
             next_obs: list[tuple[int, ...]] = []
             seen: dict[tuple[int, int, int, int, int], int] = {}
+            parent_cnt: dict[int, int] = {}
             picked: set[int] = set()
-            hp_quota = max(8, width // 3)
-            for item in sorted(cands, key=lambda x: (x[4][2], -eff_rhp(x[4]), x[0]), reverse=True):
-                obs = item[4]
-                key = (obs[0] // 24, int(eff_rhp(obs)) // 250, obs[2] // 20, obs[10] // 20 if obs[6] == 0 else -1, 1 if obs[18] > 0 else 0)
+            min_rhp_cur = min(c[4][12] for c in cands)
+            e_cut = 32 if min_rhp_cur <= 3600 else 42
+            has_safe_e = any(c[4][2] >= e_cut for c in cands)
+            max_per_parent = 3 if len(frontier) >= 12 else width
+            hp_quota = max(14, width // 4)
+            for item in sorted(
+                cands,
+                key=lambda x: (0 if (steer and x[4][13] in AI_STEER_PEN) else 1, x[4][2], -eff_rhp(x[4]), x[0]),
+                reverse=True,
+            ):
+                obs, p_idx = item[4], item[5]
+                if parent_cnt.get(p_idx, 0) >= max_per_parent:
+                    continue
+                key = (obs[0] // 16, int(eff_rhp(obs)) // 80, obs[2] // 20, obs[1] // 32 if obs[12] == 0 else (obs[10] // 15 if obs[6] == 0 else -1), 1 if obs[18] > 0 else 0)
                 if seen.get(key, 0) < 1:
                     seen[key] = seen.get(key, 0) + 1
+                    parent_cnt[p_idx] = parent_cnt.get(p_idx, 0) + 1
                     next_f.append((item[1], item[2], item[3]))
                     next_obs.append(obs)
                     picked.add(id(item))
                     if len(next_f) >= hp_quota:
                         break
-            dmg_quota = hp_quota + max(10, (width * 2) // 5)
+            dmg_quota = hp_quota + max(32, (width * 3) // 5)
             for item in sorted(cands, key=lambda x: (eff_rhp(x[4]), -x[4][2], -x[0])):
                 if id(item) in picked:
                     continue
-                obs = item[4]
-                if obs[2] < 50 and any(c[4][2] >= 50 for c in cands):
+                obs, p_idx = item[4], item[5]
+                if obs[2] < e_cut and has_safe_e:
                     continue
-                key = (obs[0] // 24, int(eff_rhp(obs)) // 250, obs[2] // 20, obs[10] // 20 if obs[6] == 0 else -1, 1 if obs[18] > 0 else 0)
+                if parent_cnt.get(p_idx, 0) >= max_per_parent:
+                    continue
+                key = (obs[0] // 16, int(eff_rhp(obs)) // 80, obs[2] // 20, obs[1] // 32 if obs[12] == 0 else (obs[10] // 15 if obs[6] == 0 else -1), 1 if obs[18] > 0 else 0)
                 if seen.get(key, 0) < 2:
                     seen[key] = seen.get(key, 0) + 1
+                    parent_cnt[p_idx] = parent_cnt.get(p_idx, 0) + 1
                     next_f.append((item[1], item[2], item[3]))
                     next_obs.append(obs)
                     picked.add(id(item))
@@ -1578,7 +1736,7 @@ def _plan_ridley_fight(
                 if id(item) in picked:
                     continue
                 obs = item[4]
-                key = (obs[0] // 24, int(eff_rhp(obs)) // 250, obs[2] // 20, obs[10] // 20 if obs[6] == 0 else -1, 1 if obs[18] > 0 else 0)
+                key = (obs[0] // 16, int(eff_rhp(obs)) // 80, obs[2] // 20, obs[1] // 32 if obs[12] == 0 else (obs[10] // 15 if obs[6] == 0 else -1), 1 if obs[18] > 0 else 0)
                 if seen.get(key, 0) < 2:
                     seen[key] = seen.get(key, 0) + 1
                     next_f.append((item[1], item[2], item[3]))
@@ -1663,13 +1821,13 @@ def _sweep_ridley_drops_targeted(
     session: ControllerSession,
     *,
     need_e: int = 140,
-    need_m: int = 10,
+    need_m: int = 0,
     need_s: int = 1,
     need_pb: int = 4,
-    exit_x: int = 192,
-    width: int = 72,
+    exit_x: int = 196,
+    width: int = 84,
     chunk: int = 6,
-    max_frames: int = 300,
+    max_frames: int = 240,
 ) -> bool:
     """StateSlots beam sweep over Ridley's death burst: hits exact exit contract then leaves immediately."""
     env = session.env
@@ -1685,6 +1843,7 @@ def _sweep_ridley_drops_targeted(
     )
     slots = None
     best_win: tuple[tuple[int, int, int, int], tuple[int, ...]] | None = None
+    best_win_depth: int | None = None
     try:
         if backend == "snes9x":
             slots, root = make_state_slots(start, max(2, width), pool=pool)
@@ -1703,27 +1862,39 @@ def _sweep_ridley_drops_targeted(
                 for ci, feat in children:
                     sx, sy, e, m, s, pb, bit, vd, drops = feat
                     new_path = path + (ci,)
-                    stocked = e >= need_e and m >= need_m and s >= need_s and pb >= need_pb
-                    if bit and sy <= 412 and (stocked or not drops):
+                    avail = {k for k, _, _ in drops}
+                    done_pb = pb >= need_pb or (DROP_POWER_BOMB not in avail)
+                    done_s = s >= need_s or (DROP_SUPER_MISSILE not in avail)
+                    done_e = e >= need_e or (DROP_SMALL_ENERGY not in avail and DROP_BIG_ENERGY not in avail)
+                    done_m = m >= need_m or (DROP_MISSILE not in avail)
+                    reachable_done = done_pb and done_s and done_e and done_m
+                    if bit and sy <= 412 and (reachable_done or not drops):
                         deficit = (
                             max(0, need_pb - pb) * 200 + max(0, need_s - s) * 150
                             + max(0, need_m - m) * 20 + max(0, need_e - e) * 3
                         )
-                        rk = (deficit, depth * chunk + abs(exit_x - sx) // 3, -e, -pb)
+                        rk = (deficit, depth * chunk + abs(exit_x - sx), -e, -pb)
                         if best_win is None or rk < best_win[0]:
                             best_win = (rk, new_path)
+                            if best_win_depth is None:
+                                best_win_depth = depth
                         continue
                     sc = (
                         min(pb, need_pb) * 600.0 + pb * 15.0 + min(s, need_s) * 450.0 + s * 10.0
-                        + min(e, need_e) * 10.0 + e * 0.5 + min(m, need_m) * 35.0 + m * 1.0
+                        + min(e, need_e) * 10.0 + e * 0.5 + min(m, need_m) * 35.0
                         - (600.0 if sy > 413 else 0.0)
                     )
                     need_k = {k for k, ok in ((6, pb < need_pb), (10, s < need_s), (2, e < need_e), (4, e < need_e), (8, m < need_m)) if ok}
                     want = [(dx, dy) for k, dx, dy in drops if k in need_k]
-                    sc -= (min(abs(dx - sx) + abs(dy - sy) * 0.5 for dx, dy in want) * 1.2) if want else (abs(exit_x - sx) * 2.5)
-                    key = (sx // 10, sy // 12, vd, min(pb, need_pb), min(s, need_s), min(m, need_m) // 2, min(e, need_e) // 20)
+                    if want:
+                        # Sweep left-to-right toward east exit so we finish near x=196 instead of backtracking west!
+                        tgt = min(want, key=lambda p: p[0]) if exit_x > 136 else max(want, key=lambda p: p[0])
+                        sc -= (abs(tgt[0] - sx) + abs(tgt[1] - sy) * 0.5) * 1.4
+                    else:
+                        sc -= abs(exit_x - sx) * 5.0
+                    key = (sx // 10, sy // 12, vd, min(pb, need_pb), min(s, need_s), min(m, need_m) // 2 if need_m else 0, min(e, need_e) // 20)
                     cands.append((sc, key, (cur_node, ci, new_path)))
-            if best_win is not None and best_win[0][0] == 0:
+            if best_win is not None and best_win_depth is not None and depth >= best_win_depth + (2 if best_win[0][0] == 0 else 3):
                 break
             cands.sort(key=lambda c: -c[0])
             next_f, seen, cells = [], set(), {}
@@ -1768,8 +1939,8 @@ def _death_and_drops_adaptive(
     *,
     target_supers: int = 1,
     target_pbs: int = 4,
-    target_missiles: int = 10,
-    target_energy: int = 140,
+    target_missiles: int = 0,
+    target_energy: int = 132,
     sweep_budget: int = 200,
     stage_east: bool = True,
     sweep_at_spawn: bool = False,
@@ -1777,21 +1948,53 @@ def _death_and_drops_adaptive(
     """Accept Ridley's death grab, sweep needed drops during C5DA/C600 via StateSlots, and exit."""
     env = session.env
     sweep_start: int | None = None
+    stage_x = 96 if stage_east else 160
+    eff_pbs, eff_supers, eff_energy = target_pbs, target_supers, target_energy
+    predicted = False
     for _ in range(1800):
         st = session.state
         ai = read_wram_u16(env, 0x0FA8)
+        if not predicted and ai == 0xC551:
+            predicted = True
+            r = _live_ram(env)
+            cur_e = _ru16(r, 0x09C2)
+            pdrops = predict_c551_drops(
+                _ru16(r, 0x05E5),
+                energy=cur_e, max_energy=_ru16(r, 0x09C4),
+                reserve=_ru16(r, 0x09D6), max_reserve=_ru16(r, 0x09D4),
+                missiles=_ru16(r, 0x09C6), max_missiles=_ru16(r, 0x09C8),
+                supers=_ru16(r, 0x09CA), max_supers=_ru16(r, 0x09CC),
+                power_bombs=_ru16(r, 0x09CE), max_power_bombs=_ru16(r, 0x09D0),
+            )
+            n_pb = sum(1 for k, _, _ in pdrops if k == DROP_POWER_BOMB)
+            n_s = sum(1 for k, _, _ in pdrops if k == DROP_SUPER_MISSILE)
+            n_be = sum(1 for k, _, _ in pdrops if k == DROP_BIG_ENERGY)
+            n_se = sum(1 for k, _, _ in pdrops if k == DROP_SMALL_ENERGY)
+            eff_pbs = min(target_pbs, st.power_bombs + n_pb)
+            eff_supers = min(target_supers, st.super_missiles + n_s)
+            eff_energy = min(target_energy, cur_e + 20 * n_be + 5 * n_se)
+            want_xs = [
+                dx for k, dx, _ in pdrops
+                if (k == DROP_POWER_BOMB and st.power_bombs < eff_pbs)
+                or (k == DROP_SUPER_MISSILE and st.super_missiles < eff_supers)
+                or (k in (DROP_SMALL_ENERGY, DROP_BIG_ENERGY) and st.health < eff_energy)
+            ]
+            if want_xs and stage_east:
+                stage_x = max(80, min(188, min(want_xs) - 12))
+            elif stage_east:
+                stage_x = 188
         if sweep_at_spawn and ai == 0xC5DA:
             if read_wram_u16(env, 0x0FB2) >= 42:
-                hold(session, 1, *moonwalk_steer(st, 82 if stage_east else 160, tol=2, dash=True), reason="ridley_search:stage_drops")
+                hold(session, 1, *moonwalk_steer(st, stage_x, tol=2, dash=True), reason="ridley_search:stage_drops")
                 continue
             if _sweep_ridley_drops_targeted(
-                session, need_e=target_energy, need_m=target_missiles, need_s=target_supers,
-                need_pb=target_pbs, exit_x=192 if stage_east else 76,
+                session, need_e=eff_energy, need_m=target_missiles, need_s=eff_supers,
+                need_pb=eff_pbs, exit_x=196 if stage_east else 76,
             ):
                 return session.state
             from super_metroid.routes.skills.beam import sweep_drops
             try:
-                if sweep_drops(session, label="ridley_search", exit_x=195 if stage_east else 76, spawn_wait=70, max_frames=330, jobs=6):
+                if sweep_drops(session, label="ridley_search", exit_x=196 if stage_east else 76, spawn_wait=70, max_frames=330, jobs=6):
                     return session.state
             except TimeoutError:
                 pass
@@ -1874,16 +2077,30 @@ def exit_ridley_east_walljump(session: ControllerSession) -> SuperMetroidState:
             break
         hold(session, 1, *_hi_jump_pit_escape(st), reason=f"{label}_pit")
     st = session.state
-    if not (st.samus_y <= 146 and st.samus_x >= 206):
+    if not (st.samus_y <= 146 and st.samus_x >= 216 and st.vertical_direction == 0):
         leg1 = BeamSpec(
             room=ROOM_RIDLEY,
-            guide=((st.samus_x, st.samus_y), (192, 393), (235, 315), (185, 245), (235, 185), (218, 132)),
-            chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B"),
-            goal="region", goal_x=(206, 240), goal_y=(105, 144), goal_grounded=False,
-            chunk=3, width=220, per_cell=24, tube=96.0,
-            max_drop=120, miss_cost=16.0, footing_quota=0.25, max_frames=240,
+            guide=((st.samus_x, st.samus_y), (195, 390), (235, 315), (195, 240), (235, 180), (226, 139)),
+            chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "R+X", "R+A+X", "R+B+X"),
+            goal="region", goal_x=(216, 242), goal_y=(125, 145), goal_grounded=True,
+            chunk=3, width=220, per_cell=24, tube=100.0,
+            max_drop=120, miss_cost=16.0, footing_quota=0.25, max_frames=200,
         )
-        play_beam(session, leg1, label=f"{label}_wj")
+        try:
+            play_beam(session, leg1, label=f"{label}_wj")
+        except TimeoutError:
+            play_beam(
+                session,
+                BeamSpec(
+                    room=ROOM_RIDLEY,
+                    guide=((session.state.samus_x, session.state.samus_y), (195, 390), (235, 315), (195, 240), (235, 180), (222, 135)),
+                    chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "R+X", "R+A+X"),
+                    goal="region", goal_x=(206, 244), goal_y=(105, 144), goal_grounded=False,
+                    chunk=3, width=220, per_cell=24, tube=100.0,
+                    max_drop=120, miss_cost=16.0, footing_quota=0.25, max_frames=220,
+                ),
+                label=f"{label}_wj_fb",
+            )
     st1 = session.state
     leg2 = BeamSpec(
         room=ROOM_RIDLEY,
@@ -1908,7 +2125,7 @@ def play_ridley_search(
     super_floor: int = 0,
     missile_floor: int = 0,
     pb_floor: int = 0,
-    width: int = 28,
+    width: int = 56,
     chunk: int = 10,
     max_chunks: int = 600,
     jobs: int = 6,
@@ -1930,6 +2147,10 @@ def play_ridley_search(
         return exit_ridley_east_walljump(session)
 
     ensure_beams_equipped(session)
+    beq = read_wram_u16(env, 0x09A6)
+    # Charged Wave+Ice+Spazer (300/61f) or Plasma (900/61f) beats 100-dmg Missiles (20f + switch).
+    if (beq & BEAM_SPAZER_MASK) == BEAM_SPAZER_MASK or (beq & BEAM_PLASMA_BIT):
+        missile_floor = max(missile_floor, session.state.missiles)
     _intro_volley(session, super_floor=super_floor, missile_floor=missile_floor, label=label)
     resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
     fight_actions = _plan_ridley_fight(
@@ -1941,7 +2162,9 @@ def play_ridley_search(
         hold(session, 1, *btns, reason=f"{label}_fight")
 
     east = exit_room == ROOM_LN_FARMING
-    _death_and_drops_adaptive(session, stage_east=east, sweep_at_spawn=(steer and east))
+    _death_and_drops_adaptive(
+        session, target_missiles=0 if east else 10, stage_east=east, sweep_at_spawn=(steer and east),
+    )
     if exit_room == ROOM_RIDLEY_TANK:
         return RidleyAutopilot(session, allow_fast_path=False).exit_left()
     return exit_ridley_east_walljump(session)
@@ -1951,17 +2174,20 @@ INTRO_X = 136  # his crouched hurt boxes end at x 123; closer than ~132 he touch
 INTRO_LOW_Y = 360  # below this he has risen out of a standing shot's line
 
 
-def _shot_lands(env: Any, frames: int = 16) -> bool:
-    """Save/restore lookahead: does pressing X now take Ridley's HP down within ``frames``?"""
+def _shot_lands(env: Any, btns: tuple[str, ...] = ("X",), frames: int = 16) -> bool:
+    """Save/restore lookahead: does pressing ``btns`` on frame 0 take Ridley's HP down within ``frames``?"""
     snap = env.em.get_state()
     hp0 = _ru16(_live_ram(env), 0x0F8C)
     step_mask = getattr(env.em, "step_mask", None)
     hit = False
+    m0 = _smask(*btns)
+    a0 = _sact(*btns)
+    a_idle = _sact()
     for k in range(frames):
         if step_mask is not None:
-            step_mask(_smask("X") if k == 0 else 0)
+            step_mask(m0 if k == 0 else 0)
         else:
-            env.em.set_button_mask(_sact("X") if k == 0 else _sact(), 0)
+            env.em.set_button_mask(a0 if k == 0 else a_idle, 0)
             env.em.step()
         if _ru16(_live_ram(env), 0x0F8C) < hp0:
             hit = True
@@ -1971,36 +2197,60 @@ def _shot_lands(env: Any, frames: int = 16) -> bool:
 
 
 def _intro_volley(session: ControllerSession, *, super_floor: int, missile_floor: int, label: str) -> None:
-    """Spend Supers, then Missiles, into Ridley's fixed intro before the search takes over.
-
-    ``CeresRidley_Func_5`` clears his Intangible bit on a fixed frame (palette step
-    ``$0FB0`` reaching 0x160, about 268f after the door), with him crouched at (96,394)
-    until ``Ridley_Func_3`` lifts him. The door's momentum lands Samus at x 98 about 180f
-    early; she walks back to ``INTRO_X``, turns left once and fires on the last palette
-    step, so the first Super meets the first tangible frame; then every shot on its
-    cooldown while he is low. Reads RAM only.
+    """Steer out of the drop onto ``INTRO_X``, pre-charge a beam hit on Ridley's first tangible frame,
+    then dump Supers on cooldown while he stays low before handing off to the fight search.
     """
     env = session.env
+    beq = read_wram_u16(env, 0x09A6)
+    use_precharge = bool(beq & 0x1000) and ((beq & BEAM_SPAZER_MASK) == BEAM_SPAZER_MASK or (beq & BEAM_PLASMA_BIT))
+    fired_pre = not use_precharge
     prev_x = placed = False
     for _ in range(480):
         r = _live_ram(env)
         rai, ry = _ru16(r, 0x0FA8), _ru16(r, 0x0F7E)
         if rai >= AI_INTRO_MAX and ry < INTRO_LOW_Y:
-            return
+            break
         sx, sy, vd = _ru16(r, 0x0AF6), _ru16(r, 0x0AFA), int(r[0x0B36])
-        sel, cd = int(r[0x09D2]), _ru16(r, 0x0CCC)
+        sel, cd, chg = int(r[0x09D2]), _ru16(r, 0x0CCC), _ru16(r, 0x0CD0)
         want = 2 if _ru16(r, 0x09CA) > super_floor else (1 if _ru16(r, 0x09C6) > missile_floor else 0)
-        if want == 0 and sel == 0:
+        if fired_pre and want == 0 and sel == 0:
             return
+        facing_left = _ru16(r, 0x0A1E) & 0xFF == 4
+        if not fired_pre:
+            # Steer to INTRO_X during fall (avoiding right lava pit at x=216!), face left, and pre-charge!
+            if vd != 0 or sy < 400:
+                d = "LEFT" if sx > INTRO_X + 2 else ("RIGHT" if sx < INTRO_X - 2 else None)
+                btns: tuple[str, ...] = (d,) if d else ()
+            elif not placed and sx > INTRO_X + 2:
+                btns = ("LEFT", "X") if (sel == 0 and facing_left) else ("LEFT",)
+            elif not placed and sx < INTRO_X - 2:
+                btns = ("RIGHT",)
+            elif not facing_left:
+                placed, btns = True, ("LEFT",)
+            elif sel != 0:
+                placed, btns = True, ("Y",)
+            else:
+                placed = True
+                ready = rai >= 0xA455 or (rai == 0xA3DF and _ru16(r, 0x0FB0) >= 0x160 - 26)
+                if chg >= 60 and ready and _shot_lands(env, (), 14):
+                    fired_pre = True
+                    btns = ()
+                else:
+                    btns = ("X",)
+            hold(session, 1, *btns, reason=f"{label}_intro")
+            continue
+
         if sel != want:  # Y drops to the beam; Select steps up one slot
             sel_btn: tuple[str, ...] = (("Y",) if sel > want or want == 0 else ("SELECT",)) if session.frame % 2 == 0 else ()
         else:
             sel_btn = ()
         fire: tuple[str, ...] = ()
-        facing_left = _ru16(r, 0x0A1E) & 0xFF == 4
         if vd != 0 or sy < 400:
-            btns: tuple[str, ...] = ()
-        elif not placed and sx < INTRO_X:
+            d = "LEFT" if sx > INTRO_X + 2 else ("RIGHT" if sx < INTRO_X - 2 else None)
+            btns = (d,) if d else ()
+        elif not placed and sx > INTRO_X + 2:
+            btns = ("LEFT",)
+        elif not placed and sx < INTRO_X - 2:
             btns = ("RIGHT",)
         elif not facing_left:
             placed, btns = True, ("LEFT",)
@@ -2008,10 +2258,13 @@ def _intro_volley(session: ControllerSession, *, super_floor: int, missile_floor
             placed = True
             btns = ()
             ready = rai >= 0xA455 or (rai == 0xA3DF and _ru16(r, 0x0FB0) >= 0x160 - 22)
-            if want and sel == want and ready and cd == 0 and not prev_x and _shot_lands(env):
-                fire = ("X",)
-            elif want and sel == want and rai >= 0xA455 and cd == 0 and not prev_x:
-                return  # he is lifting out of the line: keep the shot for the search
+            if want and sel == want and ready and cd == 0 and not prev_x:
+                if _shot_lands(env, ("X",), 16):
+                    fire = ("X",)
+                elif rai >= 0xA455 and _shot_lands(env, ("R", "X"), 18):
+                    fire = ("R", "X")
+                elif rai >= 0xA455:
+                    break  # he is lifting out of the line: use intangible flight for free pre-charge
         prev_x = bool(fire)
         hold(session, 1, *btns, *(sel_btn if not fire else ()), *fire, reason=f"{label}_intro")
 

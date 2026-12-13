@@ -1055,8 +1055,77 @@ _R70_MID_SHOT_2 = 0x10002 + 2 * (104 * 16 + 9)
 _R70_BOT_DOOR_CAP = 0x10002 + 2 * (150 * 16 + 14)
 
 
+def _r70_start_moonfall(session: ControllerSession, label: str) -> bool:
+    """Open r10 c7..8 on the run, brake right on the c9 lip, and trigger spinning moonfall."""
+    from super_metroid.routes.skills.moonfall import is_moonfalling
+
+    env = session.env
+    for f in range(45):
+        st = session.state
+        if st.samus_y > 142:
+            return False
+        if st.samus_x <= 158 or read_room_tile_type(env, 10, 7) == 0:
+            break
+        btns = list(moonwalk_steer(st, 128, tol=4, dash=True))
+        if st.facing_left and st.samus_x <= 198:
+            btns.append("L")
+            if f % 2 == 0:
+                btns.append("X")
+        hold(session, 1, *btns, reason=f"{label}_r10_run")
+    for f in range(25):
+        st = session.state
+        if st.samus_y > 142:
+            return False
+        opened = read_room_tile_type(env, 10, 7) == 0
+        if opened and st.facing_right and st.velocity_x == 0 and st.samus_x >= 145:
+            break
+        if not opened and st.facing_left and st.samus_x >= 148:
+            hold(session, 1, "L", *(("X",) if f % 2 == 0 else ()), reason=f"{label}_r10_shoot")
+        else:
+            hold(session, 1, "RIGHT", reason=f"{label}_r10_brake")
+    st = session.state
+    if st.samus_y > 142 or not st.facing_right or read_room_tile_type(env, 10, 7) != 0:
+        return False
+    hold(session, 1, "X", "L", reason=f"{label}_mf_aim")
+    for _ in range(25):
+        st = hold(session, 1, "LEFT", "X", "L", reason=f"{label}_mf_mw")
+        if st.samus_x <= 145 or st.samus_y > 139:
+            break
+    hold(session, 1, "LEFT", "X", "L", "A", reason=f"{label}_mf_jump")
+    hold(session, 2, "LEFT", "A", reason=f"{label}_mf_spin")
+    hold(session, 9, "LEFT", reason=f"{label}_mf_clear")
+    return is_moonfalling(session.state)
+
+
+def _r70_clear_r102_r104(session: ControllerSession, label: str) -> None:
+    """Break the r102 and r104 c9..10 shot blocks quickly and drop through to y>=1685."""
+    env = session.env
+    for f in range(160):
+        st = session.state
+        if st.samus_y >= 1685:
+            return
+        m1 = read_room_tile_type(env, 102, 9) != 0
+        m2 = read_room_tile_type(env, 104, 9) != 0
+        if not m1 and not m2:
+            hold(session, 1, *moonwalk_steer(st, 148, tol=3, dash=True), reason=f"{label}_mid_drop")
+            continue
+        if st.vertical_direction == 0 and st.samus_y >= 1600:
+            if not (146 <= st.samus_x <= 162):
+                hold(session, 1, *moonwalk_steer(st, 152, tol=3, dash=True), reason=f"{label}_mid_align")
+            else:
+                hold(session, 4, "A", reason=f"{label}_mid_hop")
+        else:
+            if st.samus_x < 144:
+                btns = ["RIGHT", "B"] if not st.facing_right else ["RIGHT", "L", *(("X",) if f % 2 == 0 else ())]
+                hold(session, 1, *btns, reason=f"{label}_mid_diag")
+            else:
+                steer = ("LEFT",) if st.samus_x > 154 else (("RIGHT",) if st.samus_x < 148 else ())
+                hold(session, 1, *steer, "DOWN", *(("X",) if f % 2 == 0 else ()), reason=f"{label}_mid_down")
+    raise TimeoutError(f"{label}: stalled clearing r102/r104 ({session.state.samus_x},{session.state.samus_y})")
+
+
 def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidState:
-    """PRKD row 70: fast 2-leg searched drop down Red Tower to Skree Boost Room.
+    """PRKD row 70: fast r10 moonfall + searched descent down Red Tower to Skree Boost Room.
 
     Falls back to :func:`play_red_tower_hellway_to_skree_maridia` if the beam misses.
     """
@@ -1077,56 +1146,67 @@ def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidStat
         if int(session.state.selected_item) != 0:
             select_weapon(session, 0)
 
-    leg1 = BeamSpec(
-        room=ROOM_RED_TOWER,
-        guide=(
-            (216, 130), (128, 139), (128, 300), (144, 608), (144, 1056),
-            (204, 1184), (160, 1312), (96, 1440), (128, 1568), (152, 1612), (152, 1712),
-        ),
-        chords=(
-            "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A",
-            "D", "D+X", "L+D+X", "R+D+X", "L+l+X", "R+l+X", "L+X", "R+X", "X",
-        ),
-        goal="region",
-        goal_x=(120, 176),
-        goal_y=(1685, 1760),
-        chunk=2,
-        width=360,
-        per_cell=36,
-        tube=96.0,
-        speed_weight=4.0,
-        energy_weight=20.0,
-        max_damage=15,
-        max_frames=540,
-        watch=((_R70_TOP_SHOT, 0x1000), (_R70_MID_SHOT_1, 0x1000), (_R70_MID_SHOT_2, 0x1000), (0x0B64, 8)),
-        reward=(
-            (_R70_TOP_SHOT, 0x1000, 0, 200.0),
-            (_R70_MID_SHOT_1, 0x1000, 0, 250.0),
-            (_R70_MID_SHOT_2, 0x1000, 0, 250.0),
-        ),
-    )
-    leg2 = BeamSpec(
-        room=ROOM_RED_TOWER,
-        guide=((152, 1712), (120, 1952), (144, 2208), (176, 2410), (240, 2425)),
-        chords=("-", "L", "R", "L+B", "R+B", "A", "R+A", "R+B+A", "R+X", "R+B+X", "R+B+A+X", "X"),
-        goal="door",
-        goal_x=(215, 256),
-        goal_y=(2390, 2460),
-        chunk=2,
-        width=280,
-        per_cell=32,
-        tube=112.0,
-        speed_weight=6.0,
-        energy_weight=20.0,
-        max_damage=15,
-        max_frames=300,
-        extra_frames=8,
-        watch=((_R70_BOT_DOOR_CAP, 0x1000), (0x0B64, 8)),
-        reward=((_R70_BOT_DOOR_CAP, 0x1000, 8, 60.0), (_R70_BOT_DOOR_CAP, 0x1000, 0, 150.0)),
-    )
     try:
+        _r70_start_moonfall(session, label)
+        st = session.state
+        leg1 = BeamSpec(
+            room=ROOM_RED_TOWER,
+            guide=(
+                (st.samus_x, st.samus_y),
+                (136, 360),
+                (120, 608),
+                (96, 752),
+                (156, 896),
+                (132, 1040),
+                (208, 1184),
+                (96, 1408),
+                (128, 1580),
+            ),
+            chords=("-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A"),
+            goal="region",
+            goal_x=(116, 146),
+            goal_y=(1565, 1615),
+            chunk=3,
+            width=280,
+            per_cell=34,
+            tube=100.0,
+            speed_weight=6.0,
+            energy_weight=25.0,
+            max_damage=10,
+            max_frames=440,
+            moonfall=True,
+        )
         play_beam(session, leg1, label=f"{label}_top")
-        return play_door_leg(session, (leg2,), dest=ROOM_BAT, label=f"{label}_bot")
+        _r70_clear_r102_r104(session, label)
+        st = session.state
+        leg2 = BeamSpec(
+            room=ROOM_RED_TOWER,
+            guide=(
+                (st.samus_x, st.samus_y),
+                (96, 1776),
+                (152, 1904),
+                (168, 2200),
+                (204, 2410),
+                (242, 2425),
+            ),
+            chords=("-", "L", "R", "L+B", "R+B", "A", "R+A", "R+B+A", "R+X", "R+B+X", "R+B+A+X", "X"),
+            goal="door",
+            goal_x=(215, 256),
+            goal_y=(2390, 2460),
+            chunk=3,
+            width=240,
+            per_cell=30,
+            tube=110.0,
+            speed_weight=6.0,
+            energy_weight=25.0,
+            max_damage=10,
+            max_frames=260,
+            extra_frames=8,
+            moonfall=True,
+            watch=((_R70_BOT_DOOR_CAP, 0x1000), (0x0B64, 8)),
+            reward=((_R70_BOT_DOOR_CAP, 0x1000, 8, 60.0), (_R70_BOT_DOOR_CAP, 0x1000, 0, 150.0)),
+        )
+        return play_door_leg(session, (leg2,), dest=ROOM_BAT, label=f"{label}_bot", settle_frames=260)
     except TimeoutError as exc:
         print(f"[{label}] fast drop failed ({exc}); falling back", flush=True)
         return play_red_tower_hellway_to_skree_maridia(

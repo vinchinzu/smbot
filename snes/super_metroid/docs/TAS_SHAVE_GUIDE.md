@@ -6,10 +6,9 @@ Lessons, working recipes, and dead ends from shaving **6 verified frames (`-6f`,
 
 ## 1. Environment & Tooling Setup (Critical Traps)
 
-- **Core location:** In-process `bsnes_v085` (`libsnes`) and `.lsmv` export live on branch `multicore` (`/home/v/01_projects/11_games/super_metroid-multicore`), not yet on `main`.
-- **Import path trap:** If `.venv` is symlinked to `main`, `.venv` `.pth` entries resolve to `main`. Always run scripts from the `multicore` worktree with:
+- **Tooling & Core location:** Reproducible tooling lives on `main` in `snes/super_metroid/tas/shave.py` (`diff`, `export`, `verify`, `cross-core`, lag sweep/repair, E1 profiler parser) and auto-loads `retro_harness/{cores,libretro}.py` from the sibling `multicore` worktree (`/home/v/01_projects/11_games/super_metroid-multicore`) without touching `main`'s `fastcore`. Run directly from repo root:
   ```bash
-  PYTHONPATH=$PWD:$PWD/snes QT_QPA_PLATFORM=offscreen SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy .venv/bin/python ...
+  QT_QPA_PLATFORM=offscreen SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy .venv/bin/python -m super_metroid.tas.shave diff snes/super_metroid/tas/ref/sniq_any_3653M.lsmv snes/super_metroid/recordings/sniq_any_3653M_shaved_minus6f.lsmv
   ```
 - **Throughput:** Single-threaded `env.em.rollout_u16(0, masks_ptr, n, n, addrs_ptr, n_addrs, out_ptr)` runs at **~340–360 f/s** on `bsnes_v085` (~6 min for a full 129k cold power-on trace). Fanning out across `ProcessPoolExecutor(max_workers=16)` gives **~5,000+ f/s** aggregate — essential for lag-dodge and trajectory sweeps.
 - **Always dump checkpoints first:** Run one full baseline trace saving:
@@ -54,11 +53,12 @@ Lessons, working recipes, and dead ends from shaving **6 verified frames (`-6f`,
 - **Takeaway for next time:** Movement shaves that change the count of *non-lag* frames work great in rooms **without** downstream RNG-seeded hazards, or when paired with an upstream RNG manipulation point.
 
 ### C. Exporting & Verifying `.lsmv` Archives
-- Preserve original movie metadata (`rom.sha256`, `rom.hint`, `coreversion = "bsnes v085 (Compatibility core)"`, `starttime.*`) and **always set `strip_opposing_dpad=False`** when editing existing TASes (e.g., Sniq intentionally holds `LEFT+RIGHT` during Climb top jump `f128789..f128798`!).
-- Verify three layers after export:
-  1. `parse_lsmv(out)` bit-exact round-trip.
-  2. Full cold power-on replay (`env.reset()` → frame `0` through `gs=0x27`) on `bsnes_v085` directly from the exported `.lsmv` file.
-  3. Boot the exported `.lsmv` directly in standalone `lsnes` (`make_dev_env(backend="lsnes", movie=...)`) and assert 128 KiB WRAM `diff_bytes == 0` vs `bsnes_v085`.
+- Always export via `super_metroid.tas.shave export` (`export_patched_lsmv`), which clones the base `.lsmv` zip preserving `rrdata` (`20,601` bytes) verbatim, keeps `rom.sha256`, `rom.hint`, `coreversion = "bsnes v085 (Compatibility core)"`, `starttime.*`, sets human `authors` (e.g., `"Sniq, vinchinzu"`), preserves Sniq's `rerecords` (`369385`, reporting search rollouts separately), strips `subtitles` for sharing, and **never strips opposing D-pad** (`711` L+R, `2` U+D intact — Sniq intentionally holds `LEFT+RIGHT` during Climb top jump `f128789..f128798`).
+- Verify four layers after export:
+  1. `shave.py diff <base> <edited>` confirms `metadata_issues == []` and `rrdata_bytes.identical == True`.
+  2. Cold power-on replay (`env.reset()` → frame `0` through `gs=0x27`) on both `bsnes v085` Compatibility AND `bsnes v085` Accuracy (`-DPROFILE_ACCURACY`; verified exact `-6f` gap and bit-identical 128 KiB WRAM SHA-256 `490b3391...`).
+  3. Cross-core sanity check on `snes9x_libretro` and `mesen_s` (both movies desync identically at `0xDF8D`).
+  4. Boot the exported `.lsmv` directly in standalone `lsnes rr2-β25` (`make_dev_env(backend="lsnes", movie=...)`) and assert 8 KiB Low WRAM `diff_bytes == 0` vs `bsnes_v085` (`f250`: `fcnt=150`, `sha=efd57a31f77e7a4c`).
 
 ---
 
@@ -83,8 +83,9 @@ Lessons, working recipes, and dead ends from shaving **6 verified frames (`-6f`,
 
 ## 4. Highest-Value Targets for Next Session (Going Beyond `-6f`)
 
-All 524 real non-elevator gameplay lag frames across all 199 rooms have now been swept with the 1-frame/2-frame zero-RNG lag-dodge pass, and Escape 1 + Climb have yielded **`-6f` (`129,706` frames, `35:58.212`)**. To go even deeper:
-1. **Multi-lag simultaneous / 2–3 frame button-sequence dodges in Escape 1 (11 remaining lags), Escape 4 (10 lags), Climb (2 lags), and Landing Site (1 lag)** — no SPC700 music uploads exist after `f126220`, so every frame saved here goes straight to the finish line.
-2. **Stack `>= 2f` inside the same SPC700 music-upload interval** (e.g., Ridley `0xB32E` where we already found 2 independent clusters `65653` & `66167`, or Tourian `0xDCB1` + Metroid rooms `0xDAE1..0xDBCD` before `f117115`) to cross the SPC700 handshake boundary with net gain.
-3. **Revisit the Escape 4 walljump skip (`-1f` to `-2f`)** paired with a clean upstream RNG re-roll (or an Escape 4 variant whose net non-lag count lands on a safe Parlor fire-jet phase where `slot 5..15` are all off when Samus passes).
-4. **Targeted movement/room-route shaves** (beam search) in non-RNG-locked rooms before Tourian, paired with SPC700-aware verification.
+The ordered experiment plan (E0–E6), updated TASVideos rules check, E0–E6 execution results, and RNG-reset window table are in [plan.md](plan.md#sniq-any-3653m-6f-shave-rules-check-and-experiment-plan-2026-12-12). The cleaned `-6f` file has three Escape 1 `Y` presses, not five, and passes all TASVideos metadata and cross-core checks.
+
+1. **Finish the `-8f` Ridley stack (`f65,653 + f66,167`, closest to credits):** Already verified bit-exact at `-2f` across Bubble Mountain (`xor@72632 Yx1`), Maridia music upload (0 repairs), Botwoon, Precious (`xor@89230 X`), Draygon, and `0xD340` (`xor@95446 X`) to Wrecked Ship (`0x94FD`, `m6=98,530`), and at `-7f` cleanly through the entire Phantoon fight (`0xCD13`) up to Wrecked Ship power-on (`m6=103,411`). Repair the `0.02L` `0x94FD` `FadeInScreen` edge via a `FadeOutScreen` toggle (`m6=98,250..98,350`), then cross `m6=103,411` and `f117,115` to board at `129,704` (`-8f`).
+2. **E3 Escape 4 walljump skip → Climb short-charge search (`-1f` to `-4f`):** Parameterized `y=395` landings already reached Climb entry `-1f` earlier (`f128,510` vs `f128,511`, `x=47.2FFF`); search Climb short-charge + Parlor/Landing Site inputs scored directly by ship boarding (`pose == 0x009B`).
+3. **E6 `sniq_any_v1` R37 Early Supers `-1f` on `bsnes_v085`:** Already proved `901f` vs `902f` with exact subpixel & Beetom RNG re-convergence across 7 rooms (~9,000f) to Brinstar `f39,384`; repair the `0x9CB3 → 0xA293` transition and chain forward.
+4. **Multi-lag simultaneous / 2–3 frame sequences in Escape 4 / Climb / Landing Site:** E1 profiler showed Escape 1's remaining 11 lags are `>= 1.84L` (and E2's 1,092 aim/HUD toggles gave `0` hits), while Escape 4 has tighter `3.67L` / `5.71L` targets (`f127,605`, `f127,615`).

@@ -172,8 +172,8 @@ class StubRoomLogicIndex:
     def __init__(self) -> None:
         self._by_snes: dict[int, StubRoom] = {}
         self._by_mr: dict[int, StubRoom] = {}
-        # (room_id, from_node) -> list[(to_node, EdgeRule)]
-        self._rules: dict[tuple[int, int], list[tuple[int, EdgeRule]]] = {}
+        # (room_id, from_node) -> list[(to_node, EdgeRule, strat_names)]
+        self._rules: dict[tuple[int, int], list[tuple[int, EdgeRule, tuple[str, ...]]]] = {}
 
     def add_room(self, room: StubRoom) -> None:
         self._by_snes[room.snes_room_id] = room
@@ -187,11 +187,12 @@ class StubRoomLogicIndex:
         rule: EdgeRule | None = None,
         *,
         bidirectional: bool = True,
+        strat_names: tuple[str, ...] = ("Base",),
     ) -> None:
         edge_rule = rule or _always_open()
-        self._rules.setdefault((room_id, from_node), []).append((to_node, edge_rule))
+        self._rules.setdefault((room_id, from_node), []).append((to_node, edge_rule, strat_names))
         if bidirectional:
-            self._rules.setdefault((room_id, to_node), []).append((from_node, edge_rule))
+            self._rules.setdefault((room_id, to_node), []).append((from_node, edge_rule, strat_names))
 
     def by_snes_room_id(self, room_id: int) -> StubRoom | None:
         return self._by_snes.get(room_id)
@@ -212,7 +213,7 @@ class StubRoomLogicIndex:
         locks = door_locks or {}
         reachable: dict[int, StubNodeReach] = {entry_node_id: StubNodeReach(entry_node_id)}
         blocked: dict[int, tuple[str, ...]] = {}
-        for target_id, rule in self._rules.get((room_id, entry_node_id), ()):
+        for target_id, rule, strat_names in self._rules.get((room_id, entry_node_id), ()):
             ok, can_ret, missing, heat = rule(inv, locks)
             if ok:
                 prev = reachable.get(target_id)
@@ -223,6 +224,7 @@ class StubRoomLogicIndex:
                         node_id=target_id,
                         can_return=can_ret,
                         min_heat_frames=heat,
+                        strat_names=strat_names,
                     )
                 blocked.pop(target_id, None)
             elif target_id not in reachable:
@@ -440,7 +442,7 @@ def test_lock_blocking_item_pickup_and_automatic_backtracking() -> None:
     assert p1.goal_kind == "door"
     assert (p1.target_room, p1.target_node) == (r_hub, 2)
     assert p1.steps == (
-        GoalStep(r_hub, 5, 2, "intra_door"),
+        GoalStep(r_hub, 5, 2, "intra_door", strat_names=("Base",)),
         GoalStep(r_hub, 2, 2, "cross_door", None, None),
     )
     assert (r_hub, 3) in world.blockers
@@ -581,8 +583,8 @@ def test_dijkstra_preserves_safe_path_over_cheaper_unsafe_shortcut() -> None:
     assert p is not None
     assert p.can_return is True
     assert p.steps == (
-        GoalStep(r, 1, 2, "intra_door"),
-        GoalStep(r, 2, 3, "intra_item"),
+        GoalStep(r, 1, 2, "intra_waypoint", strat_names=("Base",)),
+        GoalStep(r, 2, 3, "intra_item", strat_names=("Base",)),
     )
 
 
@@ -682,21 +684,26 @@ def test_boss_room_priority_and_mother_brain_objective_gating() -> None:
     assert (p_kraid.target_room, p_kraid.target_node) == (r_kraid, 2)
     assert p_kraid.steps[-1].kind == "boss"
 
-    # After all 4 bosses are defeated, Mother Brain automatically unlocks!
+    # After all 4 bosses are defeated, Mother Brain still requires combat readiness.
     inv_all4 = (
         inv.with_flag("f_DefeatedKraid")
         .with_flag("f_DefeatedPhantoon")
         .with_flag("f_DefeatedDraygon")
         .with_flag("f_DefeatedRidley")
     )
-    p_mb = world.choose_next_goal(r_hub, 1, inv_all4, boss_ready_rooms=frozenset({r_kraid}))
+    assert world.choose_next_goal(r_hub, 1, inv_all4, boss_ready_rooms=frozenset({r_kraid})) is None
+
+    # With all 4 objectives AND Mother Brain ready, Mother Brain is selected.
+    p_mb = world.choose_next_goal(r_hub, 1, inv_all4, boss_ready_rooms=frozenset({r_kraid, r_mb}))
     assert p_mb is not None
     assert p_mb.goal_kind == "boss"
     assert (p_mb.target_room, p_mb.target_node) == (r_mb, 2)
 
-    # Once Mother Brain is defeated too, no boss goals remain.
+    # Once Mother Brain is defeated (canonical or legacy flag), no boss goals remain.
     inv_done = inv_all4.with_flag(FLAG_MOTHER_BRAIN)
     assert world.choose_next_goal(r_hub, 1, inv_done, boss_ready_rooms=frozenset({r_kraid, r_mb})) is None
+    inv_done_legacy = inv_all4.with_flag("f_BeatSuperMetroid")
+    assert world.choose_next_goal(r_hub, 1, inv_done_legacy, boss_ready_rooms=frozenset({r_kraid, r_mb})) is None
 
 
 def test_adventure_planner_export_and_frontier_blockers() -> None:
@@ -1007,3 +1014,930 @@ def test_blind_simulated_exploration_seeds_1_to_5() -> None:
             assert world.door_locks.get((landing_snes, 4)) in ("yellow", "blue")
             if (landing_snes, 4) not in world.opened_doors:
                 assert (landing_snes, 4) in world.blockers
+
+
+# ---------------------------------------------------------------------------
+# New planner upgrades: strat metadata, refills, local bonus, retries, summary
+# ---------------------------------------------------------------------------
+
+
+def test_goal_step_strat_names_and_node_sub_type_metadata() -> None:
+    logic = StubRoomLogicIndex()
+    r_hub = 0x91F8  # Landing Site
+    logic.add_room(
+        StubRoom(
+            8,
+            r_hub,
+            "Landing Site",
+            nodes={
+                5: StubNode(5, "Ship", "utility", ""),  # intentionally blank -> still "ship"!
+                6: StubNode(6, "Elevator", "door", "elevator"),
+                7: StubNode(7, "Ledge Item", "item", "chozo"),
+            },
+        )
+    )
+    logic.add_edge(r_hub, 5, 6, strat_names=("Shinespark", "WallJump"))
+    logic.add_edge(r_hub, 5, 7, strat_names=("WallJumpClimb",))
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_hub, 5)
+    inv = StubInventory()
+
+    # Item step carries strat_names and node_sub_type ("chozo").
+    p_item = world.choose_next_goal(r_hub, 5, inv)
+    assert p_item is not None
+    assert p_item.goal_kind == "item"
+    assert p_item.steps[0].strat_names == ("WallJumpClimb",)
+    assert p_item.steps[0].node_sub_type == "chozo"
+
+    # After collecting item, elevator door step carries strat_names and "elevator" subtype.
+    world.observe_item_collected(r_hub, 7, "SpaceJump")
+    p_elev = world.choose_next_goal(r_hub, 5, inv.with_item("SpaceJump"))
+    assert p_elev is not None
+    assert p_elev.goal_kind == "door"
+    assert p_elev.steps[0].strat_names == ("Shinespark", "WallJump")
+    assert p_elev.steps[0].node_sub_type == "elevator"
+    assert p_elev.steps[1].kind == "cross_door"
+    assert p_elev.steps[1].node_sub_type == "elevator"
+
+    # Ship node (0x91F8:n5) is tracked with refill kind "ship" even if stub omitted node_sub_type.
+    assert world.known_refills[(r_hub, 5)] == "ship"
+
+
+def test_refill_and_ship_healing_priority_and_anti_loop_guard() -> None:
+    logic = StubRoomLogicIndex()
+    r_hub = 0x91F8
+    r_kraid = 0xA59F
+    r_recharge = 0xA641
+
+    logic.add_room(
+        StubRoom(
+            8,
+            r_hub,
+            "Landing Site",
+            nodes={
+                5: StubNode(5, "Ship", "utility", "ship"),
+                2: StubNode(2, "Door to Recharge", "door", "blue"),
+                3: StubNode(3, "Unexplored Door", "door", "blue"),
+                4: StubNode(4, "Nearby Item", "item", "visible"),
+            },
+        )
+    )
+    logic.add_edge(r_hub, 2, 5)
+    logic.add_edge(r_hub, 2, 3)
+    logic.add_edge(r_hub, 2, 4)
+
+    logic.add_room(
+        StubRoom(
+            85,
+            r_recharge,
+            "Kraid Recharge Station",
+            nodes={
+                1: StubNode(1, "Left Door", "door", "blue"),
+                2: StubNode(2, "Energy Refill", "utility", "energy"),
+                3: StubNode(3, "Missile Refill", "utility", "missile"),
+                4: StubNode(4, "Door to Kraid", "door", "blue"),
+            },
+        )
+    )
+    logic.add_edge(r_recharge, 1, 2)
+    logic.add_edge(r_recharge, 1, 3)
+    logic.add_edge(r_recharge, 1, 4)
+
+    logic.add_room(
+        StubRoom(
+            84,
+            r_kraid,
+            "Kraid Room",
+            nodes={
+                1: StubNode(1, "Entry", "door", "blue"),
+                2: StubNode(2, "Kraid", "event", "boss"),
+            },
+        )
+    )
+    logic.add_edge(r_kraid, 1, 2)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_hub, 2)
+    world.observe_transition(r_hub, 2, r_recharge, 1)
+    world.observe_transition(r_recharge, 4, r_kraid, 1)
+
+    assert world.known_refills == {
+        (r_hub, 5): "ship",
+        (r_recharge, 2): "energy",
+        (r_recharge, 3): "missile",
+    }
+
+    # 1. Critically low energy (25 <= 30): beats even uncollected reachable item!
+    crit_inv = StubInventory(energy=25, max_energy=199)
+    p_crit = world.choose_next_goal(r_hub, 2, crit_inv, boss_ready_rooms=frozenset({r_kraid}))
+    assert p_crit is not None
+    assert p_crit.goal_kind == "utility"
+    assert (p_crit.target_room, p_crit.target_node) == (r_hub, 5)
+    assert p_crit.steps[-1].kind == "intra_refill"
+    assert p_crit.steps[-1].node_sub_type == "ship"
+
+    # 2. Anti-loop guard: once Ship refill is used without moving, Ship is skipped.
+    world.observe_refill_used(r_hub, 5)
+    p_after_ship = world.choose_next_goal(r_hub, 5, crit_inv)
+    assert p_after_ship is not None
+    assert (p_after_ship.target_room, p_after_ship.target_node) != (r_hub, 5)
+
+    # Moving to another room clears the refill guard.
+    world.observe_room(r_recharge, 1)
+
+    # 3. Non-critical low energy (35 <= 40): item beats refill, refill beats doors & bosses.
+    low_inv = StubInventory(energy=35, max_energy=199)
+    p_item_first = world.choose_next_goal(r_hub, 2, low_inv, boss_ready_rooms=frozenset({r_kraid}))
+    assert p_item_first is not None and p_item_first.goal_kind == "item"
+
+    world.observe_item_collected(r_hub, 4, "ETank")
+    p_refill_before_door = world.choose_next_goal(
+        r_recharge, 1, low_inv, boss_ready_rooms=frozenset({r_kraid})
+    )
+    assert p_refill_before_door is not None
+    assert p_refill_before_door.goal_kind == "utility"
+    assert (p_refill_before_door.target_room, p_refill_before_door.target_node) == (r_recharge, 2)
+    assert p_refill_before_door.steps[-1].kind == "intra_refill"
+    assert p_refill_before_door.steps[-1].node_sub_type == "energy"
+
+    # 4. Ammo refill when need_ammo_refill=True and missiles < max: picks missile refill ahead of boss/door.
+    ammo_low = StubInventory(energy=199, max_energy=199, missiles=2, max_missiles=15)
+    p_ammo = world.choose_next_goal(
+        r_recharge,
+        1,
+        ammo_low,
+        boss_ready_rooms=frozenset({r_kraid}),
+        need_ammo_refill=True,
+    )
+    assert p_ammo is not None
+    assert p_ammo.goal_kind == "utility"
+    assert (p_ammo.target_room, p_ammo.target_node) == (r_recharge, 3)
+    assert p_ammo.steps[-1].kind == "intra_refill"
+    assert p_ammo.steps[-1].node_sub_type == "missile"
+
+    # Full ammo + full energy: never triggers refill even if need_ammo_refill=True.
+    full_inv = StubInventory(energy=199, max_energy=199, missiles=15, max_missiles=15)
+    p_full = world.choose_next_goal(
+        r_recharge,
+        1,
+        full_inv,
+        boss_ready_rooms=frozenset({r_kraid}),
+        need_ammo_refill=True,
+    )
+    assert p_full is not None and p_full.goal_kind == "door"
+
+
+def test_local_room_exploration_preference_avoids_premature_backtracking() -> None:
+    logic = StubRoomLogicIndex()
+    r_a = 0x91F8
+    r_b = 0x95FF
+
+    logic.add_room(
+        StubRoom(
+            8,
+            r_a,
+            "Landing Site",
+            nodes={
+                1: StubNode(1, "Door to B", "door"),
+                2: StubNode(2, "Other Landing Door", "door"),
+            },
+        )
+    )
+    logic.add_edge(r_a, 1, 2)
+
+    logic.add_room(
+        StubRoom(
+            7,
+            r_b,
+            "The Moat",
+            nodes={
+                1: StubNode(1, "Entry from A", "door"),
+                2: StubNode(2, "Mid Junction", "junction"),
+                3: StubNode(3, "Local Far Door", "door"),
+            },
+        )
+    )
+    # 2 intra-room hops inside Room B vs 1 cross-door + 1 intra-room hop back in Room A.
+    logic.add_edge(r_b, 1, 2)
+    logic.add_edge(r_b, 2, 3)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_a, 1)
+    world.observe_transition(r_a, 1, r_b, 1)
+    world.observe_room(r_b, 1)
+
+    p = world.choose_next_goal(r_b, 1, StubInventory())
+    assert p is not None
+    assert p.goal_kind == "door"
+    # Local 2-hop door (2.0 + 1.2 - 0.25 = 2.95) beats backtracking (1.2 + 1.0 + 1.2 = 3.40)!
+    assert (p.target_room, p.target_node) == (r_b, 3)
+
+
+def test_room_fail_counts_retry_and_selective_inventory_reset() -> None:
+    logic = StubRoomLogicIndex()
+    r1, r2 = 0x9B01, 0x9B02
+    logic.add_room(
+        StubRoom(101, r1, "Room 1", nodes={1: StubNode(1, "A", "door"), 2: StubNode(2, "B", "door")})
+    )
+    logic.add_room(
+        StubRoom(102, r2, "Room 2", nodes={1: StubNode(1, "A", "door"), 2: StubNode(2, "B", "door")})
+    )
+    world = BlindWorldGraph(logic)
+    world.observe_execution_failure(r1, 1, 2)
+    world.observe_execution_failure(r1, 1, 2)
+    world.observe_execution_failure(r2, 1, 2)
+
+    assert world.room_fail_counts == {r1: 2, r2: 1}
+    assert world.retry_failed_edges(room_id=r1) == 1
+    assert (r1, 1, 2) not in world.failed_attempts
+    assert (r2, 1, 2) in world.failed_attempts
+    assert world.room_fail_counts[r1] == 2
+
+    # Non-movement item (ETank) does not clear movement failures.
+    assert world.reset_failures_on_inventory_gain("ETank") is False
+    assert (r2, 1, 2) in world.failed_attempts
+
+    # Key movement item (SpaceJump / Morph / HiJump / etc.) clears all failures & room counts.
+    assert world.reset_failures_on_inventory_gain(["SpaceJump"]) is True
+    assert not world.failed_attempts
+    assert not world.room_fail_counts
+
+
+def test_enriched_frontier_summary_fields_and_roundtrip() -> None:
+    logic = StubRoomLogicIndex()
+    r1 = 0x91F8
+    logic.add_room(
+        StubRoom(
+            8,
+            r1,
+            "Landing Site",
+            nodes={
+                5: StubNode(5, "Ship", "utility", "ship"),
+                2: StubNode(2, "Red Door", "door", "red"),
+                3: StubNode(3, "Yellow Door", "door", "yellow"),
+                4: StubNode(4, "High Item", "item", "visible"),
+            },
+        )
+    )
+    logic.add_edge(r1, 5, 2)
+    logic.add_edge(r1, 5, 3)
+    logic.add_edge(r1, 5, 4, rule=_needs_items("SpaceJump"))
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r1, 5, door_locks={2: "red", 3: "yellow"})
+    world.observe_execution_failure(r1, 5, 2)
+
+    inv = StubInventory().with_flag("f_DefeatedKraid")
+    world.choose_next_goal(r1, 5, inv)
+
+    summary = world.frontier_summary(inv)
+    assert summary["objectives_done"] == 1
+    assert summary["objectives_total"] == 4
+    assert summary["failed_edges_count"] == 1
+    assert summary["room_fail_counts"] == {"0x91F8": 1}
+    assert len(summary["known_refills"]) == 1
+    assert summary["known_refills"][0]["refill_type"] == "ship"
+    assert summary["blocked_by_item_hist"] == {
+        "Missile": 1,
+        "Morph": 1,
+        "PowerBomb": 1,
+        "SpaceJump": 1,
+    }
+
+    restored = BlindWorldGraph.from_dict(json.loads(json.dumps(world.to_dict())), logic)
+    assert restored.known_refills == world.known_refills
+    assert restored.room_fail_counts == world.room_fail_counts
+
+
+def test_bench_helpers_diff_scoreboard_and_post_run_spoiler_eval(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from super_metroid.maprando import bench
+
+    assert bench.parse_seed_spec("1,3-5,3") == [1, 3, 4, 5]
+    assert bench.partition_jobs(8, 2) == 4
+    assert bench.partition_jobs(3, 4) == 1
+    assert bench.resolve_bench_out_path("snap.json", bench_dir=tmp_path) == tmp_path / "snap.json"
+
+    # Manifest discovery + auto-detected boot_landing.state and spoiler.json.
+    seed_dir = tmp_path / "seed_1"
+    seed_dir.mkdir()
+    rom = seed_dir / "seed1.sfc"
+    rom.write_bytes(b"\x00" * 16)
+    state = seed_dir / "boot_landing.state"
+    state.write_bytes(b"\x00" * 16)
+    spoiler = seed_dir / "spoiler.json"
+    spoiler.write_text(
+        json.dumps(
+            {
+                "game_data": {
+                    "rooms": [
+                        {"room_id": 8, "name": "Landing Site"},
+                        {"room_id": 71, "name": "Spazer Room"},
+                        {"room_id": 7, "name": "The Moat"},
+                    ]
+                },
+                "details": [
+                    {
+                        "step": 1,
+                        "items": [
+                            {
+                                "item": "SpaceJump",
+                                "location": {"room_id": 71, "room": "Spazer Room", "node_id": 2},
+                                "obtain_route": [
+                                    {"room_id": 8, "room": "Landing Site", "from_node_id": 5, "to_node_id": 4},
+                                    {"room_id": 71, "room": "Spazer Room", "from_node_id": 1, "to_node_id": 2},
+                                ],
+                            }
+                        ],
+                    },
+                    {
+                        "step": 2,
+                        "items": [
+                            {
+                                "item": "Varia",
+                                "location": {"room_id": 7, "room": "The Moat", "node_id": 3},
+                                "obtain_route": [
+                                    {"room_id": 8, "room": "Landing Site", "from_node_id": 5, "to_node_id": 2},
+                                    {"room_id": 7, "room": "The Moat", "from_node_id": 2, "to_node_id": 3},
+                                ],
+                            }
+                        ],
+                    },
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    manifest = tmp_path / "manifest.json"
+    manifest.write_text(
+        json.dumps([{"idx": 1, "rom_path": str(rom), "seed_hash": "TEST"}]),
+        encoding="utf-8",
+    )
+
+    targets = bench.discover_seeds(manifest_path=manifest, seed_spec="1")
+    assert len(targets) == 1
+    assert targets[0].state_path == state.resolve()
+    assert targets[0].spoiler_path == spoiler.resolve()
+
+    # Mock isolated subprocess runner and verify run_benchmark + compare + scoreboard + spoiler_eval.
+    raw_report = {
+        "steps_executed": 4,
+        "total_frames": 820,
+        "rooms_visited": ["0x91F8", "0xA447"],
+        "rooms_visited_int": [0x91F8, 0xA447],
+        "doors_discovered": 2,
+        "items_collected": [
+            {"room_id": 0xA447, "room_name": "Spazer Room", "node_id": 2, "item": "space_jump", "frames": 90}
+        ],
+        "bosses_defeated": [],
+        "stopped_reason": "max_steps_reached",
+        "final_room_hex": "0xA447",
+        "final_room_name": "Spazer Room",
+        "steps": [
+            {"step_index": 1, "action_kind": "intra_door", "room_id": 0x91F8, "to_node": 4, "success": True, "detail": "ok"},
+            {"step_index": 2, "action_kind": "intra_item", "room_id": 0xA447, "to_node": 2, "success": True, "detail": "ok"},
+            {"step_index": 3, "action_kind": "intra_door", "room_id": 0x91F8, "to_node": 2, "success": False, "detail": "leg_0_no_hit"},
+        ],
+        "frontier": {
+            "blocked_by_item_hist": {"Morph": 1, "PowerBomb": 1},
+            "failed_edges_count": 1,
+            "blockers": {},
+        },
+    }
+
+    def fake_run_seed(target: bench.SeedTarget, **kw: Any):
+        res = bench._build_seed_result_from_report(target, raw_report, steps_requested=kw["steps"], wall_s=4.5)
+        return res, raw_report
+
+    monkeypatch.setattr(bench, "run_seed_subprocess", fake_run_seed)
+
+    # Lightweight stub logic for spoiler eval so this test needs no external files.
+    stub_logic = StubRoomLogicIndex()
+    stub_logic.add_room(StubRoom(8, 0x91F8, "Landing Site"))
+    stub_logic.add_room(StubRoom(71, 0xA447, "Spazer Room"))
+    stub_logic.add_room(StubRoom(7, 0x95FF, "The Moat"))
+
+    report = bench.run_benchmark(targets, steps=4, width=160, jobs=2, parallel=1, quiet=True)
+    report.seeds[0].spoiler_eval = bench.evaluate_against_spoiler(spoiler, raw_report, logic=stub_logic)
+    report.totals = bench.compute_totals(report.seeds)
+
+    se = report.seeds[0].spoiler_eval
+    assert se is not None
+    assert se["sphere1_collected"] == 1 and se["sphere1_total"] == 1
+    assert se["sphere2_collected"] == 0 and se["sphere2_total"] == 1
+    assert se["items"][1]["why"].startswith("nav_failed_in_Landing Site")
+
+    baseline = {
+        "totals": {
+            "rooms_visited": 1,
+            "doors_discovered": 1,
+            "items_collected": 0,
+            "bosses_defeated": 0,
+            "steps_failed": 2,
+            "wall_s": 6.0,
+            "pass_rate": 0.5,
+        },
+        "seeds": [
+            {
+                "seed_id": "seed_1",
+                "rooms_visited_count": 1,
+                "doors_discovered": 1,
+                "items_collected": [],
+                "steps_failed": 2,
+                "wall_s": 6.0,
+            }
+        ],
+    }
+    diff = bench.compare_reports(report.to_dict(), baseline)
+    assert diff["totals"]["rooms"] == 1
+    assert diff["totals"]["items"] == 1
+    assert diff["totals"]["failures"] == -1
+    assert diff["totals"]["wall_s"] == -1.5
+
+    table = bench.format_scoreboard(report, comparison=diff, baseline_label="base.json")
+    assert "seed_1" in table
+    assert "space_jump" in table
+    assert "Delta vs base.json:" in table
+    assert "Post-run spoiler eval" in table
+
+
+# ---------------------------------------------------------------------------
+# Track A regressions: safe-return ranking, entrance preservation, junctions,
+# directed retries, resource budgets, arrival locks, Mother Brain unification
+# ---------------------------------------------------------------------------
+
+
+def test_seed3_bubble_mountain_misleading_alternate_exit_and_space_jump_unlock() -> None:
+    RoomLogicIndex, InventorySnapshot = _load_real_logic()
+    assert RoomLogicIndex is not None and InventorySnapshot is not None
+    logic = RoomLogicIndex.load_default()
+
+    r_ls = 0x91F8
+    r_bm = 0xACB3
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_ls, 5)
+    world.observe_transition(r_ls, 2, r_bm, 6, bidirectional=True)
+    world.observe_room(r_bm, 6, door_locks={1: "yellow", 2: "red"})
+
+    inv_start = InventorySnapshot()
+
+    # Without Space Jump: n7 (door, return_to_entry=True, safety_tier=0) MUST beat
+    # n8 (Power Bomb item, return_to_entry=False, unexplored exit n3, safety_tier=1)
+    # under BOTH require_safe_return=True and require_safe_return=False!
+    for req_safe in (True, False):
+        plan = world.choose_next_goal(r_bm, 6, inv_start, require_safe_return=req_safe)
+        assert plan is not None
+        assert plan.goal_kind == "door"
+        assert (plan.target_room, plan.target_node) == (r_bm, 7)
+        assert plan.can_return is True
+
+    # With Space Jump: n8 has return_to_entry=True (safety_tier=0) and beats doors!
+    inv_sj = inv_start.with_item("SpaceJump")
+    plan_sj = world.choose_next_goal(r_bm, 6, inv_sj, require_safe_return=True)
+    assert plan_sj is not None
+    assert plan_sj.goal_kind == "item"
+    assert (plan_sj.target_room, plan_sj.target_node) == (r_bm, 8)
+    assert plan_sj.can_return is True
+
+
+def test_bubble_mountain_safe_detour_when_alternate_exit_links_to_safe_room() -> None:
+    RoomLogicIndex, InventorySnapshot = _load_real_logic()
+    assert RoomLogicIndex is not None and InventorySnapshot is not None
+    logic = RoomLogicIndex.load_default()
+
+    r_ls = 0x91F8
+    r_bm = 0xACB3
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_ls, 5)
+    world.observe_transition(r_ls, 2, r_bm, 6, bidirectional=True)
+    # Alternate exit n3 is ALREADY linked back to Landing Site (safe room)!
+    world.observe_transition(r_bm, 3, r_ls, 4, bidirectional=True)
+    world.observe_room(r_bm, 6, door_locks={1: "yellow", 2: "red"})
+
+    inv_start = InventorySnapshot()
+    plan = world.choose_next_goal(r_bm, 6, inv_start, require_safe_return=True)
+    assert plan is not None
+    assert plan.goal_kind == "item"
+    assert (plan.target_room, plan.target_node) == (r_bm, 8)
+    assert plan.can_return is True
+
+
+def test_useful_one_way_item_fallback_and_safety_tier_ordering() -> None:
+    RoomLogicIndex, InventorySnapshot = _load_real_logic()
+    assert RoomLogicIndex is not None and InventorySnapshot is not None
+    logic = RoomLogicIndex.load_default()
+
+    r_ls = 0x91F8
+    r_bm = 0xACB3
+    r_wg = 0xA15B  # Wave Gate Energy Tank Room
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_ls, 5)
+    # Mark Landing Site's other doors closed so only Bubble Mountain remains.
+    world.observe_room(r_ls, 5, door_locks={1: "wall", 3: "wall", 4: "wall", 6: "wall"})
+    world.observe_transition(r_ls, 2, r_bm, 6, bidirectional=True)
+    world.observe_transition(r_bm, 7, r_wg, 1, bidirectional=True)
+    world.observe_room(r_wg, 1)
+    world.observe_item_collected(r_wg, 2, "Nothing")
+    world.observe_room(r_bm, 6, door_locks={1: "yellow", 2: "red"})
+
+    inv_start = InventorySnapshot()
+    # No safety_tier=0 goals remain -> require_safe_return=True returns None.
+    assert world.choose_next_goal(r_bm, 6, inv_start, require_safe_return=True) is None
+
+    # Fallback with require_safe_return=False picks safety_tier=1 item n8 ahead of door n3.
+    fallback = world.choose_next_goal(r_bm, 6, inv_start, require_safe_return=False)
+    assert fallback is not None
+    assert fallback.goal_kind == "item"
+    assert (fallback.target_room, fallback.target_node) == (r_bm, 8)
+    assert fallback.can_return is False
+
+    # Verify safety_tier=1 (unexplored alternate exit) strictly beats safety_tier=2 (dead-end pit).
+    from super_metroid.maprando.logic import NodeReach
+
+    class _TierLogic(StubRoomLogicIndex):
+        def reachable_in_room(self, room_id, entry_node_id, inv, *, door_locks=None, cleared_obstacles=frozenset()):
+            del inv, door_locks, cleared_obstacles
+            return StubRoomReachability(
+                room_id=room_id,
+                entry_node_id=entry_node_id,
+                reachable_nodes={
+                    1: NodeReach(1, True, 0, {}, (), frozenset(), return_to_entry=True, return_exit_nodes=(1,)),
+                    # Item 2: dead-end pit (tier 2)
+                    2: NodeReach(2, False, 0, {}, ("Pit",), frozenset(), return_to_entry=False, return_exit_nodes=()),
+                    # Door 3: unexplored alternate exit (tier 1)
+                    3: NodeReach(3, False, 0, {}, ("Drop",), frozenset(), return_to_entry=False, return_exit_nodes=(3,)),
+                },
+            )
+
+    tlogic = _TierLogic()
+    tlogic.add_room(
+        StubRoom(
+            99,
+            0x9C00,
+            "Tier Room",
+            nodes={
+                1: StubNode(1, "Start", "utility"),
+                2: StubNode(2, "Pit Item", "item"),
+                3: StubNode(3, "Alt Exit", "door"),
+            },
+        )
+    )
+    tworld = BlindWorldGraph(tlogic)
+    tworld.observe_room(0x9C00, 1)
+    assert tworld.choose_next_goal(0x9C00, 1, StubInventory(), require_safe_return=True) is None
+    p_tier = tworld.choose_next_goal(0x9C00, 1, StubInventory(), require_safe_return=False)
+    assert p_tier is not None
+    assert (p_tier.target_room, p_tier.target_node) == (0x9C00, 3)
+
+
+def test_entrance_preserved_across_intermediate_junctions() -> None:
+    """Stepping through an unsafe junction must never promote an item to safety_tier=0."""
+    from super_metroid.maprando.logic import NodeReach
+
+    r = 0x9D00
+
+    class _JunctionLogic(StubRoomLogicIndex):
+        def reachable_in_room(self, room_id, entry_node_id, inv, *, door_locks=None, cleared_obstacles=frozenset()):
+            del inv, door_locks, cleared_obstacles
+            if entry_node_id == 1:
+                return StubRoomReachability(
+                    room_id=room_id,
+                    entry_node_id=1,
+                    reachable_nodes={
+                        1: NodeReach(1, True, 0, {}, (), frozenset(), return_to_entry=True, return_exit_nodes=(1,)),
+                        # Junction 2 cannot return to entry 1; only reaches unexplored exit 4.
+                        2: NodeReach(2, True, 0, {}, ("Drop",), frozenset(), return_to_entry=False, return_exit_nodes=(4,)),
+                        # Safe door 5 CAN return to entry 1.
+                        5: NodeReach(5, True, 0, {}, ("Safe",), frozenset(), return_to_entry=True, return_exit_nodes=(1, 5)),
+                    },
+                )
+            if entry_node_id == 2:
+                return StubRoomReachability(
+                    room_id=room_id,
+                    entry_node_id=2,
+                    reachable_nodes={
+                        2: NodeReach(2, True, 0, {}, (), frozenset(), return_to_entry=True, return_exit_nodes=(4,)),
+                        # Item 3 can return to junction 2, NOT to actual room entrance 1!
+                        3: NodeReach(3, True, 0, {}, ("Walk",), frozenset(), return_to_entry=True, return_exit_nodes=(4,)),
+                    },
+                )
+            return StubRoomReachability(room_id=room_id, entry_node_id=entry_node_id, reachable_nodes={})
+
+    jlogic = _JunctionLogic()
+    jlogic.add_room(
+        StubRoom(
+            98,
+            r,
+            "Junction Trap Room",
+            nodes={
+                1: StubNode(1, "Start", "utility"),
+                2: StubNode(2, "Main Junction", "junction"),
+                3: StubNode(3, "Trap Item", "item"),
+                4: StubNode(4, "Unexplored Bottom Door", "door"),
+                5: StubNode(5, "Safe Upper Door", "door"),
+            },
+        )
+    )
+    world = BlindWorldGraph(jlogic)
+    world.observe_room(r, 1)
+
+    # Safe door 5 (tier 0) must beat item 3 (tier 1 via unsafe junction 2).
+    p_safe = world.choose_next_goal(r, 1, StubInventory(), require_safe_return=True)
+    assert p_safe is not None
+    assert (p_safe.target_room, p_safe.target_node) == (r, 5)
+
+    p_any = world.choose_next_goal(r, 1, StubInventory(), require_safe_return=False)
+    assert p_any is not None
+    assert (p_any.target_room, p_any.target_node) == (r, 5)
+
+
+def test_p0_bubble_mountain_junction_routing_never_emits_intra_door_to_n9() -> None:
+    RoomLogicIndex, InventorySnapshot = _load_real_logic()
+    assert RoomLogicIndex is not None and InventorySnapshot is not None
+    logic = RoomLogicIndex.load_default()
+
+    r_bm = 0xACB3
+    room = logic.by_snes_room_id(r_bm)
+    assert room is not None
+    assert BlindWorldGraph._intra_step_kind(room.nodes[9]) == "intra_waypoint"
+    assert BlindWorldGraph._intra_step_kind(None) == "intra_waypoint"
+    assert BlindWorldGraph._intra_step_kind(room.nodes[3]) == "intra_door"
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_bm, 8, door_locks={1: "yellow", 2: "red"})
+    world.observe_item_collected(r_bm, 8, "PowerBomb")
+    world.observe_execution_failure(r_bm, 8, 3)
+    world.observe_execution_failure(r_bm, 3, 3)
+
+    inv = InventorySnapshot(
+        items=frozenset({"PowerBomb"}),
+        energy=39,
+        max_energy=99,
+        power_bombs=5,
+        max_power_bombs=5,
+    )
+
+    # With max_retries=2 and 1 failure each on n8->n3 and n3->n3, plan goes directly
+    # n8 -> n3 and NEVER emits intra_door to junction n9!
+    plan = world.choose_next_goal(r_bm, 8, inv, max_retries=2)
+    assert plan is not None
+    assert plan.goal_kind == "door"
+    assert (plan.target_room, plan.target_node) == (r_bm, 3)
+    assert all(not (s.kind == "intra_door" and s.to_node == 9) for s in plan.steps)
+    assert plan.steps[0].from_node == 8
+    assert plan.steps[0].to_node == 3
+    assert plan.steps[0].kind == "intra_door"
+    assert plan.steps[1].kind == "cross_door"
+
+    # A second failure on n8->n3 exhausts that approach without bouncing through n9.
+    world.observe_execution_failure(r_bm, 8, 3)
+    assert world.choose_next_goal(r_bm, 8, inv, max_retries=2) is None
+
+    # Crossing n3 from a different approach (n6 with Space Jump) remains eligible!
+    inv_sj = inv.with_item("SpaceJump")
+    world.observe_room(r_bm, 6, door_locks={1: "yellow", 2: "red", 6: "wall", 7: "wall"})
+    plan_n3_alt = world.choose_next_goal(r_bm, 6, inv_sj, max_retries=2)
+    assert plan_n3_alt is not None
+    assert (plan_n3_alt.target_room, plan_n3_alt.target_node) == (r_bm, 3)
+
+
+def test_p0_directed_retry_exhaustion_on_existing_door_links_and_goals() -> None:
+    RoomLogicIndex, InventorySnapshot = _load_real_logic()
+    assert RoomLogicIndex is not None and InventorySnapshot is not None
+    logic = RoomLogicIndex.load_default()
+
+    r_ls = 0x91F8
+    r_spazer = 0xA447
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_ls, 5)
+    world.observe_transition(r_ls, 2, r_spazer, 1, bidirectional=True)
+    world.observe_room(r_spazer, 1)
+    world.observe_item_collected(r_spazer, 2, "SpaceJump")
+
+    # Record two failed crossings on (Spazer, 1, 1).
+    world.observe_execution_failure(r_spazer, 1, 1)
+    world.observe_execution_failure(r_spazer, 1, 1)
+
+    inv = InventorySnapshot().with_item("SpaceJump")
+    # Exhausted crossing must NOT be picked when max_retries=2.
+    assert world.choose_next_goal(r_spazer, 1, inv, max_retries=2) is None
+
+    # build_adventure_edges respects directed retry counts: Spazer->LS omitted, LS->Spazer kept.
+    edges = world.build_adventure_edges(inv, max_retries=2)
+    edge_ids = {e.edge_id for e in edges}
+    assert f"door:{node_key(r_spazer, 1)}->{node_key(r_ls, 2)}" not in edge_ids
+    assert f"door:{node_key(r_ls, 2)}->{node_key(r_spazer, 1)}" in edge_ids
+
+    # Exhausting self-retry (r, n, n) also suppresses item and boss goal candidates.
+    world2 = BlindWorldGraph(logic)
+    world2.observe_room(r_spazer, 1)
+    world2.observe_execution_failure(r_spazer, 2, 2)
+    world2.observe_execution_failure(r_spazer, 2, 2)
+    p_after_item_exhaust = world2.choose_next_goal(r_spazer, 1, inv, max_retries=2)
+    assert p_after_item_exhaust is None or p_after_item_exhaust.goal_kind != "item"
+
+
+def test_landing_site_failed_refill_does_not_bypass_via_other_doors() -> None:
+    RoomLogicIndex, InventorySnapshot = _load_real_logic()
+    assert RoomLogicIndex is not None and InventorySnapshot is not None
+    logic = RoomLogicIndex.load_default()
+
+    r_ls = 0x91F8
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_ls, 2)
+
+    low_inv = InventorySnapshot(energy=19, max_energy=99)
+
+    # After 1 failed n2 -> n5 refill with max_retries=2, planner retries n2 -> n5 directly
+    # without routing n2 -> n3 -> n5!
+    world.observe_execution_failure(r_ls, 2, 5)
+    p1 = world.choose_next_goal(r_ls, 2, low_inv, max_retries=2)
+    assert p1 is not None
+    assert p1.goal_kind == "utility"
+    assert (p1.target_room, p1.target_node) == (r_ls, 5)
+    assert p1.steps == (
+        GoalStep(
+            room_id=r_ls,
+            from_node=2,
+            to_node=5,
+            kind="intra_refill",
+            strat_names=p1.steps[0].strat_names,
+            node_sub_type="ship",
+        ),
+    )
+
+    # After a 2nd failure on n2 -> n5 (reaches max_retries=2), planner must NOT bypass via n3!
+    world.observe_execution_failure(r_ls, 2, 5)
+    p2 = world.choose_next_goal(r_ls, 2, low_inv, max_retries=2)
+    assert p2 is None or (p2.goal_kind != "utility")
+
+
+def test_multi_room_cumulative_energy_and_ammo_cost_pruning() -> None:
+    from super_metroid.maprando.logic import NodeReach
+
+    r1, r2, r3 = 0x9E01, 0x9E02, 0x9E03
+
+    class _ResourceLogic(StubRoomLogicIndex):
+        def reachable_in_room(self, room_id, entry_node_id, inv, *, door_locks=None, cleared_obstacles=frozenset()):
+            del inv, door_locks, cleared_obstacles
+            if room_id == r1 and entry_node_id == 1:
+                return StubRoomReachability(
+                    room_id=r1,
+                    entry_node_id=1,
+                    reachable_nodes={
+                        1: NodeReach(1, True, 0, {}, (), frozenset(), return_to_entry=True),
+                        2: NodeReach(
+                            2, True, 0, {"Missile": 3}, ("Hit1",), frozenset(),
+                            return_to_entry=True, min_energy_damage=60,
+                        ),
+                    },
+                )
+            if room_id == r2 and entry_node_id == 1:
+                return StubRoomReachability(
+                    room_id=r2,
+                    entry_node_id=1,
+                    reachable_nodes={
+                        1: NodeReach(1, True, 0, {}, (), frozenset(), return_to_entry=True),
+                        2: NodeReach(
+                            2, True, 0, {"Missile": 3}, ("Hit2",), frozenset(),
+                            return_to_entry=True, min_energy_damage=60,
+                        ),
+                    },
+                )
+            if room_id == r3 and entry_node_id == 1:
+                return StubRoomReachability(
+                    room_id=r3,
+                    entry_node_id=1,
+                    reachable_nodes={
+                        1: NodeReach(1, True, 0, {}, (), frozenset(), return_to_entry=True),
+                        2: NodeReach(2, True, 0, {}, ("Grab",), frozenset(), return_to_entry=True),
+                    },
+                )
+            return StubRoomReachability(room_id=room_id, entry_node_id=entry_node_id, reachable_nodes={})
+
+    rlogic = _ResourceLogic()
+    rlogic.add_room(StubRoom(1, r1, "R1", nodes={1: StubNode(1, "Start", "utility"), 2: StubNode(2, "Out", "door")}))
+    rlogic.add_room(StubRoom(2, r2, "R2", nodes={1: StubNode(1, "In", "door"), 2: StubNode(2, "Out", "door")}))
+    rlogic.add_room(StubRoom(3, r3, "R3", nodes={1: StubNode(1, "In", "door"), 2: StubNode(2, "Prize", "item")}))
+
+    world = BlindWorldGraph(rlogic)
+    world.observe_room(r1, 1)
+    world.observe_transition(r1, 2, r2, 1, bidirectional=True)
+    world.observe_transition(r2, 2, r3, 1, bidirectional=True)
+
+    # 99 HP + 10 Missiles: each room costs 60 HP individually, but 60 + 60 = 120 >= 99 -> pruned!
+    low_hp = StubInventory(energy=99, max_energy=99, missiles=10, max_missiles=10)
+    assert world.choose_next_goal(r1, 1, low_hp) is None
+
+    # 199 HP + 4 Missiles: 3 + 3 = 6 > 4 Missiles -> pruned!
+    low_ammo = StubInventory(energy=199, max_energy=199, missiles=4, max_missiles=5)
+    assert world.choose_next_goal(r1, 1, low_ammo) is None
+
+    # 199 HP + 6 Missiles: cumulative energy (120 < 199) and ammo (6 <= 6) fit -> Prize reachable!
+    ok_inv = StubInventory(energy=199, max_energy=199, missiles=6, max_missiles=10)
+    plan = world.choose_next_goal(r1, 1, ok_inv)
+    assert plan is not None
+    assert (plan.target_room, plan.target_node) == (r3, 2)
+
+
+def test_observe_transition_preserves_arrival_locks_and_one_way() -> None:
+    logic = StubRoomLogicIndex()
+    r1, r2 = 0x91F8, 0x92FD
+    logic.add_room(StubRoom(1, r1, "A", nodes={1: StubNode(1, "D1", "door"), 2: StubNode(2, "D2", "door")}))
+    logic.add_room(StubRoom(2, r2, "B", nodes={1: StubNode(1, "D1", "door"), 2: StubNode(2, "D2", "door")}))
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r1, 1, door_locks={1: "blue", 2: "blue"})
+    world.observe_transition(r1, 1, r2, 1, bidirectional=True)
+    # Arrival room reports a live red lock on the arrival side -> must NOT be clobbered to blue!
+    world.observe_room(r2, 1, door_locks={1: "red"})
+    assert world.door_locks[(r2, 1)] == "red"
+    assert (r2, 1) not in world.opened_doors
+    # Source side was genuinely opened from r1 -> stays blue even if r1 reports red later.
+    world.observe_room(r1, 1, door_locks={1: "red"})
+    assert world.door_locks[(r1, 1)] == "blue"
+
+    # bidirectional=False must NOT create a reverse link or open destination.
+    world.observe_transition(r1, 2, r2, 2, bidirectional=False)
+    assert (r1, 2) in world.one_way_links
+    assert (r2, 2) not in world.door_links
+    assert (r2, 2) not in world.opened_doors
+
+
+def test_mother_brain_flag_unification_combat_adapter_to_world() -> None:
+    from super_metroid.maprando import combat_adapter
+
+    assert combat_adapter.FLAG_MOTHER_BRAIN == FLAG_MOTHER_BRAIN == "f_DefeatedMotherBrain"
+    assert combat_adapter.BOSS_ROOM_MAP[ROOM_MOTHER_BRAIN].flag_name == FLAG_MOTHER_BRAIN
+
+    logic = StubRoomLogicIndex()
+    r_hub = 0x91F8
+    r_mb = ROOM_MOTHER_BRAIN
+    logic.add_room(StubRoom(8, r_hub, "Hub", nodes={1: StubNode(1, "To MB", "door")}))
+    logic.add_room(
+        StubRoom(
+            238,
+            r_mb,
+            "Mother Brain Room",
+            nodes={1: StubNode(1, "Entry", "door"), 2: StubNode(2, "MB", "event", "boss")},
+        )
+    )
+    logic.add_edge(r_mb, 1, 2)
+
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_hub, 1)
+    world.observe_transition(r_hub, 1, r_mb, 1)
+
+    all4_flags = frozenset(
+        {"f_DefeatedKraid", "f_DefeatedPhantoon", "f_DefeatedDraygon", "f_DefeatedRidley"}
+    )
+
+    # Not combat-ready (only 99 HP, no Varia) -> ready_boss_rooms omits MB -> planner skips MB!
+    weak_inv = StubInventory(flags=all4_flags, energy=99, max_energy=99)
+    weak_ready = combat_adapter.ready_boss_rooms(weak_inv, defeated_flags=weak_inv.flags)
+    assert r_mb not in weak_ready
+    assert world.choose_next_goal(r_hub, 1, weak_inv, boss_ready_rooms=weak_ready) is None
+
+    # Combat-ready loadout + all 4 objectives -> ready_boss_rooms includes MB -> planner selects MB!
+    ready_inv = StubInventory(
+        items=frozenset({"Varia", "Morph", "Bombs", "HiJump", "Charge", "Ice"}),
+        flags=all4_flags,
+        energy=399,
+        max_energy=399,
+        supers=20,
+        max_supers=20,
+    )
+    ready_rooms = combat_adapter.ready_boss_rooms(ready_inv, defeated_flags=ready_inv.flags)
+    assert r_mb in ready_rooms
+    p_mb = world.choose_next_goal(r_hub, 1, ready_inv, boss_ready_rooms=ready_rooms)
+    assert p_mb is not None
+    assert p_mb.goal_kind == "boss"
+    assert (p_mb.target_room, p_mb.target_node) == (r_mb, 2)
+
+    # Feed the adapter's exact flag_name back into inv.flags -> MB is deactivated in BOTH modules!
+    adapter_mb_flag = combat_adapter.BOSS_ROOM_MAP[r_mb].flag_name
+    defeated_inv = ready_inv.with_flag(adapter_mb_flag)
+    assert r_mb not in combat_adapter.ready_boss_rooms(defeated_inv, defeated_flags=defeated_inv.flags)
+    assert world._is_boss_room_active(r_mb, defeated_inv, frozenset({r_mb})) is False
+    assert world.choose_next_goal(r_hub, 1, defeated_inv, boss_ready_rooms=frozenset({r_mb})) is None
+
+
+def test_observe_room_unlocking_gray_door_restores_bidirectional_link() -> None:
+    logic = StubRoomLogicIndex()
+    r1, r2 = 0x91F8, 0x9804
+    logic.add_room(StubRoom(8, r1, "Landing Site", nodes={4: StubNode(4, "Right", "door")}))
+    logic.add_room(StubRoom(19, r2, "Bomb Torizo Room", nodes={1: StubNode(1, "Left", "door")}))
+    world = BlindWorldGraph(logic)
+    world.observe_room(r1, 4)
+    world.observe_room(r2, 1, door_locks={1: "gray"})
+    world.observe_transition(r1, 4, r2, 1, bidirectional=False)
+    assert (r1, 4) in world.one_way_links
+    assert (r2, 1) not in world.door_links
+    # Once boss dies and door 1 reports blue, one-way link upgrades to bidirectional!
+    world.observe_room(r2, 1, door_locks={1: "blue"})
+    assert world.door_locks[(r2, 1)] == "blue"
+    assert (r1, 4) not in world.one_way_links
+    assert world.door_links[(r2, 1)] == (r1, 4)

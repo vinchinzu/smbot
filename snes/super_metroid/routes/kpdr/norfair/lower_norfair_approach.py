@@ -583,13 +583,33 @@ def play_ln_elevator_down(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_main_hall_east(session: ControllerSession) -> SuperMetroidState:
-    """Run east from the Main Hall elevator to Fast Pillars Setup."""
+    """Arm-pump east from the Main Hall elevator, then beam-search over the two hills into Fast Pillars."""
     from super_metroid.routes.kpdr.norfair.lower_norfair_gauntlet import ROOM_FAST_PILLARS
-
+    from super_metroid.routes.skills.beam import with_pumps
     label = "prkd_main_hall_east"
     require_room(session, ROOM_MAIN_HALL, label)
     wait_elevator_arrival(session, ROOM_MAIN_HALL, label=label, timeout=620)
     ensure_beam_ready(session, label=label)
+    for _ in range(80):
+        st = session.state
+        if st.samus_x >= 1320:
+            break
+        hold(session, 1, "RIGHT", "B", *(("L",) if st.pose == 9 else ()), reason=f"{label}_run")
+    st, door_tile = session.state, 0x10002 + 2 * (38 * 128 + 126)
+    chords = with_pumps(("-", "R", "R+B", "A", "R+A", "R+B+A", "R+X", "R+B+X", "R+A+X", "R+B+A+X"))
+    spec = BeamSpec(
+        room=ROOM_MAIN_HALL,
+        guide=((st.samus_x, st.samus_y), (1390, 615), (1470, 585), (1560, 585), (1645, 635),
+               (1720, 635), (1795, 585), (1875, 585), (1950, 645), (2025, 651)),
+        chords=chords, goal="door", goal_x=(1990, 2048), goal_y=(590, 675),
+        watch=((door_tile, 0x1000), (0x0CCE, 1)), reward=((door_tile, 0x1000, 0, 90.0),),
+        chunk=3, width=110, per_cell=16, tube=110.0, no_damage=True, max_frames=340, smooth=True,
+    )
+    try:
+        play_beam(session, spec, label=f"{label}_beam")
+        return wait_ordinary_room(session, ROOM_FAST_PILLARS, settle_frames=260, label=label)
+    except (RuntimeError, TimeoutError):
+        pass
     jump_frames = 0
     for frame in range(750):
         st = check_alive_and_room(session, (ROOM_MAIN_HALL,), label=label)

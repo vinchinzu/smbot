@@ -120,16 +120,19 @@ def play_prkd_below_spazer_to_spazer(
 ) -> SuperMetroidState:
     """Fast reactive Below Spazer → Spazer Room (replaces RLE script).
 
-    1. Shoot ``r19 c2`` and wall-jump up the west chimney to the ``r06`` morph shelf.
-    2. Morph-bomb ``r06 c6`` and ``r06 c9`` and roll east out of the tunnel.
-    3. Hop onto the ``c26`` door sill and open the green door with 1 Super.
+    1. Shoot ``r19 c2`` and wall-jump up the west chimney straight to morph against ``r06 c6``.
+    2. Lay 1 bomb on ``r06 c6``, back up to crouch and shoot ``r06 c9`` as ``c6`` clears, then roll out.
+    3. Unmorph at ``c14``, sprint+arm-pump east, short-hop onto ``c26`` with a mid-air 1-Super shot, enter.
     """
-    from super_metroid.routes.controller_common import is_morph, wait_ordinary_room
+    from super_metroid.routes.controller_common import (
+        is_morph,
+        read_room_tile_type,
+        wait_ordinary_room,
+    )
     from super_metroid.routes.kpdr.brinstar.early_brinstar import (
-        fast_select_weapon,
         open_right_green_door,
     )
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
     from super_metroid.routes.skills.morph_bomb import bomb_block_and_roll
 
     label = "prkd_below_spazer_to_spazer"
@@ -150,73 +153,161 @@ def play_prkd_below_spazer_to_spazer(
         BeamSpec(
             room=ROOM_BELOW_SPAZER,
             guide=(
-                (39, 380), (48, 335), (48, 280), (48, 220), (48, 160), (48, 100), (76, 91),
+                (39, 403), (48, 335), (48, 280), (48, 220), (48, 160), (48, 100), (88, 105),
             ),
             chords=(
                 "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+B+A", "R+B+A",
-                "U", "U+X", "U+L+X", "U+R+X", "X", "R+X", "L+X", "D", "D+R", "D+A",
+                "U", "U+X", "U+L+X", "U+R+X", "X", "R+X", "L+X",
+                "D", "D+R", "D+A", "D+R+A", "D/-", "D+R/R",
             ),
             goal="region",
-            goal_x=(62, 92),
-            goal_y=(84, 108),
-            goal_grounded=True,
+            goal_x=(84, 92),
+            goal_y=(102, 108),
+            goal_grounded=False,
             watch=((shot_block, 0x1000),),
             reward=((shot_block, 0x1000, 0, 160.0),),
             chunk=2,
             width=300,
             per_cell=26,
             tube=80.0,
-            speed_weight=2.0,
+            speed_weight=4.0,
             max_drop=80,
             miss_cost=15.0,
             footing_quota=0.25,
-            max_frames=320,
+            max_frames=260,
             energy_weight=15.0,
         ),
         label=f"{label}_climb",
     )
-    bomb_block_and_roll(
-        session, direction="RIGHT", tile_addr=_tile(6, 6), exit_x=136, label=f"{label}_b1",
-    )
-    bomb_block_and_roll(
-        session, direction="RIGHT", tile_addr=_tile(6, 9), exit_x=232, label=f"{label}_b2",
-    )
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_BELOW_SPAZER,
-            guide=((232, 130), (320, 155), (405, 155), (452, 139)),
-            chords=with_pumps(("-", "R", "R+B", "R+B+A", "R+A", "A", "U", "U+R", "L")),
-            goal="region",
-            goal_x=(432, 464),
-            goal_y=(130, 146),
-            goal_grounded=True,
-            chunk=2,
-            width=200,
-            per_cell=20,
-            tube=72.0,
-            speed_weight=8.0,
-            max_frames=160,
-            energy_weight=15.0,
-        ),
-        label=f"{label}_sill",
-    )
-    if session.state.samus_x >= 425 and 125 <= session.state.samus_y <= 148 and session.state.super_missiles >= 1:
-        if not session.state.facing_right:
-            hold(session, 2, "RIGHT", reason=f"{label}_face_r")
-        fast_select_weapon(session, 2, label=f"{label}_sel_s")
-        s_before = int(session.state.super_missiles)
-        for _ in range(6):
-            hold(session, 2, "RIGHT", "X", reason=f"{label}_fire_s")
-            if int(session.state.super_missiles) < s_before:
-                break
-            hold(session, 1, "RIGHT", reason=f"{label}_fire_wait")
-        if int(session.state.super_missiles) < s_before:
-            hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_cancel_s")
-            for _ in range(50):
-                st = hold(session, 1, "RIGHT", "B", reason=f"{label}_push_green")
-                if st.room_id == ROOM_SPAZER or st.game_state != 8 or st.door_transition:
-                    return wait_ordinary_room(session, ROOM_SPAZER, settle_frames=260, label=label)
+
+    # Ensure morphed tight against r06 c6 (x>=87), then lay 1 bomb.
+    dn_prev = False
+    for _ in range(25):
+        st = session.state
+        if is_morph(st.pose) and st.samus_x >= 87:
+            break
+        if st.pose in (55, 56):
+            hold(session, 1, "RIGHT", reason=f"{label}_mwait")
+            dn_prev = False
+        elif not is_morph(st.pose):
+            btns = ("RIGHT",) if dn_prev else ("DOWN", "RIGHT")
+            hold(session, 1, *btns, reason=f"{label}_morph")
+            dn_prev = not dn_prev
+        else:
+            hold(session, 1, "RIGHT", reason=f"{label}_align_b1")
+            dn_prev = False
+    hold(session, 1, "RIGHT", "X", reason=f"{label}_lay_b1")
+
+    # Roll left outside bomb bounce radius (x<=66), unmorph to crouch facing right,
+    # and shoot r06 c9 the frame r06 c6 breaks (eliminates bomb #2 completely).
+    env = session.env
+    up_prev = False
+    shot_c9 = False
+    for _ in range(80):
+        c6 = read_room_tile_type(env, 6, 6)
+        st = session.state
+        if c6 == 0 and shot_c9:
+            break
+        if is_morph(st.pose):
+            if st.samus_x > 66:
+                hold(session, 1, "LEFT", reason=f"{label}_b1_back")
+                up_prev = False
+            else:
+                btns = ("RIGHT",) if up_prev else ("UP", "RIGHT")
+                hold(session, 1, *btns, reason=f"{label}_b1_crouch")
+                up_prev = not up_prev
+        elif st.pose in (55, 56):
+            hold(session, 1, "RIGHT", reason=f"{label}_b1_uwait")
+            up_prev = False
+        elif st.pose in (39, 40):
+            if not st.facing_right:
+                hold(session, 1, "RIGHT", reason=f"{label}_b1_face")
+            elif c6 == 0:
+                hold(session, 1, "X", reason=f"{label}_shoot_c9")
+                shot_c9 = True
+            else:
+                hold(session, 1, reason=f"{label}_b1_wait")
+        else:
+            hold(session, 1, "DOWN", reason=f"{label}_b1_down")
+
+    # Fallback if c6 somehow didn't clear.
+    if read_room_tile_type(env, 6, 6) != 0:
+        bomb_block_and_roll(
+            session, direction="RIGHT", tile_addr=_tile(6, 6), exit_x=136, label=f"{label}_b1_fb",
+        )
+
+    # Immediately morph and roll through the open r06 c6..c13 tunnel to c14 (x>=220).
+    dn_prev = False
+    for _ in range(120):
+        st = session.state
+        if st.samus_x >= 220:
+            break
+        if st.samus_x >= 134 and read_room_tile_type(env, 6, 9) != 0:
+            bomb_block_and_roll(
+                session, direction="RIGHT", tile_addr=_tile(6, 9), exit_x=220, label=f"{label}_b2_fb",
+            )
+            break
+        if st.pose in (55, 56):
+            hold(session, 1, "RIGHT", reason=f"{label}_rmwait")
+            dn_prev = False
+        elif not is_morph(st.pose):
+            btns = ("RIGHT",) if dn_prev else ("DOWN", "RIGHT")
+            hold(session, 1, *btns, reason=f"{label}_remorph")
+            dn_prev = not dn_prev
+        else:
+            hold(session, 1, "RIGHT", reason=f"{label}_roll_out")
+            dn_prev = False
+
+    # Unmorph at c14, arm-pump sprint east, short-hop onto c26 sill, unspin mid-air to
+    # fire 1 Super early so the green door is already open on arrival.
+    up_prev = False
+    sel_cool = 0
+    fired = False
+    unspin_cool = 0
+    in_jump = 0
+    s_before = int(session.state.super_missiles)
+    for k in range(150):
+        st = session.state
+        if st.room_id == ROOM_SPAZER or st.game_state != 8 or st.door_transition:
+            return wait_ordinary_room(session, ROOM_SPAZER, settle_frames=260, label=label)
+        if is_morph(st.pose) or st.pose in (39, 40, 55, 56):
+            btns = ("RIGHT", "B") if up_prev else ("UP", "RIGHT", "B")
+            hold(session, 1, *btns, reason=f"{label}_unmorph_exit")
+            up_prev = not up_prev
+            continue
+        up_prev = False
+        btns = ["RIGHT", "B"]
+        if in_jump > 0:
+            btns.append("A")
+            in_jump -= 1
+        elif st.vertical_direction == 0 and st.samus_y > 142 and 380 <= st.samus_x <= 412:
+            btns.append("A")
+            in_jump = 7
+        if not fired and st.selected_item != 2 and sel_cool == 0 and s_before >= 1:
+            btns.append("SELECT")
+            sel_cool = 2
+        elif sel_cool > 0:
+            sel_cool -= 1
+        elif fired and st.selected_item != 0:
+            btns.append("Y")
+        if unspin_cool > 0:
+            unspin_cool -= 1
+        elif not fired and st.movement_type == 3 and st.samus_x >= 395 and st.samus_y <= 144:
+            btns = ["RIGHT", "B", "UP"]
+            unspin_cool = 1
+        elif (
+            not fired
+            and st.selected_item == 2
+            and st.samus_x >= 395
+            and 100 <= st.samus_y <= 145
+            and st.movement_type != 3
+        ):
+            btns.append("X")
+            fired = True
+        elif st.vertical_direction == 0 and "SELECT" not in btns and "Y" not in btns and k % 2 == 0:
+            btns.append("L")
+        hold(session, 1, *btns, reason=f"{label}_sill_dash")
+
     return open_right_green_door(
         session, ROOM_BELOW_SPAZER, ROOM_SPAZER, label=label, shoot_y=(100, 154),
     )

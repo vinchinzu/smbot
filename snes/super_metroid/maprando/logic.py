@@ -332,6 +332,9 @@ class NodeReach:
     min_ammo: dict[str, int]
     strat_names: tuple[str, ...]
     obstacles_cleared: frozenset[str]
+    return_to_entry: bool = False
+    return_exit_nodes: tuple[int, ...] = ()
+    min_energy_damage: int = 0
 
 
 @dataclass(frozen=True)
@@ -1426,12 +1429,31 @@ class RoomLogicIndex:
             obs, (e_dmg, h_f, m_c, s_c, pb_c, s_names) = states_by_node[nid][0]
             unlock_extra = door_unlock_costs.get(nid, _EvalResult(ok=True))
 
-            can_return = True if nid == entry_node_id else self._can_return_from(
-                room, nid, states_by_node[nid], inv,
-                entry_node_id=entry_node_id, door_locks=door_locks,
-                initial_unlocked=initial_unlocked,
-                require_entry_only=(node.node_type in _DOOR_NODE_TYPES),
-            )
+            if nid == entry_node_id:
+                return_to_entry = True
+                return_exit_nodes = tuple(
+                    sorted(
+                        d for d in door_unlock_costs
+                        if room.nodes[d].node_type in {"door", "exit"}
+                        and room.nodes[d].node_sub_type.lower() not in {"closed", "closedwall"}
+                    )
+                )
+                can_return = True
+            else:
+                return_to_entry, return_exit_nodes = self._analyze_return_from(
+                    room, nid, states_by_node[nid], inv,
+                    entry_node_id=entry_node_id, door_locks=door_locks,
+                    initial_unlocked=initial_unlocked,
+                    openable_exits=frozenset(
+                        d for d in door_unlock_costs
+                        if room.nodes[d].node_type in {"door", "exit"}
+                        and room.nodes[d].node_sub_type.lower() not in {"closed", "closedwall"}
+                    ),
+                )
+                if node.node_type in _DOOR_NODE_TYPES:
+                    can_return = return_to_entry
+                else:
+                    can_return = return_to_entry or bool(return_exit_nodes)
 
             if node.node_type == "item" and not can_return:
                 esc_missing = self._cheapest_missing_path(
@@ -1456,6 +1478,9 @@ class RoomLogicIndex:
                 min_ammo=ammo_out,
                 strat_names=s_names,
                 obstacles_cleared=obs,
+                return_to_entry=return_to_entry,
+                return_exit_nodes=return_exit_nodes,
+                min_energy_damage=e_dmg + unlock_extra.energy_damage,
             )
 
         for nid, node in room.nodes.items():
@@ -1481,6 +1506,59 @@ class RoomLogicIndex:
 
         return RoomReachability(room.snes_room_id, entry_node_id, reachable_nodes, blocked_nodes)
 
+    def _analyze_return_from(
+        self,
+        room: RoomLogicModel,
+        node_id: int,
+        reached_states: list[tuple[frozenset[str], tuple[int, int, int, int, int, tuple[str, ...]]]],
+        inv: InventorySnapshot,
+        *,
+        entry_node_id: int,
+        door_locks: Mapping[int, str] | None,
+        initial_unlocked: frozenset[int],
+        openable_exits: frozenset[int] | None = None,
+    ) -> tuple[bool, tuple[int, ...]]:
+        """Return ``(return_to_entry, return_exit_nodes)`` reachable from ``node_id``."""
+        return_to_entry = False
+        exit_doors: set[int] = set()
+        possible_exits = {
+            nid for nid, n in room.nodes.items()
+            if n.node_type in {"door", "exit"}
+            and n.node_sub_type.lower() not in {"closed", "closedwall"}
+        }
+        target_exits = possible_exits if openable_exits is None else (possible_exits & openable_exits)
+        for obs, (e_dmg, h_f, m_c, s_c, pb_c, _) in reached_states[:4]:
+            rem_inv = inv.spend(heat_frames=h_f, energy_damage=e_dmg, ammo={"Missile": m_c, "Super": s_c, "PowerBomb": pb_c})
+            if rem_inv.effective_energy <= 0:
+                continue
+            ret_map = self._run_room_dijkstra(
+                room, node_id, rem_inv,
+                cleared_obstacles=obs, initial_unlocked=initial_unlocked, entry_node_id=entry_node_id,
+            )
+            for (dest_id, dest_obs), (re_dmg, rh_f, rm_c, rs_c, rpb_c, _) in ret_map.items():
+                dest_node = room.nodes[dest_id]
+                is_entry = dest_id == entry_node_id
+                is_exit_door = dest_id in possible_exits
+                if not is_entry and not is_exit_door:
+                    continue
+                if (not is_entry or return_to_entry) and (not is_exit_door or dest_id in exit_doors):
+                    continue
+                post_inv = rem_inv.spend(heat_frames=rh_f, energy_damage=re_dmg, ammo={"Missile": rm_c, "Super": rs_c, "PowerBomb": rpb_c})
+                lk = self._eval_node_locks(
+                    dest_node,
+                    _EvalCtx(post_inv, dest_obs, initial_unlocked, entry_node_id),
+                    door_locks=door_locks,
+                    is_entry=is_entry,
+                )
+                if lk.ok:
+                    if is_entry:
+                        return_to_entry = True
+                    if is_exit_door:
+                        exit_doors.add(dest_id)
+            if return_to_entry and exit_doors >= target_exits:
+                break
+        return return_to_entry, tuple(sorted(exit_doors))
+
     def _can_return_from(
         self,
         room: RoomLogicModel,
@@ -1493,31 +1571,18 @@ class RoomLogicIndex:
         initial_unlocked: frozenset[int],
         require_entry_only: bool,
     ) -> bool:
-        for obs, (e_dmg, h_f, m_c, s_c, pb_c, _) in reached_states[:4]:
-            rem_inv = inv.spend(heat_frames=h_f, energy_damage=e_dmg, ammo={"Missile": m_c, "Super": s_c, "PowerBomb": pb_c})
-            if rem_inv.effective_energy <= 0:
-                continue
-            ret_map = self._run_room_dijkstra(
-                room, node_id, rem_inv,
-                cleared_obstacles=obs, initial_unlocked=initial_unlocked, entry_node_id=entry_node_id,
-            )
-            for (dest_id, dest_obs), (re_dmg, rh_f, rm_c, rs_c, rpb_c, _) in ret_map.items():
-                dest_node = room.nodes[dest_id]
-                if require_entry_only:
-                    if dest_id != entry_node_id:
-                        continue
-                elif dest_id != entry_node_id and dest_node.node_type not in _DOOR_NODE_TYPES:
-                    continue
-                post_inv = rem_inv.spend(heat_frames=rh_f, energy_damage=re_dmg, ammo={"Missile": rm_c, "Super": rs_c, "PowerBomb": rpb_c})
-                lk = self._eval_node_locks(
-                    dest_node,
-                    _EvalCtx(post_inv, dest_obs, initial_unlocked, entry_node_id),
-                    door_locks=door_locks,
-                    is_entry=(dest_id == entry_node_id),
-                )
-                if lk.ok:
-                    return True
-        return False
+        return_to_entry, return_exit_nodes = self._analyze_return_from(
+            room,
+            node_id,
+            reached_states,
+            inv,
+            entry_node_id=entry_node_id,
+            door_locks=door_locks,
+            initial_unlocked=initial_unlocked,
+        )
+        if require_entry_only:
+            return return_to_entry
+        return return_to_entry or bool(return_exit_nodes)
 
     # ------------------------------------------------------------------
     # Live Room Coordinate Matching

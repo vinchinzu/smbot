@@ -31,7 +31,7 @@ from super_metroid.routes.kpdr.brinstar.morph_loop import (
 )
 from super_metroid.routes.kpdr.crateria.climb_descent import (
     play_climb_descent_searched,
-    play_climb_to_parlor,
+    play_climb_return_tas,
     play_climb_to_pit_moonfall,
 )
 from super_metroid.routes.kpdr.crateria.parlor_descent import (
@@ -688,10 +688,9 @@ def play_sn_pit_return(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_sn_climb_return(session: ControllerSession) -> SuperMetroidState:
-    """R15: Climb ascent back to Parlor (0x96BA -> 0x92FD)."""
+    """R15: Climb ascent back to Parlor (0x96BA -> 0x92FD) via Sniq 3653M TAS-follow."""
     require_room(session, ROOM_CLIMB, "sn_rbo_climb_return")
-    play_climb_to_parlor(session)
-    return session.state
+    return play_climb_return_tas(session)
 
 
 def play_sn_bomb_torizo(session: ControllerSession) -> SuperMetroidState:

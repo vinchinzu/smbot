@@ -845,16 +845,151 @@ _EYE_CROSSING = BeamSpec(
 
 def play_eye_to_kraid_searched(session: ControllerSession) -> SuperMetroidState:
     """Eye Door Room (0xA56B -> 0xA59F) from any entry frame: no entry delay."""
+    from super_metroid.ram import read_wram_u16
     from super_metroid.routes.controller_common import ensure_beam_ready
+    from super_metroid.routes.skills.beam import play_door_leg, with_pumps
 
     label = "eye_to_kraid_searched"
     require_room(session, ROOM_KRAID_EYE, label)
     if session.state.super_missiles < 1:
         raise RuntimeError(f"{label}: need >=1 Super for eye door")
-    ensure_beam_ready(session, label=label)
+
+    env = session.env
+    eye_slot = next(
+        (slot for slot in range(40) if read_wram_u16(env, 0x1C37 + slot * 2) == 0xDB56),
+        None,
+    )
+    has_hijump = bool(session.state.collected_items & ITEM_HI_JUMP)
+    if not has_hijump or eye_slot is None:
+        ensure_beam_ready(session, label=label)
+        unmorph(session)
+        play_beam(session, _EYE_CROSSING, label=label)
+        return _open_eye_and_enter(session, label)
+
+    # Fast Hi-Jump path: select Supers on the run, trigger Gadora eye early with
+    # optional 1-HP Gravity Zeb boost, kill on first vulnerable frame, and sprint
+    # through the blue door as soon as the eye clears.
     unmorph(session)
-    play_beam(session, _EYE_CROSSING, label=label)
-    return _open_eye_and_enter(session, label)
+    s0 = session.state.super_missiles
+    eye_pid_addr = 0x1C37 + eye_slot * 2
+    eye_ip_addr = 0x1D27 + eye_slot * 2
+    for f in range(10):
+        st = session.state
+        if st.selected_item == 2:
+            break
+        keys = ["RIGHT", "B"]
+        if f % 2 == 0:
+            keys.append("SELECT" if st.selected_item < 2 else "Y")
+        hold(session, 1, *keys, reason=f"{label}_sel_s")
+
+    st = session.state
+    has_grav = bool(st.collected_items & 0x0020)
+    allow_zeb_boost = has_grav and st.health >= 25
+    cross_spec = BeamSpec(
+        room=ROOM_KRAID_EYE,
+        guide=((st.samus_x, st.samus_y), (115, 395), (175, 390), (255, 368), (345, 368), (415, 385), (452, 395)),
+        chords=with_pumps((
+            "R+B", "R+B+A", "R+A", "R", "A", "-", "L", "L+A", "L+B", "L+B+A",
+        )),
+        goal="region",
+        goal_x=(386, 472),
+        goal_y=(320, 402),
+        goal_words=((eye_ip_addr, 0xD83C, 1),),
+        chunk=2,
+        width=280,
+        per_cell=30,
+        tube=120.0,
+        speed_weight=24.0,
+        energy_weight=0.0 if allow_zeb_boost else 40.0,
+        no_damage=not allow_zeb_boost,
+        max_damage=4 if allow_zeb_boost else 0,
+        max_frames=180,
+        extra_frames=4,
+        watch=((0x18A8, 4), (0x0B46, 1), (0x0F7E, 16), (eye_ip_addr, 1)),
+        reward=(
+            (0x0A1C, 1, 84, 160.0),
+            (0x0A1C, 1, 79, 90.0),
+            (0x0B46, 1, 4, 90.0),
+            (0x0B46, 1, 5, 160.0),
+            (eye_ip_addr, 0xD83C, 1, 300.0),
+        ),
+    )
+    play_beam(session, cross_spec, label=f"{label}_cross")
+
+    st = session.state
+    shoot_spec = BeamSpec(
+        room=ROOM_KRAID_EYE,
+        guide=((st.samus_x, st.samus_y), (448, 395), (456, 395)),
+        chords=(
+            "-", "R", "L", "A", "U", "R+B", "R+A", "R+B+A",
+            "R+X", "R+B+X", "X", "U+X", "R+r+X", "R+l+X", "R+B+r+X", "R+U",
+        ),
+        goal="region",
+        goal_x=(350, 472),
+        goal_y=(320, 418),
+        goal_words=((eye_ip_addr, 0xD874, 1), (0x09CA, 1, s0 - 1)),
+        chunk=2,
+        width=200,
+        per_cell=26,
+        tube=120.0,
+        speed_weight=4.0,
+        no_damage=True,
+        max_frames=60,
+        extra_frames=2,
+        watch=((0x09CA, 1), (eye_ip_addr, 1), (0x0CCE, 1)),
+        reward=(
+            (0x09CA, 1, s0 - 1, 60.0),
+            (eye_ip_addr, 0xD846, 1, 80.0),
+            (eye_ip_addr, 0xD874, 1, 500.0),
+        ),
+        need=((0x09CA, 1, s0), (0x09CA, 1, s0 - 1)),
+    )
+    play_beam(session, shoot_spec, label=f"{label}_shoot")
+
+    if session.state.selected_item != 0:
+        hold(session, 1, "RIGHT", "Y", reason=f"{label}_cancel")
+    for _ in range(58):
+        if read_wram_u16(env, eye_pid_addr) != 0xDB56:
+            break
+        st = session.state
+        if st.samus_y > 416:
+            hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_up")
+        elif st.samus_x > 426:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_back")
+        elif st.samus_x < 414:
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_fwd")
+        elif not st.facing_right and st.vertical_direction == 0:
+            hold(session, 1, "RIGHT", reason=f"{label}_face")
+        else:
+            hold(session, 1, reason=f"{label}_wait")
+
+    st = session.state
+    door_cap = 0x10002 + 2 * (22 * 32 + 30)
+    door_spec = BeamSpec(
+        room=ROOM_KRAID_EYE,
+        guide=((st.samus_x, st.samus_y), (455, 395), (480, 395), (496, 395)),
+        chords=with_pumps((
+            "-", "L", "R", "A", "R+B", "L+B", "R+A", "R+B+A",
+            "R+X", "R+B+X", "R+A+X", "R+B+A+X", "X", "R+r+X", "R+B+r+X",
+        )),
+        goal="door",
+        goal_x=(472, 512),
+        goal_y=(350, 420),
+        chunk=2,
+        width=200,
+        per_cell=26,
+        tube=90.0,
+        speed_weight=12.0,
+        no_damage=True,
+        max_frames=70,
+        extra_frames=4,
+        watch=((eye_pid_addr, 1), (door_cap, 0x1000), (0x0CCE, 1)),
+        reward=((eye_pid_addr, 1, 0, 80.0), (door_cap, 0x1000, 0, 250.0)),
+    )
+    try:
+        return play_door_leg(session, (door_spec,), ROOM_KRAID, label=f"{label}_door", keep=6)
+    except TimeoutError:
+        return _open_eye_and_enter(session, label)
 
 
 def play_eye_to_kraid_reactive(session: ControllerSession) -> SuperMetroidState:

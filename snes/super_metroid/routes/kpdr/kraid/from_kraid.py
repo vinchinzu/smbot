@@ -582,58 +582,81 @@ def play_kihunter_return_clean(session: ControllerSession) -> SuperMetroidState:
     label = "kihunter_return_clean"
     require_room(session, ROOM_WAREHOUSE_KIHUNTER, label)
     if session.state.selected_item:
-        hold(session, 1, "Y", reason=f"{label}_beam")
-    # With Hi-Jump (PRKD / post-Norfair), a fast 2-leg beam climb + floor-hatch bomb clears in ~330f.
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
+    # With Hi-Jump (PRKD / post-Norfair), a fast 2-leg beam climb + down-shot floor hatch clears in ~325f.
     if session.state.equipped_items & 0x0100:
         from super_metroid.ram import read_wram_u16
-        from super_metroid.routes.skills.beam import BeamSpec, play_beam
+        from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
 
         st = session.state
         w_tiles = max(16, read_wram_u16(session.env, 0x07A5))
         shot_blk = 0x10002 + 2 * (12 * w_tiles + 23)
-        climb = BeamSpec(
+        door_cap = 0x10002 + 2 * (12 * w_tiles + 6)
+        shaft = BeamSpec(
             room=ROOM_WAREHOUSE_KIHUNTER,
             guide=(
-                (st.samus_x, st.samus_y), (400, 395), (362, 340), (384, 290),
-                (374, 240), (374, 180), (260, 185), (144, 185),
+                (st.samus_x, st.samus_y), (410, 395), (372, 375), (363, 330),
+                (373, 275), (373, 220), (368, 171), (335, 171),
             ),
             chords=(
-                "-", "L", "R", "A", "L+B", "R+B", "L+A", "R+A", "L+B+A", "R+B+A",
-                "U+X", "U+A", "U+A+X", "A+X", "X", "D", "L+D", "D+A", "L+D+A",
+                "-", "L", "R", "A", "L+B", "R+B", "L+B/L+B+l",
+                "L+A", "R+A", "L+B+A", "R+B+A",
+                "U+X", "U+A", "U+A+X", "L+U+X", "R+U+X", "A+X",
             ),
             goal="region",
-            goal_x=(124, 172),
-            goal_y=(165, 200),
+            goal_x=(310, 362),
+            goal_y=(140, 176),
             watch=((shot_blk, 0x1000), (0x0CCE, 1)),
-            reward=((shot_blk, 0x1000, 0, 280.0),),
-            chunk=3,
-            width=240,
-            per_cell=30,
-            tube=100.0,
+            reward=((shot_blk, 0x1000, 0, 260.0),),
+            chunk=2,
+            width=280,
+            per_cell=28,
+            tube=80.0,
             max_drop=130,
-            miss_cost=18.0,
+            miss_cost=16.0,
             footing_quota=0.25,
-            energy_weight=6.0,
+            energy_weight=4.0,
             max_damage=40,
-            max_frames=260,
-            smooth=True,
+            max_frames=140,
+            extra_frames=4,
         )
         try:
-            play_beam(session, climb, label=f"{label}_hj_climb")
-            morph_pose_confirmed(session, label=f"{label}_hj_morph")
-            for f in range(320):
-                st = session.state
-                if st.room_id == ROOM_ZEELA and st.game_state == 8 and not st.door_transition:
-                    return st
-                if st.room_id != ROOM_WAREHOUSE_KIHUNTER or st.door_transition:
-                    hold(session, 1, reason=f"{label}_settle")
-                elif st.samus_x > 148:
-                    hold(session, 1, "LEFT", reason=f"{label}_hl")
-                elif st.samus_x < 142:
-                    hold(session, 1, "RIGHT", reason=f"{label}_hr")
-                else:
-                    hold(session, 1, "X" if f % 40 < 2 else "DOWN", reason=f"{label}_hb")
-            raise TimeoutError(f"{label}: Zeela room did not settle after hj climb: {session.state}")
+            try:
+                play_beam(session, shaft, label=f"{label}_hj_shaft")
+            except TimeoutError:
+                from dataclasses import replace as _dc_replace
+
+                play_beam(
+                    session,
+                    _dc_replace(shaft, goal_x=(310, 376), max_frames=180, width=260, per_cell=26),
+                    label=f"{label}_hj_shaft_wide",
+                )
+            st = session.state
+            door_leg = BeamSpec(
+                room=ROOM_WAREHOUSE_KIHUNTER,
+                guide=(
+                    (st.samus_x, st.samus_y), (250, 171), (185, 152), (140, 175), (122, 234),
+                ),
+                chords=(
+                    "-", "L", "R", "A", "L+B", "L+B/L+B+l", "L+A", "L+B+A",
+                    "D+X", "L+D+X", "L+l+X", "L+B+l+X", "D+A+X", "L+B+X", "L+X", "D",
+                ),
+                goal="door",
+                goal_x=(92, 164),
+                goal_y=(196, 252),
+                watch=((door_cap, 0x1000), (0x0CCE, 1)),
+                reward=((door_cap, 0x1000, 0, 320.0),),
+                speed_weight=20.0,
+                chunk=2,
+                width=220,
+                per_cell=24,
+                tube=96.0,
+                energy_weight=6.0,
+                max_damage=40,
+                max_frames=150,
+                extra_frames=4,
+            )
+            return play_door_leg(session, (door_leg,), ROOM_ZEELA, label=f"{label}_hj_door", keep=6)
         except TimeoutError:
             pass
     hold_until(session, lambda s: s.samus_x <= 390 and s.samus_y >= 390, "LEFT", "B", timeout=90, reason=f"{label}_app")

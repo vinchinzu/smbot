@@ -27,10 +27,27 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--width", type=int, default=160, help="Beam search frontier width (default: 160).")
     parser.add_argument("--jobs", type=int, default=0, help="Worker processes for beam search (0 = auto).")
     parser.add_argument(
+        "--no-reactive",
+        action="store_true",
+        help="Disable Tier-0 DirectWeightReactiveNet navigator (use deterministic skills + beam search only).",
+    )
+    parser.add_argument(
+        "--max-seconds",
+        type=float,
+        default=0.0,
+        help="Graceful wall-clock budget in seconds (0 = unlimited; exits cleanly with full report).",
+    )
+    parser.add_argument(
         "--save-graph",
         default=None,
         type=Path,
         help="Optional JSON output path for the discovered BlindWorldGraph.",
+    )
+    parser.add_argument(
+        "--progress-file",
+        default=None,
+        type=Path,
+        help="Optional JSON path atomically updated after each step with partial progress.",
     )
     parser.add_argument(
         "--json",
@@ -51,7 +68,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_steps=args.steps,
         search_width=args.width,
         jobs=args.jobs,
+        use_reactive=not args.no_reactive,
+        max_seconds=args.max_seconds,
         save_graph_path=args.save_graph,
+        progress_file=args.progress_file,
         log=log_fn,
     )
 

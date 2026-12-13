@@ -528,27 +528,63 @@ _SPEED_FANFARE = 500
 _HALL_TO_SPEED_BUDGET = 3500
 
 
-def _dash_speed_hall(session: ControllerSession, label: str) -> SuperMetroidState:
-    """Hold RIGHT+B across the entire Speed Hall incline to the red door band."""
-    for _ in range(30):
-        state = hold(session, 1, reason=f"{label}_land")
-        if state.velocity_y == 0 and state.pose in STANDING_POSES:
-            break
-
+def _dash_speed_hall(
+    session: ControllerSession,
+    label: str,
+    *,
+    shoot_super_door: bool = False,
+) -> SuperMetroidState:
+    """Arm-pump RIGHT+B across Speed Hall, optionally opening the red door on the run."""
     max_x = session.state.samus_x
+    fired_super = False
+    super_before = session.state.super_missiles
+    use_super = shoot_super_door and super_before > 0
+    sel_cd = 0
+    door_stall = 0
     for frame in range(_HALL_DASH_FRAMES):
-        state = hold(session, 1, "RIGHT", "B", reason=f"{label}_dash")
-        max_x = max(max_x, state.samus_x)
-        if state.room_id == ROOM_SPEED:
-            return state
-        if state.room_id != ROOM_SPEED_HALL:
+        st = session.state
+        if st.room_id == ROOM_SPEED or st.door_transition:
+            return st
+        if st.room_id != ROOM_SPEED_HALL:
             break
-        if (
-            state.samus_x >= _HALL_DOOR_X
-            and state.velocity_y == 0
-            and state.pose in STANDING_POSES
-        ):
-            return state
+        max_x = max(max_x, st.samus_x)
+        if st.samus_x >= _HALL_DOOR_X:
+            if not use_super:
+                if st.velocity_y == 0 and st.pose in STANDING_POSES:
+                    return st
+            else:
+                door_stall += 1
+                if door_stall > 55:
+                    return st
+        btns: list[str] = ["RIGHT", "B"]
+        want_shoot = (
+            use_super
+            and not fired_super
+            and st.samus_x >= 2780
+            and st.samus_y >= 390
+            and st.pose in (1, 9, 11)
+            and st.selected_item == 2
+        )
+        if want_shoot:
+            btns.append("X")
+        else:
+            # Arm-pump: alternate L on pose 9/11 (run right) -> pose 17 (+1.25 px/f).
+            if st.pose in (9, 11):
+                btns.append("L")
+            if use_super:
+                if not fired_super and st.super_missiles < super_before:
+                    fired_super = True
+                if not fired_super and st.samus_x >= 2100 and st.selected_item != 2:
+                    if sel_cd == 0:
+                        btns.append("SELECT")
+                        sel_cd = 2
+                elif fired_super and st.selected_item != 0:
+                    btns.append("Y")
+        if sel_cd > 0:
+            sel_cd -= 1
+        state = hold(session, 1, *btns, reason=f"{label}_dash")
+        if use_super and not fired_super and state.super_missiles < super_before:
+            fired_super = True
     else:
         state = session.state
         raise TimeoutError(
@@ -668,14 +704,14 @@ def _collect_speed_booster(
 
 
 def play_speed_hall_to_speed_room(session: ControllerSession) -> SuperMetroidState:
-    """Speed Booster Hall (0xACF0 -> 0xAD1B): crumble dash and red hatch.
+    """Speed Booster Hall (0xACF0 -> 0xAD1B): arm-pump crumble dash and on-the-run red hatch.
 
     Use a Super when stocked or fire five Missiles, then cancel back to beam.
     """
     label = "speed_hall_to_speed_room"
     require_room(session, ROOM_SPEED_HALL, label)
-    state = _dash_speed_hall(session, label)
-    if state.room_id != ROOM_SPEED:
+    state = _dash_speed_hall(session, label, shoot_super_door=True)
+    if state.room_id != ROOM_SPEED and not state.door_transition:
         state = _open_speed_hall_red_door(session, label)
     else:
         state = wait_ordinary_room(

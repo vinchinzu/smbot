@@ -815,8 +815,16 @@ BUBBLE_CLIMB_LEGS = (
 
 def play_bubble_to_bat_climb(session: ControllerSession) -> SuperMetroidState:
     """Bubble Mountain (0xACB3 -> 0xB07A) on searched wall-kick legs: no bomb jump."""
-    from super_metroid.routes.controller_common import ensure_beam_ready, require_room, unmorph
-    from super_metroid.routes.kpdr.rooms import ROOM_BUBBLE
+    from super_metroid.combat.enemies.scan import list_enemies
+    from super_metroid.routes.controller_common import (
+        ensure_beam_ready,
+        fast_select_weapon,
+        require_room,
+        unmorph,
+        wait_ordinary_room,
+    )
+    from super_metroid.routes.kpdr.rooms import ROOM_BAT_CAVE, ROOM_BUBBLE
+    from super_metroid.routes.skills.beam import with_pumps
 
     label = "bubble_to_bat_climb"
     require_room(session, ROOM_BUBBLE, label)
@@ -824,7 +832,109 @@ def play_bubble_to_bat_climb(session: ControllerSession) -> SuperMetroidState:
         raise RuntimeError(f"{label}: need >=1 Super for the Bat Cave door")
     unmorph(session)
     ensure_beam_ready(session, label=label)
-    play_climb(session, BUBBLE_CLIMB_LEGS, label=label)
+
+    # Leg 1: climb to the outer save-room ledge (x in 54..96) without stalling on the shelf Sova.
+    leg1 = _climb_leg(
+        ((39, 651), (80, 601), (115, 548), (117, 499), (99, 463), (75, 400)),
+        (54, 96),
+        (370, 405),
+        width=160,
+        per_cell=20,
+        miss_cost=50.0,
+        energy_weight=2.0,
+        max_damage=40,
+        max_frames=160,
+        extra_frames=12,
+    )
+    play_climb(session, (leg1,), label=f"{label}_1")
+
+    # Leg 1b: open the left Save Room blue door cap (r22 c1) if needed so Samus can seat
+    # at x=24..30 for full launch runway (the closed cap stops her at x=36, ~10px too short).
+    st = session.state
+    if st.samus_x > 30 or st.samus_y > 402:
+        save_cap_tile = 0x10002 + 2 * (22 * 32 + 1)
+        seat = BeamSpec(
+            room=ROOM_BUBBLE,
+            guide=((st.samus_x, st.samus_y), (48, 395), (27, 395)),
+            chords=("-", "L", "R", "L+B", "R+B", "A", "L+A", "L+B+A", "R+B+A", "L+X", "X"),
+            goal="region",
+            goal_x=(22, 31),
+            goal_y=(370, 402),
+            goal_grounded=True,
+            goal_words=((0x0A1C, 1, 1),),
+            watch=((save_cap_tile, 0x1000), (0x0CCE, 1)),
+            reward=((save_cap_tile, 0x1000, 0, 80.0),),
+            chunk=3,
+            width=120,
+            per_cell=18,
+            tube=72.0,
+            max_drop=48,
+            energy_weight=1.0,
+            max_damage=40,
+            max_frames=120,
+            smooth=True,
+        )
+        play_beam(session, seat, label=f"{label}_1b")
+    for _ in range(14):
+        st = session.state
+        if st.facing == 8 and st.pose in (1, 9, 11) and st.velocity_x == 0:
+            break
+        hold(session, 1, "RIGHT", reason=f"{label}_face_r")
+
+    # Clear any Sova left on the save-shelf runway (including one jumped over by leg 1b).
+    def _shelf_sova() -> object | None:
+        return next(
+            (e for e in list_enemies(session) if e.enemy_id == 0xD63F and e.hp > 0 and e.x < 95 and 385 <= e.y <= 420),
+            None,
+        )
+
+    if _shelf_sova() is not None:
+        hold(session, 3, "DOWN", reason=f"{label}_sova_cr")
+        for _ in range(8):
+            if _shelf_sova() is None:
+                break
+            hold(session, 2, "X", reason=f"{label}_sova_x")
+            hold(session, 10, reason=f"{label}_sova_cd")
+        hold(session, 3, "UP", reason=f"{label}_sova_up")
+
+    # Leg 2: Hi-Jump wall-kick up the right face onto the middle pillar (with proven fallback).
+    st = session.state
+    hj_guide = (
+        (st.samus_x, st.samus_y), (45, 395), (70, 389), (113, 300), (160, 243), (208, 230),
+        (255, 264), (266, 282), (253, 236), (248, 214), (244, 183), (255, 139), (272, 144),
+    )
+    leg2 = replace(
+        BUBBLE_CLIMB_LEGS[1],
+        guide=hj_guide,
+        tube=64.0,
+        max_drop=120,
+        max_damage=40,
+        width=240,
+        per_cell=26,
+        max_frames=280,
+    )
+    try:
+        play_climb(session, (leg2,), label=f"{label}_2")
+    except TimeoutError:
+        st = session.state
+        play_climb(
+            session,
+            (replace(BUBBLE_CLIMB_LEGS[1], guide=((st.samus_x, st.samus_y), *BUBBLE_CLIMB_LEGS[1].guide[1:])),),
+            label=f"{label}_2_fb",
+        )
+
+    # Leg 3: cross gap 2 onto the upper Bat Cave door sill (y=139), then open green door on the run.
+    st = session.state
+    leg3 = replace(
+        BUBBLE_CLIMB_LEGS[2],
+        guide=((st.samus_x, st.samus_y), *BUBBLE_CLIMB_LEGS[2].guide[1:]),
+        goal_x=(442, 495),
+        goal_y=(120, 146),
+        width=200,
+        per_cell=24,
+        max_frames=240,
+    )
+    play_climb(session, (leg3,), label=f"{label}_3")
     return _open_bat_door(session, label)
 
 
@@ -901,34 +1011,43 @@ def play_prkd_bubble_to_bat_cave(session: ControllerSession) -> SuperMetroidStat
 
 
 def _open_bat_door(session: ControllerSession, label: str) -> SuperMetroidState:
-    """From the top-right ledge: one Super in the green door, then into Bat Cave."""
-    from super_metroid.routes.controller_common import fast_select_weapon, wait_ordinary_room
+    """From the top-right ledge: select Super on the run, fire once, cancel to beam, enter Bat Cave."""
+    from super_metroid.routes.controller_common import wait_ordinary_room
     from super_metroid.routes.kpdr.rooms import ROOM_BAT_CAVE
 
-    for _ in range(90):
-        st = session.state
-        if st.samus_x >= 450 and st.samus_y <= 142 and st.velocity_y == 0 and st.vertical_direction == 0:
-            break
-        if st.samus_y > 142 and st.vertical_direction == 0:
-            hold(session, 14, "RIGHT", "B", "A", reason=f"{label}_sh")
-        else:
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_sw")
-    hold(session, 2, "RIGHT", reason=f"{label}_sf")
-    fast_select_weapon(session, 2, label=f"{label}_s")
     s0 = session.state.super_missiles
-    for _ in range(10):
-        hold(session, 2, "RIGHT", "X", reason=f"{label}_fs")
-        hold(session, 4, reason=f"{label}_fw")
-        if session.state.super_missiles < s0:
-            break
-    fast_select_weapon(session, 0, label=f"{label}_b")
-    hold(session, 14, "RIGHT", "B", reason=f"{label}_sp")
+    fired = False
+    sel_cd = 0
     for f in range(220):
         st = session.state
         if st.room_id == ROOM_BAT_CAVE or st.door_transition:
-            return wait_ordinary_room(session, ROOM_BAT_CAVE, settle_frames=280, label=label)
-        if st.samus_y > 142 and st.vertical_direction == 0:
-            hold(session, 14, "RIGHT", "B", "A", reason=f"{label}_sh2")
+            st_out = wait_ordinary_room(session, ROOM_BAT_CAVE, settle_frames=280, label=label)
+            if st_out.selected_item != 0:
+                hold(session, 1, "Y", reason=f"{label}_beam")
+            return session.state
+        if not fired and st.super_missiles < s0:
+            fired = True
+        if st.samus_y > 144 and st.vertical_direction == 0:
+            hold(session, 10, "RIGHT", "B", "A", reason=f"{label}_sh")
+            continue
+        btns: list[str] = ["RIGHT", "B"]
+        if not fired:
+            if st.selected_item != 2:
+                if sel_cd == 0:
+                    btns.append("SELECT")
+                    sel_cd = 2
+            elif st.samus_x >= 425 and st.samus_y <= 144 and st.facing == 8 and st.pose != 17:
+                btns.append("X")
         else:
-            hold(session, 1, "RIGHT", "B", *(("X",) if f % 7 == 0 else ()), reason=f"{label}_in")
+            if st.selected_item != 0:
+                btns.append("Y")
+            elif f % 9 == 0 and st.samus_x >= 470 and st.pose != 17:
+                btns.append("X")
+            elif st.pose == 9:
+                btns.append("L")
+        if sel_cd > 0:
+            sel_cd -= 1
+        st2 = hold(session, 1, *btns, reason=f"{label}_in")
+        if not fired and st2.super_missiles < s0:
+            fired = True
     raise TimeoutError(f"{label}: Bat Cave door missed at ({session.state.samus_x},{session.state.samus_y})")

@@ -19,6 +19,7 @@ from super_metroid.maprando.combat_adapter import (
     BEAM_SPAZER,
     BEAM_WAVE,
     BOSS_ROOM_MAP,
+    FLAG_MOTHER_BRAIN,
     ITEM_BOMBS,
     ITEM_GRAPPLE,
     ITEM_GRAVITY,
@@ -49,7 +50,14 @@ from super_metroid.maprando.combat_adapter import (
     play_generic_boss_fight,
     ready_boss_rooms,
 )
-from super_metroid.ram import ADDR_BOSS_BITS, GameplayPhase, SuperMetroidState
+from super_metroid.ram import (
+    ADDR_BOSS_BITS,
+    ADDR_EVENT_FLAGS,
+    ADDR_TIMER_TYPE,
+    EVENT_MOTHER_BRAIN_DEFEATED,
+    GameplayPhase,
+    SuperMetroidState,
+)
 
 
 @dataclass
@@ -176,6 +184,45 @@ def test_is_boss_defeated_unknown_room_returns_false() -> None:
     wram = bytearray(0x20000)
     wram[ADDR_BOSS_BITS : ADDR_BOSS_BITS + 8] = b"\xff" * 8
     assert is_boss_defeated(wram, 0x91F8) is False
+
+
+def test_mother_brain_event_and_timer_defeat_detection_and_unified_flag() -> None:
+    assert FLAG_MOTHER_BRAIN == "f_DefeatedMotherBrain"
+    assert BOSS_ROOM_MAP[ROOM_MOTHER_BRAIN].flag_name == FLAG_MOTHER_BRAIN
+
+    # Event flag bit in WRAM detects Mother Brain defeat even before boss_bits is set.
+    wram_ev = bytearray(0x20000)
+    byte_idx, bit_idx = divmod(EVENT_MOTHER_BRAIN_DEFEATED, 8)
+    wram_ev[ADDR_EVENT_FLAGS + byte_idx] = 1 << bit_idx
+    assert is_boss_defeated(wram_ev, ROOM_MOTHER_BRAIN) is True
+    assert is_boss_defeated(wram_ev, ROOM_KRAID) is False
+
+    # Active escape timer in WRAM also detects Mother Brain defeat.
+    wram_timer = bytearray(0x20000)
+    wram_timer[ADDR_TIMER_TYPE] = 2
+    assert is_boss_defeated(wram_timer, ROOM_MOTHER_BRAIN) is True
+
+    # SuperMetroidState path recognizes both event_flags and timer_type.
+    ev_flags = [0] * 8
+    ev_flags[byte_idx] = 1 << bit_idx
+    st_ev = _make_sm_state(room_id=ROOM_MOTHER_BRAIN)
+    st_ev = SuperMetroidState(**{**st_ev.__dict__, "event_flags": tuple(ev_flags)})
+    assert is_boss_defeated(st_ev, ROOM_MOTHER_BRAIN) is True
+
+    st_timer = _make_sm_state(room_id=ROOM_MOTHER_BRAIN)
+    st_timer = SuperMetroidState(**{**st_timer.__dict__, "timer_type": 2})
+    assert is_boss_defeated(st_timer, ROOM_MOTHER_BRAIN) is True
+
+    # ready_boss_rooms respects both canonical and legacy Mother Brain flags.
+    mb_inv = FakeInventory(
+        items=ITEM_VARIA | ITEM_MORPH | ITEM_BOMBS | ITEM_HI_JUMP,
+        collected_beams=BEAM_CHARGE | BEAM_ICE,
+        energy=399,
+        supers=20,
+    )
+    assert ROOM_MOTHER_BRAIN in ready_boss_rooms(mb_inv)
+    assert ROOM_MOTHER_BRAIN not in ready_boss_rooms(mb_inv, defeated_flags={FLAG_MOTHER_BRAIN})
+    assert ROOM_MOTHER_BRAIN not in ready_boss_rooms(mb_inv, defeated_flags={"f_BeatSuperMetroid"})
 
 
 # ---------------------------------------------------------------------------
@@ -367,7 +414,8 @@ def test_mother_brain_rainbow_hp_and_variable_loadouts() -> None:
     r_full = boss_readiness(ROOM_MOTHER_BRAIN, full_mb)
     assert r_full.ready is True
     assert r_full.strategy == "mother_brain_full"
-    assert r_full.flag_name == "f_BeatSuperMetroid"
+    assert r_full.flag_name == FLAG_MOTHER_BRAIN
+    assert FLAG_MOTHER_BRAIN == "f_DefeatedMotherBrain"
 
     # Varia + 315 HP + Charge + 4500 ammo WITHOUT Ice/HiJump -> generic_variable
     var_mb = FakeInventory(
@@ -634,3 +682,29 @@ def test_phantoon_doppler_pool_key_includes_rom_path(monkeypatch: pytest.MonkeyP
 
     assert captured["key"] == ("snes9x", True)
     assert captured["factory"] == ("snes9x", True, None)
+
+
+def test_bomb_torizo_power_beam_space_jump_readiness_and_wakeup_kite() -> None:
+    # Seed 4 Sphere 1: Space Jump + 0 missiles + no Charge is ready for Power Beam BT kill.
+    sj_only = FakeInventory(items=ITEM_SPACE_JUMP, missiles=0)
+    r = boss_readiness(ROOM_BOMB_TORIZO, sj_only)
+    assert r.ready is True
+    assert r.strategy == "generic_variable"
+    assert r.min_ammo_eq == 0
+
+    bt_dormant = Enemy(slot=0, enemy_id=0xEEFF, x=219, y=179, hp=800, freeze_timer=0, x_radius=18, y_radius=48)
+    st_right = _make_sm_state(room_id=ROOM_BOMB_TORIZO, items=ITEM_SPACE_JUMP, samus_x=180, samus_y=187)
+    btns_w, reason_w = generic_boss_step_action(
+        st_right, room_id=ROOM_BOMB_TORIZO, enemies=(bt_dormant,), pickups=(), frame_index=0, jump_held=False,
+    )
+    assert reason_w == "generic_fight"
+    assert "LEFT" in btns_w
+
+    bt_active = Enemy(slot=0, enemy_id=0xEEFF, x=190, y=160, hp=600, freeze_timer=0, x_radius=18, y_radius=48)
+    st_kite = _make_sm_state(room_id=ROOM_BOMB_TORIZO, items=ITEM_SPACE_JUMP, samus_x=80, samus_y=187)
+    btns_k, reason_k = generic_boss_step_action(
+        st_kite, room_id=ROOM_BOMB_TORIZO, enemies=(bt_active,), pickups=(), frame_index=0, jump_held=False,
+    )
+    assert reason_k == "generic_fight"
+    assert "X" in btns_k
+    assert "A" not in btns_k

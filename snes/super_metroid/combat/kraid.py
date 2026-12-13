@@ -565,7 +565,10 @@ def _kraid_lag_reduced_rise(session: ControllerSession, label: str) -> None:
     low (<= 55), stay morphed on the left ledge instead (zero spike damage).
     """
     env = session.env
-    use_spike_morph = session.state.health > 55
+    has_grav = bool(session.state.collected_items & 0x0020)
+    use_spike_morph = session.state.health > (32 if has_grav else 55)
+    ey_back = 490 if use_spike_morph else 480
+    ey_ret = 478 if use_spike_morph else 466
     jump_cnt = 0
     for step_i in range(1050):
         st = session.state
@@ -575,7 +578,7 @@ def _kraid_lag_reduced_rise(session: ControllerSession, label: str) -> None:
         on_ledge = 68 <= st.samus_x <= 84 and standing and st.vertical_direction == 0 and st.facing_right
         if fn == KRAID_PHASE_ONE_THINKING and on_ledge:
             return
-        if fn == KRAID_RAISE_HANDLER and ey <= 466 and on_ledge:
+        if fn == KRAID_RAISE_HANDLER and ey <= ey_ret and on_ledge:
             return
         if fn != KRAID_RAISE_HANDLER:
             if st.samus_x < 74:
@@ -584,7 +587,7 @@ def _kraid_lag_reduced_rise(session: ControllerSession, label: str) -> None:
                 hold(session, 1, *(("DOWN",) if step_i % 4 < 2 else ()), reason=f"{label}_morph_prep")
             else:
                 hold(session, 1, reason=f"{label}_wait_rise")
-        elif ey > 480:
+        elif ey > ey_back:
             if not is_morph(st.pose):
                 hold(session, 1, *(("DOWN",) if step_i % 4 < 2 else ()), reason=f"{label}_spike_morph")
             elif use_spike_morph and st.samus_x < 115:
@@ -817,37 +820,59 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
     zero-lag sink pre-positioning, and a single eastbound beam leg that scoops
     drops and shoots the rear door open mid-air.
     """
+    from super_metroid.dev.common import make_search_env
+    from super_metroid.routes.skills.beam import with_pumps
+
     env = session.env
     ensure_beam_ready(session, label=label)
     _kraid_lag_reduced_rise(session, label)
 
-    best_eye = _search_kraid_eye_hit(env, max_w=38)
-    if best_eye is None:
-        raise RuntimeError(f"{label}: no eye hit from xy=({session.state.samus_x},{session.state.samus_y})")
-    t_eye, ew, ej, efire = best_eye
-    for t in range(t_eye):
-        keys = (["A"] if ew <= t < ew + ej else []) + (["X"] if t == ew + efire else [])
-        hold(session, 1, *keys, reason=f"{label}_eye")
+    search_env = None
+    try:
+        if not hasattr(env.em, "step_mask"):
+            search_env = make_search_env()
+            search_env.reset()
+        look_env = search_env if search_env is not None else env
+        if search_env is not None:
+            search_env.em.set_state(env.em.get_state())
+            if not hasattr(search_env, "wram"):
+                search_env.data.update_ram()
 
-    for t in range(130):
-        st = session.state
-        if read_wram_u16(env, KRAID_FUNCTION) == KRAID_MOUTH_ATTACK:
-            break
-        keys = ["SELECT"] if st.selected_item != WEAPON_SUPERS and t % 4 < 2 else []
-        hold(session, 1, *keys, reason=f"{label}_mouth_wait")
-    else:
-        raise RuntimeError(f"{label}: Kraid mouth did not open")
+        best_eye = _search_kraid_eye_hit(look_env, max_w=64)
+        if best_eye is None:
+            raise RuntimeError(f"{label}: no eye hit from xy=({session.state.samus_x},{session.state.samus_y})")
+        t_eye, ew, ej, efire = best_eye
+        for t in range(t_eye):
+            keys = (["A"] if ew <= t < ew + ej else []) + (["X"] if t == ew + efire else [])
+            hold(session, 1, *keys, reason=f"{label}_eye")
 
-    use_missile_last = session.state.missiles >= 1
-    plan_weapons = (2, 2, 2, 1 if use_missile_last else 2)
-    targets = (700, 400, 100, 0)
-    volley_acts = _search_kraid_quick_volley(env, plan_weapons, targets, wide=False)
-    if volley_acts is None:
-        volley_acts = _search_kraid_quick_volley(env, plan_weapons, targets, wide=True)
-    if volley_acts is None and use_missile_last and session.state.super_missiles >= 4:
-        volley_acts = _search_kraid_quick_volley(env, (2, 2, 2, 2), targets, wide=True)
-    if volley_acts is None:
-        raise RuntimeError(f"{label}: quick-kill volley search failed")
+        for t in range(130):
+            st = session.state
+            if read_wram_u16(env, KRAID_FUNCTION) == KRAID_MOUTH_ATTACK:
+                break
+            keys = ["SELECT"] if st.selected_item != WEAPON_SUPERS and t % 4 < 2 else []
+            hold(session, 1, *keys, reason=f"{label}_mouth_wait")
+        else:
+            raise RuntimeError(f"{label}: Kraid mouth did not open")
+
+        use_missile_last = session.state.missiles >= 1
+        plan_weapons = (2, 2, 2, 1 if use_missile_last else 2)
+        targets = (700, 400, 100, 0)
+        if search_env is not None:
+            search_env.em.set_state(env.em.get_state())
+            if not hasattr(search_env, "wram"):
+                search_env.data.update_ram()
+        volley_acts = _search_kraid_quick_volley(look_env, plan_weapons, targets, wide=False)
+        if volley_acts is None:
+            volley_acts = _search_kraid_quick_volley(look_env, plan_weapons, targets, wide=True)
+        if volley_acts is None and use_missile_last and session.state.super_missiles >= 4:
+            volley_acts = _search_kraid_quick_volley(look_env, (2, 2, 2, 2), targets, wide=True)
+        if volley_acts is None:
+            raise RuntimeError(f"{label}: quick-kill volley search failed")
+    finally:
+        if search_env is not None:
+            search_env.close()
+
     for act in volley_acts:
         session.step(act, f"{label}_volley")
     if body_hp(session.state) != 0:
@@ -871,57 +896,60 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
     # Single eastbound beam leg scoops Energy/PB/Super drops, jumps the rear lip,
     # opens the blue door with Wave beam mid-air, and settles in Varia Suit Room.
     st = session.state
+    ds = live_drops(env.get_ram())
+    n_e = sum(1 for r, _, _ in ds if r == 0)
+    n_pb = sum(1 for r, _, _ in ds if r == 3)
     cap = 0x10002 + 2 * (22 * 32 + 30)
     watch = ((cap, 0x1000), (0x09C2, 20), (0x09CE, 1), (0x09CA, 1))
-    reward = (
-        (cap, 0x1000, 0, 130.0),
-        (0x09C2, 20, 7, 90.0),
-        (0x09C2, 20, 8, 190.0),
-        (0x09C2, 20, 9, 290.0),
-        (0x09C2, 20, 10, 390.0),
-        (0x09C2, 20, 11, 460.0),
-        (0x09CE, 1, 1, 220.0),
-        (0x09CE, 1, 2, 360.0),
-        (0x09CE, 1, 3, 440.0),
-        (0x09CE, 1, 4, 490.0),
-        (0x09CE, 1, 5, 530.0),
-        (0x09CA, 1, 2, 100.0),
-        (0x09CA, 1, 3, 180.0),
-    )
-    chords = (
+    e0_bin = st.health // 20
+    reward_list = [(cap, 0x1000, 0, 140.0)]
+    for k in range(e0_bin + 1, 10):
+        reward_list.append((0x09C2, 20, k, 95.0 * (k - e0_bin)))
+    for pb in (1, 2, 3):
+        reward_list.append((0x09CE, 1, pb, 220.0 * pb))
+    reward_list.append((0x09CE, 1, 4, 700.0))
+    chords = with_pumps((
         "-", "L", "R", "A", "R+B", "L+B", "R+A", "L+A",
         "R+B+A", "L+B+A", "R+B+X", "R+A+X", "R+B+A+X",
-    )
-    door_spec = BeamSpec(
+    ))
+    pb_goal: tuple[tuple[int, int, int], ...] = ((0x09CE, 3, 1),) if (st.power_bombs + n_pb >= 3) else ()
+    full_goal = pb_goal + (((0x09C2, 148, 1),) if (st.health + 20 * n_e >= 168) else ())
+    base_spec = BeamSpec(
         room=ROOM_KRAID,
-        guide=((st.samus_x, st.samus_y), (235, 395), (320, 395), (415, 420), (445, 388), (492, 395)),
+        guide=((st.samus_x, st.samus_y), (225, 385), (310, 385), (390, 405), (445, 388), (492, 395)),
         chords=chords,
         goal="door",
         goal_x=(472, 512),
         goal_y=(360, 420),
-        chunk=4,
-        width=160,
-        per_cell=18,
-        jobs=24,
+        goal_words=full_goal,
+        chunk=3,
+        width=200,
+        per_cell=22,
         tube=160.0,
+        speed_weight=4.0,
+        energy_weight=35.0,
         watch=watch,
-        reward=reward,
+        reward=tuple(reward_list),
         no_damage=True,
-        max_frames=200,
+        max_frames=185,
+        extra_frames=16,
+    )
+    specs = (base_spec,) if full_goal == pb_goal else (
+        base_spec,
+        BeamSpec(**{**base_spec.__dict__, "goal_words": pb_goal}),
     )
     try:
         return play_door_leg(
             session,
-            (door_spec,),
+            specs,
             ROOM_VARIA,
             label=f"{label}_exit",
             keep=24,
             exit_bonus=lambda s: (
-                1.6 * min(s.health, 225)
-                + 140.0 * min(s.power_bombs, 2)
-                + 24.0 * min(s.power_bombs, 5)
-                + 10.0 * min(s.super_missiles, 3)
-                + 2.0 * min(s.missiles, 15)
+                (500.0 if s.power_bombs >= 3 else 150.0 * s.power_bombs)
+                + (360.0 if s.health >= 145 else 3.0 * s.health)
+                + 0.3 * min(s.health, 220)
+                + 6.0 * min(s.super_missiles, 5)
             ),
         )
     except TimeoutError:

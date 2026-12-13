@@ -76,10 +76,10 @@ _CHORDS_TUNNEL_UP = (
     "D", "D+A", "R+D", "R+D+A", "L+D+A", "R+B+D",
 )
 _CHORDS_SNAKE_TO_ICE = (
-    "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
+    "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "R+B/R+B+l", "L+A+B", "R+A+B",
     "U", "U+R", "R+X", "R+B+X", "R+A+X", "R+A+B+X", "X",
 )
-_CHORDS_ICE_OUT = ("-", "L", "L+B", "L+B+X", "L+X", "U", "L+B+A")
+_CHORDS_ICE_OUT = ("-", "L", "L+B", "L+B+X", "L+X", "U")
 _CHORDS_SNAKE_TUNNEL_BACK = (
     "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
     "D", "D+A", "L+D", "L+D+A", "U",
@@ -89,10 +89,11 @@ _CHORDS_SNAKE_DROP = (
     "D", "U", "U+R", "R+X", "R+B+X", "R+A+X", "R+A+B+X", "X",
 )
 _CHORDS_ACID_STAND = (
-    "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "R+B+X", "U",
+    "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "R+B/R+B+l", "L+A+B", "R+A+B",
+    "R+B+X", "U",
 )
 _CHORDS_GATE_RUN = (
-    "-", "R", "R+B", "R+B+A", "R+A", "U", "U+R", "R+X", "R+B+X", "R+A+B+X",
+    "-", "R", "R+B", "R+B/R+B+l", "R+B+A", "R+A", "U", "U+R", "R+X", "R+B+X", "R+A+B+X",
 )
 
 
@@ -175,11 +176,11 @@ def _play_door_carry(
 
 
 def _collect_ice_orb(session: ControllerSession, *, label: str, limit: int = 90) -> int:
-    """Fast floor-dash + shot search to crack the Ice Beam Chozo orb and grab it."""
+    """Fast floor-dash + arm-pump shot search to crack the Ice Beam Chozo orb and grab it."""
     env = getattr(session, "env", None)
     if env is None:
         raise RuntimeError(f"{label}: Ice orb search needs a session with .env")
-    rows = {k: chord(k) for k in ("R+B", "R+B+X", "R+B+A", "R+B+A+X")}
+    rows = {k: chord(k) for k in ("R+B", "R+B+l", "R+B+X", "R+B+A", "R+B+A+X")}
     start = env.em.get_state()
 
     def _collected() -> bool:
@@ -194,20 +195,31 @@ def _collect_ice_orb(session: ControllerSession, *, label: str, limit: int = 90)
         return 0
 
     best: list[str] = []
-    # Ice Beam's Chozo orb sits at floor height: try flat dash + shots first,
+    # Ice Beam's Chozo orb sits at floor height: try arm-pumped dash + flat dash + shots first,
     # then a small hop fallback in case Samus arrived airborne.
-    for jump, held in ((-1, 0), (14, 6), (22, 8)):
-        for shot in range(0, 44, 2):
-            cap = len(best) - 1 if best else limit
-            keys = [
-                "R+B"
-                + ("+A" if jump >= 0 and jump <= f < jump + held else "")
-                + ("+X" if shot <= f < shot + 2 else "")
-                for f in range(cap)
-            ]
-            got = _try(keys)
-            if got:
-                best = keys[:got]
+    for pump in (True, False):
+        for jump, held in ((-1, 0), (14, 6), (22, 8)):
+            for shot in range(0, 44, 2):
+                cap = len(best) - 1 if best else limit
+                if cap <= 0:
+                    continue
+                keys = []
+                for f in range(cap):
+                    is_j = jump >= 0 and jump <= f < jump + held
+                    is_s = shot <= f < shot + 2
+                    if is_j and is_s:
+                        keys.append("R+B+A+X")
+                    elif is_j:
+                        keys.append("R+B+A")
+                    elif is_s:
+                        keys.append("R+B+X")
+                    elif pump and (f & 1):
+                        keys.append("R+B+l")
+                    else:
+                        keys.append("R+B")
+                got = _try(keys)
+                if got:
+                    best = keys[:got]
     env.em.set_state(start)
     env.data.update_ram()
     if not best:
@@ -223,9 +235,9 @@ def _collect_ice_orb(session: ControllerSession, *, label: str, limit: int = 90)
 def play_ice_snake_to_ice_fast(session: ControllerSession) -> SuperMetroidState:
     """Ice Snake (``0xA8B9``) -> Ice Beam collect (``0xA890``) via TAS-style right jumps.
 
-    Skips the left snake ladder completely: climbs the right column directly to
-    the mid-shelf (``y=507``), wall-kicks + mid-air morphs into the ``y=377``
-    tunnel, crosses into Ice Beam Room, collects Ice Beam, and closes the
+    Skips the left snake ladder completely: climbs the right column directly into
+    the ``y=377`` tunnel in one continuous search (with 2-leg fallback), crosses
+    into Ice Beam Room carrying ``RIGHT+B``, collects Ice Beam, and closes the
     message box while holding ``LEFT+B``.
     """
     label = "ice_snake_to_ice_fast"
@@ -234,96 +246,108 @@ def play_ice_snake_to_ice_fast(session: ControllerSession) -> SuperMetroidState:
     if int(session.state.selected_item) != 0:
         select_weapon(session, 0)
 
-    # Leg 1a: floor ~(216, 651) -> morph onto bx=13 ledge (213, 551) -> mid-shelf (204, 507)
-    midshelf_spec = BeamSpec(
+    # Leg 1: continuous climb straight from floor ~(216, 651) up right column into y=377 tunnel.
+    climb_spec = BeamSpec(
         room=ROOM_ICE_SNAKE,
-        guide=((216, 651), (201, 595), (213, 551), (213, 544), (204, 507)),
-        chords=_CHORDS_SHELF,
+        guide=(
+            (int(session.state.samus_x), int(session.state.samus_y)),
+            (216, 651), (201, 595), (213, 551), (204, 507),
+            (197, 426), (204, 376), (240, 377),
+        ),
+        chords=tuple(dict.fromkeys(_CHORDS_SHELF + _CHORDS_TUNNEL_UP)),
         goal="region",
-        goal_x=(192, 216),
-        goal_y=(504, 512),
-        goal_grounded=True,
+        goal_x=(220, 280),
+        goal_y=(372, 382),
         chunk=2,
-        width=260,
-        per_cell=26,
+        width=360,
+        per_cell=34,
         tube=44.0,
-        max_frames=140,
-        extra_frames=6,
+        max_frames=160,
+        extra_frames=4,
         no_damage=True,
+        max_drop=96,
+        miss_cost=18.0,
+        footing_quota=0.25,
+        watch=((_ADDR_VY, 1),),
+        reward=((_ADDR_POSE, 1, 49, 25.0), (_ADDR_POSE, 1, 29, 60.0), (_ADDR_POSE, 1, 30, 80.0)),
     )
     try:
-        play_beam(session, midshelf_spec, label=f"{label}_midshelf")
+        play_beam(session, climb_spec, label=f"{label}_climb")
     except TimeoutError:
+        # 2-leg fallback (midshelf -> tunnel) for unusual entry positions.
         from dataclasses import replace as _dc_replace
 
+        midshelf_spec = BeamSpec(
+            room=ROOM_ICE_SNAKE,
+            guide=((int(session.state.samus_x), 651), (216, 651), (201, 595), (213, 551), (213, 544), (204, 507)),
+            chords=_CHORDS_SHELF,
+            goal="region",
+            goal_x=(192, 216),
+            goal_y=(504, 512),
+            goal_grounded=True,
+            chunk=2,
+            width=360,
+            per_cell=32,
+            tube=64.0,
+            max_frames=180,
+            extra_frames=6,
+            no_damage=False,
+            energy_weight=15.0,
+        )
+        play_beam(session, midshelf_spec, label=f"{label}_midshelf_fb")
         play_beam(
             session,
-            _dc_replace(
-                midshelf_spec,
-                guide=((int(session.state.samus_x), 651), (216, 651), (201, 595), (213, 551), (213, 544), (204, 507)),
-                width=400,
-                per_cell=34,
-                tube=72.0,
-                max_frames=200,
-                no_damage=False,
-                energy_weight=15.0,
+            BeamSpec(
+                room=ROOM_ICE_SNAKE,
+                guide=((204, 507), (197, 426), (204, 376), (240, 377)),
+                chords=_CHORDS_TUNNEL_UP,
+                goal="region",
+                goal_x=(220, 280),
+                goal_y=(372, 382),
+                chunk=2,
+                width=300,
+                per_cell=30,
+                tube=36.0,
+                max_frames=140,
+                extra_frames=6,
+                no_damage=True,
+                watch=((_ADDR_VY, 1),),
+                reward=((_ADDR_POSE, 1, 49, 25.0), (_ADDR_POSE, 1, 29, 60.0), (_ADDR_POSE, 1, 30, 80.0)),
             ),
-            label=f"{label}_midshelf_wide",
+            label=f"{label}_tunnel_fb",
         )
 
-    # Leg 1b: mid-shelf (204, 507) -> wall-kick off x=192 + mid-air morph into tunnel (y=377)
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_ICE_SNAKE,
-            guide=((204, 507), (197, 426), (204, 376), (240, 377)),
-            chords=_CHORDS_TUNNEL_UP,
-            goal="region",
-            goal_x=(220, 280),
-            goal_y=(372, 382),
-            chunk=2,
-            width=300,
-            per_cell=30,
-            tube=36.0,
-            max_frames=140,
-            extra_frames=6,
-            no_damage=True,
-            watch=((_ADDR_VY, 1),),
-            reward=((_ADDR_POSE, 1, 49, 25.0), (_ADDR_POSE, 1, 29, 60.0), (_ADDR_POSE, 1, 30, 80.0)),
-        ),
-        label=f"{label}_tunnel",
-    )
-
-    # Roll right through the 1-tile tunnel to x >= 290 (safe before the mouth Sova).
+    # Roll right through the 1-tile tunnel to x >= 292 (safe before the mouth Sova).
     for _ in range(55):
-        if int(session.state.samus_x) >= 290 or int(session.state.room_id) != ROOM_ICE_SNAKE:
+        if int(session.state.samus_x) >= 292 or int(session.state.room_id) != ROOM_ICE_SNAKE:
             break
         hold(session, 1, "RIGHT", reason=f"{label}_tunnel_roll")
 
-    # Leg 2: exit tunnel, cross gap (may take one Sova hit if it blocks the mouth), open Ice door.
+    # Leg 2: exit tunnel, cross gap, open Ice door, carrying RIGHT+B into Ice Room.
     cap_ice_door = block_addr(480, 368, 32)
-    play_door_leg(
+    _play_door_carry(
         session,
-        (
-            BeamSpec(
-                room=ROOM_ICE_SNAKE,
-                guide=((290, 377), (320, 377), (332, 385), (390, 385), (450, 395), (492, 395)),
-                chords=_CHORDS_SNAKE_TO_ICE,
-                goal="door",
-                goal_x=(468, 512),
-                goal_y=(350, 415),
-                chunk=3,
-                width=200,
-                per_cell=20,
-                tube=88.0,
-                max_frames=240,
-                max_damage=30,
-                energy_weight=8.0,
-                **cap_open(cap_ice_door),
-            ),
+        BeamSpec(
+            room=ROOM_ICE_SNAKE,
+            guide=((int(session.state.samus_x), 377), (324, 377), (344, 385), (410, 385), (455, 395), (492, 395)),
+            chords=_CHORDS_SNAKE_TO_ICE,
+            goal="door",
+            goal_x=(468, 512),
+            goal_y=(350, 415),
+            chunk=2,
+            width=220,
+            per_cell=22,
+            tube=88.0,
+            max_frames=240,
+            extra_frames=4,
+            max_damage=30,
+            energy_weight=8.0,
+            **cap_open(cap_ice_door),
         ),
         ROOM_ICE,
+        held=("RIGHT", "B"),
         label=f"{label}_door",
+        keep=12,
     )
 
     # Leg 3: collect Ice Beam and close the forced message box while holding LEFT+B.
@@ -349,35 +373,50 @@ def play_ice_to_snake_fast(session: ControllerSession) -> SuperMetroidState:
             wait_message(session, label=f"{label}_message", held=("LEFT", "B"))
 
     cap_ice = block_addr(16, 112, 16)
-    return _play_door_carry(
-        session,
-        BeamSpec(
-            room=ROOM_ICE,
-            guide=((187, 139), (100, 139), (18, 139)),
-            chords=_CHORDS_ICE_OUT,
-            goal="door",
-            goal_x=(0, 38),
-            goal_y=(110, 160),
-            chunk=3,
-            width=120,
-            per_cell=20,
-            tube=48.0,
-            max_frames=160,
-            extra_frames=12,
-            speed_weight=20.0,
-            watch=((_ADDR_PROJECTILES, 1), (_ADDR_VX, 1)),
-            reward=(
-                (cap_ice, 4096, 8, 120.0),
-                (cap_ice, 4096, 0, 120.0),
-                (_ADDR_VX, 1, 2, 60.0),
-            ),
+    ice_out_spec = BeamSpec(
+        room=ROOM_ICE,
+        guide=((int(session.state.samus_x), 139), (100, 139), (18, 139)),
+        chords=_CHORDS_ICE_OUT,
+        goal="door",
+        goal_x=(0, 38),
+        goal_y=(110, 160),
+        chunk=3,
+        width=120,
+        per_cell=20,
+        tube=48.0,
+        max_frames=160,
+        extra_frames=12,
+        speed_weight=20.0,
+        watch=((_ADDR_PROJECTILES, 1), (_ADDR_VX, 1)),
+        reward=(
+            (cap_ice, 4096, 8, 120.0),
+            (cap_ice, 4096, 0, 120.0),
+            (_ADDR_VX, 1, 2, 60.0),
         ),
-        ROOM_ICE_SNAKE,
-        held=("LEFT", "B"),
-        label=label,
-        keep=24,
-        ready=lambda trial: read_wram_u16(trial.env, _ADDR_VX) >= 1,
     )
+    try:
+        return _play_door_carry(
+            session,
+            ice_out_spec,
+            ROOM_ICE_SNAKE,
+            held=("LEFT", "B"),
+            label=label,
+            keep=24,
+            ready=lambda trial: (
+                read_wram_u16(trial.env, _ADDR_VX) >= 2
+                and read_wram_u16(trial.env, _ADDR_Y) >= 390
+            ),
+        )
+    except TimeoutError:
+        return _play_door_carry(
+            session,
+            ice_out_spec,
+            ROOM_ICE_SNAKE,
+            held=("LEFT", "B"),
+            label=f"{label}_fb",
+            keep=24,
+            ready=lambda trial: read_wram_u16(trial.env, _ADDR_VX) >= 1,
+        )
 
 
 def play_ice_snake_to_acid_fast(session: ControllerSession) -> SuperMetroidState:
@@ -392,7 +431,7 @@ def play_ice_snake_to_acid_fast(session: ControllerSession) -> SuperMetroidState
         session,
         BeamSpec(
             room=ROOM_ICE_SNAKE,
-            guide=((472, 395), (380, 365), (320, 377), (206, 377)),
+            guide=((int(session.state.samus_x), int(session.state.samus_y)), (380, 365), (320, 377), (206, 377)),
             chords=_CHORDS_SNAKE_TUNNEL_BACK,
             goal="region",
             goal_x=(198, 224),
@@ -451,9 +490,19 @@ def _race_tripper_mockball_through_gate(session: ControllerSession, *, label: st
                 break
             hold(session, 1, "RIGHT", reason=f"{label}_clear_tripper1")
         t1_wait = 0
+        prev_t1 = _u16(env, _ADDR_TRIPPER0_X + 64)
+        stale = 0
         while _u16(env, _ADDR_TRIPPER0_X + 64) > 265 and t1_wait < 120:
             hold(session, 1, reason=f"{label}_wait_tripper1")
             t1_wait += 1
+            cur_t1 = _u16(env, _ADDR_TRIPPER0_X + 64)
+            if cur_t1 == prev_t1:
+                stale += 1
+                if stale >= 6:
+                    break
+            else:
+                stale = 0
+                prev_t1 = cur_t1
         if t1_wait:
             print(f"[{label}] Tripper-1 clearance wait {t1_wait}f (avoiding left-edge abduction)", flush=True)
     # Tap LEFT gently so momentum never carries Samus off col 19 (x<304).
@@ -464,8 +513,20 @@ def _race_tripper_mockball_through_gate(session: ControllerSession, *, label: st
         if int(session.state.samus_x) <= 306:
             break
         hold(session, 2, reason=f"{label}_align_brake")
+    # Settle residual running momentum before turning right so face_right doesn't overshoot x>308.
+    for _ in range(10):
+        if int(session.state.pose) in (1, 2, 9, 10, 137, 138):
+            break
+        hold(session, 1, reason=f"{label}_align_settle")
+    for _ in range(20):
+        if int(session.state.samus_x) <= 307:
+            break
+        hold(session, 1, "LEFT", reason=f"{label}_align_left2")
+        if int(session.state.samus_x) <= 307:
+            break
+        hold(session, 2, reason=f"{label}_align_brake2")
     for _ in range(12):
-        if int(session.state.samus_x) >= 305 and int(session.state.pose) in (1, 9) and int(session.state.facing) == 8:
+        if int(session.state.samus_x) >= 305 and int(session.state.pose) in (1, 9, 11) and int(session.state.facing) == 8:
             break
         hold(session, 1, "RIGHT", reason=f"{label}_face_right")
 
@@ -509,23 +570,27 @@ def _race_tripper_mockball_through_gate(session: ControllerSession, *, label: st
 
     # Stage 2: race mockball jump/morph timings across the candidate sync waits,
     # carrying RIGHT through the door and verifying Samus clears x >= 1048 under the closing gate.
+    # Snapshot each wait_f state once and reject non-morphed door entries before stepping the 260f transition.
     best: tuple[int, list[np.ndarray], tuple] | None = None
-    for _, wait_f, best_rf, s0 in sprint_windows[:12]:
-        if best is not None and wait_f > best[2][0] + 10:
+    for vx_max, wait_f, best_rf, s0 in sprint_windows[:12]:
+        if best is not None and wait_f > best[2][0] + 6:
             break
-        for run_f in range(max(20, best_rf - 4), best_rf + 2):
+        if vx_max < 1.68 or best_rf < 24:
+            continue
+        env.em.set_state(start)
+        for _ in range(wait_f):
+            _step_raw(env, idle)
+        st_w = env.em.get_state()
+        for run_f in range(max(24, best_rf - 3), best_rf + 2):
             for jmp_f in (2, 3):
                 for air_f in range(8, 16):
-                    env.em.set_state(start)
-                    acts: list[np.ndarray] = []
-                    for _ in range(wait_f):
-                        _step_raw(env, idle)
-                        acts.append(idle)
+                    env.em.set_state(st_w)
+                    tail: list[np.ndarray] = []
                     ok = True
                     for f in range(run_f):
                         act = r_b_x if f in (8, 9, run_f - 4, run_f - 3) else r_b
                         _step_raw(env, act)
-                        acts.append(act)
+                        tail.append(act)
                         if _u16(env, _ADDR_Y) > 144 or _u16(env, _ADDR_ROOM) != ROOM_ICE_ACID:
                             ok = False
                             break
@@ -533,29 +598,29 @@ def _race_tripper_mockball_through_gate(session: ControllerSession, *, label: st
                         continue
                     for _ in range(jmp_f):
                         _step_raw(env, r_b_a)
-                        acts.append(r_b_a)
+                        tail.append(r_b_a)
                     for _ in range(air_f):
                         _step_raw(env, r_b)
-                        acts.append(r_b)
+                        tail.append(r_b)
                     # Textbook mockball unspin -> release -> air-morph before landing.
                     for act in (d_only, a_only, r_d):
                         _step_raw(env, act)
-                        acts.append(act)
+                        tail.append(act)
                     door = False
                     for _ in range(36):
                         _step_raw(env, r_only)
-                        acts.append(r_only)
+                        tail.append(r_only)
                         if _u16(env, _ADDR_GS) in (9, 10, 11):
                             door = True
                             break
                         if _u16(env, _ADDR_Y) > 170 or _u16(env, _ADDR_ROOM) != ROOM_ICE_ACID:
                             break
-                    if not door:
+                    if not door or _u16(env, _ADDR_POSE) != 30:
                         continue
                     settled = False
                     for _ in range(260):
                         _step_raw(env, r_only)
-                        acts.append(r_only)
+                        tail.append(r_only)
                         if _u16(env, _ADDR_ROOM) == ROOM_ICE_GATE and _u16(env, _ADDR_GS) == 8:
                             settled = True
                             break
@@ -566,13 +631,17 @@ def _race_tripper_mockball_through_gate(session: ControllerSession, *, label: st
                         continue
                     for gf in range(1, 52):
                         _step_raw(env, r_only)
-                        acts.append(r_only)
+                        tail.append(r_only)
                         if _u16(env, _ADDR_Y) > 675:
                             break
                         if _u16(env, _ADDR_X) >= 1048:
-                            total = len(acts)
+                            total = wait_f + len(tail)
                             if best is None or total < best[0]:
-                                best = (total, acts, (wait_f, s0, run_f, jmp_f, air_f, entry_vx, gf))
+                                best = (
+                                    total,
+                                    [idle] * wait_f + tail,
+                                    (wait_f, s0, run_f, jmp_f, air_f, entry_vx, gf),
+                                )
                             break
         if best is not None:
             break
@@ -610,22 +679,23 @@ def play_ice_acid_to_gate_mockball(
     if int(session.state.selected_item) != 0:
         select_weapon(session, 0)
 
-    # Cross Acid standing to Pillar 2 (x=304..314, solid ground).
+    # Cross Acid standing to Pillar 2 (x=304..312, solid ground) as fast as possible
+    # so Tripper 0 wakes earlier and Pillar 2 alignment needs minimal adjustment.
     play_beam(
         session,
         BeamSpec(
             room=ROOM_ICE_ACID,
-            guide=((39, 139), (150, 115), (200, 139), (260, 139), (306, 139)),
+            guide=((int(session.state.samus_x), 139), (150, 115), (200, 139), (260, 139), (306, 139)),
             chords=_CHORDS_ACID_STAND,
             goal="region",
-            goal_x=(304, 314),
+            goal_x=(304, 312),
             goal_y=(135, 143),
             goal_grounded=True,
             chunk=3,
             width=220,
             per_cell=18,
             tube=84.0,
-            max_frames=240,
+            max_frames=200,
             extra_frames=6,
             no_damage=True,
         ),
@@ -639,7 +709,7 @@ def play_ice_acid_to_gate_mockball(
 def play_ice_gate_run_to_business(
     session: ControllerSession, *, label: str = "ice_gate_run_to_business"
 ) -> SuperMetroidState:
-    """Past the gate (x >= 1048): unmorph and Speed Boost right to Business Center."""
+    """Past the gate (x >= 1048): unmorph and dash right to Business Center."""
     require_room(session, ROOM_ICE_GATE, label)
     cap_gate_biz = block_addr(1760, 624, 112)
     return play_door_leg(
@@ -647,17 +717,18 @@ def play_ice_gate_run_to_business(
         (
             BeamSpec(
                 room=ROOM_ICE_GATE,
-                guide=((1048, 665), (1075, 651), (1400, 651), (1774, 651)),
+                guide=((int(session.state.samus_x), int(session.state.samus_y)), (1075, 651), (1400, 651), (1774, 651)),
                 chords=_CHORDS_GATE_RUN,
                 goal="door",
                 goal_x=(1745, 1792),
                 goal_y=(610, 670),
-                chunk=4,
-                width=120,
+                chunk=3,
+                width=140,
                 per_cell=16,
                 tube=64.0,
                 speed_weight=16.0,
-                max_frames=260,
+                max_frames=240,
+                extra_frames=4,
                 no_damage=True,
                 **cap_open(cap_gate_biz),
             ),

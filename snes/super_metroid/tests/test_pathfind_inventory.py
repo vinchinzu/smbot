@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -14,13 +15,19 @@ from super_metroid.ram import FACING_LEFT, GameplayPhase, parse_state
 from super_metroid.rooms.pathfind import (
     GuideLeg,
     InventoryCaps,
+    _build_physics_grid,
     _compress_path,
+    _dijkstra_grid,
     _grid_path,
     _nearest_open,
     build_guide_legs,
     clip_and_bts_from_wram,
+    compute_distance_field,
     grid_path_inventory,
     inventory_caps_from_state,
+    is_grounded_tile,
+    snap_split_point_to_ground,
+    split_long_guide_legs,
 )
 from super_metroid.routes.skills import beam, door_exit, race
 
@@ -172,17 +179,18 @@ def test_extensions_5_and_d_inherit_anchor_traversability() -> None:
     bts_solid[3, 5] = 0xFF
     assert grid_path_inventory(clip_solid, (2, 4), (7, 4), bts=bts_solid, caps=InventoryCaps(morph=True)) is None
 
-    # Door cap (0xC bts=0x40) with vertical extensions (0xD) is shootable
-    clip_door, bts_door = _open_box(10, 7)
-    clip_door[1:6, 5] = 0x8
-    clip_door[2, 5] = 0xC
-    bts_door[2, 5] = 0x40
-    clip_door[3, 5] = 0xD
-    bts_door[3, 5] = 0xFF  # -1 -> (5, 2)
-    clip_door[4, 5] = 0xD
-    bts_door[4, 5] = 0xFE  # -2 -> (5, 2)
-    ok_door = grid_path_inventory(clip_door, (2, 4), (7, 4), bts=bts_door, caps=InventoryCaps())
-    assert ok_door is not None
+    # Door cap (0xC bts=0x40 and locked/Bomb-Torizo cap bts=0x44) with vertical extensions (0xD) is shootable
+    for cap_bts in (0x40, 0x44):
+        clip_door, bts_door = _open_box(10, 7)
+        clip_door[1:6, 5] = 0x8
+        clip_door[2, 5] = 0xC
+        bts_door[2, 5] = cap_bts
+        clip_door[3, 5] = 0xD
+        bts_door[3, 5] = 0xFF  # -1 -> (5, 2)
+        clip_door[4, 5] = 0xD
+        bts_door[4, 5] = 0xFE  # -2 -> (5, 2)
+        ok_door = grid_path_inventory(clip_door, (2, 4), (7, 4), bts=bts_door, caps=InventoryCaps())
+        assert ok_door is not None
 
 
 @pytest.mark.parametrize(
@@ -295,6 +303,289 @@ def test_build_guide_legs_splits_up_then_down_and_down_then_up() -> None:
     clip_c, bts_c = _open_box(6, 12)
     legs_c = build_guide_legs(clip_c, (2 * 16 + 8, 10 * 16 + 8), (2 * 16 + 8, 2 * 16 + 8), bts=bts_c)
     assert len(legs_c) == 1 and legs_c[0].ascending is True
+
+
+def test_gravity_ground_hugging_over_flat_floor_and_cliff() -> None:
+    """Without Space Jump, Dijkstra drops off a high ledge, hugs the floor, and climbs the cliff wall."""
+    # 32x16 room: floor solid at y=15 (ground air at y=14), left ledge at y=6 (x=1..4), right cliff at x=25..30, y=6..14
+    clip, bts = _open_box(32, 16)
+    clip[6, 1:5] = 0x8       # left ledge top is y=5 (air_height=9 above y=14!)
+    clip[6:15, 25:31] = 0x8  # right cliff wall at x=25, top is y=5
+
+    start = (2, 5)
+    target = (27, 5)
+    path = grid_path_inventory(clip, start, target, bts=bts, caps=InventoryCaps())
+    assert path is not None
+    # Must drop down onto the floor (y=14) across the open chasm (x=8..22), never float horizontally at y=5
+    mid_chasm = [y for x, y in path if 8 <= x <= 22]
+    assert mid_chasm and all(y == 14 for y in mid_chasm)
+    # Must climb up right along the cliff wall (x in 23..24) rather than in open air
+    climb_xs = [x for x, y in path if x >= 15 and 6 <= y <= 13]
+    assert climb_xs and all(x in (23, 24) for x in climb_xs)
+
+    legs = build_guide_legs(clip, (2 * 16 + 8, 5 * 16 + 8), (27 * 16 + 8, 5 * 16 + 8), bts=bts, caps=InventoryCaps())
+    assert len(legs) == 2
+    assert legs[0].ascending is False
+    assert legs[0].needs_wall_jump is False
+    assert legs[1].ascending is True
+    assert legs[1].needs_wall_jump is True
+    # Handoff at base of cliff is grounded!
+    hx, hy = legs[0].guide[-1]
+    assert is_grounded_tile(clip, bts, hx // 16, hy // 16)
+
+
+def test_falling_vs_open_air_climb_vs_wall_climb_and_hi_jump() -> None:
+    """Falling down a shaft is cheap, climbing open mid-air routes to walls, and Hi-Jump raises jump reach."""
+    # Wide tall room (22x16): center x=11 is far from side walls x=0 and x=21
+    clip, bts = _open_box(22, 16)
+    top_px = (11 * 16 + 8, 2 * 16 + 8)
+    bot_px = (11 * 16 + 8, 14 * 16 + 8)
+
+    # Falling straight down open center is cheap (~12 tiles * 1.0)
+    df_down, _, _ = compute_distance_field(clip, bot_px, bts=bts, caps=InventoryCaps())
+    df_up, _, _ = compute_distance_field(clip, top_px, bts=bts, caps=InventoryCaps())
+    fall_cost = float(df_down[2, 11])
+    climb_cost = float(df_up[14, 11])
+    assert fall_cost == pytest.approx(12.0, abs=0.05)
+    assert climb_cost > fall_cost * 3.0
+
+    # Falling path goes straight down x=11; climbing path detours to wall (x<=2 or x>=19) to wall-jump
+    path_down = grid_path_inventory(clip, (11, 2), (11, 14), bts=bts, caps=InventoryCaps())
+    assert path_down is not None
+    assert all(x == 11 for x, _y in path_down)
+
+    # Put a solid ceiling ledge at top-left so wall-climb reaches (2, 2) easily
+    clip_w, bts_w = _open_box(22, 16)
+    path_up = grid_path_inventory(clip_w, (11, 14), (2, 2), bts=bts_w, caps=InventoryCaps())
+    assert path_up is not None
+    # Walks along the ground (y=14) to the left wall before climbing up along x=1..2
+    assert any(x <= 2 and y == 14 for x, y in path_up)
+    legs_up = build_guide_legs(clip_w, (11 * 16 + 8, 14 * 16 + 8), (2 * 16 + 8, 2 * 16 + 8), bts=bts_w)
+    assert any(leg.ascending and leg.needs_wall_jump for leg in legs_up)
+
+    # 6-tile cliff: exceeds base jump (5 tiles -> needs_wall_jump=True) but within Hi-Jump (7 tiles -> False)
+    clip_hj, bts_hj = _open_box(14, 12)
+    clip_hj[5:11, 8:13] = 0x8  # cliff top at y=4, floor at y=10 -> 6-tile climb (96px)
+    legs_base = build_guide_legs(
+        clip_hj, (3 * 16 + 8, 10 * 16 + 8), (10 * 16 + 8, 4 * 16 + 8), bts=bts_hj, caps=InventoryCaps(hi_jump=False),
+    )
+    legs_hi = build_guide_legs(
+        clip_hj, (3 * 16 + 8, 10 * 16 + 8), (10 * 16 + 8, 4 * 16 + 8), bts=bts_hj, caps=InventoryCaps(hi_jump=True),
+    )
+    assert len(legs_base) == 1 and legs_base[0].needs_wall_jump is True
+    assert len(legs_hi) == 1 and legs_hi[0].needs_wall_jump is False
+
+
+def test_space_jump_allows_direct_midair_paths_without_wall_jump() -> None:
+    """With Space Jump, Dijkstra flies directly across high open air and sets needs_wall_jump=False."""
+    clip, bts = _open_box(32, 16)
+    clip[6, 1:5] = 0x8       # left ledge (y=5)
+    clip[6:15, 25:31] = 0x8  # right cliff (y=5)
+
+    caps_sj = InventoryCaps(space_jump=True)
+    path = grid_path_inventory(clip, (2, 5), (27, 5), bts=bts, caps=caps_sj)
+    assert path is not None
+    # Flies directly across at y=5 without dropping to the floor (y=14)
+    assert all(y <= 6 for _x, y in path)
+
+    legs = build_guide_legs(clip, (2 * 16 + 8, 5 * 16 + 8), (27 * 16 + 8, 5 * 16 + 8), bts=bts, caps=caps_sj)
+    assert all(not leg.needs_wall_jump for leg in legs)
+
+    # Tall shaft climb with Space Jump also sets needs_wall_jump=False
+    clip_s, bts_s = _open_box(22, 16)
+    legs_s = build_guide_legs(
+        clip_s, (11 * 16 + 8, 14 * 16 + 8), (11 * 16 + 8, 2 * 16 + 8), bts=bts_s, caps=caps_sj,
+    )
+    assert len(legs_s) == 1
+    assert legs_s[0].ascending is True
+    assert legs_s[0].needs_wall_jump is False
+
+
+def test_wall_climb_overhang_and_ceiling_slope_penalty_prefers_open_chimney() -> None:
+    """Wall-climb tiles under solid overhangs or ceiling slopes incur +3.0 cost so open chimneys win."""
+    # Two parallel tall chimneys separated by a central wall (2-tile standing corridor at bottom y=13..14):
+    # Left chimney (cols 1..4) has 3 ceiling-slope overhangs; right chimney (cols 10..13) is clear.
+    clip, bts = _open_box(15, 16)
+    clip[3:13, 5:10] = 0x8  # central pillar separating left chimney (x=1..4) and right chimney (x=10..13)
+    # Place ceiling slopes (clip=0x1, bts=0x80) across the left chimney at rows 5, 8, 11.
+    for r in (5, 8, 11):
+        clip[r, 1:5] = 0x1
+        bts[r, 1:5] = 0x80  # ceiling slope
+
+    grid = _build_physics_grid(clip, bts, InventoryCaps(), allow_spikes=False)
+    # Directly 1-2 rows below a ceiling slope in wall-climb air gets +3.0 penalty vs matching clear chimney tile.
+    assert grid.step_cost[6, 4] == pytest.approx(grid.step_cost[6, 10] + 3.0, abs=0.05)
+    assert grid.step_cost[7, 4] == pytest.approx(grid.step_cost[7, 10] + 3.0, abs=0.05)
+    # Floor slopes (bts & 0x80 == 0) must NOT trigger the overhang penalty.
+    clip_fl, bts_fl = clip.copy(), bts.copy()
+    bts_fl[5, 4] = 0x12
+    bts_fl[5, 3] = 0x12
+    grid_fl = _build_physics_grid(clip_fl, bts_fl, InventoryCaps(), allow_spikes=False)
+    assert grid_fl.step_cost[6, 4] < grid.step_cost[6, 4]
+
+    # Starting centered at bottom (7, 14) climbing to centered top (7, 2): prefers clear right chimney (x >= 10)!
+    path = grid_path_inventory(clip, (7, 14), (7, 2), bts=bts, caps=InventoryCaps())
+    assert path is not None
+    mid_climb_xs = [x for x, y in path if 4 <= y <= 11]
+    assert mid_climb_xs and all(x >= 10 for x in mid_climb_xs)
+
+    # Purely additive: a tile under an overhang remains reachable when it is the only route.
+    clip_only = clip.copy()
+    clip_only[6, 10:14] = 0x8  # seal off right chimney
+    path_only = grid_path_inventory(clip_only, (7, 14), (7, 2), bts=bts, caps=InventoryCaps())
+    assert path_only is not None and path_only[-1] == (7, 2)
+
+
+def test_guide_leg_speed_booster_and_grapple_flags() -> None:
+    clip, bts = _open_box(10, 6)
+    clip[1:5, 5] = 0x8
+    clip[3:5, 5] = 0xC
+    bts[3:5, 5] = 0x0C  # speed booster block
+    legs_spd = build_guide_legs(
+        clip, (2 * 16 + 8, 4 * 16 + 8), (7 * 16 + 8, 4 * 16 + 8),
+        bts=bts, caps=InventoryCaps(speed_booster=True),
+    )
+    assert len(legs_spd) == 1
+    assert legs_spd[0].needs_speed_booster is True
+    assert legs_spd[0].needs_grapple is False
+
+    clip[3:5, 5] = 0xE
+    bts[3:5, 5] = 0x00  # breakable grapple block
+    legs_grp = build_guide_legs(
+        clip, (2 * 16 + 8, 4 * 16 + 8), (7 * 16 + 8, 4 * 16 + 8),
+        bts=bts, caps=InventoryCaps(grapple=True),
+    )
+    assert len(legs_grp) == 1
+    assert legs_grp[0].needs_grapple is True
+    assert legs_grp[0].needs_speed_booster is False
+
+
+def test_grounded_helpers_and_split_long_guide_legs() -> None:
+    clip, bts = _open_box(40, 14)
+    # Floor slope at (5, 11) (bts=0x12) and ceiling slope at (5, 3) (bts=0x80)
+    clip[11, 5] = 0x1
+    bts[11, 5] = 0x12
+    clip[3, 5] = 0x1
+    bts[3, 5] = 0x80
+    # 1-tile morph tunnel at (10, 12) with solid above (10, 11) and below (10, 13)
+    clip[11, 10] = 0x8
+
+    assert is_grounded_tile(clip, bts, 2, 12) is True   # above y=13 solid floor
+    assert is_grounded_tile(clip, bts, 2, 8) is False   # mid-air
+    assert is_grounded_tile(clip, bts, 0, 12) is False  # solid wall
+    assert is_grounded_tile(clip, bts, 5, 11) is True   # floor slope
+    assert is_grounded_tile(clip, bts, 5, 3) is False   # ceiling slope in air
+    assert is_grounded_tile(clip, bts, 10, 12, caps=InventoryCaps(morph=False)) is False
+    assert is_grounded_tile(clip, bts, 10, 12, caps=InventoryCaps(morph=True)) is True
+
+    # snap_split_point_to_ground avoids mid-air waypoint idx=2 and snaps to grounded idx=1 or idx=3
+    pts = (
+        (2 * 16 + 8, 12 * 16 + 8),   # 0: grounded
+        (12 * 16 + 8, 12 * 16 + 8),  # 1: grounded
+        (18 * 16 + 8, 5 * 16 + 8),   # 2: mid-air!
+        (24 * 16 + 8, 12 * 16 + 8),  # 3: grounded
+        (35 * 16 + 8, 12 * 16 + 8),  # 4: grounded
+    )
+    snapped = snap_split_point_to_ground(clip, bts, pts, 2)
+    assert snapped in (1, 3)
+    assert is_grounded_tile(clip, bts, pts[snapped][0] // 16, pts[snapped][1] // 16)
+
+    # split_long_guide_legs splits a long run + climb at the grounded base of the climb
+    long_leg = GuideLeg(
+        guide=(
+            (2 * 16 + 8, 12 * 16 + 8),
+            (30 * 16 + 8, 12 * 16 + 8),  # grounded cliff base, ~448px from start
+            (30 * 16 + 8, 6 * 16 + 8),   # mid-air on climb
+            (30 * 16 + 8, 2 * 16 + 8),   # top of climb
+        ),
+        ascending=True,
+        needs_morph=False,
+        needs_bomb=False,
+        needs_shoot=False,
+        needs_power_bomb=False,
+        needs_super=False,
+        goal_x=(30 * 16 - 16, 30 * 16 + 32),
+        goal_y=(2 * 16 - 16, 2 * 16 + 32),
+        needs_wall_jump=True,
+    )
+    split = split_long_guide_legs(clip, bts, [long_leg], max_arc_px=500.0)
+    assert len(split) == 2
+    assert split[0].ascending is False
+    assert split[0].needs_wall_jump is False
+    assert split[0].guide[-1] == (30 * 16 + 8, 12 * 16 + 8)
+    assert is_grounded_tile(clip, bts, split[0].guide[-1][0] // 16, split[0].guide[-1][1] // 16)
+    assert split[1].ascending is True
+    assert split[1].needs_wall_jump is True
+    assert split[1].goal_x == long_leg.goal_x and split[1].goal_y == long_leg.goal_y
+
+
+def test_compute_distance_field_accuracy_and_monotonicity() -> None:
+    """compute_distance_field matches forward Dijkstra exactly and decreases monotonically along paths."""
+    clip, bts = _open_box(24, 14)
+    # Build a cliff + sealed pocket
+    clip[6:13, 12:15] = 0x8  # wall/pillar in middle (open across top y=1..5)
+    clip[1:13, 20] = 0x8     # seals off x=21..22 as unreachable
+
+    caps = InventoryCaps()
+    target_px = (18 * 16 + 8, 12 * 16 + 8)
+    dist_grid, traversable, req = compute_distance_field(clip, target_px, bts=bts, caps=caps)
+    assert dist_grid.shape == clip.shape and dist_grid.dtype == np.float32
+    assert traversable.shape == clip.shape and req.shape == clip.shape
+    assert dist_grid[12, 18] == pytest.approx(0.0)
+    assert np.isinf(dist_grid[0, 0])    # solid border
+    assert np.isinf(dist_grid[12, 21])  # sealed unreachable pocket
+
+    grid = _build_physics_grid(clip, bts, caps, False)
+    for start_blk in ((2, 12), (2, 3), (11, 12), (16, 2)):
+        path = _dijkstra_grid(grid.traversable, grid.step_cost, start_blk, (18, 12), fall_cost=grid.fall_cost)
+        assert path is not None
+        fwd_cost = sum(
+            float(grid.fall_cost[y1, x1] if y1 > y0 else grid.step_cost[y1, x1])
+            for (x0, y0), (x1, y1) in zip(path, path[1:])
+        )
+        assert float(dist_grid[start_blk[1], start_blk[0]]) == pytest.approx(fwd_cost, rel=1e-4, abs=1e-3)
+        # Strictly monotonically decreasing along the optimal path
+        for (x0, y0), (x1, y1) in zip(path, path[1:]):
+            assert float(dist_grid[y1, x1]) < float(dist_grid[y0, x0])
+
+
+@pytest.mark.rom
+def test_rom_landing_site_ground_hugging_and_spire_wall_jump() -> None:
+    """Live ROM verification: Landing Site n2->n4 and n5->n4 hug the floor and flag needs_wall_jump."""
+    root = Path(__file__).resolve().parents[3]
+    rom_path = root / "roms" / "maprando" / "seed_1" / "maprando_basic_seed1.sfc"
+    state_path = root / "roms" / "maprando" / "seed_1" / "boot_landing.state"
+    if not (rom_path.is_file() and state_path.is_file()):
+        pytest.skip("roms/maprando/seed_1 ROM or state not present")
+
+    from retro_harness.env import read_state_bytes
+    from super_metroid import ram
+    from super_metroid.dev.common import make_maprando_env
+
+    env = make_maprando_env(rom_path, skip_dsp=True)
+    try:
+        env.reset()
+        env.em.set_state(read_state_bytes(state_path))
+        st = ram.parse_env_state(env)
+        cd = ram.read_room_clipdata(env)
+        caps = inventory_caps_from_state(st)
+    finally:
+        env.close()
+
+    legs_n2 = build_guide_legs(cd.clip, (8, 1160), (2296, 1160), bts=cd.bts, caps=caps, goal_radius_px=24)
+    assert len(legs_n2) >= 2
+    # Approach leg walks on ground (y >= 1192) across the open basin under/past the Gunship (x=1000..1600)
+    basin_ys = [y for leg in legs_n2 for x, y in leg.guide if 1000 <= x <= 1560]
+    assert basin_ys and all(y >= 1192 for y in basin_ys)
+    # Climbing leg up the east spire flags needs_wall_jump=True
+    assert any(leg.ascending and leg.needs_wall_jump for leg in legs_n2)
+
+    legs_n5 = build_guide_legs(cd.clip, (st.samus_x, st.samus_y), (2296, 1160), bts=cd.bts, caps=caps, goal_radius_px=24)
+    assert len(legs_n5) >= 2
+    # Past the Gunship nose (x > 1240) through the spire base (x=1640), path stays grounded at y >= 1192
+    basin_ys_n5 = [y for leg in legs_n5 for x, y in leg.guide if 1256 <= x <= 1640 and leg is legs_n5[0]]
+    assert basin_ys_n5 and all(y >= 1192 for y in basin_ys_n5)
+    assert any(leg.ascending and leg.needs_wall_jump for leg in legs_n5)
 
 
 # ------------------------------------------------------------ beam.py tests

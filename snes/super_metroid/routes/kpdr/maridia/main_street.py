@@ -105,7 +105,7 @@ def play_prkd_main_street_to_fish_tank(session: ControllerSession) -> SuperMetro
 
 
 def play_prkd_fish_tank_to_everest(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 153 (0xD017 -> 0xD0B9): climb west chimney to c12, open west ceiling hatch (c6..9), enter."""
+    """PRKD Row 153 (0xD017 -> 0xD0B9): 0-damage brake-fall, fast c12 climb, freeze fish launchpad into Everest."""
     from super_metroid.routes.controller_common import read_room_tile_type
     from super_metroid.routes.skills.beam import play_beam
 
@@ -114,29 +114,36 @@ def play_prkd_fish_tank_to_everest(session: ControllerSession) -> SuperMetroidSt
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_item_cancel")
 
-    # 1. Single-wall jump up the west chimney right wall (c10 -> c12) onto the c12 ledge (y=107).
-    for _ in range(60):
+    # 1. Brake during entry fall to land cleanly under the west chimney (x~105..120, 0 damage E=140).
+    for f in range(35):
         st = session.state
-        if st.vertical_direction == 0 and st.velocity_y == 0 and st.samus_x >= 76:
+        if st.vertical_direction == 0 and st.velocity_y == 0 and st.samus_y >= 680:
             break
-        hold(session, 1, "RIGHT", "B", reason=f"{label}_approach")
-    if session.state.samus_x > 122:
-        for _ in range(40):
-            if session.state.samus_x <= 108 and session.state.vertical_direction == 0:
+        if f < 5 and st.samus_x < 105:
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_fall_r")
+        elif st.samus_x > 120:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_brake_l")
+        else:
+            hold(session, 1, reason=f"{label}_fall")
+    if session.state.samus_x > 125:
+        for _ in range(30):
+            if session.state.samus_x <= 112 and session.state.vertical_direction == 0:
                 break
             hold(session, 1, "LEFT", "B", reason=f"{label}_align_chimney")
     hold(session, 2, "RIGHT", "B", reason=f"{label}_run_right")
-    hold(session, 22, "RIGHT", "B", "A", reason=f"{label}_j0")
+    hold(session, 20, "RIGHT", "B", "A", reason=f"{label}_j0")
+
+    # 2. Single-wall jump up c10 -> c12 with a tight final crest directly onto the c12 ledge (y=107).
     prev_x = -1
     touch = 0
     for _ in range(190):
         st = session.state
-        if st.samus_y <= 115 and st.samus_x >= 188:
+        if st.samus_y <= 120 and st.samus_x >= 194:
             break
         if st.vertical_direction == 0 and st.velocity_y == 0:
             if st.samus_x > 132 and st.samus_y > 560:
                 for _ in range(30):
-                    if session.state.samus_x <= 102:
+                    if session.state.samus_x <= 108:
                         break
                     hold(session, 1, "LEFT", "B", reason=f"{label}_realign")
             hold(session, 2, "RIGHT", "B", reason=f"{label}_r")
@@ -147,52 +154,82 @@ def play_prkd_fish_tank_to_everest(session: ControllerSession) -> SuperMetroidSt
         touch = touch + 1 if (st.samus_x == prev_x and st.samus_x >= 145) else 0
         prev_x = st.samus_x
         if (st.pose == 83 or touch >= 2) and st.samus_x >= 140:
+            ky = st.samus_y
             if st.pose != 83:
                 hold(session, 2, "LEFT", reason=f"{label}_lr")
             hold(session, 2, "LEFT", "A", reason=f"{label}_kr")
-            hold(session, 12, "RIGHT", "B", "A", reason=f"{label}_fr")
+            if ky <= 165:
+                hold(session, 6, "RIGHT", "B", "A", reason=f"{label}_crest_a")
+                hold(session, 6, "RIGHT", "B", reason=f"{label}_crest_l")
+            else:
+                hold(session, 12, "RIGHT", "B", "A", reason=f"{label}_fr")
             touch = 0
             prev_x = -1
         else:
             hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_s")
-    for _ in range(30):
-        if session.state.vertical_direction == 0 and session.state.velocity_y == 0:
-            break
-        hold(session, 1, reason=f"{label}_land_c12")
-    # 2. Stay solidly on the c12 ledge (x>=200), shoot up-left (R+X) to open west ceiling hatch r=2 c=6..9,
-    #    then freeze the fish below with L+X while the cap finishes opening (0 extra frames!).
-    fish_shot = False
-    for k in range(90):
+
+    # 3. Settle on c12 facing left (hysteresis prevents oscillation) and shoot up-left (R+X) at the ceiling hatch.
+    for k in range(85):
         st = session.state
-        cap = read_room_tile_type(session.env, 2, 6)
-        if st.samus_x <= 208 and cap == 0 and fish_shot:
+        if read_room_tile_type(session.env, 2, 6) != 12 and st.vertical_direction == 0 and st.velocity_y == 0:
             break
-        if cap == 12:
-            btns = ["R"]
-            if st.samus_x > 208:
-                btns.extend(["LEFT", "B"])
-            elif st.samus_x < 200:
-                btns.append("RIGHT")
-            elif st.facing != 4:
-                btns.append("LEFT")
-            elif k % 5 == 2:
-                btns.append("X")
-            hold(session, 1, *btns, reason=f"{label}_shoot_west_hatch")
-        elif not fish_shot:
-            hold(session, 1, "LEFT", "L", reason=f"{label}_aim_fish")
-            hold(session, 1, "LEFT", "L", "X", reason=f"{label}_freeze_fish")
-            fish_shot = True
+        if st.vertical_direction != 0:
+            btns = ["RIGHT"] if st.samus_x < 204 else (["LEFT"] if st.samus_x > 210 else [])
+            hold(session, 1, *btns, reason=f"{label}_land_c12")
+        elif st.samus_x > 210:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_c12_l")
+        elif st.samus_x < (204 if st.facing != 4 else 198):
+            hold(session, 1, "RIGHT", reason=f"{label}_c12_r")
+        elif st.facing != 4:
+            hold(session, 1, "LEFT", reason=f"{label}_c12_face_l")
         else:
-            btns = []
-            if st.samus_x > 208:
-                btns.extend(["LEFT", "B"])
-            elif st.samus_x < 200:
-                btns.append("RIGHT")
-            hold(session, 1, *btns, reason=f"{label}_wait_cap")
-    for _ in range(8):
-        if session.state.velocity_x == 0:
+            btns = ["R", "X"] if k % 3 == 0 else ["R"]
+            hold(session, 1, *btns, reason=f"{label}_shoot_west_hatch")
+
+    # 4. Freeze the Skultera fish below (enemy0) with L+X to use it as a 0-damage launchpad right under the hatch.
+    frozen = False
+    for k in range(60):
+        ram = session.env.get_ram()
+        ft = int(ram[0x0F78 + 0x26]) | (int(ram[0x0F78 + 0x27]) << 8)
+        if ft > 30:
+            frozen = True
             break
-        hold(session, 1, *(("RIGHT",) if session.state.samus_x < 199 else ()), reason=f"{label}_settle_c12")
+        hold(session, 1, "L", *(("X",) if k % 4 == 2 else ()), reason=f"{label}_freeze_fish")
+
+    if frozen:
+        fx = session.state.enemy0_x
+        for _ in range(45):
+            st = session.state
+            if st.vertical_direction == 0 and st.velocity_y == 0 and st.samus_y > 115:
+                break
+            btns = ["LEFT", "B"] if st.samus_x > fx + 2 else (["RIGHT"] if st.samus_x < fx - 2 else [])
+            hold(session, 1, *btns, reason=f"{label}_land_fish")
+        st = session.state
+        spec = BeamSpec(
+            room=ROOM_FISH_TANK,
+            guide=((st.samus_x, st.samus_y), (144, 72), (136, 32)),
+            chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B"),
+            goal="door",
+            goal_x=(96, 160),
+            goal_y=(0, 64),
+            chunk=2,
+            width=180,
+            per_cell=30,
+            tube=160.0,
+            speed_weight=6.0,
+            energy_weight=25.0,
+            max_damage=0,
+            max_frames=70,
+            smooth=True,
+        )
+        play_beam(session, spec, label=f"{label}_west_enter")
+        return wait_ordinary_room(session, ROOM_EVEREST, settle_frames=300, label=label)
+
+    # Fallback if the fish was not frozen: wait for cap==0 and run the c12 wall-kick beam.
+    for _ in range(30):
+        if read_room_tile_type(session.env, 2, 6) == 0:
+            break
+        hold(session, 1, reason=f"{label}_wait_cap")
     st = session.state
     west_enter = BeamSpec(
         room=ROOM_FISH_TANK,

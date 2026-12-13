@@ -208,6 +208,7 @@ class BeamSpec:
     # bonus would see it as standing; set this for legs that moonfall.
     moonfall: bool = False
     rom_path: str | None = None  # optional ROM override for search worker pools
+    stall_depths: int = 0  # abort search early after this many depths without +16 score gain (0 = off)
 
     def __post_init__(self) -> None:
         # The frontier lives in ``width`` shared state slots; a share above 1
@@ -290,6 +291,79 @@ _FEAT_ADDRS = np.array(
     dtype=np.uint32,
 )
 _FEAT_BUF = np.zeros(len(_FEAT_ADDRS), dtype=np.uint16)
+_FEAT_MV = memoryview(_FEAT_BUF)
+
+
+def _follow_words(
+    spec: BeamSpec, footing: Footing, w: Any, *, ascending: bool = True,
+) -> tuple[Footing, bool]:
+    """Same as :func:`follow`, reading directly from a ``_FEAT_ADDRS`` uint16 buffer."""
+    fx, fy, air, takeoff, misses, wall, kicking, apex = footing
+    x, y = int(w[0]), int(w[2])
+    pose = int(w[7])
+    kick = pose == 0x83 or pose == 0x84
+    if spec.segment_climbing and not ascending:
+        standing = (int(w[8]) & 0xFF) == 0 and int(w[19]) == 0 and int(w[20]) == 0
+        return Footing(x, y, not standing, y, misses, False, kick, y), True
+    apex = min(apex, y)
+    if kick:
+        if not kicking:
+            if wall and y > fy - 12:
+                misses += 1  # kicked the wall again without gaining on it
+            fx, fy, air, takeoff, wall, apex = x, y, True, y, True, y
+    elif (int(w[8]) & 0xFF) == 0 and int(w[19]) == 0 and int(w[20]) == 0:
+        if air and y > takeoff - 8 and (abs(x - fx) < 40 or takeoff - apex > _FAILED_RISE):
+            misses += 1  # came down no higher
+        fx, fy, air, takeoff, wall, apex = x, y, False, y, False, y
+    elif not air:
+        air, takeoff = True, fy
+    held = not spec.max_drop or y <= fy + spec.max_drop
+    return Footing(fx, fy, air, takeoff, misses, wall, kick, apex), held
+
+
+def _is_goal_words(spec: BeamSpec, w: Any) -> bool:
+    """Same as :func:`is_goal`, reading directly from a ``_FEAT_ADDRS`` uint16 buffer."""
+    goal = spec.goal
+    if goal == "region":
+        if int(w[5]) != spec.room or int(w[4]) != 8:
+            return False
+    elif goal == "door":
+        if int(w[5]) != spec.room or int(w[4]) not in (9, 11):
+            return False
+    elif goal == "item":
+        if int(w[5]) != spec.room:
+            return False
+        items = int(w[10])
+        if spec.goal_items == 0:
+            return items > 0 or bool(spec.goal_words)
+        return (items & spec.goal_items) == spec.goal_items
+    elif goal == "power_bombs":
+        return int(w[5]) == spec.room and int(w[14]) >= max(1, spec.goal_items)
+    elif goal == "beam":
+        return int(w[5]) == spec.room and (int(w[11]) & spec.goal_items) == spec.goal_items
+    elif goal == "missiles":
+        return int(w[5]) == spec.room and int(w[12]) >= spec.goal_items
+    elif goal == "supers":
+        return int(w[5]) == spec.room and int(w[21]) >= max(1, spec.goal_items)
+    elif goal == "energy":
+        return int(w[5]) == spec.room and int(w[13]) >= spec.goal_items
+    elif goal == "reserve":
+        return int(w[5]) == spec.room and int(w[22]) >= max(1, spec.goal_items)
+    elif goal == "pickup":
+        return int(w[5]) == spec.room and bool(spec.goal_words)
+    else:
+        raise ValueError(f"unknown beam goal {goal!r}")
+
+    gx0, gx1 = spec.goal_x
+    gy0, gy1 = spec.goal_y
+    xi, yi = int(w[0]), int(w[2])
+    if xi > gx1 or yi > gy1 or xi + 1 < gx0 or yi + 1 < gy0:
+        return False
+    x = xi + int(w[1]) / 65536
+    y = yi + int(w[3]) / 65536
+    if not (gx0 <= x <= gx1 and gy0 <= y <= gy1):
+        return False
+    return not spec.goal_grounded or ((int(w[8]) & 0xFF) == 0 and int(w[19]) == 0 and int(w[20]) == 0)
 
 
 def _u16(ram: Any, addr: int) -> int:
@@ -482,6 +556,7 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
         and isinstance(spec.goal_x[0], int) and isinstance(spec.goal_x[1], int)
         and isinstance(spec.goal_y[0], int) and isinstance(spec.goal_y[1], int)
     )
+    use_raw_step = not use_batched and _step is _ORIG_STEP and hasattr(em, "step_read_u16")
     if use_batched:
         b_flags = STEP_STOP_GS | STEP_STOP_DEAD
         if spec.no_damage:
@@ -491,6 +566,12 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
             b_flags |= STEP_GOAL_GROUNDED
         gx0, gx1 = spec.goal_x
         gy0, gy1 = spec.goal_y
+    elif use_raw_step:
+        step_read_u16 = em.step_read_u16
+        addrs_ptr = _FEAT_ADDRS.ctypes.data
+        n_addrs = len(_FEAT_ADDRS)
+        buf_ptr = _FEAT_BUF.ctypes.data
+        feat_mv = _FEAT_MV if _FEAT_BUF is _FEAT_MV.obj else memoryview(_FEAT_BUF)
     children = []
     for idx, (act, cm, ma) in enumerate(zip(chords, masks, masks_arr)):
         if idx > 0:
@@ -509,6 +590,34 @@ def _expand(job: tuple) -> tuple[int, bytes | None, int, list, list]:
                 feat["gs"] = -1
             elif status == 5:
                 hit = ran
+        elif use_raw_step:
+            energy = entry_energy
+            clen = len(act)
+            rejected = False
+            for n in range(spec.chunk):
+                step_read_u16(cm[n % clen], addrs_ptr, n_addrs, buf_ptr)
+                cur_e = feat_mv[6]
+                if spec.no_damage:
+                    if cur_e < energy:
+                        rejected = True
+                        break
+                    energy = cur_e
+                if spec.climbing:
+                    mine, held = _follow_words(spec, mine, feat_mv, ascending=seg_asc)
+                    if not held:
+                        rejected = True  # fell below the footing: never a node or a hit
+                        break
+                if _is_goal_words(spec, feat_mv) and _words_hold(env, spec):
+                    hit = n + 1
+                    break
+                if feat_mv[4] != 8 or cur_e <= 0:
+                    break
+            if rejected:
+                feat = {"E": feat_mv[6], "gs": -1}
+            elif hit is not None or (feat_mv[4] == 8 and feat_mv[6] > 0 and feat_mv[5] == spec.room):
+                feat = _features_from_words(feat_mv)
+            else:
+                feat = {"E": feat_mv[6], "gs": feat_mv[4], "room": feat_mv[5]}
         else:
             energy = entry_energy
             clen = len(act)
@@ -609,12 +718,18 @@ def _progress(spec: BeamSpec, cum: list[float], seg: int, x: float, y: float) ->
 def beam_search(
     start: bytes, spec: BeamSpec, *, keep: int = 8, log: Callable[[str], None] | None = None,
     footing: Footing | None = None, rom_path: str | None = None,
+    deadline: float | None = None,
 ) -> list[BeamHit]:
     """Goal hits from ``start``, fewest frames first (then most energy, most speed).
 
     ``footing`` continues a climb from an earlier leg; each hit reports its own
     in ``features["footing"]``.
     """
+    if deadline is not None and time.monotonic() >= deadline:
+        if log:
+            log("  beam: deadline reached before pool launch")
+        return []
+
     from super_metroid.dev.common import rollout_jobs, state_backend
 
     backend = state_backend(start)
@@ -626,6 +741,9 @@ def beam_search(
     hits: list[tuple[int, tuple[int, ...], int, dict[str, Any]]] = []
     first_hit: int | None = None
     energy0: int | None = None
+    best_score = -1e18
+    best_footing_y = NO_FOOTING
+    stall_count = 0
     depth = 0
     skip_dsp = backend == "snes9x"
     asc_mask = _guide_ascending(spec.guide) if spec.segment_climbing else ()
@@ -645,12 +763,17 @@ def beam_search(
                 root = start
             frontier.append((root, None, (), 0, footing or start_footing(first)))
             while frontier and depth * k < spec.max_frames:
+                if deadline is not None and time.monotonic() >= deadline:
+                    if log:
+                        log(f"  beam: deadline reached at depth {depth} f={depth * k}")
+                    break
                 layer = (energy0, floor, None if slots is None else slots.path, ctx_id, ctx_path)
                 bank = (depth + 1) % 2
                 batch = [(i, node[0], node[1], node[4], node[3], layer,
                           None if slots is None else slots.slot(bank, i)) for i, node in enumerate(frontier)]
                 cands = []
-                for i, blob, energy0, node_hits, node_cands in pool.map(_expand, batch, chunksize=1):
+                chunk_sz = max(1, len(batch) // max(1, jobs * 2))
+                for i, blob, energy0, node_hits, node_cands in pool.map(_expand, batch, chunksize=chunk_sz):
                     path = frontier[i][2]
                     state = blob if slots is None else slots.slot(bank, i)
                     for idx, hit, energy, f in node_hits:
@@ -661,6 +784,10 @@ def beam_search(
                         cands.append((score, key, state, idx, path, j, stance))
                 depth += 1
                 if first_hit is not None and depth * k >= first_hit + spec.extra_frames:
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
+                    if log:
+                        log(f"  beam: deadline reached after depth {depth} f={depth * k} hits={len(hits)}")
                     break
                 cands.sort(key=lambda c: -c[0])
                 frontier, cells, used = [], {}, set()
@@ -698,6 +825,36 @@ def beam_search(
                     top = cands[0]
                     log(f"  beam depth {depth} f={depth * k} width={len(frontier)} best={top[0]:.1f} "
                         f"xy=({top[1][0] * 3},{top[1][1] * 3}) pose={top[1][2]} seg={top[5]}")
+                if spec.stall_depths > 0 and not hits and cands:
+                    score_improved = cands[0][0] > best_score + 16.0
+                    if spec.climbing:
+                        if footed:
+                            cur_footing_y = footed[0][6].y
+                        elif not share:
+                            if spec.segment_climbing:
+                                cur_footing_y = min(
+                                    (c[6].y for c in cands if c[5] < len(asc_mask) and asc_mask[c[5]]),
+                                    default=NO_FOOTING,
+                                )
+                            else:
+                                cur_footing_y = min(c[6].y for c in cands)
+                        else:
+                            cur_footing_y = NO_FOOTING
+                        footing_improved = cur_footing_y <= best_footing_y - 16
+                    else:
+                        cur_footing_y = NO_FOOTING
+                        footing_improved = False
+                    if score_improved or footing_improved:
+                        best_score = max(best_score, cands[0][0])
+                        if cur_footing_y < best_footing_y:
+                            best_footing_y = cur_footing_y
+                        stall_count = 0
+                    else:
+                        stall_count += 1
+                        if stall_count >= spec.stall_depths:
+                            if log:
+                                log(f"  beam: stalled after {stall_count} depths at depth {depth} (best={best_score:.1f})")
+                            break
     finally:
         if owned:
             if hasattr(pool, "close"):
@@ -1024,6 +1181,7 @@ def _sweep_expand(job: tuple) -> tuple[int, bytes | None, list[tuple[int, int, d
 def sweep_drops(
     session: ControllerSession, *, label: str, exit_x: int, width: int = 96, chunk: int = 6,
     spawn_wait: int = 260, max_frames: int = 700, jobs: int = 0, rom_path: str | None = None,
+    deadline: float | None = None,
 ) -> int:
     """Collect every useful pickup in the room (boss death drops); frames played."""
     from super_metroid.dev.common import rollout_jobs, state_backend
@@ -1031,6 +1189,8 @@ def sweep_drops(
     env = getattr(session, "env", None)
     if env is None:
         raise RuntimeError(f"{label}: drop sweep needs a session with an emulator (.env)")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError(f"{label}: drop sweep deadline reached before start")
     use_rom = rom_path if rom_path is not None else _env_rom_path(env)
     start = env.em.get_state()
     env.data.update_ram()
@@ -1046,6 +1206,8 @@ def sweep_drops(
     _restore_bytes(env.em, start)
     if not spawn:
         return 0
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError(f"{label}: drop sweep deadline reached before pool launch")
     best: tuple | None = None
     first_done = 0
     backend = state_backend(start)
@@ -1064,11 +1226,14 @@ def sweep_drops(
             root = start
         frontier: list[tuple] = [(root, None, (), 0.0, 0, first_feature["have"])]
         for depth in range(1, max_frames // chunk + 1):
+            if deadline is not None and time.monotonic() >= deadline:
+                break
             bank = depth % 2
             where = None if slots is None else slots.path
             batch = [(i, n[0], n[1], chunk, where, None if slots is None else slots.slot(bank, i))
                      for i, n in enumerate(frontier)]
-            results = pool.map(_sweep_expand, batch, chunksize=1)
+            chunk_sz = max(1, len(batch) // max(1, n_jobs * 2))
+            results = pool.map(_sweep_expand, batch, chunksize=chunk_sz)
             frames = depth * chunk
             cands = []
             for i, blob, children in results:
@@ -1095,6 +1260,8 @@ def sweep_drops(
                     key = (f["x"] // 8, f["y"] // 8, f["pose"], f["vdir"], f["have"])
                     cands.append((score, key, (state, idx, newpath, units, total_lost, f["have"])))
             if first_done and depth >= first_done + 6:
+                break
+            if deadline is not None and time.monotonic() >= deadline:
                 break
             cands.sort(key=lambda c: -c[0])
             frontier, seen, cells = [], set(), {}
@@ -1336,6 +1503,7 @@ def _clear_score(spec: ClearSpec, f: dict[str, Any], start: dict[str, Any]) -> f
 
 def clear_room(
     session: ControllerSession, spec: ClearSpec, *, label: str, rom_path: str | None = None,
+    deadline: float | None = None,
 ) -> SuperMetroidState:
     """Search kill order, weapons and the exit from the live snapshot, then play it."""
     from super_metroid.dev.common import rollout_jobs, state_backend
@@ -1343,6 +1511,8 @@ def clear_room(
     env = getattr(session, "env", None)
     if env is None:
         raise RuntimeError(f"{label}: room clear needs a session with an emulator (.env)")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TimeoutError(f"{label}: room clear deadline reached before pool launch")
     use_rom = rom_path if rom_path is not None else (spec.rom_path or _env_rom_path(env))
     start = env.em.get_state()
     env.data.update_ram()
@@ -1372,11 +1542,14 @@ def clear_room(
         frontier: list[tuple[Any, int | None, tuple[int, ...]]] = [(root, None, ())]
         with SearchContext(spec) as (ctx_id, ctx_path):
             for depth in range(spec.max_frames // spec.chunk):
+                if deadline is not None and time.monotonic() >= deadline:
+                    break
                 bank = (depth + 1) % 2
                 where = None if slots is None else slots.path
                 batch = [(i, n[0], n[1], ctx_id, ctx_path, where, None if slots is None else slots.slot(bank, i))
                          for i, n in enumerate(frontier)]
-                results = pool.map(_clear_expand, batch, chunksize=1)
+                chunk_sz = max(1, len(batch) // max(1, n_jobs * 2))
+                results = pool.map(_clear_expand, batch, chunksize=chunk_sz)
                 cands = []
                 for i, blob, children in results:
                     path = frontier[i][2]
@@ -1411,6 +1584,8 @@ def clear_room(
                             key = (*key, int(f["have"][0] >= spec.exit_min_energy))
                         cands.append((_clear_score(spec, f, first), key, eff_kills, (state, idx, path + (idx,)), f))
                 if best is not None:
+                    break
+                if deadline is not None and time.monotonic() >= deadline:
                     break
                 top_kills = max((c[2] for c in cands), default=newest)
                 if top_kills > newest:

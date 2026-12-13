@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import dataclass
 import heapq
+import math
 from typing import Any, Iterable, Mapping, Sequence
 
 import numpy as np
@@ -165,14 +166,22 @@ _WRAM_LEVEL_DATA = 0x10002  # $7F:0002 u16 words (top nibble is clipdata)
 _WRAM_BTS_DATA = 0x16402    # $7F:6402 u8 BTS bytes
 
 _OPEN_CLIPS = frozenset({0x0, 0x1, 0x2, 0x3, 0x4, 0x6, 0x7, 0x9})
+_OPEN_CLIP_LUT = np.array([c in _OPEN_CLIPS for c in range(16)], dtype=bool)
+# Tiles that act as solid floor underfoot even when classified as breakable/traversable.
+_FLOOR_SUPPORT_CLIPS = frozenset({0x8, 0xA, 0xB, 0xC, 0xE, 0xF})
+_FLOOR_SUPPORT_LUT = np.array([c in _FLOOR_SUPPORT_CLIPS for c in range(16)], dtype=bool)
 
 _REQ_SHOOT = 1 << 0
 _REQ_BOMB = 1 << 1
 _REQ_PB = 1 << 2
 _REQ_SUPER = 1 << 3
 _REQ_MORPH = 1 << 4
+_REQ_SPEED = 1 << 5
+_REQ_GRAPPLE = 1 << 6
 
 _REVERSAL_PX = 48
+_BASE_JUMP_TILES = 5
+_HI_JUMP_TILES = 7
 
 
 @dataclass(frozen=True)
@@ -210,6 +219,22 @@ class GuideLeg:
     needs_super: bool
     goal_x: tuple[int, int]
     goal_y: tuple[int, int]
+    needs_wall_jump: bool = False
+    needs_speed_booster: bool = False
+    needs_grapple: bool = False
+
+
+@dataclass(frozen=True)
+class _PhysicsGrid:
+    """Internal gravity- and jump-reach-aware traversal grid."""
+
+    traversable: np.ndarray
+    step_cost: np.ndarray
+    fall_cost: np.ndarray
+    req: np.ndarray
+    air_height: np.ndarray
+    near_wall: np.ndarray
+    max_jump_tiles: int
 
 
 def inventory_caps_from_state(state: Any) -> InventoryCaps:
@@ -303,20 +328,21 @@ def _classify_resolved_tile(
     if clip_val == 0xB:
         return True, 0.5, 0
     if clip_val == 0xC:
-        if bts_val is None or 0x00 <= bts_val <= 0x07 or 0x40 <= bts_val <= 0x43:
+        if bts_val is None or 0x00 <= bts_val <= 0x07 or bts_val >= 0x40:
             return True, 1.5, _REQ_SHOOT
         if bts_val in (0x08, 0x09):
             return caps.power_bombs, 3.5, _REQ_PB
         if bts_val in (0x0A, 0x0B):
             return caps.supers, 2.5, _REQ_SUPER
         if bts_val in (0x0C, 0x0D):
-            return caps.speed_booster, 2.5, 0
+            return caps.speed_booster, 2.5, _REQ_SPEED
         if bts_val in (0x0E, 0x0F):
-            return caps.screw_attack or caps.speed_booster, 2.5, 0
+            req_mask = _REQ_SPEED if (caps.speed_booster and not caps.screw_attack) else 0
+            return caps.screw_attack or caps.speed_booster, 2.5, req_mask
         return False, 0.0, 0
     if clip_val == 0xE:
         if bts_val in (0x00, 0x01, 0x02):
-            return caps.grapple, 3.0, 0
+            return caps.grapple, 3.0, _REQ_GRAPPLE
         return False, 0.0, 0
     if clip_val == 0xF:
         if bts_val is None or 0x00 <= bts_val <= 0x07:
@@ -330,6 +356,212 @@ def _classify_resolved_tile(
     return False, 0.0, 0
 
 
+def _max_jump_tiles_for_caps(caps: InventoryCaps) -> int:
+    return _HI_JUMP_TILES if caps.hi_jump else _BASE_JUMP_TILES
+
+
+def _build_physics_grid(
+    clip: Sequence[Sequence[int]] | np.ndarray,
+    bts: Sequence[Sequence[int]] | np.ndarray | None,
+    caps: InventoryCaps,
+    allow_spikes: bool,
+) -> _PhysicsGrid:
+    """Build gravity- and jump-reach-aware traversal arrays shaped ``(height, width)``."""
+    clip_arr = np.asarray(clip, dtype=np.uint8)
+    max_jump_tiles = _max_jump_tiles_for_caps(caps)
+    if clip_arr.ndim != 2 or clip_arr.size == 0:
+        empty_b = np.zeros((0, 0), dtype=bool)
+        empty_f = np.zeros((0, 0), dtype=np.float32)
+        empty_u = np.zeros((0, 0), dtype=np.uint8)
+        empty_h = np.zeros((0, 0), dtype=np.int16)
+        return _PhysicsGrid(empty_b, empty_f, empty_f.copy(), empty_u, empty_h, empty_b.copy(), max_jump_tiles)
+    bts_arr = None if bts is None else np.asarray(bts, dtype=np.uint8)
+    if bts_arr is not None and bts_arr.shape != clip_arr.shape:
+        raise ValueError(f"bts shape {bts_arr.shape} does not match clip shape {clip_arr.shape}")
+
+    height, width = clip_arr.shape
+    res_clip = clip_arr.copy()
+    res_bts = None if bts_arr is None else bts_arr.copy()
+
+    # Resolve 0x5 (horizontal) and 0xD (vertical) extension tiles to their anchors.
+    ext_mask = (clip_arr == 0x5) | (clip_arr == 0xD)
+    if np.any(ext_mask):
+        for ey, ex in np.argwhere(ext_mask):
+            c, b = _resolve_tile(clip_arr, bts_arr, int(ex), int(ey))
+            res_clip[ey, ex] = c
+            if res_bts is not None:
+                res_bts[ey, ex] = 0 if b is None else b
+
+    base_open = _OPEN_CLIP_LUT[res_clip & 0xF].copy()
+    extra = np.zeros((height, width), dtype=np.float32)
+    req = np.zeros((height, width), dtype=np.uint8)
+
+    m_crumble = res_clip == 0xB
+    if np.any(m_crumble):
+        base_open |= m_crumble
+        extra[m_crumble] = 0.5
+
+    if allow_spikes:
+        m_spike = res_clip == 0xA
+        if np.any(m_spike):
+            base_open |= m_spike
+            extra[m_spike] = 20.0
+
+    m_c = res_clip == 0xC
+    if np.any(m_c):
+        if res_bts is None:
+            base_open |= m_c
+            extra[m_c] = 1.5
+            req[m_c] = _REQ_SHOOT
+        else:
+            m_shot = m_c & ((res_bts <= 0x07) | (res_bts >= 0x40))
+            if np.any(m_shot):
+                base_open |= m_shot
+                extra[m_shot] = 1.5
+                req[m_shot] = _REQ_SHOOT
+            if caps.power_bombs:
+                m_pb = m_c & ((res_bts == 0x08) | (res_bts == 0x09))
+                if np.any(m_pb):
+                    base_open |= m_pb
+                    extra[m_pb] = 3.5
+                    req[m_pb] = _REQ_PB
+            if caps.supers:
+                m_sup = m_c & ((res_bts == 0x0A) | (res_bts == 0x0B))
+                if np.any(m_sup):
+                    base_open |= m_sup
+                    extra[m_sup] = 2.5
+                    req[m_sup] = _REQ_SUPER
+            if caps.speed_booster:
+                m_spd = m_c & ((res_bts == 0x0C) | (res_bts == 0x0D))
+                if np.any(m_spd):
+                    base_open |= m_spd
+                    extra[m_spd] = 2.5
+                    req[m_spd] = _REQ_SPEED
+            if caps.screw_attack or caps.speed_booster:
+                m_scr = m_c & ((res_bts == 0x0E) | (res_bts == 0x0F))
+                if np.any(m_scr):
+                    base_open |= m_scr
+                    extra[m_scr] = 2.5
+                    if caps.speed_booster and not caps.screw_attack:
+                        req[m_scr] = _REQ_SPEED
+
+    if caps.grapple and res_bts is not None:
+        m_grap = (res_clip == 0xE) & (res_bts <= 0x02)
+        if np.any(m_grap):
+            base_open |= m_grap
+            extra[m_grap] = 3.0
+            req[m_grap] = _REQ_GRAPPLE
+
+    if caps.bombs or caps.power_bombs:
+        m_f = res_clip == 0xF
+        if np.any(m_f):
+            m_bomb = m_f if res_bts is None else (m_f & (res_bts <= 0x07))
+            if np.any(m_bomb):
+                base_open |= m_bomb
+                if caps.bombs:
+                    extra[m_bomb] = 3.0
+                    req[m_bomb] = _REQ_BOMB
+                else:
+                    extra[m_bomb] = 3.5
+                    req[m_bomb] = _REQ_PB
+
+    above_blocked = np.ones((height, width), dtype=bool)
+    if height > 1:
+        above_blocked[1:, :] = ~base_open[:-1, :]
+    below_blocked = np.ones((height, width), dtype=bool)
+    if height > 1:
+        below_blocked[:-1, :] = ~base_open[1:, :]
+
+    morph_only = base_open & above_blocked & below_blocked
+    if caps.morph:
+        final_open = base_open.copy()
+        req[morph_only] |= _REQ_MORPH
+    else:
+        final_open = base_open & ~morph_only
+
+    # Floor slopes (clip 0x1 without Y-flip bit 7) and solid/breakable tiles below provide footing.
+    if res_bts is None:
+        is_floor_slope = res_clip == 0x1
+    else:
+        is_floor_slope = (res_clip == 0x1) & ((res_bts & 0x80) == 0)
+
+    support_tile = (~base_open) | _FLOOR_SUPPORT_LUT[res_clip & 0xF]
+    below_support = np.ones((height, width), dtype=bool)
+    if height > 1:
+        below_support[:-1, :] = support_tile[1:, :]
+
+    grounded = final_open & (below_support | is_floor_slope)
+
+    # Vertical distance in tiles above the nearest floor/slope support below.
+    air_height = np.zeros((height, width), dtype=np.int16)
+    for y in range(height - 2, -1, -1):
+        in_air = final_open[y] & (~grounded[y])
+        air_height[y] = np.where(in_air, air_height[y + 1] + 1, 0)
+
+    # Solid/climbable wall within 1-2 tiles horizontally (plus 1-tile diagonal ledge/overhang corners).
+    solid_wall = ~base_open
+    near_wall = np.zeros((height, width), dtype=bool)
+    if width > 1:
+        near_wall[:, 1:] |= solid_wall[:, :-1]
+        near_wall[:, :-1] |= solid_wall[:, 1:]
+    if width > 2:
+        near_wall[:, 2:] |= solid_wall[:, :-2]
+        near_wall[:, :-2] |= solid_wall[:, 2:]
+    if height > 1 and width > 1:
+        near_wall[1:, 1:] |= solid_wall[:-1, :-1]
+        near_wall[1:, :-1] |= solid_wall[:-1, 1:]
+        near_wall[:-1, 1:] |= solid_wall[1:, :-1]
+        near_wall[:-1, :-1] |= solid_wall[1:, 1:]
+
+    if res_bts is not None:
+        solid_or_ceil = solid_wall | ((res_clip == 0x1) & ((res_bts & 0x80) != 0))
+    else:
+        solid_or_ceil = solid_wall
+    under_overhang = np.zeros((height, width), dtype=bool)
+    if height > 1:
+        under_overhang[1:, :] |= solid_or_ceil[:-1, :]
+    if height > 2:
+        under_overhang[2:, :] |= solid_or_ceil[:-2, :]
+
+    ah_f = air_height.astype(np.float32)
+    ah_clamped = np.minimum(ah_f, 20.0)
+
+    if caps.space_jump:
+        base_move = np.where(air_height == 0, 1.0, 1.2).astype(np.float32)
+    else:
+        low_air = (air_height >= 1) & (air_height <= max_jump_tiles)
+        high_air = air_height > max_jump_tiles
+        base_move = np.ones((height, width), dtype=np.float32)
+        base_move = np.where(low_air, 1.0 + 0.18 * ah_f, base_move)
+        if caps.wall_jump:
+            wall_climb = high_air & near_wall
+            open_high = high_air & (~near_wall)
+            base_move = np.where(wall_climb, 2.5 + 0.15 * ah_clamped, base_move)
+            base_move = np.where(wall_climb & under_overhang, base_move + 3.0, base_move)
+            base_move = np.where(open_high, 12.0 + 2.0 * ah_clamped, base_move)
+        else:
+            base_move = np.where(high_air, 12.0 + 2.0 * ah_clamped, base_move)
+
+    step_cost = base_move + extra
+    fall_cost = np.ones((height, width), dtype=np.float32) + extra
+    if caps.morph:
+        morph_cost = 1.0 + extra + 2.0
+        step_cost = np.where(morph_only, morph_cost, step_cost)
+        fall_cost = np.where(morph_only, morph_cost, fall_cost)
+    step_cost = np.where(final_open, step_cost, 0.0).astype(np.float32)
+    fall_cost = np.where(final_open, fall_cost, 0.0).astype(np.float32)
+
+    return _PhysicsGrid(
+        traversable=final_open,
+        step_cost=step_cost,
+        fall_cost=fall_cost,
+        req=req,
+        air_height=air_height,
+        near_wall=near_wall,
+        max_jump_tiles=max_jump_tiles,
+    )
+
+
 def _build_traversal_grid(
     clip: Sequence[Sequence[int]] | np.ndarray,
     bts: Sequence[Sequence[int]] | np.ndarray | None,
@@ -337,48 +569,224 @@ def _build_traversal_grid(
     allow_spikes: bool,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Return ``(traversable, step_cost, req_mask)`` arrays shaped ``(height, width)``."""
+    grid = _build_physics_grid(clip, bts, caps, allow_spikes)
+    return grid.traversable, grid.step_cost, grid.req
+
+
+def is_grounded_tile(
+    clip: Sequence[Sequence[int]] | np.ndarray,
+    bts: Sequence[Sequence[int]] | np.ndarray | None,
+    bx: int,
+    by: int,
+    *,
+    caps: InventoryCaps | None = None,
+    allow_spikes: bool = False,
+) -> bool:
+    """Return True if tile ``(bx, by)`` is traversable and directly supported by floor/slope."""
     clip_arr = np.asarray(clip, dtype=np.uint8)
     if clip_arr.ndim != 2 or clip_arr.size == 0:
-        empty_b = np.zeros((0, 0), dtype=bool)
-        return empty_b, np.zeros((0, 0), dtype=np.float32), np.zeros((0, 0), dtype=np.uint8)
-    bts_arr = None if bts is None else np.asarray(bts, dtype=np.uint8)
-    if bts_arr is not None and bts_arr.shape != clip_arr.shape:
-        raise ValueError(f"bts shape {bts_arr.shape} does not match clip shape {clip_arr.shape}")
-
+        return False
     height, width = clip_arr.shape
-    base_open = np.zeros((height, width), dtype=bool)
-    extra = np.zeros((height, width), dtype=np.float32)
-    req = np.zeros((height, width), dtype=np.uint8)
+    ix, iy = int(bx), int(by)
+    if not (0 <= ix < width and 0 <= iy < height):
+        return False
+    bts_arr = None if bts is None else np.asarray(bts, dtype=np.uint8)
+    use_caps = caps if caps is not None else InventoryCaps()
 
-    for y in range(height):
-        for x in range(width):
-            c, b = _resolve_tile(clip_arr, bts_arr, x, y)
-            ok, add_cost, mask = _classify_resolved_tile(c, b, caps, allow_spikes)
-            if ok:
-                base_open[y, x] = True
-                extra[y, x] = add_cost
-                req[y, x] = mask
+    c, b = _resolve_tile(clip_arr, bts_arr, ix, iy)
+    ok, _cost, _mask = _classify_resolved_tile(c, b, use_caps, allow_spikes)
+    if not ok:
+        return False
 
-    final_open = np.zeros((height, width), dtype=bool)
-    step_cost = np.zeros((height, width), dtype=np.float32)
-    for y in range(height):
-        for x in range(width):
-            if not base_open[y, x]:
-                continue
-            above_blocked = (y == 0) or (not base_open[y - 1, x])
-            below_blocked = (y == height - 1) or (not base_open[y + 1, x])
-            if above_blocked and below_blocked:
-                if not caps.morph:
-                    continue
-                final_open[y, x] = True
-                step_cost[y, x] = 1.0 + extra[y, x] + 2.0
-                req[y, x] |= _REQ_MORPH
-            else:
-                final_open[y, x] = True
-                base_move = 1.0 if below_blocked else 1.1
-                step_cost[y, x] = base_move + extra[y, x]
+    above_blocked = True
+    if iy > 0:
+        ac, ab = _resolve_tile(clip_arr, bts_arr, ix, iy - 1)
+        above_blocked = not _classify_resolved_tile(ac, ab, use_caps, allow_spikes)[0]
 
-    return final_open, step_cost, req
+    below_blocked = True
+    below_support = True
+    if iy + 1 < height:
+        bc, bb = _resolve_tile(clip_arr, bts_arr, ix, iy + 1)
+        below_open = _classify_resolved_tile(bc, bb, use_caps, allow_spikes)[0]
+        below_blocked = not below_open
+        below_support = below_blocked or (bc in _FLOOR_SUPPORT_CLIPS)
+
+    if above_blocked and below_blocked and not use_caps.morph:
+        return False
+    is_floor_slope = (c == 0x1) and (b is None or (b & 0x80) == 0)
+    return below_support or is_floor_slope
+
+
+def _tile_air_height_single(
+    clip_arr: np.ndarray,
+    bts_arr: np.ndarray | None,
+    bx: int,
+    by: int,
+    use_caps: InventoryCaps,
+    allow_spikes: bool,
+) -> int:
+    """Return vertical distance in tiles from ``(bx, by)`` down to the nearest floor support."""
+    height, width = clip_arr.shape
+    ix, iy = int(bx), int(by)
+    if not (0 <= ix < width and 0 <= iy < height):
+        return height
+    for dy in range(height - iy):
+        ty = iy + dy
+        c, b = _resolve_tile(clip_arr, bts_arr, ix, ty)
+        ok, _cost, _mask = _classify_resolved_tile(c, b, use_caps, allow_spikes)
+        if not ok:
+            return max(0, dy - 1)
+        if ty == height - 1:
+            return dy
+        if c == 0x1 and (b is None or (b & 0x80) == 0):
+            return dy
+        bc, bb = _resolve_tile(clip_arr, bts_arr, ix, ty + 1)
+        if bc in _FLOOR_SUPPORT_CLIPS or not _classify_resolved_tile(bc, bb, use_caps, allow_spikes)[0]:
+            return dy
+    return height
+
+
+def snap_split_point_to_ground(
+    clip: Sequence[Sequence[int]] | np.ndarray,
+    bts: Sequence[Sequence[int]] | np.ndarray | None,
+    pts: Sequence[tuple[int, int]],
+    idx: int,
+    *,
+    caps: InventoryCaps | None = None,
+    allow_spikes: bool = False,
+) -> int:
+    """Snap a proposed waypoint split index ``idx`` to the nearest grounded interior waypoint."""
+    n = len(pts)
+    if n < 3:
+        return max(0, min(int(idx), max(0, n - 1)))
+    target_idx = max(1, min(int(idx), n - 2))
+    clip_arr = np.asarray(clip, dtype=np.uint8)
+    bts_arr = None if bts is None else np.asarray(bts, dtype=np.uint8)
+    use_caps = caps if caps is not None else InventoryCaps()
+
+    px, py = pts[target_idx]
+    if is_grounded_tile(clip_arr, bts_arr, int(px) // 16, int(py) // 16, caps=use_caps, allow_spikes=allow_spikes):
+        return target_idx
+
+    cum = [0.0]
+    for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+        cum.append(cum[-1] + math.hypot(bx - ax, by - ay))
+    target_arc = cum[target_idx]
+
+    grounded_candidates = [
+        j
+        for j in range(1, n - 1)
+        if is_grounded_tile(
+            clip_arr,
+            bts_arr,
+            int(pts[j][0]) // 16,
+            int(pts[j][1]) // 16,
+            caps=use_caps,
+            allow_spikes=allow_spikes,
+        )
+    ]
+    if grounded_candidates:
+        return min(grounded_candidates, key=lambda j: (abs(cum[j] - target_arc), abs(j - target_idx)))
+
+    # Fallback when no interior vertex is strictly grounded: prefer lowest air height.
+    return min(
+        range(1, n - 1),
+        key=lambda j: (
+            _tile_air_height_single(
+                clip_arr,
+                bts_arr,
+                int(pts[j][0]) // 16,
+                int(pts[j][1]) // 16,
+                use_caps,
+                allow_spikes,
+            ),
+            abs(cum[j] - target_arc),
+            abs(j - target_idx),
+        ),
+    )
+
+
+def split_long_guide_legs(
+    clip: Sequence[Sequence[int]] | np.ndarray,
+    bts: Sequence[Sequence[int]] | np.ndarray | None,
+    legs: Sequence[GuideLeg],
+    *,
+    max_arc_px: float = 1300.0,
+    goal_radius_px: int = 24,
+    caps: InventoryCaps | None = None,
+    allow_spikes: bool = False,
+) -> list[GuideLeg]:
+    """Split long guide legs at grounded/ledge waypoints instead of mid-air."""
+    clip_arr = np.asarray(clip, dtype=np.uint8)
+    bts_arr = None if bts is None else np.asarray(bts, dtype=np.uint8)
+    use_caps = caps if caps is not None else InventoryCaps()
+    out: list[GuideLeg] = []
+
+    def _split_one(leg: GuideLeg) -> None:
+        pts = leg.guide
+        if len(pts) < 3:
+            out.append(leg)
+            return
+        cum = [0.0]
+        for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+            cum.append(cum[-1] + math.hypot(bx - ax, by - ay))
+        total = cum[-1]
+        if total <= max_arc_px:
+            out.append(leg)
+            return
+
+        split_idx: int | None = None
+        if leg.ascending:
+            # Prefer a grounded waypoint right at the base of a vertical climb after a flat run.
+            for i in range(1, len(pts) - 1):
+                if cum[i] >= 400.0 and pts[i + 1][1] < pts[i][1] - 32:
+                    if is_grounded_tile(
+                        clip_arr,
+                        bts_arr,
+                        int(pts[i][0]) // 16,
+                        int(pts[i][1]) // 16,
+                        caps=use_caps,
+                        allow_spikes=allow_spikes,
+                    ):
+                        split_idx = i
+                        break
+        if split_idx is None:
+            half = total * 0.5
+            mid_idx = min(range(1, len(pts) - 1), key=lambda i: abs(cum[i] - half))
+            split_idx = snap_split_point_to_ground(
+                clip_arr,
+                bts_arr,
+                pts,
+                mid_idx,
+                caps=use_caps,
+                allow_spikes=allow_spikes,
+            )
+
+        first_pts = pts[: split_idx + 1]
+        second_pts = pts[split_idx:]
+        for sub_i, sub_pts in enumerate((first_pts, second_pts)):
+            gx, gy = sub_pts[-1]
+            sub_asc = sub_pts[-1][1] < sub_pts[0][1] - 32
+            is_last = sub_i == 1
+            sub_leg = GuideLeg(
+                guide=sub_pts,
+                ascending=sub_asc,
+                needs_morph=leg.needs_morph,
+                needs_bomb=leg.needs_bomb,
+                needs_shoot=leg.needs_shoot,
+                needs_power_bomb=leg.needs_power_bomb,
+                needs_super=leg.needs_super,
+                goal_x=leg.goal_x if is_last else (gx - goal_radius_px, gx + goal_radius_px),
+                goal_y=leg.goal_y if is_last else (gy - goal_radius_px, gy + goal_radius_px),
+                needs_wall_jump=leg.needs_wall_jump and sub_asc,
+                needs_speed_booster=leg.needs_speed_booster,
+                needs_grapple=leg.needs_grapple,
+            )
+            _split_one(sub_leg)
+
+    for leg in legs:
+        _split_one(leg)
+    return out
 
 
 def _nearest_traversable(
@@ -413,6 +821,8 @@ def _dijkstra_grid(
     step_cost: np.ndarray,
     start: tuple[int, int],
     target: tuple[int, int],
+    *,
+    fall_cost: np.ndarray | None = None,
 ) -> list[tuple[int, int]] | None:
     source = _nearest_traversable(traversable, start)
     goal = _nearest_traversable(traversable, target)
@@ -422,36 +832,147 @@ def _dijkstra_grid(
         return [source]
 
     height, width = traversable.shape
-    dist: dict[tuple[int, int], float] = {source: 0.0}
-    parent: dict[tuple[int, int], tuple[int, int] | None] = {source: None}
-    heap: list[tuple[float, int, int]] = [(0.0, source[0], source[1])]
+    n = height * width
+    tr = traversable.ravel().tolist()
+    sc = step_cost.ravel().tolist()
+    fc = sc if fall_cost is None else fall_cost.ravel().tolist()
+
+    src_idx = source[1] * width + source[0]
+    dst_idx = goal[1] * width + goal[0]
+    inf = float("inf")
+    dist = [inf] * n
+    parent = [-1] * n
+    dist[src_idx] = 0.0
+    heap: list[tuple[float, int]] = [(0.0, src_idx)]
+    heappop = heapq.heappop
+    heappush = heapq.heappush
+    wm1 = width - 1
+    nw = n - width
 
     while heap:
-        cost, x, y = heapq.heappop(heap)
-        if (x, y) == goal:
+        cost, u = heappop(heap)
+        if u == dst_idx:
             break
-        if cost > dist.get((x, y), float("inf")):
+        if cost > dist[u]:
             continue
-        for nx, ny in ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1)):
-            if not (0 <= nx < width and 0 <= ny < height):
-                continue
-            if not traversable[ny, nx]:
-                continue
-            ncost = cost + float(step_cost[ny, nx])
-            if ncost < dist.get((nx, ny), float("inf")):
-                dist[(nx, ny)] = ncost
-                parent[(nx, ny)] = (x, y)
-                heapq.heappush(heap, (ncost, nx, ny))
+        x = u % width
+        if x:
+            v = u - 1
+            if tr[v]:
+                nc = cost + sc[v]
+                if nc < dist[v]:
+                    dist[v] = nc
+                    parent[v] = u
+                    heappush(heap, (nc, v))
+        if x < wm1:
+            v = u + 1
+            if tr[v]:
+                nc = cost + sc[v]
+                if nc < dist[v]:
+                    dist[v] = nc
+                    parent[v] = u
+                    heappush(heap, (nc, v))
+        if u >= width:
+            v = u - width  # upward move
+            if tr[v]:
+                nc = cost + sc[v]
+                if nc < dist[v]:
+                    dist[v] = nc
+                    parent[v] = u
+                    heappush(heap, (nc, v))
+        if u < nw:
+            v = u + width  # downward move (cheap fall under gravity)
+            if tr[v]:
+                nc = cost + fc[v]
+                if nc < dist[v]:
+                    dist[v] = nc
+                    parent[v] = u
+                    heappush(heap, (nc, v))
 
-    if goal not in parent:
+    if parent[dst_idx] == -1:
         return None
     path: list[tuple[int, int]] = []
-    cursor: tuple[int, int] | None = goal
-    while cursor is not None:
-        path.append(cursor)
-        cursor = parent[cursor]
+    cur = dst_idx
+    while cur != -1:
+        path.append((cur % width, cur // width))
+        cur = parent[cur]
     path.reverse()
     return path
+
+
+def compute_distance_field(
+    clip: Sequence[Sequence[int]] | np.ndarray,
+    target_px: tuple[int, int],
+    *,
+    bts: Sequence[Sequence[int]] | np.ndarray | None = None,
+    caps: InventoryCaps | None = None,
+    allow_spikes: bool = False,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Compute a physics-aware reverse-Dijkstra cost-to-go field from every tile to ``target_px``.
+
+    Returns ``(dist_grid, traversable, req)`` where ``dist_grid[y, x]`` is the
+    minimum directional travel cost from tile ``(x, y)`` to ``target_px`` (or
+    ``np.inf`` if unreachable).
+    """
+    use_caps = caps if caps is not None else InventoryCaps()
+    grid = _build_physics_grid(clip, bts, use_caps, allow_spikes)
+    height, width = grid.traversable.shape
+    if height == 0 or width == 0:
+        return np.zeros((0, 0), dtype=np.float32), grid.traversable, grid.req
+
+    target_blk = (int(target_px[0]) // 16, int(target_px[1]) // 16)
+    goal = _nearest_traversable(grid.traversable, target_blk)
+    if goal is None:
+        return np.full((height, width), np.inf, dtype=np.float32), grid.traversable, grid.req
+
+    n = height * width
+    tr = grid.traversable.ravel().tolist()
+    sc = grid.step_cost.ravel().tolist()
+    fc = grid.fall_cost.ravel().tolist()
+
+    dst_idx = goal[1] * width + goal[0]
+    inf = float("inf")
+    dist = [inf] * n
+    dist[dst_idx] = 0.0
+    heap: list[tuple[float, int]] = [(0.0, dst_idx)]
+    heappop = heapq.heappop
+    heappush = heapq.heappush
+    wm1 = width - 1
+    nw = n - width
+
+    # Reverse edges v -> u:
+    # - horizontal (v = u - 1 or u + 1) and upward (v = u + width) use sc[u]
+    # - downward fall (v = u - width -> u) uses fc[u]
+    while heap:
+        cost, u = heappop(heap)
+        if cost > dist[u]:
+            continue
+        x = u % width
+        cs = cost + sc[u]
+        if x:
+            v = u - 1
+            if tr[v] and cs < dist[v]:
+                dist[v] = cs
+                heappush(heap, (cs, v))
+        if x < wm1:
+            v = u + 1
+            if tr[v] and cs < dist[v]:
+                dist[v] = cs
+                heappush(heap, (cs, v))
+        if u < nw:
+            v = u + width
+            if tr[v] and cs < dist[v]:
+                dist[v] = cs
+                heappush(heap, (cs, v))
+        if u >= width:
+            v = u - width
+            cf = cost + fc[u]
+            if tr[v] and cf < dist[v]:
+                dist[v] = cf
+                heappush(heap, (cf, v))
+
+    dist_grid = np.asarray(dist, dtype=np.float32).reshape((height, width))
+    return dist_grid, grid.traversable, grid.req
 
 
 def grid_path_inventory(
@@ -465,13 +986,15 @@ def grid_path_inventory(
 ) -> list[tuple[int, int]] | None:
     """Weighted 4-connected Dijkstra over SM clipdata+BTS gated by ``caps``."""
     use_caps = caps if caps is not None else InventoryCaps()
-    traversable, step_cost, _req = _build_traversal_grid(clip, bts, use_caps, allow_spikes)
-    return _dijkstra_grid(traversable, step_cost, start, target)
+    grid = _build_physics_grid(clip, bts, use_caps, allow_spikes)
+    return _dijkstra_grid(grid.traversable, grid.step_cost, start, target, fall_cost=grid.fall_cost)
 
 
 def _split_vertical_legs(
     tile_path: Sequence[tuple[int, int]],
     reversal_px: int = _REVERSAL_PX,
+    *,
+    air_height: np.ndarray | None = None,
 ) -> list[tuple[int, int, bool]]:
     """Split a tile path into ``(start_idx, end_idx_inclusive, ascending)`` slices on vertical reversals."""
     if not tile_path:
@@ -483,6 +1006,13 @@ def _split_vertical_legs(
     min_y = max_y = ys[0]
     ext_y = ys[0]
     ext_idx = 0
+
+    def _better_plateau(i: int, cur_idx: int) -> bool:
+        if air_height is None:
+            return True
+        bx, by = tile_path[i]
+        cx, cy = tile_path[cur_idx]
+        return int(air_height[by, bx]) <= int(air_height[cy, cx])
 
     for i, y in enumerate(ys):
         if trend == 0:
@@ -499,7 +1029,7 @@ def _split_vertical_legs(
                 ext_y = y
                 ext_idx = i
         elif trend == -1:
-            if y <= ext_y:
+            if y < ext_y or (y == ext_y and _better_plateau(i, ext_idx)):
                 ext_y = y
                 ext_idx = i
             elif y - ext_y >= reversal_px:
@@ -509,7 +1039,7 @@ def _split_vertical_legs(
                 ext_y = y
                 ext_idx = i
         else:
-            if y >= ext_y:
+            if y > ext_y or (y == ext_y and _better_plateau(i, ext_idx)):
                 ext_y = y
                 ext_idx = i
             elif ext_y - y >= reversal_px:
@@ -545,19 +1075,34 @@ def build_guide_legs(
     least 48 px are split into separate ascending vs horizontal/descending legs.
     """
     use_caps = caps if caps is not None else InventoryCaps()
-    traversable, step_cost, req = _build_traversal_grid(clip, bts, use_caps, allow_spikes)
+    grid = _build_physics_grid(clip, bts, use_caps, allow_spikes)
     start_blk = (int(start_px[0]) // 16, int(start_px[1]) // 16)
     target_blk = (int(target_px[0]) // 16, int(target_px[1]) // 16)
-    tile_path = _dijkstra_grid(traversable, step_cost, start_blk, target_blk)
+    tile_path = _dijkstra_grid(
+        grid.traversable,
+        grid.step_cost,
+        start_blk,
+        target_blk,
+        fall_cost=grid.fall_cost,
+    )
     if not tile_path:
         return []
 
     out: list[GuideLeg] = []
-    for seg_start, seg_end, ascending in _split_vertical_legs(tile_path):
+    max_jump_px = grid.max_jump_tiles * 16
+    for seg_start, seg_end, ascending in _split_vertical_legs(tile_path, air_height=grid.air_height):
         sub = tile_path[seg_start : seg_end + 1]
         mask = 0
         for bx, by in sub:
-            mask |= int(req[by, bx])
+            mask |= int(grid.req[by, bx])
+        traverses_high_wall_climb = any(
+            by < py and int(grid.air_height[by, bx]) > grid.max_jump_tiles and bool(grid.near_wall[by, bx])
+            for (_px, py), (bx, by) in zip(sub, sub[1:])
+        )
+        climb_px = (sub[0][1] - sub[-1][1]) * 16
+        needs_wall_jump = (not use_caps.space_jump) and (
+            traverses_high_wall_climb or (ascending and climb_px > max_jump_px)
+        )
         compressed = _compress_path(sub)
         guide_pts = tuple((int(bx) * 16 + 8, int(by) * 16 + 8) for bx, by in compressed)
         if len(guide_pts) == 1:
@@ -574,6 +1119,9 @@ def build_guide_legs(
                 needs_super=bool(mask & _REQ_SUPER),
                 goal_x=(gx - goal_radius_px, gx + goal_radius_px),
                 goal_y=(gy - goal_radius_px, gy + goal_radius_px),
+                needs_wall_jump=needs_wall_jump,
+                needs_speed_booster=bool(mask & _REQ_SPEED),
+                needs_grapple=bool(mask & _REQ_GRAPPLE),
             )
         )
     return out

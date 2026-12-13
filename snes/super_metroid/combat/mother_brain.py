@@ -670,16 +670,21 @@ def play_mother_brain_phase12_v8_fast_entry(session: ControllerSession) -> Super
 
 def _lookahead_hyper_kill(
     session: ControllerSession, hp_address: int, *,
-    horizon: int = 38, home: int = 160, health_weight: float = 0.05, timeout_frames: int = 2200,
+    horizon: int = 38, home: int = 152, health_weight: float = 0.04, timeout_frames: int = 2200,
 ) -> int:
     """Play each Hyper shot along the soonest-hitting input; return lookahead restores."""
     env = session.env
+    steer_specs: tuple[tuple[tuple[str, ...], int], ...] = (
+        ((), 3),
+        (("LEFT",), 3),
+        (("LEFT", "B"), 10),
+        (("RIGHT",), 3),
+        (("RIGHT", "B"), 10),
+    )
     options = []
-    for phase, steer, steps, aim, jump in product(
-        (0, 1), ((), ("LEFT",), ("RIGHT",)), (3, 10), ((), ("R",), ("UP",)), (0, 8, 22)
+    for aim, jump, (steer, steps), phase in product(
+        (("R",), ("UP",), ()), (0, 8, 22), steer_specs, (0, 1)
     ):
-        if not steer and steps != 3:
-            continue
         options.append([_mb_act(
             *(steer if i < steps else ()), *aim, *(("A",) if i < jump else ()),
             *(("X",) if i % 2 == phase else ()),
@@ -691,6 +696,8 @@ def _lookahead_hyper_kill(
             raise TimeoutError("Hyper Beam did not defeat Mother Brain")
         snapshot = env.em.get_state()
         health = _mb_u16(_mb_wram7e(env), ADDR_HEALTH)
+        # Preserve enough energy for the Tourian escape Climb shinespark (~150 HP).
+        min_hp = 215 if health > 235 else (80 if health > 120 else 1)
         best = None  # (rank, frames to use, inputs, hit)
         for inputs in options:
             env.em.set_state(snapshot)
@@ -705,11 +712,11 @@ def _lookahead_hyper_kill(
                     break
             wram = _mb_wram7e(env)
             left = _mb_u16(wram, ADDR_HEALTH)
-            if left < (80 if health > 120 else 1):
+            if left < min_hp:
                 continue
             sx_now = _mb_u16(wram, ADDR_SAMUS_X)
             used = hit or horizon
-            cost = used + health_weight * (health - left) + 0.06 * abs(sx_now - home)
+            cost = used + health_weight * (health - left) + 0.05 * abs(sx_now - home)
             rank = (0 if hit else 1, cost)
             if best is None or rank < best[0]:
                 best = (rank, used, inputs, hit)
@@ -719,7 +726,7 @@ def _lookahead_hyper_kill(
         env.data.update_ram()
         if best is None:
             raise RuntimeError("no Mother Brain lookahead candidate survives")
-        for action in best[2][: best[1] if best[3] else 6]:
+        for action in best[2][: best[1] if best[3] else 5]:
             session.step(action, "mother_brain_closeout_lookahead")
             spent += 1
             if session.state.health <= 0 or session.state.phase is GameplayPhase.DEATH_OR_GAME_OVER:
@@ -1406,29 +1413,49 @@ def play_zeb_skip_to_mb_ledge(session: ControllerSession) -> tuple[int, int]:
         hold(session, 1, "LEFT", "B", *(("A",) if want_a else ()), reason="mb_to_plat1")
     if not _mb_try_midair_morph_tunnel(session, edge_x=688, exit_x=616, tag="tun1"):
         _mb_tunnel_bomb_fallback(session, wait_x=648, exit_x=616, tag="tun1_fb")
-    stuck, prev_x, jump_held = 0, session.state.samus_x, False
-    for _ in range(300):
-        s = _mb_check_alive(session, "to_plat3")
-        if s.samus_x <= 345 and s.samus_y <= 145 and s.vertical_direction == 0:
-            break
-        stuck = stuck + 1 if s.samus_x >= prev_x - 1 else 0
-        prev_x = s.samus_x
-        if stuck >= 14 and s.samus_x > 360:
-            hold(session, 12, "RIGHT", "B", reason="mb_tp3_unstick_r")
-            hold(session, 1, "LEFT", "B", reason="mb_tp3_unstick_t")
-            hold(session, 16, "LEFT", "B", "A", reason="mb_tp3_unstick_j")
-            stuck, jump_held = 0, False
-            continue
-        want_a = (
-            (
-                s.vertical_direction == 0
-                and not jump_held
-                and (s.samus_y > 165 or (590 <= s.samus_x <= 622) or (496 <= s.samus_x <= 520) or (410 <= s.samus_x <= 435))
+    from super_metroid.routes.skills.beam import BeamSpec, beam_search, smooth_actions, with_pumps
+
+    env = session.env
+    p3_start = env.em.get_state()
+    s0 = session.state
+    p3_spec = BeamSpec(
+        room=ROOM_MOTHER_BRAIN,
+        guide=((s0.samus_x, s0.samus_y), (580, 140), (500, 130), (420, 120), (330, 139)),
+        chords=with_pumps(("L+B", "L+B+A", "L", "L+A", "A", "R+B", "R+B+A", "R", "-")),
+        goal_x=(304, 345), goal_y=(125, 145), goal_grounded=True,
+        chunk=2, width=220, per_cell=35, tube=95.0, max_frames=170,
+        max_damage=10, energy_weight=15.0, smooth=True,
+    )
+    p3_hits = beam_search(p3_start, p3_spec, keep=1)
+    env.em.set_state(p3_start)
+    env.data.update_ram()
+    if p3_hits:
+        for action in smooth_actions(env, p3_start, p3_spec, p3_hits[0].actions):
+            session.step(action, "mb_to_plat3_beam")
+    else:
+        stuck, prev_x, jump_held = 0, session.state.samus_x, False
+        for _ in range(300):
+            s = _mb_check_alive(session, "to_plat3")
+            if s.samus_x <= 345 and s.samus_y <= 145 and s.vertical_direction == 0:
+                break
+            stuck = stuck + 1 if s.samus_x >= prev_x - 1 else 0
+            prev_x = s.samus_x
+            if stuck >= 14 and s.samus_x > 360:
+                hold(session, 12, "RIGHT", "B", reason="mb_tp3_unstick_r")
+                hold(session, 1, "LEFT", "B", reason="mb_tp3_unstick_t")
+                hold(session, 16, "LEFT", "B", "A", reason="mb_tp3_unstick_j")
+                stuck, jump_held = 0, False
+                continue
+            want_a = (
+                (
+                    s.vertical_direction == 0
+                    and not jump_held
+                    and (s.samus_y > 165 or (590 <= s.samus_x <= 622) or (496 <= s.samus_x <= 520) or (410 <= s.samus_x <= 435))
+                )
+                or (s.vertical_direction == 1 and ((385 <= s.samus_x <= 525 and s.samus_y > 96) or s.samus_y > 132))
             )
-            or (s.vertical_direction == 1 and ((385 <= s.samus_x <= 525 and s.samus_y > 96) or s.samus_y > 132))
-        )
-        hold(session, 1, "LEFT", "B", *(("A",) if want_a else ()), reason="mb_to_plat3")
-        jump_held = want_a
+            hold(session, 1, "LEFT", "B", *(("A",) if want_a else ()), reason="mb_to_plat3")
+            jump_held = want_a
     if not _mb_try_midair_morph_tunnel(session, edge_x=304, exit_x=214, tag="tun2", max_roll=46):
         if not _mb_try_midair_morph_tunnel(session, edge_x=304, exit_x=236, tag="tun2_short"):
             _mb_tunnel_bomb_fallback(session, wait_x=264, exit_x=236, tag="tun2_fb")
@@ -1588,13 +1615,18 @@ def _mb2_rollout_fast(
 
 
 def _mb2_shot_tables() -> tuple[tuple[tuple[str, tuple[np.ndarray, ...]], ...], ...]:
-    """Primary and wide (turn, B-dash, hop, spin-break) charged-shot release tables."""
+    """Primary and wide (turn, B-dash, hop, spin-break, jump-hold) charged-shot release tables."""
     r1, r2 = (_mb_act("R"),), (_mb_act("R"), _mb_act("R"))
     f1, f2 = (_mb_act("LEFT"),), (_mb_act("LEFT"), _mb_act("LEFT"))
+    lr1 = (_mb_act("LEFT", "R"),)
     dr1 = (_mb_act("DOWN", "R"),)
+    a_ra1 = (_mb_act("A", "R"),)
+    a_lra1 = (_mb_act("LEFT", "A", "R"),)
+    a_la1 = (_mb_act("LEFT", "A"),)
+    a_rra1 = (_mb_act("RIGHT", "A", "R"),)
     held = lambda n, *b: (_mb_act(*b, "X"),) * n  # noqa: E731
     g_fast = (
-        ("R1", r1), ("L1", f1), ("DR1", dr1), ("R2", r2), ("L2", f2),
+        ("R1", r1), ("LR1", lr1), ("L1", f1), ("DR1", dr1), ("R2", r2), ("L2", f2),
         ("cDR", held(1, "DOWN", "R") + dr1), ("h4_R", held(4, "A") + r2), ("h5_L", held(5, "A") + f2),
     )
     g_wide = sorted(
@@ -1606,6 +1638,7 @@ def _mb2_shot_tables() -> tuple[tuple[tuple[str, tuple[np.ndarray, ...]], ...], 
         key=lambda p: len(p[1]),
     )
     a_fast = (
+        ("aRA1", a_ra1), ("aLRA1", a_lra1), ("aLA1", a_la1), ("aRRA1", a_rra1),
         ("aR1", r1), ("aF1", f1),
         ("sbR", held(1, "R") + r1), ("sbLR", held(1, "LEFT", "R") + r1), ("sbLF", held(1, "LEFT", "R") + f1),
         ("aR2", r2), ("aF2", f2),
@@ -1671,7 +1704,7 @@ def _find_mb2_shot_wide(env: object, vdir: int, face: int) -> tuple[str, tuple[n
 
 _MB2_AI = 0x0F78 + 0x30  # body AI pointer (bank $A9)
 _MB2_AI_RAINBOW_CHARGE = 0xB91A  # MotherBomb_FiringRainbowBeam_1_StartCharge
-_MB2_KILL_WAITS = (0, 4, 8, 12, 16, 24, 32, 48, 64, 96, 128, 160)
+_MB2_KILL_WAITS = (0, 3, 6, 9, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160)
 
 
 def _mb2_plan_kill(env: object) -> tuple[int, int, tuple[np.ndarray, ...]] | None:
@@ -1741,6 +1774,7 @@ def play_mb2_adaptive(session: ControllerSession, *, wide_shots: bool = False) -
     ckpts: list[tuple[int, bytes, int]] = []
     rewinds_at: set[int] = set()
     dodges = shots = shot_cd = check_cd = prev_n_projs = 0
+    spent_opener_missiles = False
     last_e = _read_mb2_fast(env)[2]
     hp_floor = 326  # Rainbow sequence takes ~320 HP with Varia (300 beam + ~20 ketchup); keep +6 margin.
 
@@ -1798,7 +1832,35 @@ def play_mb2_adaptive(session: ControllerSession, *, wide_shots: bool = False) -
                 ckpts.pop(0)
 
         ai = _mb_u16(_mb_wram7e(env), _MB2_AI)
-        vulnerable = (len(buf) >= 640 and ai in (0x8EF5, 0x8F14, 0x8F33)) or ai >= 0xB605
+        # Spend 3 leftover Missiles right after pre-charged shot #1 while MB2 has no projectiles
+        # (300 dmg in ~25f vs 61f charge, resuming beam charge while the 3rd Missile is in flight).
+        if (
+            wide_shots
+            and not spent_opener_missiles
+            and mhp == 17700
+            and _mb_u16(_mb_wram7e(env), 0x09C6) >= 3
+            and not _mb_active_projs(env)
+        ):
+            spent_opener_missiles = True
+            _step_buf(_mb_act("SELECT", "R"))
+            verified = 0
+            for _ in range(55):
+                if verified >= 3 or _mb_u16(_mb_wram7e(env), 0x09C6) == 0 or _mb_active_projs(env):
+                    break
+                if _mb_u16(_mb_wram7e(env), 0x09D2) != WEAPON_MISSILES:
+                    _step_buf(_mb_act("SELECT", "R"))
+                    continue
+                if _mb_u16(_mb_wram7e(env), 0x0CCC) == 0 and _verify_standing_r_shot(
+                    env, expect_glass=False, is_super=False
+                ):
+                    _step_buf(_mb_act("R", "X"))
+                    verified += 1
+                else:
+                    _step_buf(_mb_act("R"))
+            _step_buf(_mb_act("Y", "R", "X"))
+            continue
+
+        vulnerable = (len(buf) >= 580 and ai in (0x8EAA, 0x8EF5, 0x8F14, 0x8F33)) or ai >= 0xB605
         # Fire fully charged shots aggressively BEFORE falling into long dodge chains!
         if shot_cd > 0:
             shot_cd -= 1
@@ -1860,7 +1922,7 @@ def play_mb2_adaptive(session: ControllerSession, *, wide_shots: bool = False) -
                         break
                 if best is not None and best[0][0] < base_loss:
                     dodges += 1
-                    commit = _MB2_DODGE_COMMIT if best[0][0] == 0 else 2
+                    commit = 2 if charge >= 55 else (_MB2_DODGE_COMMIT if best[0][0] == 0 else 2)
                     for act in _MB2_DODGE_ACTS[best[1]][:commit]:
                         _step_buf(act)
                     check_cd = 0

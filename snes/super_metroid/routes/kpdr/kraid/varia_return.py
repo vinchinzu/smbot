@@ -835,70 +835,98 @@ def play_prkd_kihunter_return(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_zeela_return(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 148 (0xA471 -> 0xA6A1): roll west from Kihunter hatch, bomb r25 c6, climb to Warehouse door."""
-    from super_metroid.routes.controller_common import ensure_morph, is_morph, read_room_tile_type
+    """PRKD Row 148 (0xA471 -> 0xA6A1): mockball west to r25 c6, bomb, climb directly to Warehouse door."""
+    from super_metroid.routes.controller_common import is_morph, read_room_tile_type
     from super_metroid.routes.skills.beam import play_door_leg
 
     label = "prkd_zeela_return"
     require_room(session, 0xA471, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
-    if not is_morph(session.state.pose):
-        ensure_morph(session)
-    # Roll west to c=7 (x~120) beside the bomb block at (r=25, c=6).
-    for _ in range(180):
-        st = session.state
-        if st.samus_x <= 122 and st.samus_y >= 400:
-            break
-        hold(session, 1, "LEFT", reason=f"{label}_roll")
-    # Bomb (r=25, c=6) to open the vertical shaft at c=6.
-    for f in range(160):
-        if read_room_tile_type(session.env, 25, 6) == 0:
-            break
-        hold(session, 1, *(("X",) if f % 40 == 0 else ()), reason=f"{label}_bomb")
-    # Roll into c=6 (x~104), unmorph, then beam-search up the shaft and out the top-left door.
-    for _ in range(40):
-        if session.state.samus_x <= 108:
-            break
-        hold(session, 1, "LEFT", reason=f"{label}_enter_c6")
-    unmorph(session)
+
+    # 1. Mockball / fast-roll west through the 1-tile tunnel (r25) to c=7 (x~120) beside bomb block (r25, c6).
     st = session.state
+    b6 = _door_tile(25, 6, 32)
+    west_spec = BeamSpec(
+        room=0xA471,
+        guide=((st.samus_x, st.samus_y), (390, 395), (345, 409), (230, 409), (120, 409)),
+        chords=(
+            "-", "L", "R", "A", "D", "L+B", "L+B/L+B+l", "R+B", "L+A", "L+B+A",
+            "D+A", "L+D", "L+D+A", "L+B+D", "L+B+D+A", "L+X", "X",
+        ),
+        goal="region",
+        goal_x=(114, 128),
+        goal_y=(402, 414),
+        watch=((b6, 0x1000), (0x0B42, 1), (0x0A1C, 1)),
+        reward=((b6, 0x1000, 0, 200.0),),
+        speed_weight=16.0,
+        chunk=2,
+        width=200,
+        per_cell=20,
+        tube=80.0,
+        max_frames=170,
+        extra_frames=4,
+    )
+    play_beam(session, west_spec, label=f"{label}_west")
+
+    # 2. Lay bomb immediately on frame 0 and push left against (r25, c6) until it breaks.
+    if read_room_tile_type(session.env, 25, 6) != 0:
+        if not is_morph(session.state.pose):
+            for _ in range(16):
+                if is_morph(session.state.pose):
+                    break
+                hold(session, 1, "DOWN", reason=f"{label}_morph")
+        hold(session, 2, "LEFT", "X", reason=f"{label}_bomb0")
+        for f in range(95):
+            if read_room_tile_type(session.env, 25, 6) == 0:
+                break
+            hold(session, 1, "LEFT", *(("X",) if f == 55 else ()), reason=f"{label}_wait_bomb")
+
+    # 3. Climb straight from c7/c6 up the shaft, breaking (r10, c2) with Wave, and out the Warehouse door.
+    st = session.state
+    shot_blk = _door_tile(10, 2, 32)
+    door_cap = _door_tile(6, 1, 32)
     spec = BeamSpec(
         room=0xA471,
         guide=(
             (st.samus_x, st.samus_y),
-            (104, 330),
-            (104, 240),
-            (88, 219),
-            (40, 219),
-            (40, 139),
-            (8, 139),
+            (104, 405),
+            (104, 345),
+            (107, 293),
+            (100, 253),
+            (86, 237),
+            (74, 217),
+            (61, 219),
+            (43, 188),
+            (39, 153),
+            (18, 139),
         ),
         chords=(
-            "-", "L", "R", "A", "U", "X",
+            "-", "L", "R", "A", "U", "X", "U+L", "U+R",
             "L+A", "R+A", "L+B", "R+B", "L+B+A", "R+B+A",
-            "U+X", "U+A+X", "L+X", "L+B+X", "L+A+X", "L+B+A+X",
+            "U+X", "U+A", "U+A+X", "L+X", "L+B+X", "L+A+X", "L+B+A+X",
+            "L+U+X", "R+U+X",
         ),
         goal="door",
         goal_x=(0, 48),
         goal_y=(90, 170),
-        chunk=3,
-        width=220,
-        per_cell=30,
-        tube=96.0,
-        max_frames=600,
-        watch=((_door_tile(10, 2, 32), 0x1000), (_door_tile(6, 1, 32), 0x1000)),
-        reward=((_door_tile(10, 2, 32), 0x1000, 0, 120.0), (_door_tile(6, 1, 32), 0x1000, 0, 80.0)),
-        max_drop=48,
-        miss_cost=40.0,
+        chunk=2,
+        width=260,
+        per_cell=26,
+        tube=80.0,
+        max_frames=220,
+        extra_frames=4,
+        watch=((shot_blk, 0x1000), (door_cap, 0x1000), (0x0CCE, 1)),
+        reward=((shot_blk, 0x1000, 0, 220.0), (door_cap, 0x1000, 0, 260.0)),
+        max_drop=64,
+        miss_cost=25.0,
         footing_quota=0.25,
-        smooth=True,
     )
-    return play_door_leg(session, (spec,), 0xA6A1, label=label, settle_frames=280)
+    return play_door_leg(session, (spec,), 0xA6A1, label=label, settle_frames=280, keep=6)
 
 
 def play_prkd_warehouse_east_to_boyon(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 149 (0xA6A1 -> 0xCF80): break r9 c15 with 1 Super from east ledge, roll through, exit west."""
+    """PRKD Row 149 (0xA6A1 -> 0xCF80): break r9 c15 with 1 Super on the run, roll through, exit west."""
     from super_metroid.routes.controller_common import fast_select_weapon, read_room_tile_type
     from super_metroid.routes.kpdr.tourian.searched import _runs_west
     from super_metroid.routes.skills.beam import play_door_leg
@@ -906,24 +934,35 @@ def play_prkd_warehouse_east_to_boyon(session: ControllerSession) -> SuperMetroi
     label = "prkd_warehouse_east_to_boyon"
     require_room(session, 0xA6A1, label)
     if session.state.selected_item:
-        hold(session, 1, "Y", reason=f"{label}_beam")
-    for _ in range(120):
-        if session.state.samus_x <= 530:
-            break
-        hold(session, 1, "LEFT", "B", reason=f"{label}_run_west")
-    hold(session, 15, reason=f"{label}_brake")
-    fast_select_weapon(session, 2, label=f"{label}_sel_s")
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
+    # Select Supers while sprinting west, fire 1 Super at x<=540, cancel back to beam immediately
+    # so Samus runs west during the Super's flight instead of braking and waiting 60f idle.
     s0 = session.state.super_missiles
-    for _ in range(10):
-        if session.state.super_missiles < s0:
+    for f in range(110):
+        st = session.state
+        if st.super_missiles < s0:
             break
-        hold(session, 1, "LEFT", "X", reason=f"{label}_fire_s")
-    for _ in range(45):
-        if read_room_tile_type(session.env, 9, 15) == 0:
-            break
-        hold(session, 1, reason=f"{label}_wait_s")
-    fast_select_weapon(session, 0, label=f"{label}_beam_back")
+        if st.selected_item != 2:
+            keys = ["LEFT", "B"]
+            if f % 2 == 0:
+                keys.append("SELECT" if st.selected_item < 2 else "Y")
+            hold(session, 1, *keys, reason=f"{label}_run_sel")
+        elif st.samus_x > 540:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_run_west")
+        elif st.vertical_direction != 0 or st.samus_y < 148:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_land_west")
+        else:
+            hold(session, 1, "LEFT", "B", "X", reason=f"{label}_fire_s")
+    if session.state.super_missiles >= s0:
+        fast_select_weapon(session, 2, label=f"{label}_sel_fb")
+        for _ in range(10):
+            if session.state.super_missiles < s0:
+                break
+            hold(session, 1, "LEFT", "X", reason=f"{label}_fire_fb")
+    if session.state.selected_item != 0:
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam_back")
     st = session.state
+    blk = _door_tile(9, 15, 48)
     spec = BeamSpec(
         room=0xA6A1,
         guide=(
@@ -937,7 +976,7 @@ def play_prkd_warehouse_east_to_boyon(session: ControllerSession) -> SuperMetroi
         ),
         chords=(
             "-", "L", "R", "A", "D", "U", "X",
-            "L+B", "L+A", "L+B+A", "D+A", "L+D", "L+D+A", "L+B+D+A",
+            "L+B", "L+B/L+B+l", "L+A", "L+B+A", "D+A", "L+D", "L+D+A", "L+B+D+A",
             "L+X", "L+B+X", "L+A+X", "L+B+A+X",
         ),
         goal="door",
@@ -945,11 +984,11 @@ def play_prkd_warehouse_east_to_boyon(session: ControllerSession) -> SuperMetroi
         goal_y=(90, 170),
         chunk=3,
         width=240,
-        per_cell=30,
+        per_cell=26,
         tube=140.0,
-        max_frames=450,
-        watch=((_door_tile(6, 1, 48), 0x1000),),
-        reward=((_door_tile(6, 1, 48), 0x1000, 0, 80.0),),
-        smooth=True,
+        max_frames=360,
+        extra_frames=4,
+        watch=((blk, 0x1000), (_door_tile(6, 1, 48), 0x1000)),
+        reward=((blk, 0x1000, 0, 180.0), (_door_tile(6, 1, 48), 0x1000, 0, 120.0)),
     )
     return play_door_leg(session, (spec,), 0xCF80, label=label, settle_frames=280, keep=12, ready=_runs_west)
