@@ -202,6 +202,7 @@ monitor_all_training.sh
 !**/super_metroid/policies/route_profiles/
 !**/super_metroid/policies/route_profiles/*.json
 **/super_metroid/custom_integrations/*/*.provenance.json
+**/super_metroid/custom_integrations/*/maprando_census/
 **/super_metroid/maps/*
 !**/super_metroid/maps/README.md
 # Human frame dumps / end states under package tasks/ (not docs/tasks cards)
