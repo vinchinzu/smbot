@@ -372,9 +372,31 @@ def _recover_pit_resources(
     ~422–431f with zero RAM writes.
     """
     import numpy as np
+    from super_metroid.dev.common import make_search_env
 
     arr = np.asarray(actions, dtype=np.int8)
     check_from = max(0, len(arr) - 24)
+    search_env = make_search_env()
+    search_env.reset()
+    try:
+        return _recover_pit_resources_inner(
+            search_env, snap, arr, check_from, min_missiles, min_energy, ref_entry
+        )
+    finally:
+        search_env.close()
+
+
+def _recover_pit_resources_inner(
+    env,
+    snap: bytes,
+    arr,
+    check_from: int,
+    min_missiles: int,
+    min_energy: int,
+    ref_entry,
+):
+    import numpy as np
+
     base = _eval_pit_tape(env, snap, arr, ref_entry, check_from=check_from)
     if base is not None and base[2] >= min_energy and base[3] >= min_missiles:
         return base

@@ -925,6 +925,8 @@ class BotwoonFastConfig:
     wall_x: int = 218
     retreat_bx: int = 108
     reapproach_x: int | None = None
+    shift_after_shots: int = 0
+    skip_peek_kill: bool = False
     super_reserve: int = 0
     missile_reserve: int = 0
     c1_missile_reserve: int = 0  # hold extra Missiles in Cycle 1 so Charge #2 lands before HIDE
@@ -1102,6 +1104,7 @@ def play_botwoon_verified_fight(
     prev_spits: dict[int, tuple[int, int]] = {}
     spit_vel: dict[int, tuple[float, float]] = {}
     kill_frame: int | None = None
+    row4_frame: int | None = None
     retreated = cfg.open_x >= cfg.wall_x - 3
     a_prev = down_prev = up_prev = sel_prev = x_prev = False
     last_fired_f = -99
@@ -1109,6 +1112,7 @@ def play_botwoon_verified_fight(
     saw_hide = False
     prefired_intro = False
     delay_left = cfg.final_delay
+    shots_fired = 0
     plan: list[tuple[tuple[str, ...], str]] = []
 
     for f in range(cfg.max_fight_frames):
@@ -1217,25 +1221,51 @@ def play_botwoon_verified_fight(
                 or (int(st.missiles) < cfg.harvest_min_missiles and any(_is_missile_drop(p[0]) for p in snap.pickups))
                 or (int(st.power_bombs) < cfg.harvest_min_pb and any(_is_pb_drop(p[0]) for p in snap.pickups))
             )
-            if dt < 175 and abs(bx - sx) < 34 and by < 196:
+            if snap.wall_row4_open and row4_frame is None:
+                row4_frame = f
+            # While the east wall is still closed, dodge any dying spits and stay clear of Botwoon's
+            # corpse (which can remain active past dt=175 if killed mid-peek, or down to by=205!).
+            if not snap.wall_row4_open and not snap.pickups:
+                pk_spit = _spit_threat_at(sx, sy, snap, spit_vel)
+                if pk_spit is not None:
+                    ak, th = pk_spit
+                    if ak == "jump" and th <= 18:
+                        btns = ["A"] if ((grounded and not a_prev) or (vdir == 1 and sy > 125)) else []
+                        a_prev = "A" in btns
+                        hold(session, 1, *btns, reason="botwoon_pk_dodge_spit")
+                        continue
+                    if ak == "crouch" and grounded:
+                        a_prev = False
+                        hold(session, 1, "DOWN", reason="botwoon_pk_crouch_spit")
+                        continue
+                # Never cross through Botwoon's body/head; stay on our current safe side unless pinned at right hole.
+                can_duck_left = bx >= 208 and by < 152 and not any(py >= 150 and px < sx for px, py in snap.body_segments)
+                safe_x = 108 if (sx < bx or can_duck_left) else 232
+                if abs(sx - safe_x) > 6:
+                    a_prev = False
+                    mv = "RIGHT" if sx < safe_x else "LEFT"
+                    hold(session, 1, mv, "B", reason="botwoon_avoid_corpse")
+                    continue
                 a_prev = False
-                hold(session, 1, "LEFT" if bx >= sx else "RIGHT", "B", reason="botwoon_avoid_corpse")
+                hold(session, 1, *(("RIGHT",) if facing != 8 else ()), reason="botwoon_stage_wall")
                 continue
-            if (dt >= 224 or snap.wall_row4_open or snap.wall_row5_open) and not need_s_drop and not need_other_drop:
+            if (snap.wall_row4_open or snap.wall_row5_open) and not need_s_drop and not need_other_drop:
                 if sx >= 474 and sy <= 142 and not snap.boss_bit:
                     a_prev = False
                     hold(session, 1, *(("X",) if f % 6 == 0 else ()), reason="botwoon_wait_bit")
                     continue
                 btns: list[str] = ["RIGHT", "B"]
                 if sx < 252:
-                    if not snap.wall_row5_open and sx >= 198:
+                    r4_dt = (f - row4_frame) if row4_frame is not None else 0
+                    ready_r5 = snap.wall_row5_open or r4_dt >= 10
+                    if not ready_r5 and sx >= 198:
                         a_prev = False
                         st_btn = ("LEFT",) if sx > 202 else (("RIGHT",) if facing != 8 else ())
                         hold(session, 1, *st_btn, reason="botwoon_stage_r5")
                         continue
                     peak_y = 152 if snap.wall_row10_open else (126 if snap.wall_row8_open else 90)
                     if not snap.wall_open and (
-                        (grounded and sx >= 176 and not a_prev and (snap.wall_row5_open or dt >= 246))
+                        (grounded and sx >= 178 and not a_prev and ready_r5)
                         or (vdir == 1 and sy > peak_y)
                     ):
                         btns.append("A")
@@ -1277,8 +1307,8 @@ def play_botwoon_verified_fight(
                 a_prev = "A" in btns
                 hold(session, 1, *btns, reason="botwoon_harvest_drop")
                 continue
-            # Stage clear of the falling corpse first, then at x=128 so dt=224 sprint hits wall at full speed.
-            target_x = (224 if bx < 170 else 128) if dt < 185 else 128
+            # Drops already spawned; pre-stage at x=160 facing east so row-4 sprint hits row-5 at full speed.
+            target_x = 160
             a_prev = False
             if sx < target_x - 4:
                 hold(session, 1, "RIGHT", "B", reason="botwoon_stage_wall")
@@ -1288,12 +1318,12 @@ def play_botwoon_verified_fight(
                 hold(session, 1, *(("RIGHT",) if facing != 8 else ()), reason="botwoon_stage_wall")
             continue
 
-        # Retreat from opening spot to right wall once Supers finish (overlapping
-        # with the 20f Super cooldown) or once Botwoon pushes east / hides.
+        # Retreat from opening spot to right wall once shot quota / Supers finish or Botwoon pushes east / hides.
         if not retreated and ever_vuln and (
-            (cfg.retreat_on_supers_done and int(st.super_missiles) <= cfg.super_reserve and cd_ram > 0)
+            (cfg.shift_after_shots > 0 and shots_fired >= cfg.shift_after_shots)
+            or (cfg.retreat_on_supers_done and int(st.super_missiles) <= cfg.super_reserve and cd_ram > 0)
             or not snap.vulnerable
-            or bx >= cfg.retreat_bx
+            or (cfg.shift_after_shots == 0 and bx >= cfg.retreat_bx)
             or any(px >= sx - 42 and py >= 145 for px, py in snap.body_segments)
         ):
             retreated = True
@@ -1400,7 +1430,7 @@ def play_botwoon_verified_fight(
             # the exact kill frame (and drop RNG seed) in the vulnerable loop.
             check_pf = (f >= 180 and (f % 2 == 0 or f >= 230)) if not saw_hide else (f % 2 == 0)
             if cfg.prefire_charge and has_charged and cd_ram == 0 and check_pf and not (
-                snap.boss_hp <= 300 and delay_left > 0
+                snap.boss_hp <= 300 and (delay_left > 0 or (cfg.skip_peek_kill and saw_hide))
             ):
                 state_snap = env.em.get_state()
                 best_plan: list[tuple[tuple[str, ...], str]] | None = None
@@ -1434,6 +1464,7 @@ def play_botwoon_verified_fight(
                 if best_plan is not None:
                     if not saw_hide:
                         prefired_intro = True
+                    shots_fired += 1
                     last_fired_f = f + len(best_plan) - 1
                     plan.extend(best_plan)
                     pbtns, preason = plan.pop(0)
@@ -1545,11 +1576,15 @@ def play_botwoon_verified_fight(
                             best_plan = seq
                             if best_t <= 10:
                                 break
-                    if best_plan is None and grounded and not crouched and by < sy - 22 and (f % 2 == 0) and _sky_clear_at_wall(
-                        sx, sy, max(82.0, float(by)), snap, bvx, bvy, spit_vel
+                    if best_plan is None and grounded and not crouched and by < sy - 16 and (
+                        cfg.shift_after_shots > 0 or (f % 2 == 0 and _sky_clear_at_wall(
+                            sx, sy, max(82.0, float(by)), snap, bvx, bvy, spit_vel
+                        ))
                     ):
-                        for jf in (5, 10, 16, 22):
-                            for h_aim in ((), ("R",)):
+                        h_jfs = (4, 8, 12, 16, 20) if cfg.shift_after_shots > 0 else (5, 10, 16, 22)
+                        h_aims = (("UP",), ("R",), ()) if cfg.shift_after_shots > 0 else ((), ("R",))
+                        for jf in h_jfs:
+                            for h_aim in h_aims:
                                 dt_hit = _verify_botwoon_hop_shot(
                                     env, state_snap, base_hp, int(st.health), jf, h_aim,
                                     is_charge_release=is_chg, horizon=horizon,
@@ -1564,10 +1599,14 @@ def play_botwoon_verified_fight(
                                 break
                 env.em.set_state(state_snap)
                 env.data.update_ram()
-                if best_plan is not None and base_hp <= 300 and delay_left > 0:
-                    delay_left -= 1
-                    best_plan = None
+                if best_plan is not None and base_hp <= 300:
+                    if cfg.skip_peek_kill and saw_hide and len(snap.body_segments) == 0:
+                        best_plan = None
+                    elif delay_left > 0:
+                        delay_left -= 1
+                        best_plan = None
                 if best_plan is not None:
+                    shots_fired += 1
                     last_fired_f = f + len(best_plan) - 1
                     plan.extend(best_plan)
                     pbtns, preason = plan.pop(0)
@@ -1627,77 +1666,52 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
     from super_metroid.routes.skills.race import race_map
 
     # Fast shot-verified candidate grid (raced in parallel via fastcore).
-    # Targets S>=5 exit stock (R161 spends 1S, R162 spends 1S for the fast eye door,
-    # R163 breaks both TR & BR turrets with 2S leaving S>=1 for R174).
-    fast_jobs: list[BotwoonFastConfig] = []
-    for ox, wx, rbx, sr, zwm, rsd, fd, pf in (
-        # Fast sr=0 zero-waste-missile lines (kill ~654..665 + ~606f post -> ~1,260f when 5S drop)
-        (156, 224, 146, 0, True, True, 0, True),
-        (156, 224, 146, 0, True, True, 1, True),
-        (156, 224, 146, 0, True, True, 2, True),
-        (156, 224, 146, 0, True, True, 3, True),
-        (156, 224, 146, 0, True, True, 4, True),
-        (156, 224, 146, 0, True, True, 5, True),
-        (156, 224, 146, 0, True, True, 6, True),
-        (180, 216, 168, 0, True, True, 0, True),
-        (180, 216, 168, 0, True, True, 2, True),
-        (180, 216, 168, 0, True, True, 4, True),
-        # Fast sr=1 lines (4 Supers spent; hits S>=5 with 4S drops -> ~1,300-1,360f)
-        (156, 226, 146, 1, False, True, 0, True),
-        (156, 226, 146, 1, False, True, 1, True),
-        (156, 226, 146, 1, False, True, 2, True),
-        (156, 226, 146, 1, False, True, 3, True),
-        (156, 226, 146, 1, False, True, 4, True),
-        (168, 224, 150, 1, False, False, 0, True),
-        (168, 224, 150, 1, False, False, 1, True),
-        (168, 224, 150, 1, False, False, 2, True),
-        (168, 224, 150, 1, False, False, 3, True),
-        (168, 224, 150, 1, False, False, 4, True),
-        (168, 224, 150, 1, False, False, 5, True),
-        (168, 226, 150, 1, False, True, 0, True),
-        (168, 226, 150, 1, False, True, 2, True),
-        (174, 220, 158, 1, False, False, 0, True),
-        # Balanced sr=2 lines (3 Supers spent; only needs 3 Super drops for S>=5)
-        (168, 224, 150, 2, False, False, 0, True),
-        (168, 224, 150, 2, False, False, 2, True),
-        (168, 224, 150, 2, False, False, 4, True),
-        (156, 224, 146, 2, False, True, 0, True),
-        (156, 224, 146, 2, False, True, 2, True),
-        (168, 218, 148, 2, False, False, 0, True),
-        # High-stock sr=4 / sr=5 / sr=6 lines (when entering with S>=7, keeps S>=5 without needing drops)
-        (156, 224, 146, 5, True, True, 0, True),
-        (156, 224, 146, 5, True, True, 2, True),
-        (156, 226, 146, 5, True, True, 0, True),
-        (168, 224, 150, 5, True, False, 0, True),
-        (218, 218, 190, 5, True, False, 0, True),
-        (156, 224, 146, 6, True, True, 0, True),
-        (218, 218, 190, 6, True, False, 0, True),
-        (156, 224, 146, 4, True, True, 0, True),
-        (218, 218, 190, 4, True, False, 0, True),
-        # Reliable sr=3 / sr=4 lines (only needs 1-2 Super drops across offsets)
-        (168, 224, 150, 3, False, False, 0, True),
-        (168, 224, 150, 3, False, False, 2, True),
-        (156, 224, 146, 3, False, True, 0, True),
-        (218, 218, 190, 3, False, False, 0, True),
-        (168, 218, 142, 4, False, False, 0, False),
-        (218, 218, 190, 4, False, False, 0, False),
-    ):
-        fast_jobs.append(
-            BotwoonFastConfig(
-                open_x=ox,
-                wall_x=wx,
-                retreat_bx=rbx,
-                super_reserve=min(sr, st0.super_missiles),
-                missile_reserve=0,
-                c1_missile_reserve=0,
-                retreat_on_supers_done=rsd,
-                prefire_charge=pf,
-                final_delay=fd,
-                zero_waste_missiles=zwm,
-                finish_ammo_first=True,
-                max_fight_frames=1_750,
-            )
+    # Targets S>=5 exit stock (R161 -1S, R162 -1S fast eye door, R163 -2S turrets -> S>=1).
+    # Botwoon drops energy/missiles (not Supers), so exit S == super_reserve.
+    # Tuple format: (ox, wx, rbx, sr, mr, c1m, zwm, rsd, sas)
+    grid: list[tuple[int, int, int, int, int, int, bool, bool, int]] = [
+        # Fast S>=5 lines: wx=200..212 with 6 Missiles (m_res=2) + 3 Supers + 5 Charges (~1,456..1,480f)
+        (168, 200, 150, 5, 2, 2, False, True, 4),
+        (168, 200, 150, 5, 2, 2, False, True, 5),
+        (168, 204, 150, 5, 2, 2, False, False, 5),
+        (168, 204, 150, 5, 2, 2, False, True, 4),
+        (168, 208, 150, 5, 2, 2, False, True, 4),
+        (168, 208, 150, 5, 2, 2, False, False, 4),
+        (174, 212, 150, 5, 2, 2, False, False, 4),
+        (174, 212, 150, 5, 2, 2, False, True, 4),
+        (156, 208, 150, 5, 2, 2, False, True, 4),
+        (156, 212, 150, 5, 2, 2, False, False, 4),
+        (144, 208, 150, 5, 2, 2, False, True, 4),
+        (162, 208, 150, 5, 0, 0, True, False, 4),
+        (156, 212, 150, 5, 0, 0, True, True, 4),
+        (168, 212, 150, 5, 0, 0, True, True, 5),
+        (168, 212, 150, 5, 0, 8, True, True, 5),
+        # Reliable S>=5 wall backups across offsets
+        (156, 224, 146, 5, 0, 0, True, True, 0),
+        (168, 224, 150, 5, 0, 0, True, False, 0),
+        (218, 218, 190, 5, 0, 0, True, False, 0),
+        (156, 224, 146, 5, 0, 6, True, True, 5),
+        (168, 224, 150, 5, 0, 8, True, True, 5),
+        # Fast S>=4 & lower-stock backups (for entries with S<8 or rare offset misses)
+        (168, 218, 150, 4, 0, 0, True, True, 5),
+        (168, 212, 150, 4, 0, 0, True, True, 5),
+        (156, 220, 150, 4, 0, 2, True, True, 4),
+        (168, 204, 150, 4, 2, 2, False, True, 5),
+        (218, 218, 190, 4, 0, 0, True, False, 0),
+        (168, 218, 150, 3, 0, 0, False, True, 5),
+        (156, 224, 146, 3, 0, 0, False, True, 0),
+        (168, 224, 150, 2, 0, 0, False, False, 0),
+    ]
+    fast_jobs = [
+        BotwoonFastConfig(
+            open_x=ox, wall_x=wx, retreat_bx=rbx, shift_after_shots=sas, skip_peek_kill=False,
+            super_reserve=min(sr, st0.super_missiles), missile_reserve=min(mr, st0.missiles),
+            c1_missile_reserve=min(c1m, st0.missiles),
+            retreat_on_supers_done=rsd, prefire_charge=True, final_delay=0,
+            zero_waste_missiles=zwm, finish_ammo_first=True, max_fight_frames=1_750,
         )
+        for ox, wx, rbx, sr, mr, c1m, zwm, rsd, sas in grid
+    ]
 
     outcomes = race_map(session, _eval_fast_botwoon_worker, fast_jobs)
     best_fast: BotwoonFastConfig | None = None

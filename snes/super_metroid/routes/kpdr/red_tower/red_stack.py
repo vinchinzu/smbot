@@ -1084,19 +1084,21 @@ def _r70_start_moonfall(session: ControllerSession, label: str) -> bool:
     from super_metroid.routes.skills.moonfall import is_moonfalling
 
     env = session.env
-    for f in range(45):
+    for f in range(40):
         st = session.state
         if st.samus_y > 152:
             return False
-        if st.samus_x <= 158 or read_room_tile_type(env, 10, 7) == 0:
+        if st.samus_x <= 156 and read_room_tile_type(env, 10, 7) == 0:
             break
-        btns = list(moonwalk_steer(st, 128, tol=4, dash=True))
-        if st.facing_left and st.samus_x <= 198:
+        if st.samus_x <= 152:
+            break
+        btns = ["LEFT", "B"]
+        if st.facing_left and st.samus_x <= 208:
             btns.append("L")
             if f % 2 == 0:
                 btns.append("X")
         hold(session, 1, *btns, reason=f"{label}_r10_run")
-    for f in range(25):
+    for f in range(22):
         st = session.state
         if st.samus_y > 152:
             return False
@@ -1111,7 +1113,7 @@ def _r70_start_moonfall(session: ControllerSession, label: str) -> bool:
     if st.samus_y > 152 or not st.facing_right or read_room_tile_type(env, 10, 7) != 0:
         return False
     hold(session, 1, "X", "L", reason=f"{label}_mf_aim")
-    for _ in range(25):
+    for _ in range(20):
         st = hold(session, 1, "LEFT", "X", "L", reason=f"{label}_mf_mw")
         if st.samus_x <= 145 or st.samus_y > 139:
             break
@@ -1184,25 +1186,57 @@ def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidStat
                 (132, 1040),
                 (208, 1184),
                 (96, 1408),
-                (128, 1580),
+                (138, 1580),
             ),
             chords=("-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A", "L+B+A", "R+B+A"),
             goal="region",
-            goal_x=(116, 146),
-            goal_y=(1565, 1615),
+            goal_x=(116, 164),
+            goal_y=(1555, 1615),
             chunk=3,
             width=280,
-            per_cell=34,
-            tube=100.0,
-            speed_weight=6.0,
-            energy_weight=25.0,
+            per_cell=32,
+            tube=110.0,
+            speed_weight=7.0,
+            energy_weight=12.0,
             max_damage=10,
-            max_frames=440,
+            max_frames=380,
+            extra_frames=9,
             moonfall=True,
-            smooth=False,
+            smooth=True,
         )
         play_beam(session, leg1, label=f"{label}_top")
-        _r70_clear_r102_r104(session, label)
+        st_m = session.state
+        try:
+            mid_spec = BeamSpec(
+                room=ROOM_RED_TOWER,
+                guide=((st_m.samus_x, st_m.samus_y), (154, 1612), (154, 1655), (144, 1705)),
+                chords=(
+                    "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A",
+                    "D", "D+X", "L+D+X", "R+D+X", "L+l+X", "R+l+X", "R+B+l+X", "X",
+                ),
+                goal="region",
+                goal_x=(124, 176),
+                goal_y=(1685, 1735),
+                chunk=2,
+                width=220,
+                per_cell=26,
+                tube=85.0,
+                speed_weight=8.0,
+                energy_weight=12.0,
+                max_damage=10,
+                max_frames=110,
+                extra_frames=4,
+                watch=((_R70_MID_SHOT_1, 0x1000), (_R70_MID_SHOT_2, 0x1000), (0x0CCE, 1)),
+                reward=(
+                    (_R70_MID_SHOT_1, 0x1000, 0, 120.0),
+                    (_R70_MID_SHOT_2, 0x1000, 0, 180.0),
+                ),
+                moonfall=True,
+                smooth=True,
+            )
+            play_beam(session, mid_spec, label=f"{label}_mid")
+        except TimeoutError:
+            _r70_clear_r102_r104(session, label)
         st = session.state
         leg2 = BeamSpec(
             room=ROOM_RED_TOWER,
@@ -1214,23 +1248,23 @@ def play_prkd_red_tower_to_skree(session: ControllerSession) -> SuperMetroidStat
                 (204, 2410),
                 (242, 2425),
             ),
-            chords=("-", "L", "R", "L+B", "R+B", "A", "R+A", "R+B+A", "R+X", "R+B+X", "R+B+A+X", "X"),
+            chords=with_pumps(("-", "L", "R", "L+B", "R+B", "A", "R+A", "R+B+A", "U", "R+X", "R+B+X", "R+B+A+X", "X")),
             goal="door",
             goal_x=(215, 256),
             goal_y=(2390, 2460),
             chunk=3,
-            width=240,
+            width=260,
             per_cell=30,
-            tube=110.0,
-            speed_weight=6.0,
-            energy_weight=25.0,
+            tube=115.0,
+            speed_weight=7.0,
+            energy_weight=12.0,
             max_damage=10,
             max_frames=260,
             extra_frames=6,
             moonfall=True,
             watch=((_R70_BOT_DOOR_CAP, 0x1000), (0x0B64, 8)),
-            reward=((_R70_BOT_DOOR_CAP, 0x1000, 8, 60.0), (_R70_BOT_DOOR_CAP, 0x1000, 0, 150.0)),
-            smooth=False,
+            reward=((_R70_BOT_DOOR_CAP, 0x1000, 8, 80.0), (_R70_BOT_DOOR_CAP, 0x1000, 0, 180.0)),
+            smooth=True,
         )
         return play_door_leg(session, (leg2,), dest=ROOM_BAT, label=f"{label}_bot", keep=2, settle_frames=260)
     except TimeoutError as exc:

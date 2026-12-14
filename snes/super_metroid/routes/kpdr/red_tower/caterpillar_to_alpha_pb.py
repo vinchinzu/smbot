@@ -204,100 +204,31 @@ def play_caterpillar_descent(session: ControllerSession) -> SuperMetroidState:
     require_room(session, ROOM_CATERPILLAR, label)
     energy = session.state.health
     ensure_beam_ready(session, label=label)
-    env = getattr(session, "env", None)
-    if env is not None and session.state.super_missiles >= 1:
-        snap = env.em.get_state()
-        try:
-            from super_metroid.routes.skills.race import RolloutSession
-
-            class _Cap(RolloutSession):
-                def __init__(self, e: object) -> None:
-                    super().__init__(e)
-                    self.actions: list = []
-
-                def step(self, action, reason: str = ""):
-                    import numpy as np
-
-                    self.actions.append(np.asarray(action, dtype=np.int8).copy())
-                    return super().step(action, reason)
-
-            cap = _Cap(env)
-            st0 = cap.state
-            leg1 = BeamSpec(
-                room=ROOM_CATERPILLAR,
-                guide=((st0.samus_x, st0.samus_y), (88, 1408), (88, 1495), (56, 1552), (88, 1612), (88, 1665)),
-                chords=(
-                    "R+B", "R+B+A", "R+A", "R", "L", "L+B", "L+A",
-                    "D", "D+X", "D+L", "D+L+X", "D+R", "D+R+X",
-                    "R+l+X", "L+l+X", "A", "-",
-                ),
-                goal="region",
-                goal_x=(55, 115),
-                goal_y=(1655, 1695),
-                goal_grounded=False,
-                chunk=2,
-                width=200,
-                per_cell=20,
-                tube=96.0,
-                speed_weight=8.0,
-                max_frames=165,
-                extra_frames=4,
-                no_damage=True,
-                smooth=True,
-                moonfall=True,
-                watch=tuple((a, 0x1000) for a in _SHAFT_BLOCKS) + ((0x0B64, 8), (0x0B66, 8)),
-                reward=(
-                    (_SHAFT_BLOCKS[0], 0x1000, 0, 50.0),
-                    (_SHAFT_BLOCKS[1], 0x1000, 0, 100.0),
-                    (_SHAFT_BLOCKS[2], 0x1000, 0, 160.0),
-                ),
-            )
-            play_beam(cap, leg1, label=f"{label}_l1")
-            for _ in range(10):
-                if cap.state.selected_item == 2:
-                    break
-                hold(cap, 1, "LEFT", "SELECT", reason=f"{label}_sel")
-                if cap.state.selected_item == 2:
-                    break
-                hold(cap, 1, "LEFT", reason=f"{label}_sel_gap")
-            st_sel = cap.state
-            leg2 = BeamSpec(
-                room=ROOM_CATERPILLAR,
-                guide=(
-                    (st_sel.samus_x, st_sel.samus_y), (46, 1744), (46, 1805),
-                    (76, 1856), (76, 1905), (54, 1931),
-                ),
-                chords=("L", "L+B", "L+B/L+B+l", "L+A", "L+B+A", "R", "R+B", "R+A", "U+L", "U", "-"),
-                goal="region",
-                goal_x=(36, 72),
-                goal_y=(1924, 1934),
-                goal_grounded=True,
-                chunk=2,
-                width=220,
-                per_cell=22,
-                tube=96.0,
-                speed_weight=10.0,
-                max_frames=120,
-                extra_frames=4,
-                no_damage=True,
-                smooth=True,
-            )
-            play_beam(cap, leg2, label=f"{label}_l2")
-            leave = _finish_caterpillar_door(cap, label, energy)
-            if leave.health >= energy:
-                actions = cap.actions
-                env.em.set_state(snap)
-                env.data.update_ram()
-                for act in actions:
-                    session.step(act, label)
-                return session.state
-            env.em.set_state(snap)
-            env.data.update_ram()
-        except TimeoutError as exc:
-            print(f"[{label}] fast descent fallback: {exc}", flush=True)
-            env.em.set_state(snap)
-            env.data.update_ram()
-    play_beam(session, _CATERPILLAR_DESCENT, label=label)
+    st0 = session.state
+    fast_spec = replace(
+        _CATERPILLAR_DESCENT,
+        guide=((st0.samus_x, st0.samus_y),) + _CATERPILLAR_DESCENT.guide[1:],
+        chords=_CATERPILLAR_DESCENT.chords + ("R+B/R+B+l", "L+B/L+B+l", "R+l+X", "L+l+X"),
+        chunk=3,
+        width=220,
+        per_cell=26,
+        tube=86.0,
+        speed_weight=6.0,
+        max_frames=320,
+        extra_frames=9,
+        moonfall=True,
+        watch=tuple((a, 0x1000) for a in _SHAFT_BLOCKS),
+        reward=(
+            (_SHAFT_BLOCKS[0], 0x1000, 0, 40.0),
+            (_SHAFT_BLOCKS[1], 0x1000, 0, 80.0),
+            (_SHAFT_BLOCKS[2], 0x1000, 0, 120.0),
+        ),
+    )
+    try:
+        play_beam(session, fast_spec, label=f"{label}_fast")
+    except TimeoutError as exc:
+        print(f"[{label}] fast single-leg fallback: {exc}", flush=True)
+        play_beam(session, _CATERPILLAR_DESCENT, label=label)
     return _finish_caterpillar_door(session, label, energy)
 
 
@@ -343,7 +274,7 @@ def _finish_caterpillar_door(
     fast_select_weapon(session, 2, label=f"{label}_super")
     supers = session.state.super_missiles
     for frame in range(28):
-        keys = ("LEFT", "X") if frame % 2 == 0 else ("LEFT",)
+        keys = ("LEFT", "B", "X") if frame % 2 == 0 else ("LEFT", "B")
         hold(session, 1, *keys, reason=f"{label}_door_shot")
         if session.state.super_missiles < supers:
             break

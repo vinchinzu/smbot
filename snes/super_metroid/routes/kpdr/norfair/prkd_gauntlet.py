@@ -878,53 +878,77 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
             keys = ("LEFT",) if st.samus_x > wait_x + 2 else ("RIGHT",) if st.samus_x < wait_x - 2 else ()
             hold(session, 1, *keys, reason=f"{label}_pb_wait")
 
-    ducked_s11 = False
-    for f in range(700):
-        st = check_alive_and_room(session, (g.ROOM_WASTELAND,), label=label)
-        y = st.samus_y
-        if y >= 616 and st.samus_x <= 368:
-            break
-        if 150 <= y < 608 and not is_morph(st.pose):
-            # Morph while falling through the shaft so Samus rides slot 11/9 cleanly without snagging.
-            hold(session, 1, *(("DOWN",) if f % 2 == 0 else ()), reason=f"{label}_shaft_m")
-            continue
-        if 240 <= y <= 275 and read_room_tile_type(env, 17, 25) != 0:
-            if not is_morph(st.pose):
-                morph_pose_confirmed(session, label=f"{label}_r17_m")
-            if abs(st.samus_x - 408) > 6:
-                hold(session, 1, "RIGHT" if st.samus_x < 408 else "LEFT", reason=f"{label}_r17_p")
-            else:
-                hold(session, 1, *(("X",) if f % 38 == 0 else ()), reason=f"{label}_r17_b")
-            continue
-        if y < 175:
-            gx = 384
-        elif y < 275:
-            gx = 408  # pre-align over open r17 c25 while falling
-        elif y < 448 and not ducked_s11:
-            gx = 384
-        elif y < 480:
-            s11 = next((e for e in list_enemies(session) if e.slot == 11), None)
-            if s11 is not None and s11.y >= st.samus_y - 12:
-                ducked_s11 = True
-                gx = 414
-            else:
+    def _run_shaft(sess: ControllerSession, switch_y: int, clear_y: int, e11_back_y: int) -> int | None:
+        ducked = False
+        for f in range(620):
+            st = check_alive_and_room(sess, (g.ROOM_WASTELAND,), label=label)
+            y = st.samus_y
+            if y >= 616 and st.samus_x <= 368:
+                return f
+            if 150 <= y < 608 and not is_morph(st.pose):
+                hold(sess, 1, *(("DOWN",) if f % 2 == 0 else ()), reason=f"{label}_shaft_m")
+                continue
+            if 240 <= y <= 275 and read_room_tile_type(env, 17, 25) != 0:
+                if not is_morph(st.pose):
+                    morph_pose_confirmed(sess, label=f"{label}_r17_m")
+                if abs(st.samus_x - 408) > 6:
+                    hold(sess, 1, "RIGHT" if st.samus_x < 408 else "LEFT", reason=f"{label}_r17_p")
+                else:
+                    hold(sess, 1, *(("X",) if f % 38 == 0 else ()), reason=f"{label}_r17_b")
+                continue
+            if y < switch_y:
                 gx = 384
-        elif y < 608:
-            gx = 384
-            keys = ("LEFT",) if st.samus_x > gx + 3 else ("RIGHT",) if st.samus_x < gx - 3 else ()
-            # Pre-select Super Missiles while waiting on slot 9 so green door opens immediately.
-            if y >= 570 and st.selected_item != 2 and (f % 2 == 0):
-                hold(session, 1, *keys, "SELECT", reason=f"{label}_s9_sel")
+            elif y < clear_y:
+                gx = 408  # pre-align over open r17 c25 while falling with zero bounce
+            elif y < 448 and not ducked:
+                gx = 384
+            elif y < 480:
+                s11 = next((e for e in list_enemies(sess) if e.slot == 11), None)
+                if not ducked and s11 is not None and s11.y >= y - 12:
+                    ducked = True
+                if ducked and s11 is not None and s11.y > e11_back_y:
+                    gx = 414
+                else:
+                    gx = 384
+            elif y < 608:
+                gx = 384
+                keys = ("LEFT",) if st.samus_x > gx + 2 else ("RIGHT",) if st.samus_x < gx - 2 else ()
+                if y >= 570 and st.selected_item != 2 and (f % 2 == 0):
+                    hold(sess, 1, *keys, "SELECT", reason=f"{label}_s9_sel")
+                    continue
+                hold(sess, 1, *keys, reason=f"{label}_shaft")
                 continue
-            hold(session, 1, *keys, reason=f"{label}_shaft")
-            continue
-        else:
-            gx = 336
-            if is_morph(st.pose):
-                hold(session, 1, "LEFT", "UP", reason=f"{label}_dstand_early")
+            else:
+                gx = 336
+                if is_morph(st.pose):
+                    hold(sess, 1, "LEFT", "B", "UP", reason=f"{label}_dstand_early")
+                else:
+                    hold(sess, 1, "LEFT", "B", reason=f"{label}_dleft_early")
                 continue
-        keys = ("LEFT",) if st.samus_x > gx + 3 else ("RIGHT",) if st.samus_x < gx - 3 else ()
-        hold(session, 1, *keys, reason=f"{label}_shaft")
+            keys = ("LEFT",) if st.samus_x > gx + 2 else ("RIGHT",) if st.samus_x < gx - 2 else ()
+            hold(sess, 1, *keys, reason=f"{label}_shaft")
+        return None
+
+    snap_shaft = env.em.get_state()
+    hp_shaft0 = session.state.health
+    best_shaft: tuple[int, tuple[int, int, int]] | None = None
+    try:
+        for cfg in ((200, 268, 452), (198, 268, 452), (200, 275, 452), (175, 275, 452), (204, 268, 452)):
+            env.em.set_state(snap_shaft)
+            env.data.update_ram()
+            p = RolloutSession(env)
+            try:
+                rf = _run_shaft(p, *cfg)
+            except Exception:
+                rf = None
+            if rf is not None and p.state.health >= hp_shaft0:
+                if best_shaft is None or rf < best_shaft[0]:
+                    best_shaft = (rf, cfg)
+    finally:
+        env.em.set_state(snap_shaft)
+        env.data.update_ram()
+    chosen_shaft = best_shaft[1] if best_shaft is not None else (200, 268, 452)
+    _run_shaft(session, *chosen_shaft)
     if session.state.samus_y < 600:
         raise TimeoutError(f"{label}: shaft descent did not reach r38..41: ({session.state.samus_x},{session.state.samus_y})")
 

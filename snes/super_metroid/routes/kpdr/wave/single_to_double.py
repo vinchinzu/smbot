@@ -299,29 +299,46 @@ def play_single_to_double_chamber(session: ControllerSession) -> SuperMetroidSta
 _SC_DROP = BeamSpec(
     room=ROOM_SINGLE_CHAMBER,
     guide=((39, 139), (88, 139), (141, 139), (170, 160), (165, 215), (140, 262), (100, 267), (64, 267), (50, 295), (54, 325)),
-    chords=with_pumps(tuple(c for c in MOVE if c != "X")), goal="region", goal_x=(33, 75), goal_y=(300, 345),
-    chunk=3, width=300, per_cell=30, tube=64.0, speed_weight=8.0, max_frames=260, extra_frames=14, smooth=True,
+    chords=with_pumps(tuple(c for c in MOVE if c != "X")), goal="region", goal_x=(33, 75), goal_y=(292, 345),
+    chunk=3, width=320, per_cell=32, tube=72.0, speed_weight=6.0, energy_weight=4.0, max_damage=20,
+    max_frames=220, extra_frames=12, smooth=True,
 )
+_SC_DOOR_CHORDS = (
+    "-", "R", "A", "R+A", "R+B", "R+A+B", "R+B/R+B+l", "X",
+) + SHOOT_RIGHT
 _SC_DOOR = dict(
     room=ROOM_SINGLE_CHAMBER,
     guide=((52, 300), (57, 338), (64, 365), (90, 385), (140, 380), (195, 378), (250, 385)),
-    chords=with_pumps(MOVE + SHOOT_RIGHT), goal="door", goal_x=(215, 270), goal_y=(340, 425),
-    chunk=2, width=260, per_cell=28, tube=64.0, speed_weight=8.0, max_frames=200, extra_frames=10, smooth=True,
+    chords=_SC_DOOR_CHORDS, goal="door", goal_x=(215, 270), goal_y=(340, 425),
+    chunk=3, width=300, per_cell=32, tube=80.0, speed_weight=6.0, energy_weight=4.0, max_damage=20,
+    max_frames=180, extra_frames=9, smooth=True,
 )
 _SC_RED_CAP = block_addr(224, 352, 96)
 
 
 def play_single_to_double_searched(session: ControllerSession) -> SuperMetroidState:
     """Single Chamber top-left → Double Chamber on searched legs: one Super, no stand."""
+    from dataclasses import replace
+
     label = "single_to_double_searched"
     require_room(session, ROOM_SINGLE_CHAMBER, label)
     if session.state.super_missiles < 1:
         raise RuntimeError(f"{label}: need a Super for the red door: {session.state}")
     ensure_beam_ready(session, label=label)
-    play_beam(session, _SC_DROP, label=f"{label}_drop")
-    select_moving(session, 2, ("RIGHT",), label=label)
-    door = BeamSpec(**_SC_DOOR, **one_super_door(_SC_RED_CAP, session.state.super_missiles))
-    play_beam(session, door, label=f"{label}_door")
+    st0 = session.state
+    drop = replace(_SC_DROP, guide=((st0.samus_x, st0.samus_y),) + _SC_DROP.guide[1:])
+    try:
+        play_beam(session, replace(drop, no_damage=True, max_damage=None), label=f"{label}_drop")
+    except TimeoutError:
+        play_beam(session, drop, label=f"{label}_drop_dmg")
+    select_moving(session, 2, ("RIGHT", "B"), label=label)
+    st1 = session.state
+    door_guide = ((st1.samus_x, st1.samus_y), (68, 365), (95, 385), (145, 378), (200, 378), (250, 385))
+    door = BeamSpec(**{**_SC_DOOR, "guide": door_guide}, **one_super_door(_SC_RED_CAP, session.state.super_missiles))
+    try:
+        play_beam(session, replace(door, no_damage=True, max_damage=None), label=f"{label}_door")
+    except TimeoutError:
+        play_beam(session, door, label=f"{label}_door_dmg")
     return wait_ordinary_room(session, ROOM_DOUBLE_CHAMBER, settle_frames=SC_DOUBLE_SETTLE, label=label)
 
 

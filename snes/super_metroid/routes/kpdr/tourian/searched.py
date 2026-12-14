@@ -278,6 +278,16 @@ BABY_WAKE = BeamSpec(
     chords=("-", "L", "L+B", "L+A", "L+A+B", "A", "R", "D"), goal_x=(500, 671), goal_y=(60, 210),
     chunk=2, width=300, per_cell=40, tube=60.0, max_frames=240, energy_weight=12.0, smooth=True,
 )
+# Fast no-damage wake for the Baby skip: keeps distinct _BABY_FRAME phases so
+# the fastest x727 release phase can be chosen without idle entry padding.
+_BABY_SKIP_WAKE = BeamSpec(
+    room=ROOM_BIG_BOY,
+    guide=((984, 132), (941, 187), (880, 187), (790, 187), (710, 187), (665, 187)),
+    chords=with_pumps(BABY_WAKE.chords + ("L+X", "L+B+X", "L+A+B+X")),
+    goal_x=(500, 671), goal_y=(60, 210),
+    chunk=2, width=300, per_cell=40, tube=80.0, max_frames=140, extra_frames=8,
+    no_damage=True, watch=((_BABY_FRAME, 1),), smooth=False,
+)
 # Energy Mother Brain's rainbow can drain (300 on the record run) and still leave Samus alive.
 SKIP_RECHARGE_ENERGY = 340
 
@@ -371,8 +381,10 @@ def _baby_lineup(trial: _Recorder) -> tuple[int, int]:
 
     hold(trial, 90, "RIGHT", "B", reason="baby_east_pocket")
     meal = wait_for(_BABY_FEEDING, 115, 800)
-    # The dust at x664 may already be gone. Overshoot the step either
-    # way, then turn off its west face for the same subpixel start.
+    # The dust at x664 may still be standing after a searched wake; clear it
+    # first, then overshoot the step and turn off its west face for the same
+    # subpixel start.
+    hold(trial, 2, "LEFT", "B", "X", reason="baby_clear_dust")
     for jump, run in ((30, 48), (22, 66)):
         hold(trial, jump, "LEFT", "B", "A", reason="baby_cross_hopper")
         hold(trial, run, "LEFT", "B", reason="baby_cross_hopper")
@@ -555,8 +567,57 @@ def play_big_boy_skip(session: ControllerSession) -> SuperMetroidState:
     _enter(session, ROOM_BIG_BOY, label)
     env = session.env
     start = env.em.get_state()
-    # Shot x (0 skips the shot), takeoff x, jump hold. Try the fast lines
-    # first. A low-speed landing on the dust can need a much later takeoff.
+    entry_hp = session.state.health
+
+    # Try the searched no-damage wake first (~22f faster than scripted runs);
+    # group hits by length so we test every wake phase in fewest-frames order.
+    wake_hits = beam_search(start, _BABY_SKIP_WAKE, keep=500)
+    env.em.set_state(start)
+    env.data.update_ram()
+    by_frames: dict[int, list[np.ndarray]] = {}
+    for hit in wake_hits:
+        by_frames.setdefault(hit.frames, []).append(hit.actions)
+    winner: tuple[int, int, int, _Recorder] | None = None
+    for f_len in sorted(by_frames):
+        for actions in by_frames[f_len][:8]:
+            try:
+                trial = _Recorder(env)
+                for action in actions:
+                    trial.step(action, f"{label}_wake")
+                for _ in range(8):
+                    if read_wram_u16(env, _BABY_AI) != _BABY_ASLEEP:
+                        break
+                    hold(trial, 1, "LEFT", reason=f"{label}_wake_tick")
+                if (
+                    read_wram_u16(env, _BABY_AI) == _BABY_ASLEEP
+                    or trial.state.health != entry_hp
+                    or read_wram_u16(env, _BABY_FRAME) % 4 not in (0, 3)
+                ):
+                    continue
+                woke = trial.frame
+                meal, rise = _skip_trial(trial)
+                winner = (woke, meal, rise, trial)
+                break
+            except (RuntimeError, TimeoutError):
+                pass
+            finally:
+                env.em.set_state(start)
+                env.data.update_ram()
+        if winner is not None:
+            break
+    if winner is not None:
+        woke, meal, rise, trial = winner
+        print(
+            f"[{label}] beam wake {woke}f, camera lock waits {meal}f feeding + {rise}f rising, "
+            f"settled {trial.frame}f E{trial.state.health}",
+            flush=True,
+        )
+        for action in trial.pressed:
+            session.step(action, label)
+        return session.state
+
+    # Shot x (0 skips the shot), takeoff x, jump hold. Fallback if the searched
+    # wake did not find an x727 phase.
     approaches = (
         (865, 830, 16), (865, 826, 23), (915, 830, 23), (840, 826, 16), (830, 830, 16),
         (830, 834, 16), (0, 860, 23), (840, 834, 12), (822, 834, 9),

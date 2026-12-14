@@ -345,7 +345,7 @@ def _mockball(lab: _Lab) -> None:
         (4, ("RIGHT", "A")), (20, ("A",)), (4, ()),
     )
     picked_idle: int | None = None
-    for idle_w in (10, 7, 4, 2, 0, 8, 6, 3, 1, 12, 14):
+    for idle_w in (9, 10, 7, 4, 2, 0, 8, 6, 3, 1, 12, 14):
         lab.env.em.set_state(pocket_snap)
         lab.env.data.update_ram()
         for _ in range(idle_w):
@@ -365,55 +365,92 @@ def _mockball(lab: _Lab) -> None:
     if not 78 <= lab.state().samus_x <= 95:
         raise RuntimeError(f"Early Supers: missed the entrance runway at x={lab.state().samus_x}")
 
-    def _attempt(run_f: int, jump_f: int, air_f: int) -> None:
-        _hold(lab, run_f, "RIGHT", "B")
-        _hold(lab, jump_f, "RIGHT", "B", "A")
-        _hold(lab, air_f, "RIGHT", "B")
-        _hold(lab, 1, "B", "A", "DOWN")
-        _hold(lab, 2, "B", "A")
-        _hold(lab, 1, "B", "A", "DOWN")
-        _hold(lab, 91, "RIGHT", "B", "A")
-
     def _ok(state: Any) -> bool:
         return state.room_id == ROOM_EARLY_SUPERS and (
             670 <= state.samus_x <= 691 and state.samus_y <= 365
             and state.pose in (29, 30) and state.momentum_x >= 2
         )
 
-    from super_metroid.ram import parse_env_state
+    def _attempt(run_f: int, jump_f: int, air_f: int, roll_f: int = 91, *, pump: bool = False) -> None:
+        if pump:
+            for t in range(run_f):
+                if t % 2 == 0:
+                    _hold(lab, 1, "RIGHT", "B", "L")
+                else:
+                    _hold(lab, 1, "RIGHT", "B")
+        else:
+            _hold(lab, run_f, "RIGHT", "B")
+        _hold(lab, jump_f, "RIGHT", "B", "A")
+        _hold(lab, air_f, "RIGHT", "B")
+        _hold(lab, 1, "B", "A", "DOWN")
+        _hold(lab, 2, "B", "A")
+        _hold(lab, 1, "B", "A", "DOWN")
+        _hold(lab, roll_f, "RIGHT", "B", "A")
 
-    def _step_probe(rf: int, jf: int, af: int) -> Any:
+    def _step_probe(rf: int, jf: int, af: int, *, pump: bool = False) -> int | None:
+        if pump:
+            a_p = _act("RIGHT", "B", "L")
+            a_r = _act("RIGHT", "B")
+            for t in range(rf):
+                lab.env.step(a_p if t % 2 == 0 else a_r)
+        else:
+            a_r = _act("RIGHT", "B")
+            for _ in range(rf):
+                lab.env.step(a_r)
         for count, keys in (
-            (rf, ("RIGHT", "B")), (jf, ("RIGHT", "B", "A")), (af, ("RIGHT", "B")),
+            (jf, ("RIGHT", "B", "A")), (af, ("RIGHT", "B")),
             (1, ("B", "A", "DOWN")), (2, ("B", "A")), (1, ("B", "A", "DOWN")),
-            (91, ("RIGHT", "B", "A")),
         ):
             act = _act(*keys)
             for _ in range(count):
                 lab.env.step(act)
-        return parse_env_state(lab.env, mode="nav")
+        a_roll = _act("RIGHT", "B", "A")
+        for t in range(1, 93):
+            lab.env.step(a_roll)
+            if t >= 64:
+                st_r = parse_env_state(lab.env, mode="nav")
+                if _ok(st_r):
+                    return t
+                if st_r.samus_y > 370:
+                    return None
+        return None
 
     snap = lab.env.em.get_state()
-    candidates = [(40, 3, 7)] + [
-        (rf, jf, af)
-        for rf in (39, 41, 38, 42, 37, 43, 36, 44, 35, 45, 34, 46, 33, 47, 32, 48)
-        for jf in (3, 4, 2)
-        for af in (7, 6, 8)
-    ]
-    picked: tuple[int, int, int] | None = None
-    for rf, jf, af in candidates:
-        lab.env.em.set_state(snap)
-        lab.env.data.update_ram()
-        if _ok(_step_probe(rf, jf, af)):
-            picked = (rf, jf, af)
-            break
+    best_pump: tuple[int, int, int, int, int] | None = None
+    for rf in (44, 42, 41, 40, 38, 36, 34, 32):
+        for jf in (2, 3):
+            for af in (6, 7):
+                lab.env.em.set_state(snap)
+                lab.env.data.update_ram()
+                roll_t = _step_probe(rf, jf, af, pump=True)
+                if roll_t is not None:
+                    tot = rf + jf + af + 4 + roll_t
+                    if best_pump is None or tot < best_pump[0]:
+                        best_pump = (tot, rf, jf, af, roll_t)
+    picked: tuple[int, int, int, int, bool] | None = None
+    if best_pump is not None:
+        picked = (best_pump[1], best_pump[2], best_pump[3], best_pump[4], True)
+    else:
+        candidates = [(40, 3, 7)] + [
+            (rf, jf, af)
+            for rf in (39, 41, 38, 42, 37, 43, 36, 44, 35, 45, 34, 46, 33, 47, 32, 48)
+            for jf in (3, 4, 2)
+            for af in (7, 6, 8)
+        ]
+        for rf, jf, af in candidates:
+            lab.env.em.set_state(snap)
+            lab.env.data.update_ram()
+            roll_t = _step_probe(rf, jf, af, pump=False)
+            if roll_t is not None:
+                picked = (rf, jf, af, roll_t, False)
+                break
     lab.env.em.set_state(snap)
     lab.env.data.update_ram()
     if picked is None:
         _attempt(40, 3, 7)
         state = lab.state()
         raise RuntimeError(f"Early Supers: mockball missed the far ledge at ({state.samus_x}, {state.samus_y})")
-    _attempt(*picked)
+    _attempt(picked[0], picked[1], picked[2], picked[3], pump=picked[4])
     state = lab.state()
     if not _ok(state):
         raise RuntimeError(f"Early Supers: mockball missed the far ledge at ({state.samus_x}, {state.samus_y})")
@@ -750,13 +787,17 @@ def play_supers_only_to_main_shaft(session: ControllerSession) -> SimpleNamespac
             cap = _Cap(env)
             st = cap.state
             chute_blk = 0x10002 + 2 * (18 * 48 + 42)
+            west_cap = 0x10002 + 2 * (22 * 48 + 1)
             play_beam(cap, BeamSpec(
                 room=ROOM_EARLY_SUPERS,
-                guide=((st.samus_x, st.samus_y), (684, 340), (684, 280), (675, 220), (661, 134), (630, 123)),
-                chords=("U", "U+X", "U+Y", "R", "L", "A", "R+A", "L+A", "L+B", "L+B+A", "R+B", "R+B+A", "L+X", "-"),
-                goal="region", goal_x=(600, 672), goal_y=(115, 130), goal_grounded=True,
-                chunk=2, width=320, per_cell=28, tube=72.0, speed_weight=8.0,
-                max_frames=180, extra_frames=4, max_drop=48, miss_cost=16.0, footing_quota=0.3,
+                guide=((st.samus_x, st.samus_y), (684, 340), (692, 290), (682, 240), (662, 176), (636, 123)),
+                chords=(
+                    "U", "U+X", "U+L+X", "U+R+X", "U+Y", "R", "L", "A", "R+A", "L+A",
+                    "L+B", "L+B/L+B+l", "L+B+A", "R+B", "R+B+A", "L+X", "L+A+X", "-",
+                ),
+                goal="region", goal_x=(580, 646), goal_y=(114, 126), goal_grounded=False,
+                chunk=2, width=360, per_cell=30, tube=76.0, speed_weight=10.0,
+                max_frames=160, extra_frames=4, max_drop=48, miss_cost=16.0, footing_quota=0.3,
                 no_damage=True,
                 watch=((chute_blk, 0x1000), (0x0CCE, 1)),
                 reward=((chute_blk, 0x1000, 0, 120.0), (0x0CCE, 1, 1, 15.0)),
@@ -764,24 +805,31 @@ def play_supers_only_to_main_shaft(session: ControllerSession) -> SimpleNamespac
             st_top = cap.state
             play_beam(cap, BeamSpec(
                 room=ROOM_EARLY_SUPERS,
-                guide=((st_top.samus_x, st_top.samus_y), (500, 123), (350, 123), (247, 108), (188, 108), (134, 91), (80, 91)),
-                chords=("L+B", "L+B/L+B+l", "L+B+l/L+B", "L+B+A", "L+B+X", "L+A", "L+X", "L", "A", "-"),
+                guide=(
+                    (st_top.samus_x, st_top.samus_y), (560, 123), (447, 123), (332, 123),
+                    (247, 108), (185, 97), (120, 82), (82, 80),
+                ),
+                chords=("L+B", "L+B/L+B+l", "L+B+l/L+B", "L+B+A", "L+B+X", "L+B+A+X", "L+A", "L+X", "L", "A", "-"),
                 goal="region", goal_x=(68, 86), goal_y=(74, 96),
                 goal_words=((0x09CC, 1, st_top.max_super_missiles + 5),),
-                chunk=2, width=300, per_cell=26, tube=80.0, speed_weight=10.0,
-                max_frames=260, extra_frames=4, no_damage=True,
+                chunk=2, width=360, per_cell=30, tube=84.0, speed_weight=12.0,
+                max_frames=240, extra_frames=4, no_damage=True,
                 watch=((0x0CCE, 1),), reward=((0x0CCE, 1, 1, 10.0),),
             ), label="early_supers_get")
             wait_message(cap, label="early_supers_msg", held=("LEFT",))
             st2 = cap.state
             play_door_leg(cap, (BeamSpec(
                 room=ROOM_EARLY_SUPERS,
-                guide=((st2.samus_x, st2.samus_y), (70, 140), (70, 210), (70, 280), (60, 355), (48, 385), (16, 395)),
-                chords=("D", "D+X", "L", "R", "L+B", "L+B/L+B+l", "L+B+X", "L+X", "L+A", "L+B+A", "U", "A", "X", "-"),
+                guide=((st2.samus_x, st2.samus_y), (70, 140), (71, 235), (66, 327), (49, 383), (20, 395)),
+                chords=(
+                    "D", "D+X", "L", "R", "L+B", "L+B/L+B+l", "L+B+l/L+B",
+                    "L+B+X", "L+B+A+X", "L+A+X", "L+X", "L+A", "L+B+A", "U", "A", "X", "-",
+                ),
                 goal="door", goal_x=(0, 42), goal_y=(370, 415),
-                chunk=2, width=300, per_cell=28, tube=72.0, speed_weight=8.0,
-                max_frames=180, extra_frames=6, no_damage=True,
-                watch=((0x0CCE, 1), (0x0A1C, 1)), reward=((0x0CCE, 1, 1, 15.0),),
+                chunk=2, width=360, per_cell=30, tube=76.0, speed_weight=10.0,
+                max_frames=160, extra_frames=6, max_damage=15, energy_weight=40.0,
+                watch=((west_cap, 0x1000), (0x0CCE, 1), (0x0A1C, 1)),
+                reward=((west_cap, 0x1000, 8, 80.0), (west_cap, 0x1000, 0, 140.0), (0x0CCE, 1, 1, 15.0)),
             ),), ROOM_MAIN_SHAFT, label="early_supers_chute_exit", keep=8, settle_frames=260)
             all_acts = mockball_acts + cap.actions
             env.em.set_state(snap)
@@ -869,7 +917,7 @@ def play_main_shaft_to_dachora_with_super(session: ControllerSession) -> SimpleN
             energy0 = cap.state.health
             supers0 = cap.state.super_missiles
             fired = False
-            for f in range(470):
+            for f in range(445):
                 st = cap.state
                 if st.room_id == ROOM_DACHORA and st.game_state == 8 and not st.door_transition:
                     if st.health >= energy0 and st.super_missiles == supers0 - 1:
@@ -884,21 +932,33 @@ def play_main_shaft_to_dachora_with_super(session: ControllerSession) -> SimpleN
                     ctrl_hold(cap, 1, "RIGHT", "B", reason="dachora_door_ride")
                     continue
                 x, y = st.samus_x, st.samus_y
-                if y >= 1588:
-                    if not fired and st.super_missiles == supers0 and st.selected_item == 2 and y >= 1656 and st.facing_right and f % 2 == 0:
+                if y >= 1570:
+                    if (
+                        not fired
+                        and st.super_missiles == supers0
+                        and st.selected_item == 2
+                        and y >= 1650
+                        and x >= 80
+                        and st.facing_right
+                        and f % 2 == 0
+                    ):
                         ctrl_hold(cap, 1, "RIGHT", "B", "X", reason="dachora_fire_super")
                         if cap.state.super_missiles < supers0:
                             fired = True
                     else:
                         btns = ["RIGHT", "B"]
-                        if f % 3 == 1:
+                        if fired and f % 2 == 0 and st.vertical_direction == 0:
                             btns.append("L")
+                        elif not fired and st.selected_item != 2 and f % 2 == 0:
+                            btns.append("SELECT")
                         ctrl_hold(cap, 1, *btns, reason="dachora_dash_in")
                     continue
                 tx = 96 if y < 1205 else 72
                 btns = []
                 if x > tx + 3:
                     btns.extend(["LEFT", "B"])
+                    if st.vertical_direction == 0 and f % 2 == 0:
+                        btns.append("L")
                 elif x < tx - 3:
                     btns.extend(["RIGHT", "B"])
                 if st.selected_item != 2 and f % 2 == 0:

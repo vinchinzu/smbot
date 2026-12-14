@@ -1,9 +1,4 @@
-"""Restore-free reactive Upper & Lower Norfair approach controllers (r236, r240-r257).
-
-Covers Warehouse Entrance -> Business Center (r236), Frog Save -> Purple Shaft (r240-r244),
-Magdollite -> 1-PB Acid Statue (r245-r250), and post-Golden-Torizo Screw Attack / GT Supers /
-Energy Recharge -> Fast Ripper Room (r252-r257).
-"""
+"""Restore-free reactive Upper & Lower Norfair approach controllers (r236, r240-r257)."""
 
 from __future__ import annotations
 
@@ -44,10 +39,47 @@ def _pb_drops(env) -> list[tuple[int, int]]:
 # --- Upper Norfair (r236, r240-r244) ---
 
 def play_warehouse_down_to_business(session: ControllerSession) -> SuperMetroidState:
-    """r236 (0xA6A1 -> 0xA7DE): sprint east to elevator pad x=128 and ride DOWN to Business Center."""
+    """r236 (0xA6A1 -> 0xA7DE): O(run_f) save/restore arm-pump board on elevator pad x=128 -> Business Center."""
     label = "warehouse_down_to_business"
     require_room(session, ROOM_WAREHOUSE, label)
     ensure_beam_ready(session, label=label)
+
+    def _finish_board(sess: ControllerSession, tap_l: int, idle_f: int) -> bool:
+        if tap_l: hold(sess, tap_l, "LEFT", reason=f"{label}_br")
+        if idle_f: hold(sess, idle_f, reason=f"{label}_id")
+        hold(sess, 2, "DOWN", reason=f"{label}_dn")
+        for _ in range(8):
+            if sess.state.pose == 155 or sess.state.room_id == ROOM_BUSINESS: return True
+            hold(sess, 1, "DOWN", reason=f"{label}_dn2")
+        return False
+
+    env = getattr(session, "env", None)
+    if env is not None and hasattr(env, "em"):
+        snap, cur, best, best_f = env.em.get_state(), env.em.get_state(), None, 99999
+        try:
+            for run_f in range(1, 45):
+                if run_f + 2 >= best_f: break
+                env.em.set_state(cur)
+                r0 = RolloutSession(env)
+                st0 = r0.state
+                hold(r0, 1, "RIGHT", "B", *(("L",) if (run_f % 2 == 0 and st0.vertical_direction == 0) else ()), reason="r")
+                cur = env.em.get_state()
+                if r0.state.samus_x < 98 or r0.state.samus_x > 144: continue
+                for tap_l in (0, 1, 2, 3, 4):
+                    for idle_f in range(10):
+                        if run_f + tap_l + idle_f + 2 >= best_f: break
+                        env.em.set_state(cur)
+                        p = RolloutSession(env)
+                        if _finish_board(p, tap_l, idle_f) and (run_f + p.frame) < best_f:
+                            best_f, best = run_f + p.frame, (run_f, tap_l, idle_f)
+        finally:
+            env.em.set_state(snap)
+        if best is not None:
+            for f in range(best[0]):
+                st0 = session.state
+                hold(session, 1, "RIGHT", "B", *(("L",) if (f % 2 == 1 and st0.vertical_direction == 0) else ()), reason=f"{label}_run")
+            _finish_board(session, best[1], best[2])
+            return wait_ordinary_room(session, ROOM_BUSINESS, settle_frames=460, label=label)
     return board_elevator(session, ROOM_BUSINESS, pad_x=128, direction="DOWN", label=label)
 
 
@@ -74,8 +106,7 @@ def play_un_farm_east(session: ControllerSession) -> SuperMetroidState:
         if st.room_id == ROOM_BUBBLE or st.game_state != 8 or st.door_transition:
             return wait_ordinary_room(session, ROOM_BUBBLE, settle_frames=300, label=label)
         if st.vertical_direction == 0 and not st.facing_right:
-            hold(session, 1, "RIGHT", reason=f"{label}_turn")
-            continue
+            hold(session, 1, "RIGHT", reason=f"{label}_turn"); continue
         if st.samus_y > 165:
             fly_gates(session, [(240, 128), (400, 128)], label=f"{label}_rec", fall_speed=1, allowed_rooms=(ROOM_UPPER_NORFAIR_FARM,))
             return beam_door_exit(session, ROOM_BUBBLE, "RIGHT", label=label, shoot_y=(96, 152), keep_y=136, allowed_rooms=(ROOM_UPPER_NORFAIR_FARM, ROOM_BUBBLE))
@@ -98,16 +129,11 @@ def play_bubble_bottom_drop(session: ControllerSession) -> SuperMetroidState:
             return wait_ordinary_room(session, ROOM_PURPLE_SHAFT, settle_frames=300, label=label)
         if read_room_tile_type(env, 61, 6) == 0:
             keys = ("LEFT",) if st.samus_x > 134 else ("RIGHT",) if st.samus_x < 110 else ()
-            hold(session, 1, *keys, reason=f"{label}_fall")
-            continue
-        if st.samus_x < 104:
-            hold(session, 1, "RIGHT", "B", "L", *(("X",) if f % 4 == 0 else ()), reason=f"{label}_run")
-        elif st.samus_x > 142:
-            hold(session, 1, "LEFT", "B", reason=f"{label}_back")
-        elif st.vertical_direction == 0 and f % 14 == 0:
-            hold(session, 1, "A", reason=f"{label}_j")
-        else:
-            hold(session, 1, "DOWN", *(("X",) if f % 4 == 0 else ()), reason=f"{label}_shot")
+            hold(session, 1, *keys, reason=f"{label}_fall"); continue
+        if st.samus_x < 104: hold(session, 1, "RIGHT", "B", "L", *(("X",) if f % 4 == 0 else ()), reason=f"{label}_run")
+        elif st.samus_x > 142: hold(session, 1, "LEFT", "B", reason=f"{label}_back")
+        elif st.vertical_direction == 0 and f % 14 == 0: hold(session, 1, "A", reason=f"{label}_j")
+        else: hold(session, 1, "DOWN", *(("X",) if f % 4 == 0 else ()), reason=f"{label}_shot")
     raise TimeoutError(f"{label}: timed out at ({session.state.samus_x},{session.state.samus_y})")
 
 
@@ -120,11 +146,9 @@ def play_purple_shaft_return(session: ControllerSession) -> SuperMetroidState:
         if st.room_id == ROOM_MAGDOLLITE or st.game_state != 8 or st.door_transition:
             return wait_ordinary_room(session, ROOM_MAGDOLLITE, settle_frames=300, label=label)
         y = st.samus_y
-        if y >= 645 and st.vertical_direction == 0:
-            break
+        if y >= 645 and st.vertical_direction == 0: break
         gx = next((x for max_y, x in ((185, 64), (275, 128), (375, 192), (445, 128), (545, 192)) if y < max_y), 128)
-        keys = ("LEFT",) if st.samus_x > gx + 4 else ("RIGHT",) if st.samus_x < gx - 4 else ()
-        hold(session, 1, *keys, reason=f"{label}_drop")
+        hold(session, 1, *(("LEFT",) if st.samus_x > gx + 4 else ("RIGHT",) if st.samus_x < gx - 4 else ()), reason=f"{label}_drop")
     stand_fully(session, label=f"{label}_stand")
     ensure_beam_ready(session, label=label)
     return beam_door_exit(session, ROOM_MAGDOLLITE, "RIGHT", label=label, shoot_y=(608, 668), allowed_rooms=(ROOM_PURPLE_SHAFT, ROOM_MAGDOLLITE))
@@ -197,21 +221,23 @@ _VOLCANO_SHAFT = BeamSpec(
            (678, 346), (622, 413), (614, 462), (664, 501), (641, 579), (638, 640)),
     chords=with_pumps(("-", "L", "R", "L+B", "R+B", "D", "D+X", "D+A", "L+D+X",
                        "R+D+X", "L+A", "R+A", "L+A+X", "R+A+X", "X", "U")),
-    goal_x=(564, 705), goal_y=(618, 666), width=240, tube=70, speed_weight=7.0,
-    watch=((0x10E2E, 0x1000), (0x10E32, 0x1000), (0x0CCE, 1)),
+    goal_x=(564, 705), goal_y=(618, 666), chunk=3, width=240, per_cell=28, tube=84,
+    speed_weight=8.0, watch=((0x10E2E, 0x1000), (0x10E32, 0x1000), (0x0CCE, 1)),
     reward=((0x10E2E, 0x1000, 0, 180.0), (0x10E32, 0x1000, 0, 180.0)),
-    energy_weight=6, max_frames=360, jobs=6, smooth=True,
+    energy_weight=2.0, max_damage=20, max_frames=320, extra_frames=9, jobs=6,
+    smooth=True,
 )
 _VOLCANO_TUNNEL = BeamSpec(
     room=ROOM_VOLCANO,
     guide=((638, 640), (592, 655), (552, 664), (496, 664), (454, 664),
-           (407, 671), (350, 661), (288, 651), (215, 665), (143, 661),
-           (82, 659), (16, 645)),
-    chords=("-", "L", "R", "L+B", "A", "L+A", "L+B+A", "L+X", "L+B+X",
-            "L+A+X", "D", "L+D", "L+A+D", "U"),
-    goal="door", goal_x=(0, 32), goal_y=(604, 674), width=220, tube=65,
-    watch=((0x10E44, 0x1000), (0x0CCE, 1)), reward=((0x10E44, 0x1000, 0, 180.0),),
-    energy_weight=6, max_frames=360, jobs=6,
+           (407, 671), (350, 661), (288, 651), (215, 655), (143, 655),
+           (82, 655), (16, 645)),
+    chords=with_pumps(("-", "L", "R", "L+B", "A", "L+A", "L+B+A", "L+X", "L+B+X",
+                       "L+A+X", "L+B+A+X", "D", "L+D", "L+A+D", "U")),
+    goal="door", goal_x=(0, 32), goal_y=(604, 674), chunk=3, width=260, per_cell=28, tube=85,
+    speed_weight=8.0, watch=((0x10E44, 0x1000), (0x0CCE, 1), (0x0B3E, 1)),
+    reward=((0x10E44, 0x1000, 0, 180.0),),
+    energy_weight=2.0, max_damage=25, max_frames=320, extra_frames=9, jobs=6, smooth=True,
 )
 
 
@@ -220,7 +246,9 @@ def play_volcano_to_kronic(session: ControllerSession) -> SuperMetroidState:
     label = "volcano_to_kronic"
     require_room(session, ROOM_VOLCANO, label)
     ensure_beam_ready(session, label=label)
-    play_beam(session, _VOLCANO_SHAFT, label=f"{label}_shaft")
+    st0 = session.state
+    shaft = replace(_VOLCANO_SHAFT, guide=((st0.samus_x, st0.samus_y), *_VOLCANO_SHAFT.guide[1:]))
+    play_beam(session, shaft, label=f"{label}_shaft")
     st = session.state
     tunnel = replace(_VOLCANO_TUNNEL, guide=((st.samus_x, st.samus_y), *_VOLCANO_TUNNEL.guide[1:]))
     return play_door_leg(session, (tunnel,), ROOM_KRONIC, label=f"{label}_tunnel")
@@ -321,47 +349,66 @@ def _kronic_blue_short_charge(session: ControllerSession, label: str) -> bool:
     from super_metroid.routes.skills.shinespark import short_charge_plan
 
     env = session.env
-    for _ in range(120):
+    for f in range(120):
         st = check_alive_and_room(session, (ROOM_KRONIC,), label=label)
         if st.samus_y >= 648 and st.samus_x >= 488 and st.vertical_direction == 0 and not is_morph(st.pose):
             break
-        hold(session, 1, "RIGHT", "B", *(("UP",) if is_morph(st.pose) else ()), reason=f"{label}_wall")
+        up = ("UP",) if (is_morph(st.pose) and f % 2 == 0) else ()
+        hold(session, 1, "RIGHT", "B", *up, reason=f"{label}_wall")
     hold(session, 5, reason=f"{label}_brake")
 
     def _run(sess: ControllerSession, pre_wait: int, turn: int, plant: int, max_in: int = 36) -> bool:
-        if pre_wait: hold(sess, pre_wait, reason=f"{label}_pw")
+        if pre_wait:
+            hold(sess, pre_wait, reason=f"{label}_pw")
         hold(sess, turn, "LEFT", reason=f"{label}_tr")
-        if plant: hold(sess, plant, reason=f"{label}_pl")
+        if plant:
+            hold(sess, plant, reason=f"{label}_pl")
         charged = False
         for idx, names in enumerate(short_charge_plan(stutter=True, direction="LEFT")):
-            extra = ("X",) if (idx in (50, 65) and read_room_tile_type(env, 38, 17) == 0) else ()
+            extra = ("X",) if (idx in (48, 60, 72) and read_room_tile_type(env, 38, 17) == 0) else ()
             hold(sess, 1, *names, *extra, reason=f"{label}_sc")
-            if sess.state.room_id != ROOM_KRONIC or sess.state.door_transition: break
+            if sess.state.room_id != ROOM_KRONIC or sess.state.door_transition:
+                break
             if sess.state.speed_boosting:
                 charged = True
                 break
-        if not charged or read_room_tile_type(env, 38, 17) != 0: return False
+        if not charged or read_room_tile_type(env, 38, 17) != 0:
+            return False
         for k in range(max_in):
-            if sess.state.room_id == ROOM_LAVA_DIVE or sess.state.door_transition: return True
+            if sess.state.room_id == ROOM_LAVA_DIVE or sess.state.door_transition:
+                return True
             hold(sess, 1, "LEFT", "B", *(("X",) if k in (0, 4) else ()), reason=f"{label}_in")
-            if sess.state.room_id == ROOM_LAVA_DIVE or sess.state.door_transition: return True
-            if not sess.state.speed_boosting and max_in == 36: return False
+            if sess.state.room_id == ROOM_LAVA_DIVE or sess.state.door_transition:
+                return True
+            if not sess.state.speed_boosting and max_in == 36:
+                return False
         return False
-    snap, best, best_key = env.em.get_state(), None, (-1, -1, -1, -99999)
+
+    snap, best, best_key = env.em.get_state(), None, (-1, -1, -1, -99999, -1)
     try:
-        for pre_wait in (0, 2, 4, 6, 8, 12, 18, 26, 36, 48):
+        for pre_wait in (0, 2, 4, 6, 8, 10, 12, 16, 20, 26, 34, 44, 56, 70):
             for turn in (2, 4):
                 for plant in (0, 2, 4, 5, 6, 8, 10):
                     env.em.set_state(snap)
                     p = RolloutSession(env)
                     if _run(p, pre_wait, turn, plant):
-                        key = (int(p.state.power_bombs >= 2), int(p.state.speed_boosting), p.state.health, -p.frame)
-                        if key > best_key: best_key, best = key, (pre_wait, turn, plant)
-                if best is not None and best_key[:2] == (1, 1): break
-            if best is not None and best_key[:2] == (1, 1): break
+                        key = (
+                            int(p.state.power_bombs >= 2),
+                            int(p.state.speed_boosting),
+                            int(p.state.health >= 230),
+                            -p.frame,
+                            p.state.health,
+                        )
+                        if key > best_key:
+                            best_key, best = key, (pre_wait, turn, plant)
+                if best is not None and best_key[:3] == (1, 1, 1):
+                    break
+            if best is not None and best_key[:3] == (1, 1, 1):
+                break
     finally:
         env.em.set_state(snap)
-    if best is None: return False
+    if best is None:
+        return False
     _run(session, *best, max_in=40)
     return True
 
@@ -377,8 +424,10 @@ def play_prkd_kronic_boost_high_bomb(session: ControllerSession) -> SuperMetroid
         play_beam(session, BeamSpec(
             room=ROOM_KRONIC,
             guide=((st.samus_x, st.samus_y), (370, 145), (390, 230), (440, 260), (410, 360), (355, 440), (355, 520)),
-            chords=chords, goal_x=(310, 395), goal_y=(495, 555),
-            chunk=3, width=180, jobs=6, tube=140, no_damage=True, max_frames=200,
+            chords=chords, goal_x=(310, 368), goal_y=(500, 555),
+            chunk=3, width=220, per_cell=26, jobs=6, tube=140, speed_weight=4.0,
+            energy_weight=1.0, max_damage=25, max_frames=200, extra_frames=6,
+            smooth=True,
         ), label=f"{label}_drop")
         for f in range(18):
             st = session.state
@@ -678,7 +727,7 @@ def play_prkd_pillar_room(session: ControllerSession) -> SuperMetroidState:
     require_room(session, ROOM_PILLAR_ROOM, label)
     ensure_beam_ready(session, label=label)
 
-    if session.state.shinesparking and session.state.health >= 105:
+    if session.state.shinesparking and session.state.health >= 95:
         env = session.env
         snap, best_plan, best_key = env.em.get_state(), None, (-1, -99999)
         try:
@@ -862,11 +911,9 @@ def play_screw_attack_pickup_and_exit(session: ControllerSession) -> SuperMetroi
     ensure_beam_ready(session, label=label)
     for _ in range(180):
         st = session.state
-        if st.collected_items & ITEM_SCREW_ATTACK:
-            break
+        if st.collected_items & ITEM_SCREW_ATTACK: break
         if st.vertical_direction == 0 and not st.facing_right:
-            hold(session, 1, "RIGHT", reason=f"{label}_turn")
-            continue
+            hold(session, 1, "RIGHT", reason=f"{label}_turn"); continue
         jump = st.samus_x >= 145 and (st.vertical_direction == 0 or (st.vertical_direction == 1 and st.samus_y > 626))
         hold(session, 1, "RIGHT", "B", *(("A",) if jump else ()), reason=f"{label}_grab")
     else:
@@ -881,36 +928,24 @@ def play_gt_supers_pickup(session: ControllerSession) -> SuperMetroidState:
     require_room(session, ROOM_GOLDEN_TORIZO, label)
     ensure_beam_ready(session, label=label)
     max_s0 = session.state.max_super_missiles
-    fly_gates(
-        session, [(430, 210), (416, 155), (416, 118), (372, 118)],
-        label=f"{label}_up", fall_speed=2, x_tol=12, timeout=380,
-        allowed_rooms=(ROOM_GOLDEN_TORIZO,), stop_when=lambda s: s.max_super_missiles > max_s0,
-    )
+    fly_gates(session, [(430, 210), (416, 155), (416, 118), (372, 118)], label=f"{label}_up", fall_speed=2, x_tol=12, timeout=380, allowed_rooms=(ROOM_GOLDEN_TORIZO,), stop_when=lambda s: s.max_super_missiles > max_s0)
     for f in range(140):
-        if session.state.max_super_missiles > max_s0:
-            break
+        if session.state.max_super_missiles > max_s0: break
         st = session.state
         if st.samus_y > 146:
-            fly_gates(session, [(376, 118)], label=f"{label}_reup", fall_speed=2, x_tol=10, timeout=140, allowed_rooms=(ROOM_GOLDEN_TORIZO,))
-            continue
+            fly_gates(session, [(376, 118)], label=f"{label}_reup", fall_speed=2, x_tol=10, timeout=140, allowed_rooms=(ROOM_GOLDEN_TORIZO,)); continue
         if st.vertical_direction == 0 and not st.facing_left:
-            hold(session, 1, "LEFT", reason=f"{label}_face")
-            continue
-        if f % 18 < 6:
-            hold(session, 1, "LEFT", "B", "A", reason=f"{label}_jtouch")
-        elif f % 18 in (8, 12):
-            hold(session, 1, "LEFT", "X", reason=f"{label}_shot")
-        else:
-            hold(session, 1, "LEFT", reason=f"{label}_push")
+            hold(session, 1, "LEFT", reason=f"{label}_face"); continue
+        if f % 18 < 6: hold(session, 1, "LEFT", "B", "A", reason=f"{label}_jtouch")
+        elif f % 18 in (8, 12): hold(session, 1, "LEFT", "X", reason=f"{label}_shot")
+        else: hold(session, 1, "LEFT", reason=f"{label}_push")
     if session.state.max_super_missiles <= max_s0:
         raise RuntimeError(f"{label}: did not collect GT Supers at ({session.state.samus_x},{session.state.samus_y})")
     _wait_fanfare_move(session, "RIGHT", label=label, min_wait=330, max_wait=460)
     for _ in range(180):
         st = session.state
-        if st.samus_y >= 380 and st.vertical_direction == 0:
-            break
-        gx = 420 if st.samus_y < 190 else 448
-        hold(session, 1, *moonwalk_steer(st, gx, tol=6, dash=True), reason=f"{label}_drop")
+        if st.samus_y >= 380 and st.vertical_direction == 0: break
+        hold(session, 1, *moonwalk_steer(st, 420 if st.samus_y < 190 else 448, tol=6, dash=True), reason=f"{label}_drop")
     return beam_door_exit(session, ROOM_SCREW_ATTACK, "RIGHT", label=label, shoot_y=(352, 412), allowed_rooms=(ROOM_GOLDEN_TORIZO, ROOM_SCREW_ATTACK))
 
 
@@ -933,17 +968,13 @@ def play_gt_recharge_roundtrip(session: ControllerSession) -> SuperMetroidState:
     ensure_beam_ready(session, label=label)
     for _ in range(200):
         st = session.state
-        if st.health >= st.max_health:
-            break
-        if abs(st.samus_x - 128) > 3:
-            hold(session, 1, *moonwalk_steer(st, 128, tol=3, dash=abs(128 - st.samus_x) > 16), reason=f"{label}_pad")
-        else:
-            hold(session, 1, reason=f"{label}_fill")
+        if st.health >= st.max_health: break
+        if abs(st.samus_x - 128) > 3: hold(session, 1, *moonwalk_steer(st, 128, tol=3, dash=abs(128 - st.samus_x) > 16), reason=f"{label}_pad")
+        else: hold(session, 1, reason=f"{label}_fill")
     x0 = session.state.samus_x
     for _ in range(260):
         st = hold(session, 1, "LEFT", reason=f"{label}_unlock")
-        if abs(st.samus_x - x0) >= 2:
-            break
+        if abs(st.samus_x - x0) >= 2: break
     return beam_door_exit(session, ROOM_SCREW_ATTACK, "LEFT", label=label, shoot_y=(96, 152), keep_y=136, allowed_rooms=(ROOM_GT_RECHARGE, ROOM_SCREW_ATTACK))
 
 

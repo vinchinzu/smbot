@@ -411,7 +411,7 @@ def play_metal_pirates_clean_room(
 
 
 def _exit_to_plowerhouse(session: ControllerSession, label: str, max_exit_frames: int = 700) -> SuperMetroidState:
-    """Floor run west to the x69 wall, climb to the alcove, shoot the gate and settle in 0xB482."""
+    """Floor run west, single-jump into the upper-left alcove while shooting the gate, and settle in 0xB482."""
     env = session.env
 
     def step(*names: str, tag: str = label) -> SuperMetroidState:
@@ -420,45 +420,36 @@ def _exit_to_plowerhouse(session: ControllerSession, label: str, max_exit_frames
 
     if session.state.selected_item != 0:
         step("Y", tag=f"{label}_exit_beam")
-    # Exit: floor run to the x69 wall, jump to the x37 ledge, shoot the PLM gate while climbing,
-    # release A at the apex so the alcove at y~118 takes Samus left into the door.
-    phase, a_held = "run", False
-    for _ in range(max_exit_frames):
+    a_held = False
+    for f in range(max_exit_frames):
         st = session.state
         if st.room_id == ROOM_PLOWERHOUSE:
             break
-        if phase == "run":
-            if st.samus_x > 70:
-                step("LEFT", "B", tag=f"{label}_exit_run")
-                continue
-            phase = "ledge"
-        if phase == "ledge":
-            if not (st.samus_y >= 168 and st.samus_x <= 40 and st.vertical_direction == 0):
-                if st.vertical_direction == 0 and a_held:
+        sx, sy, vd = st.samus_x, st.samus_y, st.vertical_direction
+        if sx > 100 and sy >= 170:
+            a_held = False
+            step("LEFT", "B", tag=f"{label}_exit_run")
+        elif sx > 26:
+            tap = _gate_closed(env) and (f % 2 == 0) and sy <= 165
+            shoot = ("X",) if tap else ()
+            if sy <= 130 and vd == 1:
+                a_held = False
+                step("LEFT", *shoot, tag=f"{label}_exit_alcove")
+            elif vd == 0 and sy >= 165:
+                if a_held:
                     a_held = False
-                    step("LEFT", "B", tag=f"{label}_exit_ledge_rel")
+                    step("LEFT", "B", *shoot, tag=f"{label}_exit_rel")
                 else:
                     a_held = True
-                    step("LEFT", "B", "A", tag=f"{label}_exit_ledge")
-                continue
-            phase = "wall"
-        if phase == "wall":
-            if st.samus_x <= 26:
-                phase = "door"
-            elif st.samus_y <= 126 and st.vertical_direction != 0:
-                step("LEFT", tag=f"{label}_exit_alcove")
-                continue
+                    step("LEFT", "B", "A", *shoot, tag=f"{label}_exit_jump")
+            elif vd == 1:
+                a_held = True
+                step("LEFT", "A", *shoot, tag=f"{label}_exit_rise")
             else:
-                tap = _gate_closed(env) and session.frame % 2 == 0
-                shoot = ("X",) if tap else ()
-                if st.vertical_direction == 0 and st.samus_y >= 168 and a_held:
-                    a_held = False
-                    step("LEFT", *shoot, tag=f"{label}_exit_wall_release")
-                else:
-                    a_held = True
-                    step("LEFT", "A", *shoot, tag=f"{label}_exit_wall")
-                continue
-        step("LEFT", tag=f"{label}_exit_door")
+                a_held = False
+                step("LEFT", *shoot, tag=f"{label}_exit_fall")
+        else:
+            step("LEFT", tag=f"{label}_exit_door")
     else:
         raise TimeoutError(f"{label}: door not reached: {session.state}")
 
@@ -513,8 +504,104 @@ _SPARK_GRID = tuple(
     (d, t, r, h, c)
     for d in (-1, 1) for t in (0, 4) for r in range(0, 72, 6) for h in (6, 12, 20, 30) for c in (0, 6, 12, 20)
 )
-_FIRST_KILL_CANDIDATES = 28  # one full worker wave; landing x alone does not tell them apart
+_FIRST_KILL_CANDIDATES = 12  # fastest clean first kills; avoids redundant single-core probes
+_ADDR_SUPERS = 0x09CA
+_ADDR_MAX_SUPERS = 0x09CC
+_ADDR_EPROJ_Y = 0x1A93
+_ADDR_EPROJ_KIND = 0x1AFF
+_ADDR_EPROJ_ILIST = 0x1B47
+_DROP_SPENT_ILIST = 0xECA7
 _planning: dict[str, object] = {}
+
+
+def _live_drops(env: object) -> list[tuple[int, int, int]]:
+    """Uncollected enemy drops as (kind, x, y); kind 4=big E, 10=Super, 0=popping."""
+    out = []
+    for slot in range(18):
+        if _w(env, _ADDR_EPROJ_ID + 2 * slot) not in _EPROJ_DROPS:
+            continue
+        if _w(env, _ADDR_EPROJ_ILIST + 2 * slot) == _DROP_SPENT_ILIST:
+            continue
+        x, y = _w(env, _ADDR_EPROJ_X + 2 * slot), _w(env, _ADDR_EPROJ_Y + 2 * slot)
+        if x or y:
+            out.append((_w(env, _ADDR_EPROJ_KIND + 2 * slot), x, y))
+    return out
+
+
+def _grab_mid_energy_actions(env: object, target_e: int = 99) -> list:
+    """When E < 50 after Pirate 1 dies, hop through its Big Energy drops so Pirate 2 can drop Supers.
+
+    Simulates on ``env`` and restores ``env``; returns [] if contact occurs or E < 79.
+    """
+    if len(_pirates(env)) != 1 or _w(env, _ADDR_ENERGY) >= 50:
+        return []
+    if _w(env, _ADDR_SUPERS) >= _w(env, _ADDR_MAX_SUPERS):
+        return []
+    e_drops = [(x, y) for k, x, y in _live_drops(env) if k in (2, 4, 0)]
+    if not e_drops:
+        return []
+    tx = sum(x for x, _ in e_drops) // len(e_drops)
+    ty = sum(y for _, y in e_drops) // len(e_drops)
+    snap = env.em.get_state()  # type: ignore[attr-defined]
+    try:
+        tally = _Tally(env)
+        out: list = []
+        for _ in range(70):
+            e = _w(env, _ADDR_ENERGY)
+            if e >= target_e:
+                break
+            sx, sy, vd = _w(env, _ADDR_SAMUS_X), _w(env, 0x0AFA), _w(env, _ADDR_Y_DIR)
+            side = "RIGHT" if tx >= sx else "LEFT"
+            if vd != 0:
+                a = _act(side, "B", "A") if (vd == 1 and sy > ty) else _act(side, "B")
+            elif abs(sx - tx) <= 58 and ty < sy - 16:
+                a = _act(side, "B", "A")
+            else:
+                a = _act(side, "B")
+            tally(a)
+            out.append(a)
+            if tally.damage > 0:
+                return []
+        return out if (_w(env, _ADDR_ENERGY) >= 79 and tally.damage == 0) else []
+    finally:
+        env.em.set_state(snap)  # type: ignore[attr-defined]
+
+
+def _sweep_post_kill_drops(session: ControllerSession, label: str, *, max_frames: int = 85) -> None:
+    """Sweep nearby Super Missile (and needed Energy) drops after both pirates die."""
+    env = session.env
+    for f in range(max_frames):
+        s_cur, s_max = _w(env, _ADDR_SUPERS), _w(env, _ADDR_MAX_SUPERS)
+        e_cur = _w(env, _ADDR_ENERGY)
+        want_s, want_e = s_cur < s_max, e_cur < 145
+        if not (want_s or want_e):
+            return
+        drops = _live_drops(env)
+        want = [
+            (k, x, y) for k, x, y in drops
+            if (k == 10 and want_s) or (k == 4 and want_e) or (k == 0 and f < 26)
+        ]
+        # Ignore far-away drops (>170px east) that aren't worth the detour.
+        sx, sy, vd = _w(env, _ADDR_SAMUS_X), _w(env, 0x0AFA), _w(env, _ADDR_Y_DIR)
+        want = [d for d in want if abs(d[1] - sx) <= 170]
+        if not want:
+            return
+        # Prioritize Supers first, then east-most first so the final sweep flows west toward the exit.
+        _, tx, ty = min(want, key=lambda d: (0 if d[0] == 10 else (1 if d[0] == 0 else 2), -d[1]))
+        dx = tx - sx
+        if abs(dx) <= 6:
+            if ty < sy - 18 and vd == 0:
+                hold(session, 1, "A", reason=f"{label}_drop_hop")
+            elif ty < sy - 18 and vd == 1:
+                hold(session, 1, "A", reason=f"{label}_drop_rise")
+            else:
+                hold(session, 1, reason=f"{label}_drop_wait")
+        else:
+            side = "RIGHT" if dx > 0 else "LEFT"
+            if ty < sy - 20 and abs(dx) <= 44 and vd in (0, 1):
+                hold(session, 1, side, "B", "A", reason=f"{label}_drop_jump")
+            else:
+                hold(session, 1, side, "B", reason=f"{label}_drop_run")
 
 
 def _w(env: object, addr: int) -> int:
@@ -754,10 +841,25 @@ def _exit_frames(env: object) -> int:
         env.em.set_state(snap)  # type: ignore[attr-defined]
 
 
+def _sweep_and_exit(env: object) -> tuple[int, int, int]:
+    """Frames, exit energy, and exit supers from here through drop sweep + 0xB482 exit. Restores ``env``."""
+    from super_metroid.routes.skills.race import RolloutSession
+
+    snap = env.em.get_state()  # type: ignore[attr-defined]
+    try:
+        session = RolloutSession(env)
+        _sweep_post_kill_drops(session, "metal_pirates_drop_probe")  # type: ignore[arg-type]
+        st = _exit_to_plowerhouse(session, "metal_pirates_exit_probe")  # type: ignore[arg-type]
+        return session.frame, st.health, st.super_missiles
+    finally:
+        env.em.set_state(snap)  # type: ignore[attr-defined]
+
+
 def _last_kill(env: object, top: int = 6) -> tuple[int, list] | None:
-    """Buttons for the last pirate that reach 0xB482 soonest, with their total frames (kill,
-    echoes, exit), among the ``top`` fastest clean kills within 60f of the best. Restores ``env``."""
-    best: tuple[int, list] | None = None
+    """Buttons for the last pirate that minimize effective room cost (frames - 110*dS),
+    among the ``top`` fastest clean kills within 60f of the best. Restores ``env``."""
+    s0 = _w(env, _ADDR_SUPERS)
+    best: tuple[tuple[int, int, int], int, list] | None = None
     for _, buttons in _kill_candidates(env, margin=60)[:top]:
         snap = env.em.get_state()  # type: ignore[attr-defined]
         try:
@@ -767,14 +869,16 @@ def _last_kill(env: object, top: int = 6) -> tuple[int, list] | None:
             _echo_wait(env, tally)
             if tally.damage or _pirates(env):
                 continue
-            total = tally.frames + _exit_frames(env)
+            ex_f, ex_e, ex_s = _sweep_and_exit(env)
+            total = tally.frames + ex_f
+            score = (0 if ex_e >= 135 else 1, total - 110 * max(0, ex_s - s0), -ex_e)
         except (RuntimeError, TimeoutError):
             continue
         finally:
             env.em.set_state(snap)  # type: ignore[attr-defined]
-        if best is None or total < best[0]:
-            best = (total, buttons)
-    return best
+        if best is None or score < best[0]:
+            best = (score, total, buttons)
+    return (best[1], best[2]) if best is not None else None
 
 
 def _first_kill_probe(env: object, job: tuple) -> tuple[int, int] | None:
@@ -851,9 +955,55 @@ def _plan_echo_kill(session: ControllerSession, label: str, *, rom_path: str | N
     resolved_rom = rom_path or (str(getattr(session.env, "rom_path", "") or "") or None)
     env = _planning_env(session, rom_path=resolved_rom)
     if len(_pirates(env)) == 1:
-        last = _last_kill(env)
+        def _parallel_last_kill(probe_env: object, probe_sess: ControllerSession) -> tuple[int, int, int, list] | None:
+            s0 = _w(probe_env, _ADDR_SUPERS)
+            c_list: list = []
+            for d in (-1, 1):
+                for wu, pw in _CHARGE_VARIANTS:
+                    a_c = _charge_actions(probe_env, d, wu, pw)
+                    if a_c is not None and all(_key(a_c) != _key(x) for x in c_list):
+                        c_list.append(a_c)
+            p_jobs = []
+            for c in c_list:
+                fl = _face_after(probe_env, c)
+                p_jobs += [(c, p) for p in _SPARK_GRID if not (p[1] and (p[0] < 0) == fl)]
+            if not p_jobs:
+                return None
+            p_res = race_map(probe_sess, _first_kill_probe, p_jobs)
+            p_ranked = sorted((r[0], i) for i, r in enumerate(p_res) if r is not None)
+            if not p_ranked:
+                return None
+            cutoff_f = p_ranked[0][0] + 45
+            best_k: tuple[tuple[int, int, int], int, int, int, list] | None = None
+            snap_l = probe_env.em.get_state()  # type: ignore[attr-defined]
+            try:
+                for kf, idx in p_ranked[:24]:
+                    if kf > cutoff_f:
+                        break
+                    charge, plan = p_jobs[idx]
+                    probe_env.em.set_state(snap_l)  # type: ignore[attr-defined]
+                    btns = list(charge) + _spark_actions(_face_after(probe_env, charge), *plan)
+                    tally = _Tally(probe_env)
+                    for a in btns:
+                        tally(a)
+                    _echo_wait(probe_env, tally)
+                    if tally.damage or _pirates(probe_env):
+                        continue
+                    try:
+                        ex_f, ex_e, ex_s = _sweep_and_exit(probe_env)
+                    except (RuntimeError, TimeoutError):
+                        continue
+                    total = tally.frames + ex_f
+                    sc = (0 if ex_e >= 135 else 1, total - 110 * max(0, ex_s - s0), -ex_e)
+                    if best_k is None or sc < best_k[0]:
+                        best_k = (sc, total, ex_e, ex_s, btns)
+            finally:
+                probe_env.em.set_state(snap_l)  # type: ignore[attr-defined]
+            return (best_k[1], best_k[2], best_k[3], best_k[4]) if best_k is not None else None
+
+        res_last = _parallel_last_kill(env, session)
         prefix: list = []
-        if last is None:
+        if res_last is None:
             # Step away from the surviving pirate for runway before charging.
             px = _pirates(env)[0]["x"]
             sx = _w(env, _ADDR_SAMUS_X)
@@ -868,18 +1018,19 @@ def _plan_echo_kill(session: ControllerSession, label: str, *, rom_path: str | N
                         env.step(a)  # type: ignore[attr-defined]
                     if _w(env, _ADDR_ENERGY) < e0 or not _pirates(env):
                         continue
-                    cand = _last_kill(env)
+                    cand = _last_kill(env, top=12)
                     if cand is not None:
-                        last, prefix = cand, run
+                        res_last, prefix = (cand[0], 0, 0, cand[1]), run
                         break
             finally:
                 env.em.set_state(snap)  # type: ignore[attr-defined]
         print(
-            f"[{label}] last pirate: room done in {last and (len(prefix) + last[0])}f "
-            f"(shift {len(prefix)}f, {time.time() - t0:.0f}s)",
+            f"[{label}] last pirate: room done in {res_last and (len(prefix) + res_last[0])}f "
+            f"(E={res_last[1] if res_last else 0}, S={res_last[2] if res_last else 0}, "
+            f"shift {len(prefix)}f, {time.time() - t0:.0f}s)",
             flush=True,
         )
-        return (prefix + last[1]) if last else None
+        return (prefix + res_last[3]) if res_last else None
     charges: list = []
     for d in (-1, 1):
         for walk_until, pre_walk in _CHARGE_VARIANTS:
@@ -931,6 +1082,10 @@ def play_metal_pirates_echo_room(
     if not read_wram_u16(env, _ADDR_ITEMS) & _SPEED_BOOSTER:
         return _beam_fight_from_anywhere(session, label)
     while _pirates(env):
+        if len(_pirates(env)) == 1:
+            grab = _grab_mid_energy_actions(_planning_env(session, rom_path=resolved_rom))
+            for a in grab:
+                session.step(a, f"{label}_mid_energy")
         buttons = _plan_echo_kill(session, label, rom_path=resolved_rom)
         if buttons is None:
             print(f"[{label}] no echo plan from {session.state}; falling back to the beam fight", flush=True)
@@ -941,6 +1096,7 @@ def play_metal_pirates_echo_room(
         _echo_wait(env, lambda a: session.step(a, f"{label}_echo"))
         if len(_pirates(env)) >= alive:
             raise RuntimeError(f"{label}: planned spark did not kill: {session.state}")
+    _sweep_post_kill_drops(session, label)
     return _exit_to_plowerhouse(session, label)
 
 

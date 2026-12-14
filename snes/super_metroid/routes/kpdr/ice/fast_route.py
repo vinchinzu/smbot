@@ -671,6 +671,189 @@ def play_ice_acid_to_business_mockball(session: ControllerSession) -> SuperMetro
     return play_ice_gate_run_to_business(session, label=label)
 
 
+def _fast_acid_freeze_s0_mockball_through_gate(
+    session: ControllerSession, *, label: str
+) -> SuperMetroidState | None:
+    """Zero-wait Ice Acid -> Ice Gate mockball by freezing Tripper 0 mid-air.
+
+    Runs right onto Tripper 2, short-hops onto Pillar 1, jumps to Pillar 2 while
+    unspinning + firing diagonal-down-right Ice Beam to freeze Tripper 0 flush
+    against Pillar 2's right edge (x <= 383), then sprints straight across
+    Pillar 2 + frozen Tripper 0 with 0 wait, opens the right door, and mockballs
+    under Ice Gate's closing shutter past x >= 1048.
+    """
+    from super_metroid.dev.common import make_search_env
+
+    env = getattr(session, "env", None)
+    if env is None or not has_ice(session.state):
+        return None
+    if int(session.state.samus_x) > 80 or int(session.state.samus_y) > 145:
+        return None
+
+    start = env.em.get_state()
+    door = 0x10002 + 2 * (6 * 32 + 30)
+    C = {
+        k: chord(k)
+        for k in ("-", "R", "R+B", "R+B+l", "R+B+A", "R+B+X", "R+B+l+X", "A", "D", "D+R")
+    }
+    t0 = time.monotonic()
+    senv = make_search_env()
+    try:
+        senv.reset()
+
+        def _su16(addr: int) -> int:
+            ram = senv.data.memory.blocks[0x7E0000]
+            return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+
+        def _sstep(act: np.ndarray) -> None:
+            senv.em.set_button_mask(act, 0)
+            senv.em.step()
+
+        p2_frozen: list[tuple[int, int, int, bytes, list[np.ndarray]]] = []
+        for r1 in (12, 13, 14, 15, 16):
+            for j1 in (5, 6, 7):
+                senv.em.set_state(start)
+                acts1 = [C["R+B+l"] if (f & 1) else C["R+B"] for f in range(r1)] + [C["R+B+A"]] * j1
+                for a in acts1:
+                    _sstep(a)
+                ok = False
+                for f in range(55):
+                    if _su16(_ADDR_Y) > 148:
+                        break
+                    if _su16(_ADDR_X) >= 198 and _su16(_ADDR_Y) == 139 and _su16(0x0B36) == 0:
+                        ok = True
+                        break
+                    a = C["R+B+l"] if (f & 1) else C["R+B"]
+                    _sstep(a)
+                    acts1.append(a)
+                if not ok:
+                    continue
+                snap_p1 = senv.em.get_state()
+                for r2 in (0, 2, 4):
+                    for j2 in (5, 6, 7, 8, 9, 10):
+                        for air_shot in (8, 12, 16, 20, 24, 28, 32):
+                            senv.em.set_state(snap_p1)
+                            acts2 = [C["R+B+l"] if (f & 1) else C["R+B"] for f in range(r2)] + [C["R+B+A"]] * j2
+                            for a in acts2:
+                                _sstep(a)
+                            for f in range(55):
+                                if f == air_shot:
+                                    a = C["R+B+l"]
+                                elif f == air_shot + 1:
+                                    a = C["R+B+l+X"]
+                                else:
+                                    a = C["R+B"]
+                                _sstep(a)
+                                acts2.append(a)
+                                if _su16(_ADDR_Y) > 152:
+                                    break
+                                if _su16(_ADDR_X) >= 304 and _su16(_ADDR_Y) == 139 and _su16(0x0B36) == 0:
+                                    s0x = _su16(_ADDR_TRIPPER0_X)
+                                    s0f = _su16(0x0F9E)
+                                    if s0f > 0 and s0x <= 383:
+                                        p2_frozen.append(
+                                            (
+                                                len(acts1) + len(acts2),
+                                                _su16(_ADDR_X),
+                                                s0x,
+                                                senv.em.get_state(),
+                                                acts1 + acts2,
+                                            )
+                                        )
+                                    break
+        if not p2_frozen:
+            return None
+
+        p2_frozen.sort(key=lambda item: (item[0], item[1]))
+        seen: set[tuple[int, int, int]] = set()
+        best: tuple[int, list[np.ndarray], tuple] | None = None
+        best_f0 = 9999
+        for f0, x0, s0x, snap0, pre_acts in p2_frozen:
+            if best is not None and f0 > best_f0 + 4:
+                break
+            key = (f0 // 2, x0 // 3, s0x // 3)
+            if key in seen:
+                continue
+            seen.add(key)
+            if len(seen) > 10:
+                break
+            senv.em.set_state(snap0)
+            run_acts: list[np.ndarray] = []
+            run_snaps: list[tuple[int, int, float, bytes, list[np.ndarray]]] = []
+            for f in range(1, 46):
+                if (_su16(door) >> 12) != 0 and f in (6, 7, 16, 17, 24, 25):
+                    a = C["R+B+X"]
+                else:
+                    a = C["R+B"]
+                _sstep(a)
+                run_acts.append(a)
+                if _su16(_ADDR_Y) > 144:
+                    break
+                vx = _su16(_ADDR_VX) + _su16(_ADDR_VX_SUB) / 65536.0
+                if _su16(_ADDR_X) >= 375 and vx >= 1.60:
+                    run_snaps.append((f, _su16(_ADDR_X), vx, senv.em.get_state(), list(run_acts)))
+            for rf, rx, rvx, snap_mb, r_acts in run_snaps[-8:]:
+                if best is not None and len(pre_acts) + rf + 210 >= best[0]:
+                    continue
+                for jf in (2, 3):
+                    for af in range(8, 15):
+                        senv.em.set_state(snap_mb)
+                        tail = [C["R+B+A"]] * jf + [C["R+B"]] * af + [C["D"], C["A"], C["D+R"]]
+                        for a in tail:
+                            _sstep(a)
+                        dhit = False
+                        for _ in range(36):
+                            _sstep(C["R"])
+                            tail.append(C["R"])
+                            if _su16(_ADDR_GS) in (9, 10, 11):
+                                dhit = True
+                                break
+                            if _su16(_ADDR_Y) > 170 or _su16(_ADDR_ROOM) != ROOM_ICE_ACID:
+                                break
+                        if not dhit or _su16(_ADDR_POSE) != 30:
+                            continue
+                        settled = False
+                        for _ in range(260):
+                            _sstep(C["R"])
+                            tail.append(C["R"])
+                            if _su16(_ADDR_ROOM) == ROOM_ICE_GATE and _su16(_ADDR_GS) == 8:
+                                settled = True
+                                break
+                        if not settled or _su16(_ADDR_POSE) != 30:
+                            continue
+                        evx = _su16(_ADDR_VX) + _su16(_ADDR_VX_SUB) / 65536.0
+                        for gf in range(1, 52):
+                            _sstep(C["R"])
+                            tail.append(C["R"])
+                            if _su16(_ADDR_Y) > 675:
+                                break
+                            if _su16(_ADDR_X) >= 1048:
+                                tot = len(pre_acts) + len(r_acts) + len(tail)
+                                if best is None or tot < best[0]:
+                                    best = (
+                                        tot,
+                                        pre_acts + r_acts + tail,
+                                        (f0, x0, s0x, rf, rx, rvx, jf, af, evx, gf),
+                                    )
+                                    best_f0 = f0
+                                break
+        if best is None:
+            return None
+    finally:
+        senv.close()
+
+    tot, acts, (f0, x0, s0x, rf, rx, rvx, jf, af, evx, gf) = best
+    for act in acts:
+        session.step(act, label)
+    print(
+        f"[{label}] zero-wait frozen-Tripper0 mockball: P2@{f0}f (x={x0}, s0={s0x}) "
+        f"-> run={rf}f (x={rx}, vx={rvx:.2f}) jf={jf} af={af} entry_vx={evx:.2f} "
+        f"cleared gate in {gf}f (total {tot}f, search {time.monotonic() - t0:.1f}s)",
+        flush=True,
+    )
+    return session.state
+
+
 def play_ice_acid_to_gate_mockball(
     session: ControllerSession, *, label: str = "ice_acid_to_gate_mockball"
 ) -> SuperMetroidState:
@@ -679,8 +862,11 @@ def play_ice_acid_to_gate_mockball(
     if int(session.state.selected_item) != 0:
         select_weapon(session, 0)
 
-    # Cross Acid standing to Pillar 2 (x=304..312, solid ground) as fast as possible
-    # so Tripper 0 wakes earlier and Pillar 2 alignment needs minimal adjustment.
+    fast_state = _fast_acid_freeze_s0_mockball_through_gate(session, label=f"{label}_zero_wait")
+    if fast_state is not None:
+        return fast_state
+
+    # Fallback: cross Acid standing to Pillar 2 (x=304..312, solid ground) and sync to Tripper 0.
     play_beam(
         session,
         BeamSpec(

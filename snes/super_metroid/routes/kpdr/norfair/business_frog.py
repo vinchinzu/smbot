@@ -599,6 +599,7 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
     if session.state.samus_y < 674:
         pb0 = session.state.power_bombs
         pb_laid = read_room_tile_type(env, 42, 4) == 0
+        pb_wait = 0
         down_t = 0
         for _ in range(260):
             st = check_alive_and_room(session, (ROOM_BUBBLE,), label=label)
@@ -614,6 +615,12 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
                 tx = 72
             dash = st.samus_y < 540
             if pb_laid and st.samus_y >= 640:
+                pb_wait += 1
+                if pb_wait >= 130 and read_room_tile_type(env, 42, 4) != 0 and st.power_bombs > 0:
+                    pb_laid = False
+                    pb_wait = 0
+                    pb0 = st.power_bombs
+                    continue
                 steer = ("LEFT",) if st.samus_x > 72 else ("RIGHT",) if st.samus_x < 71 else ()
                 if st.selected_item != 0:
                     hold(session, 1, "Y", *steer, reason=f"{label}_pb_cancel")
@@ -641,7 +648,7 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
                 hold(session, 1, "SELECT", *steer, reason=f"{label}_sel_pb")
                 hold(session, 1, *steer, reason=f"{label}_sel_rel")
                 continue
-            if st.samus_y >= 505 and is_morph(st.pose) and st.selected_item == 3 and 66 <= st.samus_x <= 155:
+            if st.samus_y >= 535 and is_morph(st.pose) and st.selected_item == 3 and 66 <= st.samus_x <= 135:
                 hold(session, 1, "X", *steer, reason=f"{label}_lay_pb")
                 if session.state.power_bombs < pb0:
                     pb_laid = True
@@ -1073,30 +1080,51 @@ def play_prkd_single_chamber_return(session: ControllerSession) -> SuperMetroidS
                 break
             hold(session, 1, "LEFT", reason=f"{label}_roll_fb")
 
-    # 5. Exit r08 tunnel, cross c9..13 onto the west sill, shoot blue door, and settle in Bubble Mountain.
+    # 5. Exit r08 tunnel, cross c9..13 onto the west sill, shoot blue door early, and settle in Bubble Mountain.
     st = session.state
     cap = 0x10002 + 2 * (6 * 96 + 1)
+    door_chords = (
+        "-", "L", "R", "U", "L+U", "R+U", "A", "L+A", "R+A", "U+A", "L+U+A",
+        "L+B", "L+B/L+B+l", "L+A+B", "R+B", "R+A+B", "L+B+X", "L+A+X", "L+B+A+X", "L+X",
+    )
     door_spec = BeamSpec(
         room=room,
         guide=((st.samus_x, st.samus_y), (201, 148), (165, 139), (130, 139), (20, 139)),
-        chords=(
-            "-", "L", "R", "U", "L+U", "R+U", "A", "L+A", "R+A", "U+A", "L+U+A",
-            "L+B", "L+B/L+B+l", "L+A+B", "L+B+X", "L+A+X", "L+B+A+X", "L+X",
-        ),
+        chords=door_chords,
         goal="door",
         goal_x=(12, 52),
         goal_y=(100, 155),
         chunk=2,
         width=200,
         per_cell=20,
-        tube=95.0,
+        tube=115.0,
         speed_weight=10.0,
         no_damage=True,
-        max_frames=195,
+        max_frames=205,
         watch=((cap, 0x1000), (0x0CCE, 1)),
         reward=((cap, 0x1000, 0, 180.0),),
     )
-    return play_door_leg(session, (door_spec,), ROOM_BUBBLE, label=f"{label}_door", keep=6)
+    try:
+        return play_door_leg(session, (door_spec,), ROOM_BUBBLE, label=f"{label}_door", keep=8)
+    except TimeoutError:
+        door_fb = BeamSpec(
+            room=room,
+            guide=((st.samus_x, st.samus_y), (176, 190), (156, 267), (156, 185), (128, 139), (20, 139)),
+            chords=door_chords,
+            goal="door",
+            goal_x=(12, 52),
+            goal_y=(100, 155),
+            chunk=2,
+            width=220,
+            per_cell=20,
+            tube=115.0,
+            speed_weight=12.0,
+            no_damage=True,
+            max_frames=195,
+            watch=((cap, 0x1000), (0x0CCE, 1)),
+            reward=((cap, 0x1000, 0, 220.0),),
+        )
+        return play_door_leg(session, (door_fb,), ROOM_BUBBLE, label=f"{label}_door_fb", keep=6)
 
 
 __all__ = [

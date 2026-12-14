@@ -536,17 +536,30 @@ def _farm_upper_gamets_scout(
                 return True
         return False
 
+    multi_wave = max_waves > 1
+
     def _position_face_left() -> None:
+        recovering_r = False
         for f in range(90):
             st = session.state
             if st.samus_y > 149:
+                recovering_r = True
                 hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_dip_rec")
-            elif st.samus_x < 116:
+            elif st.samus_x < 116 or (multi_wave and recovering_r and st.samus_x < 121):
+                recovering_r = True
                 hold(session, 1, "RIGHT", "B", reason=f"{label}_pos_r")
-            elif st.samus_x > 130:
+            elif st.samus_x > (152 if multi_wave else 130):
+                recovering_r = False
                 btns = ("LEFT", "B", "L") if (f % 2 == 1 and st.vertical_direction == 0) else ("LEFT", "B")
                 hold(session, 1, *btns, reason=f"{label}_pos_l")
+            elif multi_wave and st.samus_x > 130:
+                recovering_r = False
+                if st.facing_left and st.pose in (10, 12, 136, 137):
+                    hold(session, 1, reason=f"{label}_brake_l")
+                else:
+                    hold(session, 1, "LEFT", reason=f"{label}_walk_l")
             elif st.pose != 2:
+                recovering_r = False
                 if st.facing_left and st.pose in (10, 12, 136, 137):
                     hold(session, 1, reason=f"{label}_coast_l")
                 else:
@@ -558,6 +571,7 @@ def _farm_upper_gamets_scout(
     act_fire = snes_action("X")
     act_l = snes_action("LEFT")
     act_rb = snes_action("RIGHT", "B")
+    act_rba = snes_action("RIGHT", "B", "A")
 
     for _wave in range(max_waves):
         if stocked(session.state):
@@ -605,9 +619,10 @@ def _farm_upper_gamets_scout(
         e_drops0 = (need_e + 19) // 20 if need_e > 0 else 0
         rem0 = need_pb + need_s + (need_m + 1) // 2 + e_drops0
         waves0 = (rem0 + 4) // 5
-        best = (-100_000, 0, 38, (0, 0, 0, 0), rem0)
-        d_limit = scout_frames
-        max_ext = min(112, max(scout_frames + 48, 96))
+        best = (-100_000, 0, 36 if multi_wave else 38, (0, 0, 0, 0), rem0)
+        d_limit = (min(scout_frames, 36) if rem0 > 5 else scout_frames) if multi_wave else scout_frames
+        max_ext = min(76, max(scout_frames + 24, 64)) if multi_wave else min(112, max(scout_frames + 48, 96))
+        k_max, k_wait, k_left = (44, 21, 35) if multi_wave else (48, 20, 38)
         try:
             d = 0
             while d < d_limit:
@@ -617,18 +632,18 @@ def _farm_upper_gamets_scout(
                     cur_snap = env.em.get_state()
                 env.step(act_fire)
                 best_k_sc = -100_000
-                best_k = 38
+                best_k = 36 if multi_wave else 38
                 best_delta = (0, 0, 0, 0)
                 best_rem = rem0
-                for k in range(48):
-                    if k < 20:
+                for k in range(k_max):
+                    if k < k_wait:
                         env.step(act_none)
-                    elif k < 38:
+                    elif k < k_left:
                         st1 = _parse_state(env.get_ram())
                         env.step(act_l if st1.samus_x > 108 else act_none)
                     else:
                         st1 = _parse_state(env.get_ram())
-                        env.step(act_rb if st1.samus_x < 122 else act_none)
+                        env.step(act_rba if (multi_wave and st1.samus_y >= 149) else (act_rb if st1.samus_x < 122 else act_none))
                     st1 = _parse_state(env.get_ram())
                     if st1.health < e0 - 20:
                         break
@@ -647,19 +662,22 @@ def _farm_upper_gamets_scout(
                         )
                         waves_rem = (rem_d + 4) // 5
                         collected = rem0 - rem_d
-                        # Every saved wave is worth ~135f -> weight waves_rem heavily,
-                        # and weight frame cost (d + k) realistically (~18 pts/f) so we
-                        # never wait 80f unless it actually eliminates a full wave!
+                        # Filling max_health turns off Gamet energy drops (47% weight) on later waves.
+                        full_hp_bonus = 420 if (multi_wave and e0 < st0.max_health and st1.health >= st0.max_health and waves_rem >= 1) else 0
+                        # Every saved wave is worth ~130f -> weight waves_rem heavily,
+                        # and weight frame cost (d + k) realistically (~20 pts/f) so we
+                        # never stall 50f unless it actually eliminates a full wave.
                         sc = (
                             (waves0 - waves_rem) * 2600
                             + (2200 if rem_d == 0 else 0)
                             + collected * 520
                             + min(dpb, need_pb) * 280
                             - rem_pb * 220
+                            + full_hp_bonus
                             + dpb * 90
-                            + ds * 45
-                            + dm * 8
-                            - (d + k) * 18
+                            + ds * (150 if multi_wave else 45)
+                            + dm * (24 if multi_wave else 8)
+                            - (d + k) * (20 if multi_wave else 18)
                         )
                         if sc > best_k_sc:
                             best_k_sc = sc
@@ -672,18 +690,16 @@ def _farm_upper_gamets_scout(
                     best = (best_k_sc, d, best_k, best_delta, best_rem)
                 dpb, ds, dm, de = best[3]
                 rem_best = best[4]
-                if rem_best == 0 and d <= 16:
+                if rem_best == 0 and d <= (12 if multi_wave else 16):
                     break
-                if rem_best == 0 and d >= best[1] + 8:
+                if rem_best == 0 and d >= best[1] + (6 if multi_wave else 8):
                     break
-                pb_ok = (need_pb == 0) or (dpb >= need_pb) or (need_pb >= 2 and d >= 28 and dpb >= 1 and rem_best <= 4)
-                if rem0 > 5 and rem_best <= 4 and pb_ok and d >= 18:
-                    break
-                if rem0 > 5 and rem_best <= 5 and dpb >= need_pb and d >= 28:
+                pb_ok = (need_pb == 0) or (dpb >= need_pb) or (need_pb >= 2 and d >= 22 and dpb >= 1 and rem_best <= 5 * max(1, waves0 - 1))
+                if rem0 > 5 and rem_best <= 5 * (waves0 - 1) and pb_ok and d >= 16:
                     break
                 d += 1
                 if d == d_limit and d_limit < max_ext:
-                    if (rem0 <= 5 and rem_best > 0) or (rem0 > 5 and rem_best > 5):
+                    if (rem0 <= 5 and rem_best > 0) or (rem0 > 5 and rem_best > 5 * (waves0 - 1)):
                         d_limit = max_ext
         finally:
             env.em.set_state(snap)
@@ -696,14 +712,17 @@ def _farm_upper_gamets_scout(
             hold(session, d, reason=f"{label}_scout_d")
         hold(session, 1, "X", reason=f"{label}_shatter")
         for k in range(k_grab):
-            if k < 20:
+            if k < k_wait:
                 hold(session, 1, reason=f"{label}_grab_w")
-            elif k < 38:
+            elif k < k_left:
                 st1 = session.state
                 hold(session, 1, *(("LEFT",) if st1.samus_x > 108 else ()), reason=f"{label}_grab_l")
             else:
                 st1 = session.state
-                hold(session, 1, *(("RIGHT", "B") if st1.samus_x < 122 else ()), reason=f"{label}_grab_r")
+                if multi_wave and st1.samus_y >= 149:
+                    hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_grab_hop")
+                else:
+                    hold(session, 1, *(("RIGHT", "B") if st1.samus_x < 122 else ()), reason=f"{label}_grab_r")
     return stocked(session.state)
 
 
@@ -917,9 +936,9 @@ def play_prkd_bat_cave_return(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_bat_cave_return_ridley_stock(session: ControllerSession) -> SuperMetroidState:
-    """Stock M>=6 + S>=6 + PB>=2 + E>=275 (skip farm when already stocked), then fast-descend."""
+    """Stock M>=6 + S>=7 + PB>=2 + E>=295 (skip farm when already stocked), then fast-descend."""
     return _play_prkd_bat_cave_return(
-        session, min_supers=6, min_missiles=6, min_pbs=2, min_health=275, farm_frames=2400
+        session, min_supers=7, min_missiles=6, min_pbs=2, min_health=295, farm_frames=2400
     )
 
 

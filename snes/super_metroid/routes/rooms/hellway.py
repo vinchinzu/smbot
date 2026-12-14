@@ -63,14 +63,14 @@ _HELLWAY_EAST_BOOST = replace(
     )),
     goal_y=(100, 160),
     goal_grounded=False,
-    width=220,
-    per_cell=30,
-    energy_weight=0.25,
-    speed_weight=4.0,
+    width=320,
+    per_cell=34,
+    energy_weight=0.5,
+    speed_weight=6.0,
     tube=120.0,
-    max_frames=360,
+    max_frames=280,
     extra_frames=4,
-    chunk=3,
+    chunk=2,
     smooth=False,
     watch=(*_HELLWAY_EAST_SAFE.watch, (0x18A8, 8), (0x18AA, 1)),
     reward=((_EAST_DOOR_WORD, 0x1000, 8, 60.0), (_EAST_DOOR_WORD, 0x1000, 0, 120.0)),
@@ -158,7 +158,7 @@ def play_hellway_east(
     spec = _spec_for_inventory(
         _HELLWAY_EAST_BOOST, session.state, max_dboosts=max_dboosts, min_exit_hp=min_exit_hp,
     )
-    return play_door_leg(session, (spec,), ROOM_CATERPILLAR, label=label, keep=2, settle_frames=280)
+    return play_door_leg(session, (spec,), ROOM_CATERPILLAR, label=label, keep=6, settle_frames=280)
 
 
 def play_hellway_west(

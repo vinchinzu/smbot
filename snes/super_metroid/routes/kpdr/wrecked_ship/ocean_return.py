@@ -163,36 +163,123 @@ MOAT_WEST = (
         per_cell=40, tube=90.0, max_frames=700, extra_frames=15, smooth=True,
     ),
 )
-MOAT_WEST_FAST = (
-    BeamSpec(
-        room=ROOM_MOAT,
-        guide=((472, 139), (415, 135), (330, 85), (244, 155), (232, 95), (140, 120), (50, 139), (20, 139)),
-        chords=with_pumps(_WEST + ("L+A+B+X", "R+A+B", "R+A")),
-        goal="door", goal_x=(-10, 30), goal_y=(90, 175),
-        chunk=2, width=340, per_cell=40, tube=96.0, speed_weight=3.0,
-        watch=((0x0CCE, 1),),
-        max_frames=280, extra_frames=8, smooth=False,
-    ),
-    replace(
-        MOAT_WEST[0],
-        chords=with_pumps(_WEST),
-        speed_weight=3.0,
-        smooth=False,
-        extra_frames=8,
-    ),
+_MOAT_CLIMB_CHORDS = (
+    "-", "L", "L+B", "L+A", "L+A+B", "A", "R", "R+A", "L+X", "L+B+X", "L+A+X", "L+A+B+X",
 )
 
 
+def _probe_moat_jump(start: bytes) -> tuple[int, int, int, int, int] | None:
+    """Probe the fastest east-ledge run-up + spin-jump across the Moat on a scratch core.
+
+    Returns ``(rb, rf, air_f, land_x, land_y)`` where ``rb`` is optional step-back RIGHT+B
+    frames (only when direct run-up cannot clear the center pillar), ``rf`` is LEFT+B run
+    frames before takeoff, and ``air_f`` is LEFT+A+B spin frames to first landing.
+    """
+    from retro_harness.actions import snes_action
+    from super_metroid.dev import common
+
+    act_rb = snes_action("RIGHT", "B")
+    act_lb = snes_action("LEFT", "B")
+    act_lab = snes_action("LEFT", "A", "B")
+    env = common.make_search_env(skip_dsp=True)
+    try:
+        def _scan(rb_list: tuple[int, ...]) -> tuple[int, int, int, int, int] | None:
+            best_key: tuple[int, int, int] | None = None
+            best_plan: tuple[int, int, int, int, int] | None = None
+            for rb in rb_list:
+                env.em.set_state(start)
+                for _ in range(rb):
+                    env.em.set_button_mask(act_rb, 0)
+                    env.em.step()
+                # Walk LEFT+B to collect takeoff candidates near the east ledge edge (x=416..436).
+                edge_snaps: list[tuple[int, bytes]] = []
+                for rf in range(1, 40):
+                    env.em.set_button_mask(act_lb, 0)
+                    env.em.step()
+                    r = env.get_ram()
+                    x = int(r[0xAF6]) | (int(r[0xAF7]) << 8)
+                    y = int(r[0xAFA]) | (int(r[0xAFB]) << 8)
+                    if y > 139:
+                        break
+                    if 415 <= x <= 436:
+                        edge_snaps.append((rf, env.em.get_state()))
+                for rf, snap in edge_snaps:
+                    env.em.set_state(snap)
+                    for j in range(1, 120):
+                        env.em.set_button_mask(act_lab, 0)
+                        env.em.step()
+                        r = env.get_ram()
+                        x = int(r[0xAF6]) | (int(r[0xAF7]) << 8)
+                        y = int(r[0xAFA]) | (int(r[0xAFB]) << 8)
+                        vd = int(r[0xB36])
+                        if vd == 0 and x < 350:
+                            # Tier 0: flew straight over center pillar to west slope (x < 180)
+                            # Tier 1: landed cleanly on center pillar top (218 <= x <= 246, y <= 145)
+                            if x < 180 and y <= 320:
+                                key = (0, rb + rf + j + (y - 139) // 3, y)
+                            elif 218 <= x <= 246 and y <= 145:
+                                key = (1, rb + rf + j, x)
+                            else:
+                                break
+                            if best_key is None or key < best_key:
+                                best_key = key
+                                best_plan = (rb, rf, j, x, y)
+                            break
+                        if y > 220 and x > 200:
+                            break
+            return best_plan
+
+        hit = _scan((0,))
+        if hit is not None:
+            return hit
+        return _scan((8, 16, 22, 28))
+    finally:
+        env.close()
+
+
 def play_moat_to_kihunter(session: ControllerSession) -> SuperMetroidState:
-    """Row 151: west over the Moat."""
+    """Row 151: west over the Moat via fast probed takeoff + west-slope climb."""
     label = "moat_return"
     _enter(session, ROOM_MOAT, label)
-    try:
-        return play_door_leg(session, MOAT_WEST_FAST, ROOM_KIHUNTER, label=f"{label}_fast",
-                             settle_frames=_DOOR_SETTLE, ready=_runs_west)
-    except TimeoutError:
-        return play_door_leg(session, MOAT_WEST, ROOM_KIHUNTER, label=label,
-                             settle_frames=_DOOR_SETTLE, ready=_runs_west)
+    env = getattr(session, "env", None)
+    if env is not None:
+        plan = _probe_moat_jump(env.em.get_state())
+        if plan is not None:
+            rb, rf, air_f, land_x, land_y = plan
+            if rb:
+                hold(session, rb, "RIGHT", "B", reason=f"{label}_runup")
+            hold(session, rf, "LEFT", "B", reason=f"{label}_ledge")
+            # Release A on the last 2 air frames so Samus can re-jump immediately on landing.
+            hold(session, max(1, air_f - 2), "LEFT", "A", "B", reason=f"{label}_jump1")
+            hold(session, min(2, air_f), "LEFT", "B", reason=f"{label}_land1")
+            if session.state.samus_x > 200:
+                # Landed on the center pillar: dash to its west edge and jump to the west slope.
+                for _ in range(18):
+                    st = session.state
+                    if st.samus_x <= 224 or st.vertical_direction != 0:
+                        break
+                    hold(session, 1, "LEFT", "B", reason=f"{label}_pillar")
+                for j in range(95):
+                    st = session.state
+                    if j > 15 and st.vertical_direction == 0 and st.samus_x < 180:
+                        break
+                    hold(session, 1, "LEFT", "A", "B", reason=f"{label}_jump2")
+            here = (session.state.samus_x, session.state.samus_y)
+            climb = BeamSpec(
+                room=ROOM_MOAT,
+                guide=(here, (96, min(here[1], 220)), (76, 172), (50, 139), (20, 139)),
+                chords=_MOAT_CLIMB_CHORDS,
+                goal="door", goal_x=(-10, 30), goal_y=(90, 175),
+                chunk=2, width=240, per_cell=48, tube=110.0, speed_weight=4.0, lookahead_segs=2,
+                max_frames=160, extra_frames=6, smooth=False,
+            )
+            try:
+                return play_door_leg(session, (climb,), ROOM_KIHUNTER, label=f"{label}_climb",
+                                     settle_frames=_DOOR_SETTLE, ready=_runs_west)
+            except TimeoutError:
+                pass
+    return play_door_leg(session, MOAT_WEST, ROOM_KIHUNTER, label=label,
+                         settle_frames=_DOOR_SETTLE, ready=_runs_west)
 
 
 # ----------------------------------------------- Crateria Kihunter (row 152)
@@ -290,6 +377,11 @@ _KIHUNTER_DESCENT_FAST = BeamSpec(
     max_frames=180, extra_frames=4, no_damage=True,
     watch=((0x0B2E, 2),), smooth=False,
 )
+_KIHUNTER_DESCENT_FAST_NOPB = replace(
+    _KIHUNTER_DESCENT_FAST,
+    guide=((373, 242), (336, 320), (394, 405), (355, 480), (402, 555), (380, 585)),
+    goal_x=(345, 440), goal_y=(560, 615),
+)
 # Drop through the left half of the yellow hatch (x~364; col 21 solid wall ends at x=352,
 # Samus half-width=8 -> x>=360 clears cleanly) for a faster R067 entry.
 _KIHUNTER_HATCH_FAST = BeamSpec(
@@ -297,7 +389,7 @@ _KIHUNTER_HATCH_FAST = BeamSpec(
     guide=((370, 537), (392, 575), (358, 640), (364, 700), (364, 750)),
     chords=("-", "L", "R", "A", "L+A", "R+A", "D", "U", "L+B", "R+B"),
     goal="door", goal_x=(356, 378), goal_y=(690, 780),
-    chunk=2, width=260, per_cell=40, tube=96.0, max_frames=220, extra_frames=4,
+    chunk=2, width=260, per_cell=40, tube=96.0, speed_weight=5.0, max_frames=220, extra_frames=4,
     no_damage=True,
     watch=((_POWER_BOMB_RADIUS, 0x800), (_SHAFT_CAP, 0x1000), (_POWER_BOMB_FUSE, 8)),
     reward=((_SHAFT_CAP, 0x1000, 8, 120.0), (_SHAFT_CAP, 0x1000, 0, 180.0)), smooth=False,
@@ -338,7 +430,8 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
         play_beam(session, KIHUNTER_TO_SHAFT, label=f"{label}_shaft")
     try:
         here = (session.state.samus_x, session.state.samus_y)
-        play_beam(session, replace(_KIHUNTER_DESCENT_FAST, guide=(here, *_KIHUNTER_DESCENT_FAST.guide[1:])),
+        desc_spec = _KIHUNTER_DESCENT_FAST_NOPB if session.state.power_bombs >= 3 else _KIHUNTER_DESCENT_FAST
+        play_beam(session, replace(desc_spec, guide=(here, *desc_spec.guide[1:])),
                   label=f"{label}_descent_fast")
     except TimeoutError:
         play_beam(session, KIHUNTER_DESCENT, label=f"{label}_descent")
@@ -384,11 +477,12 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
         any_pb = replace(
             KIHUNTER_UPPER_DROP,
             guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
-            chords=KIHUNTER_UPPER_DROP.chords + ("X", "L+X", "R+X"),
-            goal_x=(330, 480),
+            chords=KIHUNTER_UPPER_DROP.chords + ("X", "L+X", "R+X", "L+A+B", "R+A+B"),
+            goal_x=(310, 480),
             goal_y=(400, 660),
-            max_frames=260,
-            watch=((_POWER_BOMB_RADIUS, 0x800), (0x05B6, 6), (0x05E5, 32)),
+            width=320,
+            max_frames=300,
+            watch=((_POWER_BOMB_RADIUS, 0x800), (0x05B6, 4), (0x05E5, 8)),
             goal_words=((_POWER_BOMBS, 1, left + 1),),
         )
         try:
@@ -538,6 +632,15 @@ CATERPILLAR_HATCH = BeamSpec(
 )
 
 
+_CATERPILLAR_FAST_DROP = BeamSpec(
+    room=ROOM_CATERPILLAR,
+    guide=((128, 680), (64, 730), (64, 825), (120, 935), (80, 1055), (44, 1160), (50, 1185)),
+    chords=("-", "L", "R", "L+B", "R+B", "L+A", "R+A", "L+A+B", "R+A+B"),
+    goal="region", goal_x=(24, 96), goal_y=(1155, 1215),
+    chunk=2, width=280, per_cell=48, tube=110.0, speed_weight=6.0, lookahead_segs=2,
+    watch=((0x0B2E, 2),),
+    max_frames=170, extra_frames=4, max_damage=40, smooth=False,
+)
 _CATERPILLAR_FAST_DOWN = replace(
     CATERPILLAR_DOWN,
     width=260,
@@ -549,7 +652,7 @@ _CATERPILLAR_FAST_DOWN = replace(
 
 
 def play_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidState:
-    """Row 154 / PRKD R068: off the elevator, fast drop to y~1250, parallel PB lay, drop into Hellway."""
+    """Row 154 / PRKD R068: off the elevator, fast drop to y~1160, mid-air PB lay at y>=1202, drop into Hellway."""
     from super_metroid.routes.controller_common import is_morph
 
     label = "caterpillar_return"
@@ -567,14 +670,45 @@ def play_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidState
     else:
         raise TimeoutError(f"{label}: the elevator never stopped: {session.state}")
 
+    # Pre-select Power Bomb while starting the run left off the elevator (0 extra frames).
+    for k in range(12):
+        if session.state.selected_item == _ITEM_POWER_BOMB:
+            break
+        hold(session, 1, "LEFT", "B", *(("SELECT",) if (k & 1) == 0 else ()), reason=f"{label}_sel_pb")
+
+    fast_drop_ok = False
     try:
         here = (session.state.samus_x, session.state.samus_y)
-        spec_down = replace(_CATERPILLAR_FAST_DOWN, guide=(here, *_CATERPILLAR_FAST_DOWN.guide[1:]))
-        play_beam(session, spec_down, label=f"{label}_down")
+        spec_drop = replace(_CATERPILLAR_FAST_DROP, guide=(here, *_CATERPILLAR_FAST_DROP.guide[1:]))
+        play_beam(session, spec_drop, label=f"{label}_drop")
+        fast_drop_ok = True
     except TimeoutError:
-        play_beam(session, CATERPILLAR_DOWN, label=f"{label}_down_fb")
+        try:
+            here = (session.state.samus_x, session.state.samus_y)
+            spec_down = replace(_CATERPILLAR_FAST_DOWN, guide=(here, *_CATERPILLAR_FAST_DOWN.guide[1:]))
+            play_beam(session, spec_down, label=f"{label}_down")
+        except TimeoutError:
+            play_beam(session, CATERPILLAR_DOWN, label=f"{label}_down_fb")
 
-    _lay_power_bomb_fast(session, label)
+    if fast_drop_ok:
+        pb0 = session.state.power_bombs
+        for k in range(28):
+            st = session.state
+            if st.power_bombs < pb0:
+                break
+            btns: list[str] = []
+            if st.selected_item != _ITEM_POWER_BOMB and (k & 1) == 0:
+                btns.append("SELECT")
+            if not is_morph(st.pose):
+                if (k & 1) == 0:
+                    btns.append("DOWN")
+            elif st.samus_y >= 1202 and st.selected_item == _ITEM_POWER_BOMB and (k & 1) == 0:
+                btns.append("X")
+            hold(session, 1, *btns, reason=f"{label}_lay_midair")
+        if session.state.power_bombs >= pb0:
+            _lay_power_bomb_fast(session, label)
+    else:
+        _lay_power_bomb_fast(session, label)
     if session.state.selected_item != 0:
         hold(session, 1, "Y", reason=f"{label}_beam")
     # Drop through r81 gap (x~75..105) to the Hellway door floor (y=1419) during the PB fuse and enter immediately.
@@ -583,7 +717,7 @@ def play_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidState
         st = session.state
         if st.room_id == ROOM_HELLWAY or st.door_transition:
             return wait_ordinary_room(session, ROOM_HELLWAY, settle_frames=_DOOR_SETTLE, label=label)
-        tx = 88 if st.samus_y < 1300 else 16
+        tx = 92 if st.samus_y < 1304 else 16
         if st.samus_y >= 1330 and (is_morph(st.pose) or st.pose in (39, 40, 55, 56)):
             btns = ["UP"] if (not up_prev and st.pose not in (55, 56)) else []
             up_prev = not up_prev

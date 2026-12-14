@@ -1264,13 +1264,17 @@ def _play_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
             ram = getattr(env, "wram", None)
             if ram is None:
                 ram = env.data.memory.blocks[0x7E0000]
+            hp = int(ram[0x09C2]) | (int(ram[0x09C3]) << 8)
+            gs = int(ram[0x0998]) | (int(ram[0x0999]) << 8)
+            if hp <= 0 or gs != 8:
+                return None
             x = int(ram[0x0AF6]) | (int(ram[0x0AF7]) << 8)
             spd = int(ram[0x0B3F])
             if x >= (805 if spd >= 4 else 885):
                 vx = (int(ram[0x0B42]) | (int(ram[0x0B43]) << 8)) + (
                     int(ram[0x0B44]) | (int(ram[0x0B45]) << 8)
                 ) / 65536.0
-                score = frame + 1 - 12.0 * spd - 1.5 * vx - 0.12 * (x - 805)
+                score = frame + 1 - 12.0 * spd - 1.5 * vx - 0.12 * (x - 805) - (20.0 if hp >= 20 else 0.0)
                 return (score, frame + 1, spd)
         return None
 
@@ -1307,27 +1311,39 @@ def _play_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
         for frame in range(run_frames)
     ]
     # Verify the short boarding beam succeeds from the end of the blue run before committing.
-    for action in run_actions:
-        env.em.set_button_mask(action, 0)
-        env.em.step()
-    env.data.update_ram()
-    board_start = env.em.get_state()
-    bx = int(read_wram_u16(env, 0x0AF6))
-    by = int(read_wram_u16(env, 0x0AFA))
-    env.em.set_state(root)
-    env.data.update_ram()
+    # If the run overshot the launch ramp (e.g. spd reached 4 past x=840), retry 20f earlier.
+    hits = []
+    board_start = root
+    board_spec = None
+    for backoff in (0, 20):
+        cand_run = run_actions[:-backoff] if backoff else run_actions
+        if not cand_run:
+            continue
+        env.em.set_state(root)
+        for action in cand_run:
+            env.em.set_button_mask(action, 0)
+            env.em.step()
+        env.data.update_ram()
+        board_start = env.em.get_state()
+        bx = int(read_wram_u16(env, 0x0AF6))
+        by = int(read_wram_u16(env, 0x0AFA))
+        env.em.set_state(root)
+        env.data.update_ram()
 
-    board_spec = BeamSpec(
-        room=ROOM_LANDING_SITE,
-        guide=((bx, by), (920, 1095), (1040, 1072), (1152, 1091)),
-        chords=("-", "R", "R+B", "R+A", "R+B+A", "A", "B", "L", "L+B", "L+A", "D", "U"),
-        goal="region", goal_x=(1100, 1200), goal_y=(1070, 1110),
-        goal_words=((0x0A1C, 1, _SHIP_POSE),), chunk=2, width=220, per_cell=28,
-        tube=160.0, max_frames=120, extra_frames=8, energy_weight=2.0,
-        speed_weight=0.0, smooth=True,
-    )
-    hits = beam_search(board_start, board_spec, keep=8)
-    if not hits:
+        board_spec = BeamSpec(
+            room=ROOM_LANDING_SITE,
+            guide=((bx, by), (920, 1095), (1040, 1072), (1152, 1091)),
+            chords=("-", "R", "R+B", "R+A", "R+B+A", "A", "B", "L", "L+B", "L+A", "L+B+A", "D", "U"),
+            goal="region", goal_x=(1100, 1200), goal_y=(1070, 1110),
+            goal_words=((0x0A1C, 1, _SHIP_POSE),), chunk=2, width=220, per_cell=28,
+            tube=160.0, max_frames=120 + backoff, extra_frames=8, energy_weight=2.0,
+            speed_weight=0.0, smooth=True,
+        )
+        hits = beam_search(board_start, board_spec, keep=8)
+        if hits:
+            run_actions = cand_run
+            break
+    if not hits or board_spec is None:
         raise TimeoutError("ship boarding beam found no route from blue run")
     try:
         board_actions = smooth_actions(env, board_start, board_spec, hits[0].actions)

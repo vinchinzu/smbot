@@ -328,9 +328,21 @@ _ELEVATOR_PROPERTIES = 0x0E16
 _ELEVATOR_STATUS = 0x0E18
 
 
+_ALPHA_PB_IGT_FRAMES = 0x09DA
+_ALPHA_PB_INBOUND_GUIDE = (
+    (728, 139), (685, 139), (635, 95), (580, 80),
+    (540, 94), (478, 90), (430, 125), (341, 171),
+)
+_ALPHA_PB_INBOUND_CHORDS = (
+    "L+B", "L+B/L+B+l", "L+B+A", "L+B+A+X", "L+B+X",
+    "L+A", "L+X", "L", "X", "A",
+    "L+B+D", "L+B+A+D", "D", "U", "L+B+l", "L+B+l+X", "-",
+)
+
+
 def play_alpha_pb_return_fast(session: ControllerSession) -> SuperMetroidState:
     """Alpha Power Bomb Room (0xA3AE -> 0xA322) damage-free crossing with pre-opened door."""
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
 
     label = "alpha_pb_return_fast"
     require_room(session, ROOM_ALPHA_PB, label)
@@ -338,12 +350,14 @@ def play_alpha_pb_return_fast(session: ControllerSession) -> SuperMetroidState:
     if is_morph(session.state.pose):
         unmorph(session)
     ensure_beam_ready(session, label=label)
+    st = session.state
+    guide = ((st.samus_x, st.samus_y),) + _ALPHA_PB_RETURN_GUIDE[1:]
     play_beam(
         session,
         BeamSpec(
             room=ROOM_ALPHA_PB,
-            guide=_ALPHA_PB_RETURN_GUIDE,
-            chords=_ALPHA_PB_RETURN_CHORDS,
+            guide=guide,
+            chords=with_pumps(_ALPHA_PB_RETURN_CHORDS),
             goal="door",
             goal_x=(730, 768),
             goal_y=(90, 155),
@@ -369,8 +383,51 @@ def play_alpha_pb_return_fast(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_alpha_pb_collect_and_return(session: ControllerSession) -> SuperMetroidState:
-    """Collect Alpha Power Bombs and return through the room's east door."""
-    play_alpha_pb_collect_search(session)
+    """Collect Alpha Power Bombs with fast arm-pumped beam legs and return east."""
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+
+    label = "alpha_pb_collect_and_return"
+    require_room(session, ROOM_ALPHA_PB, label)
+    energy = session.state.health
+    if session.state.selected_item:
+        hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_carry_entry")
+    ensure_beam_ready(session, label=label)
+    st0 = session.state
+    try:
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_ALPHA_PB,
+                guide=((st0.samus_x, st0.samus_y),) + _ALPHA_PB_INBOUND_GUIDE[1:],
+                chords=_ALPHA_PB_INBOUND_CHORDS,
+                goal="power_bombs",
+                goal_x=(315, 370),
+                goal_y=(130, 188),
+                chunk=3,
+                width=280,
+                per_cell=32,
+                speed_weight=8.0,
+                tube=105.0,
+                max_frames=210,
+                extra_frames=9,
+                no_damage=True,
+                smooth=True,
+            ),
+            label=f"{label}_in",
+        )
+        picked = session.frame
+        igt = read_wram_u16(session.env, _ALPHA_PB_IGT_FRAMES)
+        for _ in range(600):
+            if read_wram_u16(session.env, _ALPHA_PB_IGT_FRAMES) != igt:
+                break
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_message")
+        else:
+            raise TimeoutError(f"{label}: Power Bomb message did not close")
+        print(f"[{label}] forced wait: message box {session.frame - picked}f", flush=True)
+        if session.state.health < energy:
+            raise RuntimeError(f"{label}: took damage collecting Alpha Power Bombs")
+    except TimeoutError:
+        play_alpha_pb_collect_search(session)
     return play_alpha_pb_return_fast(session)
 
 

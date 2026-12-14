@@ -551,7 +551,7 @@ def play_prkd_wasteland_return(session: ControllerSession) -> SuperMetroidState:
             goal_y=(365, 386),
             goal_grounded=True,
             chunk=3,
-            width=140,
+            width=160,
             jobs=24,
             tube=90,
             watch=_WATCH_IFRAMES + ((e9_y_addr, 8),),
@@ -565,19 +565,19 @@ def play_prkd_wasteland_return(session: ControllerSession) -> SuperMetroidState:
         label=f"{label}_climb1",
     )
 
-    # 1c. Pre-select PB during the e11 wait for free, then launch once e11 clears r21 (y >= 400).
+    # 1c. Pre-select PB during the e11 wait for free, then launch as soon as e11 drops past r21.
     if read_room_tile_type(env, 9, 23) != 0 and session.state.selected_item != 3:
         fast_select_weapon(session, 3, label=f"{label}_presel_pb")
-    if read_wram_u16(env, e11_y_addr) < 400:
+    if read_wram_u16(env, e11_y_addr) < 372:
         print(f"[{label}] waiting on r25 ledge for upper shaft plug (0xDFFF) to drop", flush=True)
         for _ in range(150):
             st = check_alive_and_room(session, (rr.ROOM_WASTELAND,), label=label)
             y11 = read_wram_u16(env, e11_y_addr)
-            if y11 >= 400:
+            if y11 >= 372:
                 break
-            if y11 >= 384 and st.samus_x < 358:
+            if y11 >= 356 and st.samus_x < 358:
                 hold(session, 1, "RIGHT", reason=f"{label}_prep_e11")
-            elif st.samus_x > 348 and y11 < 384:
+            elif st.samus_x > 348 and y11 < 356:
                 hold(session, 1, "LEFT", reason=f"{label}_safe_e11")
             elif st.samus_x < 342:
                 hold(session, 1, "RIGHT", reason=f"{label}_safe_e11")
@@ -677,8 +677,9 @@ def play_prkd_wasteland_return(session: ControllerSession) -> SuperMetroidState:
         else:
             raise TimeoutError(f"{label}: r09 c23 PB ceiling did not break")
 
-    # 3a. Climb cleanly out of the bombed sand shaft onto the r08 shaft edge (x=376..424, safely left
-    # of pirate 3's landing zone on x=447 so sprint_east can dodge/bait damageless!).
+    # 3a. Climb cleanly out of the bombed sand shaft onto the r08 shaft edge (x=376..424).
+    from super_metroid.ram import ADDR_SPEED_COUNTER
+
     ram = env.get_ram()
     hunters = tuple(
         (0x0F78 + i * 0x40 + off, 16)
@@ -707,7 +708,7 @@ def play_prkd_wasteland_return(session: ControllerSession) -> SuperMetroidState:
         label=f"{label}_climb_out",
     )
 
-    # 3b. Sprint east along the r11 floor past the upper pirates into the r09 morph tunnel entrance.
+    # 3b. Sprint east along the r11 floor with Speed-Booster watch into the r09 morph tunnel entrance.
     st = session.state
     sprint_spec = BeamSpec(
         room=rr.ROOM_WASTELAND,
@@ -719,26 +720,20 @@ def play_prkd_wasteland_return(session: ControllerSession) -> SuperMetroidState:
         width=260,
         jobs=24,
         tube=160,
-        watch=_WATCH_IFRAMES + hunters,
+        speed_weight=12.0,
+        watch=_WATCH_IFRAMES + ((ADDR_SPEED_COUNTER, 256),) + hunters,
         energy_weight=0.5,
         max_damage=65,
-        max_frames=180,
+        max_frames=165,
     )
     try:
+        play_beam(session, sprint_spec, label=f"{label}_sprint_east")
+    except TimeoutError:
         play_beam(
             session,
-            replace(sprint_spec, no_damage=True, max_damage=0, max_frames=145),
-            label=f"{label}_sprint_east_clean",
+            replace(sprint_spec, max_damage=95, energy_weight=3.0, width=280, max_frames=300),
+            label=f"{label}_sprint_east_wide",
         )
-    except TimeoutError:
-        try:
-            play_beam(session, sprint_spec, label=f"{label}_sprint_east")
-        except TimeoutError:
-            play_beam(
-                session,
-                replace(sprint_spec, max_damage=95, energy_weight=3.0, width=280, max_frames=300),
-                label=f"{label}_sprint_east_wide",
-            )
 
     # 4. Fast 12f morph + roll east through r09 tunnel bombing c61 and c80 early.
     _fast_morph(session, move="RIGHT", label=f"{label}_tunnel_morph")
@@ -759,37 +754,37 @@ def play_prkd_wasteland_return(session: ControllerSession) -> SuperMetroidState:
         else:
             raise TimeoutError(f"{label}: failed to bomb r09 c{tile_col}")
 
-    # Roll past the c81 ceiling and c82 spike (x>=1338) then direct mid-air unmorph + cap shot into 0xB585.
-    for _ in range(55):
-        if session.state.samus_x >= 1338:
-            break
-        hold(session, 1, "RIGHT", reason=f"{label}_tunnel_out")
-    hold(session, 2, "UP", "RIGHT", reason=f"{label}_unm_crouch")
+    # Exit r09 tunnel straight into unmorph + cap shot + door entry (allowing the 7-HP c82 spike
+    # directly beneath the tunnel exit without wasting a fixed 44f pre-roll).
     cap_addr = 0x10002 + 2 * (2 * 96 + 86)
     st = session.state
     direct_door = BeamSpec(
         room=rr.ROOM_WASTELAND,
-        guide=((st.samus_x, st.samus_y), (1404, 108), (1404, 60), (1404, 24)),
-        chords=_BASE_MOTION + ("U+A", "U+A+X", "R+A+X", "L+A+X", "R+U+X", "U"),
+        guide=((st.samus_x, st.samus_y), (1330, 152), (1380, 112), (1404, 60), (1404, 24)),
+        chords=_BASE_MOTION + ("U+A", "U+A+X", "R+A+X", "L+A+X", "R+U+X", "U", "R+U"),
         goal="door",
         goal_x=(1376, 1440),
         goal_y=(0, 48),
         chunk=3,
-        width=160,
+        width=200,
         jobs=24,
-        tube=105,
+        tube=115,
         watch=_WATCH_IFRAMES + ((cap_addr, 1),),
-        reward=((cap_addr, 1, 0, 120.0),),
+        reward=((cap_addr, 1, 0, 140.0),),
         energy_weight=6.0,
         max_damage=12,
-        max_frames=135,
+        max_frames=155,
         max_drop=90,
-        miss_cost=16,
+        miss_cost=14,
         footing_quota=0.25,
     )
     try:
         return play_door_leg(session, (direct_door,), rr.ROOM_RED_KIHUNTER, label=f"{label}_door", keep=3)
     except TimeoutError:
+        for _ in range(55):
+            if session.state.samus_x >= 1338:
+                break
+            hold(session, 1, "RIGHT", reason=f"{label}_tunnel_out_fb")
         stand_fully(session, label=f"{label}_tunnel_stand_fb")
         ensure_beam_ready(session, label=label)
         if read_room_tile_type(env, 2, 86) != 0:
@@ -932,17 +927,16 @@ def play_prkd_red_kihunter_return(session: ControllerSession) -> SuperMetroidSta
         label=f"{label}_leg1a",
     )
 
-    # 2b+2c. Wall-kick up c1..3 past r58, cross r57 east and climb the r49 east gap (c10..14)
-    # past the lower Red Kihunter.
+    # 2b+2c. Wall-kick up c1..3 past r58, cross r57 east and climb the r49 east gap (c10..14).
     st = session.state
     play_beam(
         session,
         BeamSpec(
             room=rr.ROOM_RED_KIHUNTER,
             guide=((st.samus_x, st.samus_y), (40, 888), (145, 891), (204, 830), (200, 755)),
-            chords=_BASE_MOTION, goal_x=(164, 232), goal_y=(720, 772),
-            chunk=3, width=260, jobs=24, tube=100, no_damage=True, watch=_WATCH_IFRAMES,
-            max_frames=240, max_drop=120, miss_cost=16, footing_quota=0.28,
+            chords=_LEAN_CLIMB, goal_x=(164, 232), goal_y=(720, 772),
+            chunk=3, width=260, jobs=24, tube=100, speed_weight=10.0, no_damage=True, watch=_WATCH_IFRAMES,
+            max_frames=200, max_drop=120, miss_cost=16, footing_quota=0.28,
         ),
         label=f"{label}_leg1b2a",
     )
@@ -972,16 +966,16 @@ def play_prkd_red_kihunter_return(session: ControllerSession) -> SuperMetroidSta
         label=f"{label}_leg2b",
     )
 
-    # 2e. Climb past middle Red Kihunter (r44 -> r39 east -> r35 east ledge, grounded for crisp leg3a jump).
+    # 2e. Climb past middle Red Kihunter (r44 -> r39 east -> r35 east ledge, grounded so leg3a is damageless).
     st = session.state
     play_beam(
         session,
         BeamSpec(
             room=rr.ROOM_RED_KIHUNTER,
             guide=((st.samus_x, st.samus_y), (145, 645), (195, 595), (145, 558), (186, 539)),
-            chords=_BASE_MOTION, goal_x=(164, 232), goal_y=(520, 554), goal_grounded=True,
-            chunk=3, width=200, jobs=24, tube=105, no_damage=True,
-            max_frames=240, max_drop=120, miss_cost=18, footing_quota=0.28,
+            chords=_LEAN_CLIMB, goal_x=(164, 232), goal_y=(520, 554), goal_grounded=True,
+            chunk=3, width=200, jobs=24, tube=105, speed_weight=10.0, no_damage=True,
+            max_frames=220, max_drop=120, miss_cost=16, footing_quota=0.28,
         ),
         label=f"{label}_leg2c",
     )
@@ -1004,7 +998,7 @@ def play_prkd_red_kihunter_return(session: ControllerSession) -> SuperMetroidSta
         goal_x=(24, 96), goal_y=(360, 412),
         chunk=3, width=240, jobs=24, tube=115, lookahead_segs=2,
         watch=_WATCH_IFRAMES + upper_watch, no_damage=True,
-        max_frames=280, max_drop=120, miss_cost=18, footing_quota=0.28,
+        max_frames=260, max_drop=120, miss_cost=18, footing_quota=0.28,
     )
     try:
         play_beam(session, leg3a_base, label=f"{label}_leg3a")
@@ -1022,8 +1016,10 @@ def play_prkd_red_kihunter_return(session: ControllerSession) -> SuperMetroidSta
             label=f"{label}_leg3a_wide",
         )
 
-    # 2g. Climb r26 west -> east into c10..14 chimney -> r21 centered under r16 c7..8 / r10 c9
-    # (x=132..164 so direct_door hits r16/r10/r09 on the first jump in ~120f!).
+    # 2g. Climb r26 west -> east into c10..14 chimney -> r21 centered under r16 c7..8 / r10 c9.
+    b16 = 0x10002 + 2 * (16 * 48 + 7)
+    b10 = 0x10002 + 2 * (10 * 48 + 9)
+    b09 = 0x10002 + 2 * (9 * 48 + 9)
     st = session.state
     play_beam(
         session,
@@ -1031,17 +1027,12 @@ def play_prkd_red_kihunter_return(session: ControllerSession) -> SuperMetroidSta
             room=rr.ROOM_RED_KIHUNTER,
             guide=((st.samus_x, st.samus_y), (168, 368), (180, 330), (146, 315)),
             chords=_LEAN_CLIMB, goal_x=(132, 164), goal_y=(295, 345), goal_grounded=True,
-            chunk=3, width=180, jobs=24, tube=100, no_damage=True,
-            max_frames=180, max_drop=120, miss_cost=18, footing_quota=0.28,
+            chunk=3, width=180, jobs=24, tube=100, speed_weight=10.0, no_damage=True,
+            max_frames=180, max_drop=120, miss_cost=16, footing_quota=0.28,
         ),
         label=f"{label}_leg3b",
     )
 
-    # 3. Direct mid-air upward Wave+Spazer shot breaking r16 c7, r10 c9, and r09 c9 on the way
-    # straight into Fireflea (0xB6EE), eliminating the grounded _shoot_up_until_clear stop!
-    b16 = 0x10002 + 2 * (16 * 48 + 7)
-    b10 = 0x10002 + 2 * (10 * 48 + 9)
-    b09 = 0x10002 + 2 * (9 * 48 + 9)
     st = session.state
     direct_door = BeamSpec(
         room=rr.ROOM_RED_KIHUNTER,
@@ -1051,7 +1042,7 @@ def play_prkd_red_kihunter_return(session: ControllerSession) -> SuperMetroidSta
             "U+X", "U+A+X", "R+A+X", "R+B+X", "R+B+A+X", "U+A",
         ),
         goal="door", goal_x=(215, 255), goal_y=(90, 160),
-        chunk=3, width=220, jobs=24, tube=105,
+        chunk=3, width=220, jobs=24, tube=105, speed_weight=10.0,
         watch=_WATCH_IFRAMES + ((b16, 1), (b10, 1), (b09, 1)),
         reward=((b16, 1, 0, 50.0), (b10, 1, 0, 70.0), (b09, 1, 0, 90.0)),
         no_damage=True, max_frames=200, max_drop=110, miss_cost=16, footing_quota=0.25,
@@ -1090,66 +1081,76 @@ def play_prkd_fireflea_return(session: ControllerSession) -> SuperMetroidState:
         BeamSpec(
             room=rr.ROOM_FIREFLEA,
             guide=((st.samus_x, st.samus_y), (304, 815), (340, 745), (464, 672), (464, 635)),
-            chords=_BASE_MOTION, goal_x=(420, 496), goal_y=(600, 672),
-            chunk=3, width=160, jobs=24, tube=100, no_damage=True,
-            max_frames=260, max_drop=120, miss_cost=16, footing_quota=0.28,
+            chords=_LEAN_CLIMB, goal_x=(420, 496), goal_y=(600, 672),
+            chunk=3, width=180, jobs=24, tube=100, speed_weight=10.0, no_damage=True,
+            max_frames=200, max_drop=120, miss_cost=14, footing_quota=0.28,
         ),
         label=f"{label}_leg1",
     )
 
-    # 2. Climb r42 east -> r32 west gap.
+    # 2. Climb r42 east -> r32 west gap (end above r32 lip so leg3 never falls back to y=491).
     st = session.state
     play_beam(
         session,
         BeamSpec(
             room=rr.ROOM_FIREFLEA,
-            guide=((st.samus_x, st.samus_y), (380, 580), (296, 512), (296, 475)),
-            chords=_LEAN_CLIMB, goal_x=(270, 340), goal_y=(440, 512),
-            chunk=3, width=160, jobs=24, tube=100, no_damage=True,
-            max_frames=240, max_drop=120, miss_cost=16, footing_quota=0.28,
+            guide=((st.samus_x, st.samus_y), (380, 580), (296, 512), (296, 468)),
+            chords=_LEAN_CLIMB, goal_x=(270, 340), goal_y=(436, 492),
+            chunk=3, width=180, jobs=24, tube=100, speed_weight=10.0, no_damage=True,
+            max_frames=200, max_drop=120, miss_cost=14, footing_quota=0.28,
         ),
         label=f"{label}_leg2",
     )
 
-    # 3-4. Climb r32 west -> r22 east gap -> r15 west -> through the r10 c23..24 gap
-    # (x=384) onto the r09 upper corridor. Lean climb chords + lookahead_segs=2 cut leg34
-    # by ~25f without bouncing.
+    # 3a. Climb r32 west -> r22 east gap (one clean zigzag per leg avoids ceiling projection stalls).
     st = session.state
-    leg3 = BeamSpec(
+    play_beam(
+        session,
+        BeamSpec(
+            room=rr.ROOM_FIREFLEA,
+            guide=((st.samus_x, st.samus_y), (385, 420), (464, 348), (464, 315)),
+            chords=_LEAN_CLIMB,
+            goal_x=(420, 496), goal_y=(290, 355),
+            chunk=3, width=180, jobs=24, tube=100,
+            speed_weight=10.0, no_damage=True,
+            max_frames=180, max_drop=120, miss_cost=14, footing_quota=0.28,
+        ),
+        label=f"{label}_leg3a",
+    )
+
+    # 3b. Climb r22 east -> above r15 west gap (c19..21, x=304..352) so top_door climbs straight through r10.
+    st = session.state
+    play_beam(
+        session,
+        BeamSpec(
+            room=rr.ROOM_FIREFLEA,
+            guide=((st.samus_x, st.samus_y), (390, 290), (324, 240), (336, 196)),
+            chords=_LEAN_CLIMB,
+            goal_x=(304, 380), goal_y=(170, 212),
+            chunk=3, width=180, jobs=24, tube=100,
+            speed_weight=10.0, no_damage=True,
+            max_frames=180, max_drop=120, miss_cost=14, footing_quota=0.28,
+        ),
+        label=f"{label}_leg3b",
+    )
+
+    # 4. Climb through the r10 c23..24 gap (x=384) onto the r09 upper corridor.
+    st = session.state
+    r10 = BeamSpec(
         room=rr.ROOM_FIREFLEA,
-        guide=((st.samus_x, st.samus_y), (385, 420), (464, 352), (410, 290), (324, 240), (384, 192)),
-        chords=_LEAN_CLIMB,
-        goal_x=(300, 430), goal_y=(170, 232),
-        chunk=3, width=180, jobs=24, tube=105, lookahead_segs=2, no_damage=True,
-        max_frames=300, max_drop=130, miss_cost=16, footing_quota=0.28,
+        guide=((st.samus_x, st.samus_y), (384, 185), (384, 135)),
+        chords=_LEAN_CLIMB, goal_x=(344, 424), goal_y=(95, 148),
+        chunk=3, width=160, jobs=24, tube=85, speed_weight=10.0, no_damage=True,
+        max_frames=160, max_drop=110, miss_cost=14, footing_quota=0.25,
     )
     try:
+        play_beam(session, r10, label=f"{label}_r10")
+    except TimeoutError:
         play_beam(
             session,
-            replace(leg3, guide=leg3.guide + ((384, 135),),
-                    goal_x=(344, 424), goal_y=(95, 148), width=200, max_frames=460),
-            label=f"{label}_leg34",
+            replace(r10, chords=_BASE_MOTION, width=200, max_frames=260, no_damage=False, max_damage=20, energy_weight=4.0),
+            label=f"{label}_r10_wide",
         )
-    except TimeoutError:
-        play_beam(session, leg3, label=f"{label}_leg3")
-        st = session.state
-        r10 = BeamSpec(
-            room=rr.ROOM_FIREFLEA,
-            guide=((st.samus_x, st.samus_y), (390, 195), (384, 135)),
-            chords=_BASE_MOTION, goal_x=(344, 424), goal_y=(95, 148),
-            chunk=3, width=120, jobs=24, tube=85, no_damage=True,
-            max_frames=160, max_drop=110, miss_cost=16, footing_quota=0.25,
-        )
-        try:
-            play_beam(session, r10, label=f"{label}_r10")
-        except TimeoutError:
-            print(f"[{label}] r10 gap: no damage-free line, widening (max_damage 20)", flush=True)
-            play_beam(
-                session,
-                replace(r10, width=200, max_frames=260, no_damage=False, max_damage=20,
-                        energy_weight=4.0),
-                label=f"{label}_r10_wide",
-            )
 
     # 5. Sprint west along the top corridor to the west door (0xB510).
     st = session.state
@@ -1158,7 +1159,7 @@ def play_prkd_fireflea_return(session: ControllerSession) -> SuperMetroidState:
         guide=((st.samus_x, st.samus_y), (260, 132), (120, 132), (24, 132)),
         chords=_WEST_PUMP_CHORDS,
         goal="door", goal_x=(12, 48), goal_y=(90, 160),
-        chunk=3, width=120, jobs=24, tube=95, no_damage=True, max_frames=200,
+        chunk=3, width=160, jobs=24, tube=95, speed_weight=12.0, no_damage=True, max_frames=160,
     )
     return play_door_leg(session, (door_spec,), rr.ROOM_SPRING_BALL_MAZE, label=f"{label}_door", keep=3)
 
@@ -1216,7 +1217,7 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
     ensure_beam_ready(session, label=label)
 
     # 1. Cross under c56, over c51, under c46, then combine over-c41 + mid-air morph drop straight
-    # into the r44 acid tunnel (saving ~56f AND ~19 HP vs grounded drop + morph_pose_confirmed!).
+    # into the r44 acid tunnel.
     east_chords = with_pumps(("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "L+B+X", "L+A+X"))
     hops = (
         ("u56", ((945, 655), (896, 668), (856, 668)), (836, 886), (635, 708), 100),
@@ -1321,7 +1322,7 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
         hold(session, 1, *steer, "A", reason=f"{label}_acid_exit")
     ensure_beam_ready(session, label=label)
 
-    climb_chords = _BASE_MOTION + ("R+A+X", "L+A+X", "R+B+X", "L+B+X", "A+X", "U+A+X")
+    r10_chords = _LEAN_CLIMB + ("U+X", "U+A+X")
 
     # 3a. Wall-kick up Chimney 1 (r34..36 c18) to r33.
     st = session.state
@@ -1332,16 +1333,14 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
             guide=((st.samus_x, st.samus_y), (350, 625), (296, 610), (296, 540), (316, 520)),
             chords=_LEAN_CLIMB, goal_x=(284, 340), goal_y=(495, 530),
             chunk=3, width=180, jobs=24, tube=95, energy_weight=10.0, max_damage=12,
-            max_frames=200, max_drop=120, miss_cost=16, footing_quota=0.28,
+            max_frames=180, max_drop=120, miss_cost=16, footing_quota=0.28,
         ),
         label=f"{label}_chimney1",
     )
 
     # 3b-d. Climb Chimney 2 -> Chimney 3 -> r10..12 shot blocks -> r09 top corridor.
-    # Plan on a scratch RolloutSession snapshotted BEFORE Chimney 2 so if Chimney 2 hands over
-    # into an unavoidable Kihunter hit on r25, we can shift Chimney 2's exit height cleanly
-    # (never combining east-going Chimney 2 with west-going Chimney 3, which creates a ceiling-
-    # projection trap on r33).
+    # Use _LEAN_CLIMB (10 chords, zero useless shooting chords vs 1800-HP Kihunters) + chunk=2
+    # so the beam aligns cleanly with the 1-tile-wide chimneys instead of bouncing on the floors.
     snap_c2 = session.env.em.get_state()
     st_c2 = session.state
     r10_watch = (
@@ -1365,12 +1364,12 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
         st = ps.state
         r10_spec = BeamSpec(
             room=rr.ROOM_THREE_MUSKETEERS,
-            guide=((st.samus_x, st.samus_y), (360, 255), (384, 240), (384, 175), (356, 132)),
-            chords=climb_chords, goal_x=(315, 366), goal_y=(95, 142),
-            chunk=3, width=240, jobs=24, tube=105,
+            guide=((st.samus_x, st.samus_y), (360, 255), (384, 232), (384, 175), (356, 132)),
+            chords=r10_chords, goal_x=(315, 366), goal_y=(95, 142),
+            chunk=3, width=260, jobs=24, tube=105,
             watch=r10_watch + _WATCH_IFRAMES,
             reward=r10_reward,
-            no_damage=True, max_frames=260, max_drop=120, miss_cost=18, footing_quota=0.28,
+            no_damage=True, max_frames=220, max_drop=120, miss_cost=14, footing_quota=0.28,
         )
         try:
             play_beam(ps, r10_spec, label=f"{label}_r10")
@@ -1394,7 +1393,7 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
         snap_c3 = session.env.em.get_state()
         idx_c3 = len(planned)
         st_c3 = ps.state
-        for c3_tag, c3_gy in (("chimney3", (235, 274)), ("chimney3_hi", (235, 258))):
+        for c3_tag, c3_gy in (("chimney3", (235, 266)), ("chimney3_hi", (235, 254))):
             del planned[idx_c3:]
             session.env.em.set_state(snap_c3)
             session.env.data.update_ram()
@@ -1403,10 +1402,10 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
                     ps,
                     BeamSpec(
                         room=rr.ROOM_THREE_MUSKETEERS,
-                        guide=((st_c3.samus_x, st_c3.samus_y), (340, 385), (296, 360), (296, 284), (320, 256)),
-                        chords=climb_chords, goal_x=(284, 345), goal_y=c3_gy,
-                        chunk=3, width=260, jobs=24, tube=115, watch=_WATCH_IFRAMES, no_damage=True,
-                        max_frames=240, max_drop=120, miss_cost=18, footing_quota=0.28,
+                        guide=((st_c3.samus_x, st_c3.samus_y), (336, 385), (296, 368), (296, 284), (324, 256)),
+                        chords=_LEAN_CLIMB, goal_x=(310, 352), goal_y=c3_gy,
+                        chunk=2, width=220, jobs=24, tube=110, watch=_WATCH_IFRAMES, no_damage=True,
+                        max_frames=185, max_drop=120, miss_cost=14, footing_quota=0.28,
                     ),
                     label=f"{label}_{c3_tag}",
                 )
@@ -1426,11 +1425,11 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
                 (st_c3.samus_x, st_c3.samus_y), (340, 385), (296, 360), (296, 284),
                 (320, 264), (360, 255), (384, 240), (384, 175), (366, 128),
             ),
-            chords=climb_chords, goal_x=(320, 384), goal_y=(95, 134),
+            chords=r10_chords, goal_x=(320, 384), goal_y=(95, 134),
             chunk=3, width=280, jobs=24, tube=115,
             watch=r10_watch + _WATCH_IFRAMES,
             reward=r10_reward,
-            no_damage=True, max_frames=380, max_drop=130, miss_cost=18, footing_quota=0.28,
+            no_damage=True, max_frames=360, max_drop=130, miss_cost=16, footing_quota=0.28,
         )
         if st_c3.health >= 108:
             try:
@@ -1469,16 +1468,16 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
             )
 
     # Exhaust damage-free chimney2 exit shapes/phases BEFORE ever allowing a 50-HP Kihunter hit
-    # when E<108, preserving E>=54 entering Single Chamber (R131). Keep watch lean (_WATCH_IFRAMES)
-    # so the beam does not fragment cells on Kihunter coordinates.
+    # when E<108, preserving E>=54 entering Single Chamber (R131). End clearly left of the c24
+    # hole (x<=380) so chimney3 never falls back down into chimney 2.
     c2_attempts = (
-        ("chimney2", 0, (355, 398), (365, 396), _WATCH_IFRAMES, True, 0, 260, False),
-        ("chimney2_hi", 0, (350, 386), (356, 384), _WATCH_IFRAMES, True, 0, 260, False),
-        ("chimney2_p8", 8, (355, 398), (365, 396), _WATCH_IFRAMES, True, 0, 260, False),
-        ("chimney2_p16", 16, (355, 398), (365, 396), _WATCH_IFRAMES, True, 0, 260, False),
-        ("chimney2_p24", 24, (355, 398), (365, 396), _WATCH_IFRAMES, True, 0, 260, False),
-        ("chimney2_p32", 32, (355, 398), (365, 396), _WATCH_IFRAMES, True, 0, 260, False),
-        ("chimney2_wide", 0, (355, 398), (365, 396), _WATCH_IFRAMES, False, min(60, max(0, st_c2.health - 15)), 260, True),
+        ("chimney2_hi", 0, (346, 380), (356, 384), _WATCH_IFRAMES, True, 0, 220, False),
+        ("chimney2", 0, (346, 380), (365, 396), _WATCH_IFRAMES, True, 0, 220, False),
+        ("chimney2_p8", 8, (346, 380), (365, 396), _WATCH_IFRAMES, True, 0, 220, False),
+        ("chimney2_p16", 16, (346, 380), (365, 396), _WATCH_IFRAMES, True, 0, 220, False),
+        ("chimney2_p24", 24, (346, 380), (365, 396), _WATCH_IFRAMES, True, 0, 220, False),
+        ("chimney2_p32", 32, (346, 380), (365, 396), _WATCH_IFRAMES, True, 0, 220, False),
+        ("chimney2_wide", 0, (346, 380), (365, 396), _WATCH_IFRAMES, False, min(60, max(0, st_c2.health - 15)), 260, True),
     )
     last_err: Exception | None = None
     for c2_tag, delay_f, gx, gy, watch_c2, nodmg_c2, md_c2, w_c2, allow_dmg in c2_attempts:
@@ -1502,11 +1501,11 @@ def play_prkd_three_musketeers_return(session: ControllerSession) -> SuperMetroi
                 ps,
                 BeamSpec(
                     room=rr.ROOM_THREE_MUSKETEERS,
-                    guide=((st_cur.samus_x, st_cur.samus_y), (345, 515), (392, 488), (392, 412), (374, 392)),
-                    chords=climb_chords, goal_x=gx, goal_y=gy,
-                    chunk=3, width=w_c2, jobs=24, tube=115, watch=watch_c2,
+                    guide=((st_cur.samus_x, st_cur.samus_y), (345, 515), (392, 492), (392, 412), (374, 392)),
+                    chords=_LEAN_CLIMB, goal_x=gx, goal_y=gy,
+                    chunk=2, width=w_c2, jobs=24, tube=110, watch=watch_c2,
                     no_damage=nodmg_c2, max_damage=md_c2, energy_weight=6.0,
-                    max_frames=240, max_drop=120, miss_cost=16, footing_quota=0.28,
+                    max_frames=185 if nodmg_c2 else 240, max_drop=120, miss_cost=14, footing_quota=0.28,
                 ),
                 label=f"{label}_{c2_tag}",
             )

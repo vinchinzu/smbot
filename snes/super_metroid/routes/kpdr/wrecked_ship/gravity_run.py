@@ -275,10 +275,11 @@ _SHAFT_LOWER_MID_FAST = BeamSpec(
     goal_y=(600, 668),
     goal_grounded=False,
     chunk=2,
-    width=380,
-    per_cell=38,
-    tube=100.0,
-    speed_weight=2.5,
+    width=400,
+    per_cell=40,
+    tube=108.0,
+    speed_weight=3.5,
+    lookahead_segs=2,
     max_frames=560,
     extra_frames=10,
     smooth=False,
@@ -298,7 +299,8 @@ _SHAFT_BIN_FAST = BeamSpec(
     width=300,
     per_cell=40,
     tube=96.0,
-    speed_weight=2.5,
+    speed_weight=4.0,
+    lookahead_segs=2,
     max_frames=160,
     extra_frames=8,
     smooth=False,
@@ -321,7 +323,8 @@ _SHAFT_BOUT_FAST = BeamSpec(
     width=300,
     per_cell=40,
     tube=84.0,
-    speed_weight=3.0,
+    speed_weight=4.0,
+    lookahead_segs=2,
     max_frames=180,
     extra_frames=8,
     smooth=False,
@@ -582,8 +585,8 @@ SHAFT_PB_PIT_FAST = replace(
     SHAFT_PB_PIT,
     goal_x=(1110, 1172), goal_y=(1744, 1763),
     goal_words=_PIT_TUNNEL_ENTRY_OPEN,
-    chunk=2, width=320, per_cell=64, tube=72.0, speed_weight=6.0,
-    max_frames=250, extra_frames=6, smooth=False,
+    chunk=2, width=320, per_cell=64, tube=88.0, speed_weight=6.0,
+    max_frames=280, extra_frames=6, smooth=False,
 )
 # Out of the tunnel's left end, up the opened column, left to the West Super door.
 SHAFT_WEST_DOOR = BeamSpec(
@@ -825,11 +828,11 @@ def _attic_run_macro(
         pump = ("L",) if (vd == 0 and (k & 1)) else ()
         btns: tuple[str, ...] = ()
 
-        if mid in (0, 1):  # Arm-pump sprint LEFT/RIGHT + rapid Power Beam (opens & enters west door)
+        if mid in (0, 1):  # Arm-pump sprint LEFT/RIGHT + door shot near west door
             d = "LEFT" if mid == 0 else "RIGHT"
             if sel != 0:
                 btns = (d, "B", "Y") + pump
-            elif cd == 0 and not prev_x:
+            elif mid == 0 and sx <= 200 and cd == 0 and not prev_x:
                 btns = (d, "B", "X")
             else:
                 btns = (d, "B") + pump
@@ -1228,14 +1231,17 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
         env.em.set_state(start)
         full: list[tuple[str, ...]] = []
         for entry in leg_defs:
-            if len(entry) == 8:
+            if len(entry) == 9:
+                kslots, is_door, fs, es, km_leg, me, pw, w, mf = entry
+            elif len(entry) == 8:
                 kslots, is_door, fs, es, me, pw, w, mf = entry
+                km_leg = keep_m
             else:
                 kslots, is_door, fs, me, pw, w, mf = entry
-                es = fs
+                es, km_leg = fs, keep_m
             seq = _attic_search_leg(
                 env, kill_slots=kslots, exit_door=is_door,
-                keep_m=keep_m, keep_s=fs, exit_s=es, keep_pb=keep_pb if is_door else res_pb,
+                keep_m=km_leg, keep_s=fs, exit_s=es, keep_pb=keep_pb if is_door else res_pb,
                 min_e=me, exit_e=leg_exit_e, want_pb=want_pb,
                 chunk=chunk, width=w, max_frames=mf, prefer_west=pw, label=label,
             )
@@ -1253,30 +1259,27 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
         s_hi = min(s0 - 2, 7)
         s_mid = min(s0 - 3, 6)
         s_lo = min(s0 - 4, 5)
-        want_e = max(e0, 177) if e0 >= 165 else max(e0, 135)
-        # Fast 5-leg plan (OptA): leg 1 fires down to s_hi-1 & grabs Kihunter Super drop -> s_hi;
-        # leg 3 kills Atomic (8,) without Supers (preserving s_mid); leg 4 kills Kihunter (2,) with 1S+1M;
-        # leg 5 finishes Atomic (9,) cleanly with remaining Missiles/Beam -> ~1,044f!
-        fast_legs: list[tuple[Any, ...]] = [
-            ((10, 6, 4), False, max(s_mid, s_hi - 1), s_hi,  e0,     True, 96, 235),
-            ((0, 7),     False, s_mid,                s_mid, e0,     True, 96, 210),
-            ((8,),       False, s_mid,                s_mid, e0,     True, 96, 180),
-            ((2,),       False, s_lo,                 s_lo,  e0,     True, 96, 230),
-            ((9,),       True,  s_lo,                 s_lo,  want_e, True, 96, 230),
+        # Always target >=177 E out of Attic so suitless Bowling Alley (120 HP spikes) exits >=55 E
+        # and R066 Kihunter skips its energy farm.
+        want_e = max(e0, 177)
+        sweep_4_s5: list[tuple[Any, ...]] = [
+            ((10, 6, 4), False, s_hi,  s_hi,  0, 135, False, 104, 280),
+            ((0, 7),     False, s_hi,  s_hi,  0, 135, True,  104, 270),
+            ((8, 2),     False, s_mid, s_mid, 0, 135, True,  112, 270),
+            ((9,),       True,  s_lo,  s_lo,  0, want_e, True, 104, 210),
         ]
-        # Primary: preserve >=177 E (ensuring >=55 E at R067 exit after Bowling Alley) and S>=5, PB>=pb0.
-        east_plans.append((want_e, 4, 0, res_pb, 3 if pb0 < 3 else 0, fast_legs))
-        if want_e > e0:
-            fast_legs_e0 = [*fast_legs[:-1], ((9,), True, s_lo, s_lo, e0, True, 96, 230)]
-            east_plans.append((e0, 4, 0, res_pb, 3 if pb0 < 3 else 0, fast_legs_e0))
-        # Fallback: 4-leg combined (8, 2) with Super-drop finish on (9,)
-        legs_4: list[tuple[Any, ...]] = [
-            ((10, 6, 4), False, max(s_mid, s_hi - 1), s_hi,  e0,     True, 96, 240),
-            ((0, 7),     False, s_mid,                s_mid, e0,     True, 96, 220),
-            ((8, 2),     False, s_lo,                 s_lo,  e0,     True, 104, 265),
-            ((9,),       True,  max(4, s_lo - 1),     s_lo,  want_e, True, 104, 230),
+        # Reliable 5-leg sweep: 1S per Kihunter (10,4,0,2) + Pseudo-Screw Atomics (6,7,8) + 1S Atomic 9.
+        # Keeps S>=4 (or S>=5 if any Kihunter drops a Super) and E>=177 across shifted R057 entries.
+        sweep_5_s4: list[tuple[Any, ...]] = [
+            ((10, 6, 4), False, s_hi,  s_hi,  0, 135, False, 104, 280),
+            ((0, 7),     False, s_mid, s_mid, 0, 135, True,  104, 250),
+            ((8,),       False, s_mid, s_mid, 0, 135, True,  104, 220),
+            ((2,),       False, s_lo,  s_lo,  0, 135, True,  104, 250),
+            ((9,),       True,  max(4, s_lo - 1), max(4, s_lo - 1), 0, want_e, True, 104, 240),
         ]
-        east_plans.append((want_e, 4, 0, res_pb, 3 if pb0 < 3 else 0, legs_4))
+        wpb = 3 if pb0 < 3 else 0
+        east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_4_s5))
+        east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_5_s4))
         east_legs: list[tuple[Any, ...]] = [
             ((10, 6, 4), False, s_hi,  135, False, 96, 280),
             ((0, 7),     False, s_mid, 135, True,  88, 240),

@@ -906,12 +906,13 @@ def play_bubble_to_bat_climb(session: ControllerSession) -> SuperMetroidState:
     leg2 = replace(
         BUBBLE_CLIMB_LEGS[1],
         guide=hj_guide,
-        tube=64.0,
+        tube=76.0,
         max_drop=120,
-        max_damage=40,
-        width=240,
-        per_cell=26,
-        max_frames=280,
+        max_damage=50,
+        energy_weight=1.0,
+        width=280,
+        per_cell=28,
+        max_frames=320,
     )
     try:
         play_climb(session, (leg2,), label=f"{label}_2")
@@ -919,7 +920,14 @@ def play_bubble_to_bat_climb(session: ControllerSession) -> SuperMetroidState:
         st = session.state
         play_climb(
             session,
-            (replace(BUBBLE_CLIMB_LEGS[1], guide=((st.samus_x, st.samus_y), *BUBBLE_CLIMB_LEGS[1].guide[1:])),),
+            (replace(
+                BUBBLE_CLIMB_LEGS[1],
+                guide=((st.samus_x, st.samus_y), *BUBBLE_CLIMB_LEGS[1].guide[1:]),
+                tube=88.0,
+                width=360,
+                max_damage=60,
+                energy_weight=1.0,
+            ),),
             label=f"{label}_2_fb",
         )
 
@@ -946,8 +954,6 @@ def play_prkd_bubble_to_bat_cave(session: ControllerSession) -> SuperMetroidStat
 
     label = "prkd_bubble_to_bat_cave"
     require_room(session, ROOM_BUBBLE, label)
-    if session.state.super_missiles:
-        return play_bubble_to_bat_climb(session)
 
     ensure_beam_ready(session, label=label)
     lower, middle, upper = (replace(leg, jobs=12) for leg in BUBBLE_CLIMB_LEGS)
@@ -989,22 +995,23 @@ def play_prkd_bubble_to_bat_cave(session: ControllerSession) -> SuperMetroidStat
             play_climb(session, (middle,), label=f"{label}_2")
     else:
         play_climb(session, (middle,), label=f"{label}_2")
-    st = session.state
-    cacatac = next((enemy for enemy in list_enemies(session) if enemy.enemy_id == 0xCFFF), None)
-    if cacatac is None:
-        raise RuntimeError(f"{label}: upper Cacatac missing at the pillar")
-    hp = 0x0F8C + 0x40 * cacatac.slot
-    freeze = 0x0F9E + 0x40 * cacatac.slot
-    supers = 0x09CA
-    play_beam(session, BeamSpec(
-        room=ROOM_BUBBLE, guide=((st.samus_x, st.samus_y), (285, 155), (268, 149)),
-        chords=("-", "L", "R", "X", "L+X", "R+X", "D+X", "L+A+X", "R+A+X", "A", "R+A", "L+A"),
-        goal_x=(248, 322), goal_y=(105, 166), goal_words=((supers, 1, 1),),
-        watch=((hp, 1), (freeze, 32), (0x0CCE, 2), (0x05B6, 4)),
-        reward=((freeze, 1, 0, -50.0), (hp, 1, 0, 100.0), (supers, 1, 1, 250.0)),
-        width=130, per_cell=18, chunk=2, max_frames=175, tube=45.0, energy_weight=2.0,
-        smooth=True, jobs=12,
-    ), label=f"{label}_cacatac")
+    if session.state.super_missiles == 0:
+        st = session.state
+        cacatac = next((enemy for enemy in list_enemies(session) if enemy.enemy_id == 0xCFFF), None)
+        if cacatac is None:
+            raise RuntimeError(f"{label}: upper Cacatac missing at the pillar")
+        hp = 0x0F8C + 0x40 * cacatac.slot
+        freeze = 0x0F9E + 0x40 * cacatac.slot
+        supers = 0x09CA
+        play_beam(session, BeamSpec(
+            room=ROOM_BUBBLE, guide=((st.samus_x, st.samus_y), (285, 155), (268, 149)),
+            chords=("-", "L", "R", "X", "L+X", "R+X", "D+X", "L+A+X", "R+A+X", "A", "R+A", "L+A"),
+            goal_x=(248, 322), goal_y=(105, 166), goal_words=((supers, 1, 1),),
+            watch=((hp, 1), (freeze, 32), (0x0CCE, 2), (0x05B6, 4)),
+            reward=((freeze, 1, 0, -50.0), (hp, 1, 0, 100.0), (supers, 1, 1, 250.0)),
+            width=130, per_cell=18, chunk=2, max_frames=175, tube=45.0, energy_weight=2.0,
+            smooth=True, jobs=12,
+        ), label=f"{label}_cacatac")
     st = session.state
     play_climb(session, (replace(upper, guide=((st.samus_x, st.samus_y), *upper.guide[1:])),), label=label)
     return _open_bat_door(session, label)

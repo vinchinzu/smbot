@@ -721,6 +721,7 @@ def _search_kraid_volley_step(
     max_w: int,
     *,
     wide: bool = False,
+    w_step: int = 2,
 ) -> list[tuple[int, int, int, int, int]]:
     """Trunk-reused lookahead for one shot in Kraid's Phase-1 quick-kill volley."""
     get_fork = env.em.get_fast_state if hasattr(env.em, "get_fast_state") else env.em.get_state
@@ -731,7 +732,7 @@ def _search_kraid_volley_step(
     else:
         jumps = (5, 7, 9, 11) if req_hold else (0, 4, 7, 10)
     ammo_addr = 0x09C6 if want_w == 1 else 0x09CA
-    for w in range(0, max_w, 2):
+    for w in range(0, max_w, w_step):
         if hits and w > hits[0][2] + (6 if wide else 4):
             break
         for j in jumps:
@@ -836,7 +837,9 @@ def _search_kraid_quick_volley(
         req_h = si == 0
         max_w = (34 if wide else 24) if si == 0 else (24 if wide else 18)
         for tot_f, blob, acts in frontier:
-            cands = _search_kraid_volley_step(env, blob, want_w, tgt, req_h, max_w, wide=wide)
+            cands = _search_kraid_volley_step(
+                env, blob, want_w, tgt, req_h, max_w, wide=wide, w_step=2
+            )
             for land_f, fire_f, w, j, fire in cands:
                 steps = land_f if si == n_shots - 1 else fire_f
                 if best_kill is not None and tot_f + steps >= best_kill[0]:
@@ -958,44 +961,71 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
     if body_hp(session.state) != 0:
         raise RuntimeError(f"{label}: Kraid survived with HP={body_hp(session.state)}")
 
-    # Zero-lag wait while Kraid sinks to ey=555, then sprint east so Samus reaches x~186
-    # right as drops spawn (~ey=608) with zero extra lag.
+    # Zero-lag wait while Kraid sinks to ey=568, then pre-position at x~145 right behind the
+    # drop cloud (x=158..358) so Samus scoops all needed drops in one forward sprint without backtracking.
     ensure_beam_ready(session, label=f"{label}_post_beam")
     for _ in range(210):
-        if read_wram_u16(env, 0x0F7E) >= 555:
+        if read_wram_u16(env, 0x0F7E) >= 568:
             break
         hold(session, 1, reason=f"{label}_sink_wait")
     for _ in range(110):
         st = session.state
         if live_drops(env.get_ram()):
             break
-        if st.samus_x < 260:
+        if st.samus_x < 145:
             hold(session, 1, "RIGHT", "B", reason=f"{label}_pre_pos")
         else:
             hold(session, 1, reason=f"{label}_pre_wait")
 
-    # Fast single eastbound beam leg scoops PB/Super/Energy drops, jumps the rear lip,
-    # opens the blue door with Wave beam mid-air, and settles in Varia Suit Room.
+    # Fast single eastbound beam leg scoops PB/Super/Missile/Energy drops in stride,
+    # short-hops the rear lip, opens the blue door mid-air, and settles in Varia Suit Room.
     st = session.state
-    ds = live_drops(env.get_ram())
-    n_pb = sum(1 for r, _, _ in ds if r == 3)
     cap = 0x10002 + 2 * (22 * 32 + 30)
-    watch = ((cap, 0x1000), (0x09C2, 20), (0x09CE, 1))
+    watch = ((cap, 0x1000), (0x09C2, 20), (0x09C6, 3), (0x09CA, 1), (0x09CE, 1))
     e0_bin = st.health // 20
-    reward_list = [(cap, 0x1000, 0, 260.0)]
-    for k in range(e0_bin + 1, 10):
-        reward_list.append((0x09C2, 20, k, 75.0 * (k - e0_bin)))
-    for pb in (1, 2, 3):
-        reward_list.append((0x09CE, 1, pb, 220.0 * pb))
+    m0_bin = st.missiles // 3
+    reward_list: list[tuple[int, int, int, float]] = [
+        (cap, 0x1000, 8, 120.0),
+        (cap, 0x1000, 0, 220.0),
+    ]
+    for k in range(e0_bin + 1, 7):
+        reward_list.append((0x09C2, 20, k, 40.0 * (k - e0_bin)))
+    for m in range(m0_bin + 1, 6):
+        reward_list.append((0x09C6, 3, m, 35.0 * (m - m0_bin)))
+    for sv in range(st.super_missiles + 1, 8):
+        reward_list.append((0x09CA, 1, sv, 45.0 * (sv - st.super_missiles)))
+    for pb in range(st.power_bombs + 1, 5):
+        reward_list.append((0x09CE, 1, pb, 120.0))
     chords = with_pumps((
         "-", "L", "R", "A", "R+B", "L+B", "R+A", "R+B+A",
         "R+X", "R+B+X", "R+A+X", "R+B+A+X",
     ))
     guide_pts = [(st.samus_x, st.samus_y)]
-    for gx, gy in ((260, 410), (350, 410), (420, 405), (455, 388), (492, 395)):
+    for gx, gy in ((212, 390), (285, 390), (355, 395), (425, 418), (445, 395), (492, 395)):
         if gx > st.samus_x + 20:
             guide_pts.append((gx, gy))
-    pb_goal: tuple[tuple[int, int, int], ...] = ((0x09CE, 3, 1),) if (st.power_bombs + n_pb >= 3) else ()
+    want_pb = min(4, st.max_power_bombs)
+    want_m = min(15, st.max_missiles)
+    want_s = min(7, st.max_super_missiles)
+    full_goals = tuple(
+        g for g in (
+            (0x09CE, want_pb, 1) if want_pb >= 3 else None,
+            (0x09C2, 90, 1),
+            (0x09C6, want_m, 1) if want_m >= 10 else None,
+            (0x09CA, want_s, 1) if want_s >= 5 else None,
+        )
+        if g is not None
+    )
+    mid_goals = tuple(
+        g for g in (
+            (0x09CE, want_pb, 1) if want_pb >= 3 else None,
+            (0x09C2, 86, 1),
+            (0x09C6, min(14, st.max_missiles), 1) if st.max_missiles >= 10 else None,
+            (0x09CA, min(6, st.max_super_missiles), 1) if st.max_super_missiles >= 5 else None,
+        )
+        if g is not None
+    )
+    pb_goal: tuple[tuple[int, int, int], ...] = ((0x09CE, min(3, st.max_power_bombs), 1),) if st.max_power_bombs >= 3 else ()
     base_spec = BeamSpec(
         room=ROOM_KRAID,
         guide=tuple(guide_pts),
@@ -1003,49 +1033,52 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
         goal="door",
         goal_x=(472, 512),
         goal_y=(360, 420),
-        goal_words=pb_goal,
-        chunk=3,
-        width=150,
-        per_cell=18,
+        goal_words=full_goals,
+        chunk=2,
+        width=200,
+        per_cell=22,
         tube=160.0,
-        speed_weight=12.0,
-        energy_weight=16.0,
+        speed_weight=14.0,
+        energy_weight=8.0,
         watch=watch,
         reward=tuple(reward_list),
         no_damage=True,
-        max_frames=125,
-        extra_frames=10,
+        max_frames=195,
+        extra_frames=0,
     )
     exit_bonus = lambda s: (
-        (340.0 if s.power_bombs >= 3 else 110.0 * s.power_bombs)
-        + (180.0 if s.health >= 110 else 2.0 * s.health)
-        + 0.3 * min(s.health, 220)
-        + 30.0 * min(s.super_missiles, 5)
+        (340.0 if s.power_bombs >= want_pb else 110.0 * s.power_bombs)
+        + (180.0 if s.health >= 90 else 2.0 * s.health)
+        + 45.0 * min(s.missiles, want_m)
+        + 90.0 * min(s.super_missiles, want_s)
     )
-    try:
+    attempts: list[tuple[str, tuple[tuple[int, int, int], ...], int, int]] = [
+        (f"{label}_exit", full_goals, 5, 0),
+    ]
+    if mid_goals != full_goals:
+        attempts.append((f"{label}_exit_mid", mid_goals, 8, 6))
+    if pb_goal != full_goals and pb_goal != mid_goals:
+        attempts.append((f"{label}_exit_pb", pb_goal, 18, 10))
+    if pb_goal:
+        attempts.append((f"{label}_exit_any", (), 18, 10))
+    for attempt_label, gw, keep_n, extra_f in attempts:
         try:
+            spec_try = BeamSpec(**{**base_spec.__dict__, "goal_words": gw, "extra_frames": extra_f})
             return play_door_leg(
-                session, (base_spec,), ROOM_VARIA, label=f"{label}_exit",
-                keep=18, exit_bonus=exit_bonus,
+                session, (spec_try,), ROOM_VARIA, label=attempt_label,
+                keep=keep_n, exit_bonus=exit_bonus if extra_f else None,
             )
         except TimeoutError:
-            if not pb_goal:
-                raise
-            relaxed = BeamSpec(**{**base_spec.__dict__, "goal_words": ()})
-            return play_door_leg(
-                session, (relaxed,), ROOM_VARIA, label=f"{label}_exit_any",
-                keep=18, exit_bonus=exit_bonus,
-            )
-    except TimeoutError:
-        sweep_drops(session, label=label, exit_x=427)
-        for _ in range(KraidStrategy().boss_bit_grace_frames):
-            if kraid_defeated(env):
-                break
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_boss_bit")
-        else:
-            raise RuntimeError(f"{label}: Kraid boss bit did not set")
-        ensure_beam_ready(session, label=f"{label}_fallback_beam")
-        return _leave_over_rear_lip(session, label)
+            continue
+    sweep_drops(session, label=label, exit_x=427)
+    for _ in range(KraidStrategy().boss_bit_grace_frames):
+        if kraid_defeated(env):
+            break
+        hold(session, 1, "RIGHT", "B", reason=f"{label}_boss_bit")
+    else:
+        raise RuntimeError(f"{label}: Kraid boss bit did not set")
+    ensure_beam_ready(session, label=f"{label}_fallback_beam")
+    return _leave_over_rear_lip(session, label)
 
 
 def play_kraid_quick_kill_no_hijump(session: ControllerSession) -> SuperMetroidState:

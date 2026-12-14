@@ -417,27 +417,47 @@ def play_double_chamber_to_wave(session: ControllerSession) -> SuperMetroidState
 _GATE_BLOCKS = tuple(block_addr(416, y, 64) for y in (96, 112, 128, 144))
 # A shot in flight at switch height scores until the gate answers it, 30f later.
 _SWITCH_SHOT = ((0x0B78, 16, 5, 70.0), (0x0B64, 64, 4, 20.0), (0x0B64, 64, 5, 40.0), (0x0B64, 64, 6, 60.0))
+_DC_APPROACH = BeamSpec(
+    room=ROOM_DOUBLE_CHAMBER,
+    guide=((39, 139), (85, 118), (130, 112), (175, 116), (220, 112), (260, 110)),
+    chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "R+B/R+B+l", "L+A+B", "R+A+B"),
+    goal="region", goal_x=(240, 285), goal_y=(75, 118), goal_grounded=False,
+    chunk=3, width=300, per_cell=32, tube=96.0, speed_weight=7.0, energy_weight=3.0, max_damage=35,
+    max_frames=160, extra_frames=9, smooth=True,
+)
+_DC_GATE_PASS = BeamSpec(
+    room=ROOM_DOUBLE_CHAMBER,
+    guide=((260, 110), (305, 108), (350, 112), (388, 115), (420, 122), (455, 139)),
+    chords=MOVE + ("R+B/R+B+l", "R+r+X", "R+A+r+X", "R+B+r+X", "U+X", "X+r", "R+X"),
+    goal="region", goal_x=(430, 472), goal_y=(105, 145), goal_grounded=False,
+    chunk=3, width=440, per_cell=42, tube=125.0, speed_weight=4.0, energy_weight=2.0, max_damage=55,
+    max_frames=260, extra_frames=12, smooth=True,
+    reward=tuple((block, 4096, 0, 90.0) for block in _GATE_BLOCKS) + _SWITCH_SHOT,
+    watch=((0x0CCE, 1), (0x0B78, 8), (_GATE_BLOCKS[3], 4096), (_GATE_BLOCKS[1], 4096)),
+)
 _DC_GATE = BeamSpec(
     room=ROOM_DOUBLE_CHAMBER,
     guide=((39, 139), (75, 118), (110, 108), (150, 118), (190, 112), (230, 112), (270, 118), (305, 105), (345, 112),
            (378, 122), (400, 135), (425, 145), (455, 139)),
-    chords=MOVE + ("R+r+X", "R+A+r+X", "R+B+r+X", "U+X", "X+r", "R+X"),
-    goal="region", goal_x=(430, 468), goal_y=(120, 145), goal_grounded=True,
-    chunk=3, width=400, per_cell=36, tube=72.0, speed_weight=4.0, max_frames=500, extra_frames=18, smooth=True,
+    chords=MOVE + ("R+B/R+B+l", "R+r+X", "R+A+r+X", "R+B+r+X", "U+X", "X+r", "R+X"),
+    goal="region", goal_x=(430, 472), goal_y=(105, 145), goal_grounded=False,
+    chunk=3, width=420, per_cell=38, tube=96.0, speed_weight=7.0, energy_weight=3.0, max_damage=45,
+    max_frames=460, extra_frames=12, smooth=True,
     reward=tuple((block, 4096, 0, 90.0) for block in _GATE_BLOCKS) + _SWITCH_SHOT,
     watch=((0x0CCE, 1), (0x0B78, 8), (_GATE_BLOCKS[3], 4096), (_GATE_BLOCKS[1], 4096)),
 )
 _DC_SILL = BeamSpec(
     room=ROOM_DOUBLE_CHAMBER,
-    guide=((493, 139), (545, 139), (595, 139), (622, 122), (646, 82), (688, 62), (738, 76), (790, 106), (830, 142),
+    guide=((455, 139), (492, 95), (545, 139), (595, 139), (622, 122), (646, 82), (688, 62), (738, 76), (790, 106), (830, 142),
            (870, 190), (905, 232), (920, 218), (905, 185), (905, 150), (930, 139), (960, 139)),
-    chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B"),
+    chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "R+B/R+B+l", "L+A+B", "R+A+B"),
     goal="region", goal_x=(912, 975), goal_y=(110, 145), goal_grounded=True,
-    chunk=3, width=360, per_cell=30, tube=96.0, speed_weight=5.0, max_frames=300, extra_frames=15, smooth=True,
+    chunk=3, width=420, per_cell=38, tube=115.0, speed_weight=7.0, energy_weight=3.0, max_damage=45,
+    max_frames=320, extra_frames=12, smooth=True,
 )
 _DC_DOOR = dict(
     room=ROOM_DOUBLE_CHAMBER, guide=((915, 139), (950, 139), (990, 139), (1012, 139)), chords=MOVE + SHOOT_RIGHT,
-    goal="door", goal_x=(980, 1030), goal_y=(100, 175), chunk=3, width=200, per_cell=30, tube=72.0, speed_weight=5.0,
+    goal="door", goal_x=(980, 1030), goal_y=(100, 175), chunk=3, width=220, per_cell=30, tube=78.0, speed_weight=6.0,
     max_frames=210, extra_frames=12, smooth=True,
 )
 _DC_RED_CAP = block_addr(992, 96, 64)
@@ -445,8 +465,12 @@ _MISSILE_CAPACITY = 0x09C8
 
 
 def _enter_wave_on_missiles(session: ControllerSession, label: str) -> SuperMetroidState:
-    select_moving(session, 1, ("RIGHT",), label=label)
-    door = BeamSpec(**_DC_DOOR, **five_missile_door(_DC_RED_CAP, session.state.missiles))
+    select_moving(session, 1, ("RIGHT", "B"), label=label)
+    st = session.state
+    door = BeamSpec(
+        **{**_DC_DOOR, "guide": ((st.samus_x, st.samus_y), (955, 139), (990, 139), (1012, 139))},
+        **five_missile_door(_DC_RED_CAP, session.state.missiles),
+    )
     play_beam(session, door, label=f"{label}_door")
     return wait_ordinary_room(session, ROOM_WAVE, settle_frames=DC_WAVE_SETTLE, label=label)
 
@@ -461,41 +485,35 @@ def play_double_chamber_to_wave_skip_pack(session: ControllerSession) -> SuperMe
 
     ensure_beam_ready(session, label=label)
     try:
-        play_beam(session, _DC_GATE, label=f"{label}_gate")
+        app_spec = replace(_DC_APPROACH, guide=((entry.samus_x, entry.samus_y),) + _DC_APPROACH.guide[1:])
+        play_beam(session, app_spec, label=f"{label}_approach")
+        st_a = session.state
+        pass_spec = replace(_DC_GATE_PASS, guide=((st_a.samus_x, st_a.samus_y),) + _DC_GATE_PASS.guide[1:])
+        play_beam(session, pass_spec, label=f"{label}_gate")
     except TimeoutError:
-        play_beam(
-            session,
-            replace(
+        try:
+            st_r = session.state
+            gate_retry = replace(
                 _DC_GATE,
-                width=480,
-                per_cell=42,
-                tube=115.0,
-                speed_weight=1.0,
-                energy_weight=4.0,
-                max_damage=60,
+                guide=((st_r.samus_x, st_r.samus_y),) + tuple(p for p in _DC_GATE.guide if p[0] > st_r.samus_x),
+                width=500,
+                per_cell=44,
+                tube=125.0,
+                speed_weight=4.0,
+                energy_weight=2.0,
+                max_damage=70,
                 max_frames=540,
-            ),
-            label=f"{label}_gate_retry",
-        )
+            )
+            play_beam(session, gate_retry, label=f"{label}_gate_retry")
+        except TimeoutError:
+            dc_hop_to_gate_zone(session, label)
+            dc_open_blue_gate(session, label)
     state = session.state
-    # Jump over the pack and land with runway left before the wall-kick gap.
+    # Hop over the pack and carry full speed directly into the wall-kick to the Wave sill.
     capacity = ((_MISSILE_CAPACITY, 1, entry.max_missiles),)
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_DOUBLE_CHAMBER,
-            guide=((state.samus_x, state.samus_y), (486, 97), (520, 107), (551, 139)),
-            chords=_DC_SILL.chords,
-            goal_x=(535, 570), goal_y=(135, 142), goal_grounded=True,
-            chunk=3, width=140, per_cell=20, tube=58.0, max_frames=95, extra_frames=9,
-            need=capacity, goal_words=capacity, smooth=True,
-        ),
-        label=f"{label}_pack_hop",
-    )
-    state = session.state
     sill = replace(
         _DC_SILL,
-        guide=((state.samus_x, state.samus_y),) + _DC_SILL.guide[2:],
+        guide=((state.samus_x, state.samus_y),) + _DC_SILL.guide[1:],
         need=capacity, goal_words=capacity,
     )
     try:
@@ -503,7 +521,7 @@ def play_double_chamber_to_wave_skip_pack(session: ControllerSession) -> SuperMe
     except TimeoutError:
         play_beam(
             session,
-            replace(sill, width=500, per_cell=45, tube=145.0, speed_weight=0.0, max_frames=420),
+            replace(sill, width=520, per_cell=48, tube=150.0, speed_weight=2.0, max_damage=70, max_frames=420),
             label=f"{label}_sill_retry",
         )
     state = _enter_wave_on_missiles(session, label)

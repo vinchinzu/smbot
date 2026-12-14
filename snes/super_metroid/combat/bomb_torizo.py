@@ -712,7 +712,7 @@ def _search_rng_adaptive_kill(session: ControllerSession) -> None:
         for _, stand_x, acts3a in jump_seeds[:8]:
             for cut in (24, 28, 34, 44):
                 cut_eff = min(cut, len(acts3a))
-                for lead_bonus in (3, 4, 0):
+                for lead_bonus in (2, 1, 3, 4, 0):
                     budget = min(320, best_tot - cut_eff)
                     if budget <= 10:
                         continue
@@ -907,6 +907,7 @@ def _harvest_death_drops_and_exit(
             cands = (
                 (58, 14), (68, 14), (74, 14), (80, 12), (84, 14), (92, 12),
                 (96, 14), (104, 0), (108, 0), (108, 14), (116, 0), (120, 14),
+                (124, 0), (128, 0), (132, 0), (136, 0), (124, 14), (132, 14),
             )
             for wait_x, pre_jmp in cands:
                 budget = best_exit[0] if best_exit is not None else 155

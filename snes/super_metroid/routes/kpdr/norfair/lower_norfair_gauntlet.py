@@ -183,7 +183,7 @@ def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidStat
     if is_morph(session.state.pose):
         unmorph(session)
     ensure_beam_ready(session, label=label)
-    if session.state.health >= 105 and (session.state.equipped_items & 0x2000):
+    if session.state.health >= 95 and (session.state.equipped_items & 0x2000):
         snap, best, best_key = env.em.get_state(), None, (-1, -999999)
         e_bot = session.state.health
         try:

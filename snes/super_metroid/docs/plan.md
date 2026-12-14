@@ -496,6 +496,23 @@ finish, so build it before E5 or E6.
   2. **E3 Escape 4 → Climb short-charge search:** From the `-1f` Climb entry (`f128,510`, `x=47.2FFF`), search Climb short-charge + Parlor/Landing Site inputs scored directly by ship boarding (`pose == 0x009B`).
   3. **E6 R37 `-1f` forward chain:** Repair the Brinstar `f39,384` transition (`0x9CB3 → 0xA293`) via `FadeOutScreen` toggle and chain past downstream music uploads.
 
+### PRKD v7 pass-3 proof — 43:03.02 PASS (2026-12-14)
+
+**43:03.02 Ceres→Ship (`154,981f` for R1–R202; `176,939f` power-on→credits), `−795f` (`−13.25s`) faster than audited PRKD v7 pass 2 (`43:16.27`), `−6,704f` (`−1:51.73`) faster than pass 1 (`44:54.75`), and `−13,661f` (`−3:47.68`) faster than PRKD v6 (`46:50.70`), with ZERO detours and ZERO illegal D-pad inputs.**
+- **Stem:** `recordings/speed_benchmarks/prkd_v7/prkd_v7_pass3_clean` (bank: `scratch/prkd_v7_p3_rows/`; preserved `prkd_v7_p2_rows/` and `prkd_v7_pass2_clean` untouched).
+- **Verification:** Guarded power-on proof (`prkd_v7_pass3_clean.json`: `stopped=None`, `rooms_cleared=201`, `total_frames=176,939`, `credits_complete=True`, `proof.success=True`, `endpoint_matches=True`, `all_leaves_match=True`, `state_loads=0`, `ram_writes=0`, `deaths=0`, `detour_rows=[]`) and independent zero-harness vanilla-ROM audit (`audit_prkd_v7_pass3.log`: `vanilla=True`, `final credits screen verified in WRAM: True`, `frames 176939  RESULT PASS`) both match endpoint `b9f586d77a90d08d15112557ba735cfa87f334fdce372b0627469b79fe78e0bf` (`E=33/399`, `max_missiles=15`, `items=0x3125`, `beams=0x1007`, `gs=39`). **78/202 rows ≤ WR #2** (up from 76/202 in pass 2); peaked at **`−1,236f` (`−20.60s`) lead through R53 Phantoon**; beat WR #2 on all 7 escape rooms R196–R202 (`−356f` combined); final trail vs WR #2 **`+8,396f`** (down from `+9,191f`). All `combat/*.py` files now strictly `< 2,000` LOC (`mother_brain.py` `1,956` LOC).
+- **Integration fixes landed during pass-3 chaining (R130–R202 resume):**
+  - `routes/kpdr/tas_rooms.py`: allowed spending 1 Super in `play_baby_kraid_return_tas` when entering with `< 5` Missiles (`M=3` after `1,398f` Kraid), dropping R146 from `1,374f` Charge fallback to `450f` (`TAS −1f`) and preserving `E=121` into R154 Mt. Everest (`475f`).
+  - `routes/kpdr/maridia/main_street.py`: dropped `with_pumps` chord bloat and widened `spec_grounded` `max_frames` `240 → 270` in `play_prkd_main_street_to_fish_tank` (`527f → 476f`).
+  - `combat/escape.py`: rejected `hp <= 0` / `gs != 8` candidates in `_play_ship_blue_hop` and added a `20f` blue-run handoff backoff retry when the initial run overshoots the `x=805` launch ramp, dropping R202 from `977f → 862f` (`WR −28f`).
+- **Top banked wins vs pass 2:** R122 Ridley `−642f` (`4,142f`, `WR +278f`), R065 Moat `−325f` (`340f`, `WR +3f`), R195 Mother Brain `−307f` (`14,838f`, `WR +171f`), R096 Bat Cave `−218f` (`398f`), R173 Red Fish `−177f` (`823f`), R142 Kraid `−172f` (`1,398f`, `WR +3f`), R130 Three Musketeers `−169f` (`1,099f`), R159 Botwoon E-Tank `−114f` (`1,194f`), R089 Trippers `−100f` (`386f`), R103 Double Chamber `−96f` (`825f`, `WR −106f`), R053 Phantoon `−84f` (`2,975f`, `WR −877f`), R126 Wasteland `−76f` (`1,186f`), R102 Single Chamber `−67f` (`422f`), R171 Crab Shaft `−62f` (`407f`), R138 Zeela `−57f` (`497f`).
+- **Top remaining PRKD v7 pass-4 targets toward sub-42:00 / ~41:00 (`+8,396f` remaining vs WR #2):**
+  1. **R158 Botwoon (`2,059f`, `+979f` vs WR `1,080f`, `+442f` vs pass 2):** Entered at `S=0` because R146 left `S=3` without scooping Mini-Kraid's Super drops; arriving with `S>=5` recovers `~−450..800f`.
+  2. **R163 Draygon (`3,761f`, `+783f` vs WR `2,978f`) & R165 Colosseum (`1,106f`, `+599f` vs WR `507f`):** Recover `~3,100f` Draygon + Blue Suit carry into `~510f` Colosseum (`~−1,100f`).
+  3. **R058 Attic (`1,529f`, `+600f` vs WR `929f`, `+334f` vs pass 2) & R066 Crateria Kihunter (`826f`, `+317f`, `+209f` vs pass 2):** Recover both pass-3 regressions (`~−540f` -> cleanly sub-42:55).
+  4. **R169 Botwoon Hallway (`688f`, `+244f`, `+232f` vs pass 2) & R172 Mt. Everest (`660f`, `+188f`, `+230f` vs pass 2):** `~−460f` direct recovery.
+  5. **R082 Hi-Jump E-Tank (`993f`, `+505f`), R086 Ice Snake (`817f`, `+457f`), R118 Wasteland (`1,397f`, `+359f`), R127 Red Kihunter (`1,367f`, `+283f`), R122 Ridley (`4,142f`, `+278f`).**
+
 ### PRKD v7 pass-2 proof — 43:16.27 PASS (2026-12-13)
 
 **43:16.27 Ceres→Ship (`155,776f` for R1–R202; `177,735f` power-on→credits), `−5,909f` (`−1:38.48`) faster than audited PRKD v7 pass 1 (`44:54.75`) and `−12,866f` (`−3:34.43`) faster than audited PRKD v6 (`46:50.70`), smashing sub-44:00 by 43.73s with ZERO detours and ZERO illegal D-pad inputs.**

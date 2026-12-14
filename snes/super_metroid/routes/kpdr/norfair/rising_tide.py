@@ -673,9 +673,9 @@ def play_cathedral_entrance_fast(session: ControllerSession) -> SuperMetroidStat
 
 
 _HIGH_CATHEDRAL_GUIDE = (
-    (39, 139), (135, 106), (219, 154), (299, 88), (370, 140),
-    (419, 221), (495, 217), (545, 135), (592, 104), (645, 138),
-    (695, 228),
+    (39, 139), (95, 125), (149, 110), (199, 139), (251, 113), (296, 81),
+    (348, 99), (390, 135), (412, 189), (447, 235), (497, 212), (529, 167),
+    (574, 131), (628, 145), (665, 186), (695, 236),
 )
 
 
@@ -689,25 +689,28 @@ def play_cathedral_fast(session: ControllerSession) -> SuperMetroidState:
     require_room(session, ROOM_CATHEDRAL, label)
     if session.state.selected_item != 0:
         hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_beam")
+    st0 = session.state
     play_beam(
         session,
         BeamSpec(
             room=ROOM_CATHEDRAL,
-            guide=_HIGH_CATHEDRAL_GUIDE,
-            chords=(
+            guide=((st0.samus_x, st0.samus_y),) + _HIGH_CATHEDRAL_GUIDE[1:],
+            chords=with_pumps((
                 "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
                 "R+B+X", "R+X", "X", "D",
-            ),
+            )),
             goal="region",
-            goal_x=(672, 725),
-            goal_y=(120, 260),
+            goal_x=(682, 720),
+            goal_y=(170, 270),
             chunk=3,
-            width=300,
-            per_cell=30,
-            tube=96.0,
-            speed_weight=8.5,
-            energy_weight=4.0,
-            max_frames=440,
+            width=320,
+            per_cell=34,
+            tube=110.0,
+            speed_weight=8.0,
+            energy_weight=2.0,
+            max_damage=30,
+            max_frames=380,
+            extra_frames=9,
             smooth=True,
         ),
         label=label,
@@ -716,11 +719,11 @@ def play_cathedral_fast(session: ControllerSession) -> SuperMetroidState:
     if entry_s < 1:
         raise RuntimeError(f"{label}: need >=1 Super for green exit door")
     # Select Supers while falling straight down the x~695 shaft past the y=310 right ledge,
-    # then beam-search the exact 1-Super green door open and entry.
+    # then beam-search the exact midair 1-Super green door open and entry.
     sel_cd = 0
-    for _ in range(42):
+    for _ in range(36):
         st = session.state
-        if st.samus_y >= 345:
+        if st.samus_y >= 325 and st.selected_item == 2:
             break
         btns: list[str] = []
         if st.samus_x > 702:
@@ -746,20 +749,23 @@ def play_cathedral_fast(session: ControllerSession) -> SuperMetroidState:
         session,
         BeamSpec(
             room=ROOM_CATHEDRAL,
-            guide=((st.samus_x, st.samus_y), (700, 395), (722, 395), (746, 395)),
-            chords=("-", "R", "R+B", "R+X", "R+B+X", "X", "A", "R+A", "R+A+X", "L", "R+B+Y", "R+Y"),
+            guide=((st.samus_x, st.samus_y), (696, 368), (722, 395), (746, 395)),
+            chords=with_pumps(("-", "R", "R+B", "R+X", "R+B+X", "X", "A", "R+A", "R+A+X", "L", "L+B", "R+B+Y", "R+Y")),
             goal="door",
             goal_x=(710, 768),
             goal_y=(340, 420),
             need=((0x09CA, 1, entry_s), (0x09CA, 1, entry_s - 1)),
             watch=((door_tile, 0x1000), (0x09CA, 1), (0x0CCE, 1)),
-            reward=((door_tile, 0x1000, 0, 300.0),),
+            reward=((door_tile, 0x1000, 8, 220.0), (door_tile, 0x1000, 0, 320.0)),
             chunk=2,
-            width=180,
+            width=200,
             per_cell=28,
-            tube=72.0,
+            tube=85.0,
+            speed_weight=8.0,
             energy_weight=2.0,
+            max_damage=20,
             max_frames=120,
+            extra_frames=4,
             smooth=True,
         ),
         label=f"{label}_door",

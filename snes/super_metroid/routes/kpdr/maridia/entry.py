@@ -223,17 +223,24 @@ def play_everest_short_sparks(session: ControllerSession) -> SuperMetroidState:
 
 def _play_prkd_everest_west_spark(session: ControllerSession, label: str) -> SuperMetroidState:
     """West-hatch Mt. Everest (x<700): flat runway Speed Boost, 1-jump diagonal spark straight to Crab Shaft."""
+    if session.state.pose in (25, 26, 131, 132):
+        # Unspin cleanly when arriving from a direct Fish Tank wall-kick so Samus lands on the runway.
+        hold(session, 1, "R", "RIGHT", "B", reason=f"{label}_west_unspin")
     for _ in range(145):
-        if session.state.speed_boosting:
+        st = session.state
+        if st.speed_boosting and st.vertical_direction == 0:
             break
         hold(session, 1, "RIGHT", "B", reason=f"{label}_west_run")
-    hold(session, 1, "DOWN", reason=f"{label}_west_store")
-    for _ in range(14):
+    for _ in range(4):
+        if session.state.shinesparking:
+            break
+        hold(session, 1, "DOWN", reason=f"{label}_west_store")
+    for _ in range(20):
         st = session.state
-        if st.pose in (9, 10) and st.samus_x >= 910:
+        if st.pose in (9, 10) and 906 <= st.samus_x <= 918:
             break
         hold(session, 1, "LEFT" if st.samus_x > 918 else "RIGHT", "B", reason=f"{label}_west_stand")
-    # Single vertical jump to y<=896 clears the c58 rim directly without climbing c54..57!
+    # Single vertical jump to y<=896 clears the c58 rim directly across entry x/offsets!
     for _ in range(16):
         if session.state.samus_y <= 896:
             break
@@ -412,7 +419,7 @@ def play_prkd_crab_shaft(session: ControllerSession) -> SuperMetroidState:
     sel_prev = False
     for _ in range(160):
         st = session.state
-        if st.samus_y >= 886:
+        if st.samus_y >= 825:
             break
         tgt = 128 if st.samus_y < 690 else (136 if st.samus_y < 744 else 120)
         btns = []
@@ -427,27 +434,27 @@ def play_prkd_crab_shaft(session: ControllerSession) -> SuperMetroidState:
             sel_prev = False
         hold(session, 1, *btns, reason=f"{label}_drop")
     # 3. Arm-pump sprint right across bottom floor, fire 1 Super early, hop onto y=907 ledge, enter Aqueduct.
-    fired = False
+    s0 = session.state.super_missiles
     for f in range(170):
         st = session.state
         if st.room_id == ROOM_AQUEDUCT or st.door_transition:
             break
+        fired = st.super_missiles < s0
         btns = ["RIGHT", "B"]
-        if not fired and st.samus_x >= 320 and st.samus_y <= 916 and st.selected_item == 2 and st.movement_type != 3:
+        if not fired and st.samus_x >= 315 and st.samus_y <= 916 and st.selected_item == 2:
             btns.append("X")
-            fired = True
         elif fired and st.selected_item != 0:
             btns.append("Y")
         elif not fired and st.selected_item != 2 and f % 2 == 0:
             btns.append("SELECT")
         elif st.vertical_direction == 0 and f % 2 == 0:
             btns.append("L")
-        if st.vertical_direction == 0 and 355 <= st.samus_x <= 425 and st.samus_y > 910:
+        if st.vertical_direction == 0 and 345 <= st.samus_x <= 425 and st.samus_y > 910:
             btns.append("A")
         elif st.vertical_direction == 1 and st.samus_y > 904:
             btns.append("A")
         hold(session, 1, *btns, reason=f"{label}_sprint")
-    if not fired:
+    if session.state.super_missiles >= s0:
         select_weapon(session, 2)
         hold(session, 1, "RIGHT", "X", reason=f"{label}_open_green")
         hold(session, 1, "Y", reason=f"{label}_beam_back")
@@ -558,12 +565,12 @@ def play_prkd_aqueduct_walljump(session: ControllerSession) -> SuperMetroidState
     require_room(session, ROOM_AQUEDUCT, label)
     if session.state.power_bombs < 1:
         raise RuntimeError(f"{label}: need one Power Bomb")
-    # Select PB and morph while running right past x=70 so the blast lands ~10f sooner.
+    # Select PB and morph while running right past x=42 so the blast lands ~10f sooner.
     sel_cool = 0
     dn_prev = False
     for _ in range(55):
         st = session.state
-        if is_morph(st.pose) and st.selected_item == 3 and st.samus_x >= 70:
+        if is_morph(st.pose) and st.selected_item == 3 and st.samus_x >= 42:
             break
         btns = ["RIGHT", "B"] if st.samus_x < 120 else []
         if st.selected_item != 3 and sel_cool == 0:
@@ -571,7 +578,7 @@ def play_prkd_aqueduct_walljump(session: ControllerSession) -> SuperMetroidState
             sel_cool = 2
         elif sel_cool > 0:
             sel_cool -= 1
-        if st.samus_x >= 70 and not is_morph(st.pose) and st.pose not in (55, 56):
+        if st.samus_x >= 42 and not is_morph(st.pose) and st.pose not in (55, 56):
             if not dn_prev:
                 btns.append("DOWN")
             dn_prev = not dn_prev
@@ -614,13 +621,13 @@ def play_prkd_aqueduct_walljump(session: ControllerSession) -> SuperMetroidState
             break
         hold(session, 1, "UP", reason=f"{label}_unmorph")
         hold(session, 1, reason=f"{label}_unmorph_rel")
-    # Arm-pump run east to c=17 (x=288), then tight single-wall climb onto r=11 (y=155).
+    # Arm-pump run east to c=17 (x=284), then tight single-wall climb onto r=11 (y=155).
     for k in range(85):
-        if session.state.samus_x >= 288:
+        if session.state.samus_x >= 284:
             break
         hold(session, 1, *(("RIGHT", "B", "L") if k % 2 == 0 else ("RIGHT", "B")), reason=f"{label}_to_shaft")
     hold(session, 2, "LEFT", "B", reason=f"{label}_turn_l")
-    hold(session, 14, "LEFT", "B", "A", reason=f"{label}_init_jump")
+    hold(session, 12, "LEFT", "B", "A", reason=f"{label}_init_jump")
     prev_x = -1
     touch = 0
     for _ in range(360):
@@ -631,7 +638,7 @@ def play_prkd_aqueduct_walljump(session: ControllerSession) -> SuperMetroidState
             if st.samus_x < 292:
                 hold(session, 8, "RIGHT", "B", reason=f"{label}_backoff")
             hold(session, 2, "LEFT", "B", reason=f"{label}_tl")
-            hold(session, 14, "LEFT", "B", "A", reason=f"{label}_rejump")
+            hold(session, 12, "LEFT", "B", "A", reason=f"{label}_rejump")
             touch = 0
             prev_x = -1
             continue
@@ -642,64 +649,60 @@ def play_prkd_aqueduct_walljump(session: ControllerSession) -> SuperMetroidState
                 hold(session, 2, "RIGHT", reason=f"{label}_ll")
             hold(session, 1, "RIGHT", "A", reason=f"{label}_kl")
             if session.state.samus_y <= 215:
-                hold(session, 8, "LEFT", "B", "A", reason=f"{label}_crest_a")
+                hold(session, 5, "LEFT", "B", "A", reason=f"{label}_crest_a")
                 hold(session, 6, "LEFT", "B", reason=f"{label}_crest_l")
             else:
-                hold(session, 9, "LEFT", "B", "A", reason=f"{label}_ret_l")
+                hold(session, 10, "LEFT", "B", "A", reason=f"{label}_ret_l")
             touch = 0
             prev_x = -1
         else:
             hold(session, 1, "LEFT", "B", "A", reason=f"{label}_steer_l")
     else:
         raise TimeoutError(f"{label}: failed to climb c17 wall: {session.state}")
-    # Shoot the ceiling hatch early on the run (R+X), short-hop onto pedestal (x=212, ry=100), and jump straight in.
+    # Shoot the ceiling hatch mid-air/on landing (R+X at x<=270) and 1-jump straight into r00,
+    # with automatic pedestal jump fallback if the single jump lands short.
     phase = 0
-    a_held = False
+    shot_sent = False
     for k in range(180):
         st = session.state
         if st.room_id == ROOM_BOTWOON_HALLWAY or st.door_transition:
             break
         cap = read_room_tile_type(session.env, 2, 6) == 12
         if phase == 0:
-            if st.vertical_direction == 0 and st.samus_x <= 212:
-                hold(session, 1, "LEFT", "B", "A", reason=f"{label}_to_pedestal")
+            if st.vertical_direction == 0 and st.samus_x <= 194:
+                hold(session, 1, "LEFT", "B", "A", reason=f"{label}_direct_jump")
                 phase = 1
-                a_held = True
             else:
                 btns = ["LEFT", "B"]
-                if st.vertical_direction == 0:
-                    if cap and st.samus_x <= 255 and k % 3 == 0:
-                        btns.extend(["R", "X"])
-                    elif k % 2 == 0:
-                        btns.append("L")
+                if cap and st.samus_x <= 270:
+                    btns.append("R")
+                    if not shot_sent and st.samus_x <= 267:
+                        btns.append("X")
+                        shot_sent = True
+                elif st.vertical_direction == 0 and k % 2 == 0:
+                    btns.append("L")
                 hold(session, 1, *btns, reason=f"{label}_top_walk")
-                a_held = False
         elif phase == 1:
-            if st.vertical_direction == 0 and st.samus_y <= 115:
-                if a_held:
+            if st.vertical_direction == 0 and st.velocity_y == 0:
+                if st.samus_y <= 115:
                     hold(session, 1, "UP", reason=f"{label}_rel")
-                    a_held = False
-                else:
                     hold(session, 1, "UP", "A", reason=f"{label}_jump_hatch")
                     phase = 2
-                    a_held = True
-            elif st.vertical_direction == 0 and st.samus_y > 140:
-                hold(session, 1, "LEFT", "B", "A", reason=f"{label}_rehop_ped")
-                a_held = True
+                else:
+                    hold(session, 1, "LEFT", "B", "A", reason=f"{label}_rehop_ped")
             else:
-                want_a = st.vertical_direction == 1 and st.samus_y > 100
-                btns = ["LEFT", "B"] if st.samus_x > 132 else (["RIGHT"] if st.samus_x < 120 else [])
-                if want_a:
-                    btns.append("A")
-                if cap and st.samus_x <= 220 and k % 4 == 0:
-                    btns = ["LEFT", "R", "X"] + (["A"] if want_a else [])
-                hold(session, 1, *btns, reason=f"{label}_ped_arc")
-                a_held = want_a
+                btns = ["A"]
+                if st.samus_x > 136:
+                    btns.extend(["LEFT", "B"])
+                elif st.samus_x < 120:
+                    btns.append("RIGHT")
+                if cap and st.samus_y <= 130 and k % 5 == 0:
+                    btns = ["UP", "A", "X"]
+                hold(session, 1, *btns, reason=f"{label}_direct_fly")
         else:
             if st.vertical_direction == 0 and st.velocity_y == 0:
                 hold(session, 1, "UP", reason=f"{label}_rel2")
                 hold(session, 1, "UP", "A", reason=f"{label}_rejump_hatch")
-                a_held = True
             else:
                 btns = ["UP", "A"]
                 if st.samus_x > 136:
@@ -709,7 +712,6 @@ def play_prkd_aqueduct_walljump(session: ControllerSession) -> SuperMetroidState
                 if cap and k % 4 == 0:
                     btns.append("X")
                 hold(session, 1, *btns, reason=f"{label}_enter_hatch")
-                a_held = True
     return wait_ordinary_room(session, ROOM_BOTWOON_HALLWAY, settle_frames=320, label=label)
 
 
@@ -720,8 +722,27 @@ def play_botwoon_hallway_direct(session: ControllerSession) -> SuperMetroidState
 
     label = "maridia_botwoon_hallway"
     require_room(session, ROOM_BOTWOON_HALLWAY, label)
-    hold(session, 2, "UP", reason=f"{label}_aim")
-    hold(session, 1, "UP", "X", reason=f"{label}_clear_shaft")
+    # If entering mid-air/spinning from a fast 1-jump Aqueduct ceiling exit, unspin first,
+    # aim UP for 2f, then shoot the overhead shaft block while landing so 0 frames are wasted.
+    shot_mid = False
+    up_aim = 0
+    for _ in range(20):
+        st = session.state
+        if st.vertical_direction == 0 and st.velocity_y == 0 and st.pose not in (25, 26):
+            break
+        if st.pose in (25, 26):
+            hold(session, 1, "UP", "X", reason=f"{label}_entry_unspin")
+            up_aim = 0
+        elif up_aim >= 2 and not shot_mid:
+            hold(session, 1, "UP", "X", reason=f"{label}_entry_shoot")
+            shot_mid = True
+        else:
+            hold(session, 1, "UP", reason=f"{label}_entry_land")
+            up_aim += 1
+    if not shot_mid:
+        if up_aim < 2:
+            hold(session, 2 - up_aim, "UP", reason=f"{label}_aim")
+        hold(session, 1, "UP", "X", reason=f"{label}_clear_shaft")
     for _ in range(36):
         st = session.state
         if st.samus_y <= 78 and st.samus_x >= 160 and st.vertical_direction == 0:
@@ -926,8 +947,9 @@ def play_prkd_tube_break_east(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_broken_tube_to_main_street(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 151 (0xCEFB -> 0xCFC9): fast beam climb up the already-broken tube straight into Main Street."""
+    """PRKD Row 151 (0xCEFB -> 0xCFC9): fast ledge beam + immediate UP+X + optimal 1-jump hatch lookahead."""
     from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.routes.skills.race import RolloutSession
 
     label = "prkd_broken_tube"
     require_room(session, ROOM_TUBE, label)
@@ -936,26 +958,85 @@ def play_prkd_broken_tube_to_main_street(session: ControllerSession) -> SuperMet
     if not (read_wram_u8(session.env, _TUBE_FLAGS) & _TUBE_BROKEN_MASK):
         raise RuntimeError(f"{label}: tube glass is not broken")
     st0 = session.state
-    cap = 0x10002 + 2 * (2 * 16 + 6)
-    spec = BeamSpec(
+    leg1 = BeamSpec(
         room=ROOM_TUBE,
-        guide=((st0.samus_x, st0.samus_y), (160, 340), (110, 260), (150, 180), (128, 110), (128, 32)),
-        chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "U+A+X", "U+X", "r+A+X", "l+A+X", "U+A"),
-        goal="door",
-        goal_x=(96, 160),
-        goal_y=(0, 64),
+        guide=((st0.samus_x, st0.samus_y), (160, 340), (110, 260), (150, 180), (128, 123)),
+        chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B"),
+        goal="region",
+        goal_x=(116, 138),
+        goal_y=(105, 130),
+        goal_grounded=True,
         chunk=2,
         width=220,
         per_cell=30,
         tube=160.0,
-        speed_weight=4.0,
-        max_frames=165,
+        speed_weight=8.0,
+        max_frames=100,
+        extra_frames=0,
         max_drop=120,
         miss_cost=15.0,
         footing_quota=0.25,
-        watch=((cap, 0x1000),),
-        reward=((cap, 0x1000, 8, 120.0), (cap, 0x1000, 0, 220.0)),
         smooth=False,
     )
-    play_beam(session, spec, label=f"{label}_climb")
+    play_beam(session, leg1, label=f"{label}_ledge")
+    hold(session, 1, "UP", reason=f"{label}_aim")
+    hold(session, 1, "UP", "X", reason=f"{label}_shoot")
+    env = session.env
+    snap = env.em.get_state()
+    best_wait: int | None = None
+    best_f = 999
+    for wait_j in range(0, 26):
+        env.em.set_state(snap)
+        env.data.update_ram()
+        probe = RolloutSession(env)
+        if wait_j:
+            hold(probe, wait_j, "UP", reason="wj")
+        for _ in range(45):
+            pst = probe.state
+            if pst.room_id == ROOM_MAIN_STREET or pst.door_transition:
+                if probe.frame < best_f:
+                    best_f = probe.frame
+                    best_wait = wait_j
+                break
+            btns = ["UP", "A"]
+            if pst.samus_x > 134:
+                btns.append("LEFT")
+            elif pst.samus_x < 122:
+                btns.append("RIGHT")
+            hold(probe, 1, *btns, reason="in")
+    env.em.set_state(snap)
+    env.data.update_ram()
+    if best_wait is not None:
+        if best_wait:
+            hold(session, best_wait, "UP", reason=f"{label}_wait_cap")
+        for _ in range(55):
+            st = session.state
+            if st.room_id == ROOM_MAIN_STREET or st.door_transition:
+                break
+            btns = ["UP", "A"]
+            if st.samus_x > 134:
+                btns.append("LEFT")
+            elif st.samus_x < 122:
+                btns.append("RIGHT")
+            hold(session, 1, *btns, reason=f"{label}_enter")
+    else:
+        for _ in range(30):
+            if read_room_tile_type(env, 2, 6) == 0:
+                break
+            hold(session, 1, "UP", reason=f"{label}_wait_open")
+        for k in range(80):
+            st = session.state
+            if st.room_id == ROOM_MAIN_STREET or st.door_transition:
+                break
+            if st.vertical_direction == 0 and k % 2 == 1:
+                hold(session, 1, "UP", reason=f"{label}_rel")
+            else:
+                btns = ["UP", "A"]
+                if st.samus_x > 134:
+                    btns.append("LEFT")
+                elif st.samus_x < 122:
+                    btns.append("RIGHT")
+                if read_room_tile_type(env, 2, 6) == 12 and k % 6 == 0:
+                    btns.append("X")
+                hold(session, 1, *btns, reason=f"{label}_enter_fb")
     return wait_ordinary_room(session, ROOM_MAIN_STREET, settle_frames=260, label=f"{label}_ms")

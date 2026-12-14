@@ -237,7 +237,7 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
     # r06,c5..c7 to c8 (x=118..134, y=105), leaving room to unmorph and jump over Missile at (152,104).
     here = (session.state.samus_x, session.state.samus_y)
     climb_guide = (
-        here, (62, 315), (72, 264), (62, 195), (56, 145), (58, 105), (96, 105), (128, 105),
+        here, (69, 282), (68, 227), (59, 145), (59, 105), (96, 105), (128, 105),
     )
     play_beam(
         session,
@@ -253,52 +253,94 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
             goal_y=(96, 114),
             need=((0x09C8, 1, entry_max_m),),
             chunk=2,
-            width=260,
-            per_cell=32,
+            width=280,
+            per_cell=34,
             tube=72.0,
             max_drop=64,
             miss_cost=10.0,
             footing_quota=0.25,
             segment_climbing=True,
+            speed_weight=12.0,
             max_frames=240,
+            extra_frames=4,
             smooth=True,
         ),
         label=f"{label}_climb",
     )
 
     # Leg 4b: Unmorph and hop cleanly over the Missile pack at (152,104) straight
-    # into the r05 one-tile morph tunnel flush against bomb block c13 (x>=198, y~89).
+    # into the r05 one-tile morph tunnel flush against bomb block c13 (x>=194, y~89).
     here = (session.state.samus_x, session.state.samus_y)
     play_beam(
         session,
         BeamSpec(
             room=ROOM_HJ_SHAFT,
-            guide=(here, (138, 86), (160, 74), (184, 86), (202, 89)),
-            chords=("-", "R", "R+B", "A", "R+A", "R+B+A", "U", "U+R", "U+R+A", "D", "D+R", "D+A", "D+R+A", "L"),
+            guide=(here, (138, 86), (160, 74), (184, 86), (200, 89)),
+            chords=(
+                "-", "R", "R+B", "R+B/R+B+l", "A", "R+A", "R+B+A",
+                "U", "U/R", "U+R", "U+R+A", "D", "D+R", "D+A", "D+R+A", "L",
+            ),
             goal="region",
-            goal_x=(196, 206),
+            goal_x=(194, 206),
             goal_y=(84, 96),
             need=((0x09C8, 1, entry_max_m),),
             chunk=2,
-            width=220,
-            per_cell=30,
+            width=260,
+            per_cell=32,
             tube=56.0,
+            speed_weight=14.0,
             max_frames=110,
+            extra_frames=4,
             smooth=True,
         ),
         label=f"{label}_skip_missile",
     )
-    bomb_block_and_roll(
-        session,
-        direction="RIGHT",
-        tile_addr=_tile_addr(5, 13, 32),
-        exit_x=282,
-        label=f"{label}_bomb",
-    )
+    # Roll flush against bomb block c13 (x>=201), lay 1 bomb, step slightly left
+    # to avoid the detonation bounce, then roll grounded at full 3.28 px/f morph
+    # speed the exact frame c13 opens.
+    c13_addr = _tile_addr(5, 13, 32)
+    env = getattr(session, "env", None)
+    if env is not None:
+        if session.state.pose not in (29, 30, 31, 49, 50, 55, 56, 65, 121, 122):
+            ensure_morph(session)
+        for _ in range(12):
+            if session.state.samus_x >= 201:
+                break
+            hold(session, 1, "RIGHT", reason=f"{label}_bomb_flush")
+        hold(session, 1, "RIGHT", "X", reason=f"{label}_bomb_lay")
+        for _ in range(7):
+            if session.state.samus_x <= 185:
+                break
+            hold(session, 1, "LEFT", reason=f"{label}_bomb_back")
+        for _ in range(44):
+            ram = env.data.memory.blocks[0x7E0000]
+            if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0:
+                break
+            hold(session, 1, reason=f"{label}_bomb_fuse")
+        for _ in range(55):
+            ram = env.data.memory.blocks[0x7E0000]
+            if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0 and session.state.samus_x >= 285:
+                break
+            hold(session, 1, "RIGHT", reason=f"{label}_bomb_roll")
+        ram = env.data.memory.blocks[0x7E0000]
+        if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) != 0 or session.state.samus_x < 282:
+            bomb_block_and_roll(
+                session,
+                direction="RIGHT",
+                tile_addr=c13_addr,
+                exit_x=282,
+                label=f"{label}_bomb_fb",
+            )
+    else:
+        bomb_block_and_roll(
+            session,
+            direction="RIGHT",
+            tile_addr=c13_addr,
+            exit_x=282,
+            label=f"{label}_bomb",
+        )
 
     # Leg 4c: Drop out of r05 onto the Energy Tank (if present).
-    _low_poses = (29, 30, 31, 39, 40, 41, 42, 49, 50, 61, 62, 65, 121, 122)
-    env = getattr(session, "env", None)
     etank_addr = _tile_addr(8, 23, 32)
     etank_present = (
         bool((int(env.data.memory.blocks[0x7E0000][etank_addr]) | (int(env.data.memory.blocks[0x7E0000][etank_addr + 1]) << 8)) >> 12)
@@ -313,17 +355,18 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
             BeamSpec(
                 room=ROOM_HJ_SHAFT,
                 guide=(here, (315, 100), (345, 135), (372, 137)),
-                chords=("-", "R", "R+B", "U", "U+R", "A", "R+A", "R+B+A", "L"),
+                chords=("-", "R", "R+B", "R+B/R+B+l", "U", "U+R", "A", "R+A", "R+B+A", "L"),
                 goal="energy",
                 goal_items=want_energy,
                 goal_x=(320, 420),
                 goal_y=(80, 175),
                 chunk=2,
-                width=160,
-                per_cell=24,
-                speed_weight=12.0,
+                width=180,
+                per_cell=26,
+                speed_weight=16.0,
                 tube=64.0,
                 max_frames=100,
+                extra_frames=4,
                 smooth=True,
             ),
             label=f"{label}_etank",
@@ -421,9 +464,205 @@ def play_business_hijump_to_cathedral_fast(session: ControllerSession) -> SuperM
 
 
 
+def _prkd_hj_room_sweep(session: ControllerSession, *, label: str) -> SuperMetroidState | None:
+    """Fast 1-jump pillar-break Hi-Jump collect + open-pillar rising door exit.
+
+    Uses read-only fastcore save/restore lookahead (0 RAM writes):
+    1. Arm-pump run left + single spin jump + 1-frame Spazer DOWN+A+X breaking both
+       pillar shot blocks, preserving full horizontal momentum over the pillar and
+       cracking the Chozo orb to collect Hi-Jump in ~89f (before blocks respawn).
+    2. Dismiss the 400f item box holding RIGHT+B while the pillar stays open.
+    3. Hi-Jump cleanly back over the open pillar, unspin + shoot the right door
+       mid-air, and jump rising (pose=25, y<=126) into the door carrying A so R082
+       enters already rising toward the first shaft wall-kick.
+    """
+    from super_metroid.dev.common import make_search_env
+    from super_metroid.routes.controller_common import unmorph
+    from super_metroid.routes.skills.basic_moves import dismiss_item_box
+    from super_metroid.routes.skills.beam import chord
+
+    env = getattr(session, "env", None)
+    if env is None:
+        return None
+    if session.state.pose in (0x1D, 0x1E, 0x1F, 0x31, 0x32, 0x3E, 0x3F, 0x41, 0x42, 0x43, 0x79, 0x7A):
+        unmorph(session)
+    if session.state.selected_item != 0:
+        select_weapon(session, 0)
+
+    pt = _tile_addr(2, 8, 16)
+    pb = _tile_addr(4, 8, 16)
+    orb = _tile_addr(10, 3, 16)
+    door = _tile_addr(6, 14, 16)
+    C = {
+        k: chord(k)
+        for k in (
+            "-", "L", "L+B", "L+B+l", "L+B+A", "A", "L+A", "A+l",
+            "D+A+X", "D+A", "D+X", "D", "L+X", "L+l+X",
+            "R", "R+B", "R+B+l", "R+B+A", "R+X", "B+A", "R+B+X", "l",
+        )
+    }
+
+    senv = make_search_env()
+    try:
+        senv.reset()
+
+        def _u16(addr: int) -> int:
+            ram = senv.data.memory.blocks[0x7E0000]
+            return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+
+        def _step(act) -> None:
+            senv.em.set_button_mask(act, 0)
+            senv.em.step()
+
+        # Phase 1: 1-jump pillar break + momentum-preserving collect (~89f).
+        start = env.em.get_state()
+        best_col: tuple[int, list] | None = None
+        for run_f in range(7, 15):
+            senv.em.set_state(start)
+            senv.data.update_ram()
+            acts = []
+            for _ in range(12):
+                if _u16(0x0AFA) >= 139 and _u16(0x0B36) == 0:
+                    break
+                _step(C["L+B"])
+                acts.append(C["L+B"])
+            for i in range(run_f):
+                a = C["L+B+l"] if (i & 1) else C["L+B"]
+                _step(a)
+                acts.append(a)
+            snap_j = senv.em.get_state()
+            base_len = len(acts)
+            for shot_f in range(17, 23):
+                senv.em.set_state(snap_j)
+                sub = [C["L+B+A"], C["L+B+A"]]
+                for f in range(2, shot_f):
+                    sub.append(
+                        C["A+l"] if f == shot_f - 2 else (C["L+A"] if f == shot_f - 1 else C["A"])
+                    )
+                sub.append(C["D+A+X"])
+                for a in sub:
+                    _step(a)
+                if (_u16(pt) >> 12) != 0 or (_u16(pb) >> 12) != 0:
+                    _step(C["D+X"])
+                    sub.append(C["D+X"])
+                    if (_u16(pt) >> 12) != 0 or (_u16(pb) >> 12) != 0:
+                        continue
+                snap_p = senv.em.get_state()
+                for rel_a in (2, 3, 4, 5):
+                    senv.em.set_state(snap_p)
+                    tail = [C["D+A"]] * rel_a
+                    for a in tail:
+                        _step(a)
+                    for f in range(60):
+                        if best_col and base_len + len(sub) + len(tail) >= best_col[0]:
+                            break
+                        x = _u16(0x0AF6)
+                        y = _u16(0x0AFA)
+                        orb_open = (_u16(orb) >> 12) == 0
+                        if not orb_open and y >= 135 and x <= 84 and (f % 3 == 0):
+                            a = C["L+l+X"] if y < 175 else C["L+X"]
+                        elif x > 74:
+                            a = C["D"] if y < 120 else C["-"]
+                        elif x < 67:
+                            a = C["R"]
+                        elif y >= 180 and not orb_open:
+                            a = C["L+X"] if (f % 2 == 0) else C["-"]
+                        else:
+                            a = C["-"]
+                        _step(a)
+                        tail.append(a)
+                        if _u16(0x09A4) & ITEM_HI_JUMP:
+                            tot = base_len + len(sub) + len(tail)
+                            if best_col is None or tot < best_col[0]:
+                                best_col = (tot, acts + sub + tail)
+                            break
+        if best_col is None:
+            return None
+
+        for a in best_col[1]:
+            session.step(a, f"{label}_collect")
+        if not (session.state.collected_items & ITEM_HI_JUMP):
+            raise RuntimeError(f"{label}: live replay missed Hi-Jump: {session.state}")
+        dismiss_item_box(session, buttons=("RIGHT", "B"), label=label)
+
+        # Phase 2: open-pillar return + rising spin-jump door entry for R082 climb.
+        post_box = env.em.get_state()
+        best_ex: tuple[int, list] | None = None
+        best_any: tuple[int, list] | None = None
+        for er in range(6, 13):
+            senv.em.set_state(post_box)
+            eacts = [C["R+B+l"] if (i & 1) else C["R+B"] for i in range(er)]
+            for a in eacts:
+                _step(a)
+            snap_ej = senv.em.get_state()
+            for ej in range(26, 32):
+                senv.em.set_state(snap_ej)
+                esub = [C["R+B+A"], C["R+B+A"]] + [C["B+A"]] * (ej - 2)
+                for a in esub:
+                    _step(a)
+                if _u16(0x0AF6) < 115 or _u16(0x0AFA) > 80:
+                    continue
+                snap_air = senv.em.get_state()
+                for fall_f in (11, 12, 14, 16, 18, 20):
+                    senv.em.set_state(snap_air)
+                    tail = [C["-"]] * fall_f + [C["l"], C["R+X"], C["R"]]
+                    for a in tail:
+                        _step(a)
+                    snap_land = senv.em.get_state()
+                    for jx in (216, 220, 222, 224, 226, 999):
+                        senv.em.set_state(snap_land)
+                        tail2 = []
+                        for k in range(50):
+                            cap = best_ex[0] if best_ex is not None else 999
+                            if er + ej + len(tail) + len(tail2) >= cap + 4:
+                                break
+                            x = _u16(0x0AF6)
+                            y = _u16(0x0AFA)
+                            if _u16(0x0998) in (9, 10, 11):
+                                tot = er + ej + len(tail) + len(tail2)
+                                seq = eacts + esub + tail + tail2
+                                if _u16(0x0A1C) == 25 and y <= 126:
+                                    if best_ex is None or tot < best_ex[0]:
+                                        best_ex = (tot, seq)
+                                if best_any is None or tot < best_any[0]:
+                                    best_any = (tot, seq)
+                                break
+                            if (_u16(door) >> 12) != 0 and y >= 135 and k % 5 == 0:
+                                a = C["R+B+X"]
+                            elif y >= 139 and x >= jx:
+                                a = C["R+B+A"]
+                            elif y < 139 and x >= jx:
+                                a = C["B+A"]
+                            elif y >= 139:
+                                a = C["R+B+l"] if (k & 1) else C["R+B"]
+                            else:
+                                a = C["R+B"]
+                            _step(a)
+                            tail2.append(a)
+        chosen = best_ex or best_any
+        if chosen is None:
+            return play_hj_room_to_shaft_fast(session)
+        for a in chosen[1]:
+            session.step(a, f"{label}_exit")
+        carry = ("A",) if best_ex is not None else ("RIGHT", "B")
+        for _ in range(260):
+            st = session.state
+            if st.room_id == ROOM_HJ_SHAFT and st.game_state == 8:
+                return st
+            hold(session, 1, *carry, reason=f"{label}_door_carry")
+        return wait_ordinary_room(session, ROOM_HJ_SHAFT, settle_frames=120, label=label)
+    finally:
+        senv.close()
+
+
 def play_prkd_hj_room_to_shaft(session: ControllerSession) -> SuperMetroidState:
     """PRKD row 81, one leg: collect Hi-Jump Boots, then leave over the pillar."""
     from super_metroid.routes.kpdr.kraid.collect_hijump import play_hj_room_collect_fast
 
+    label = "prkd_hj_room_to_shaft"
+    require_room(session, ROOM_HJ, label)
+    res = _prkd_hj_room_sweep(session, label=label)
+    if res is not None:
+        return res
     play_hj_room_collect_fast(session)
     return play_hj_room_to_shaft_fast(session)

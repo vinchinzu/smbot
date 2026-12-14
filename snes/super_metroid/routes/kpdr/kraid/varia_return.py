@@ -401,92 +401,153 @@ def play_prkd_warehouse_to_zeela(session: ControllerSession) -> SuperMetroidStat
 
 
 def play_prkd_zeela_to_kihunter(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 138 (0xA471 -> 0xA4DA): 0-ammo down-shot + c6 chute drop + 1-bomb mockball + ceiling door."""
+    """PRKD Row 138 (0xA471 -> 0xA4DA): beam chute drop, 1-bomb mockball run-up, 1-jump ceiling door."""
     from super_metroid.routes.controller_common import (
         ensure_beam_ready,
         is_morph,
-        moonwalk_steer,
         morph_pose_confirmed,
         read_room_tile_type,
     )
     from super_metroid.routes.kpdr.rooms import ROOM_WAREHOUSE_KIHUNTER, ROOM_ZEELA
-    from super_metroid.routes.skills.beam import play_door_leg
+    from super_metroid.routes.skills.beam import play_door_leg, with_pumps
+    from super_metroid.routes.skills.race import RolloutSession
 
     label = "prkd_zeela_to_kihunter"
     env = session.env
     require_room(session, ROOM_ZEELA, label)
     ensure_beam_ready(session, label=label)
 
-    # 1. Break r10 c2 (and clear any Zeela frozen underneath) with Wave+Ice+Spazer down-shots, drop to y>=184.
-    for f in range(110):
-        st = session.state
-        if st.samus_y >= 184:
-            break
-        if read_room_tile_type(env, 10, 2) == 0 and st.vertical_direction != 0:
-            btn = ("RIGHT",) if st.samus_x < 40 else (("LEFT",) if st.samus_x > 41 else ())
-            hold(session, 1, *btn, "DOWN", *(("X",) if f % 4 == 0 else ()), reason=f"{label}_d1")
-        elif st.vertical_direction == 0:
-            if not (38 <= st.samus_x <= 41):
-                hold(session, 1, *moonwalk_steer(st, 39, tol=1, dash=False), reason=f"{label}_a1")
-            else:
-                hold(session, 1, "A", reason=f"{label}_h1")
-        else:
-            btn = ("LEFT",) if st.samus_x > 42 else (("RIGHT",) if st.samus_x < 38 else ())
-            hold(session, 1, *btn, "DOWN", *(("X",) if f % 3 == 0 else ()), reason=f"{label}_s1")
+    # 1. Beam-search the fastest 0-damage drop through (r10, c2) -> c6 chute -> bottom floor beside (r25, c6).
+    b10 = _door_tile(10, 2, 32)
+    st0 = session.state
+    drop_spec = BeamSpec(
+        room=ROOM_ZEELA,
+        guide=((st0.samus_x, st0.samus_y), (40, 215), (105, 225), (105, 295), (84, 385), (86, 409)),
+        chords=("-", "L", "R", "A", "D", "D+X", "R+B", "L+B", "R+D", "L+D", "D+A", "L+D+X", "R+D+X", "R+A", "L+A"),
+        goal="region",
+        goal_x=(82, 92),
+        goal_y=(402, 414),
+        chunk=2,
+        width=180,
+        per_cell=18,
+        tube=96.0,
+        speed_weight=8.0,
+        watch=((b10, 0x1000),),
+        reward=((b10, 0x1000, 0, 140.0),),
+        no_damage=True,
+        max_frames=165,
+    )
+    play_beam(session, drop_spec, label=f"{label}_drop")
 
-    # 2. Morph into col 6 (x=104), drop to y~285, then hold LEFT down c4..5 straight to bottom floor (y>=390).
-    for f in range(180):
-        st = session.state
-        if st.samus_y >= 390:
-            break
-        if not is_morph(st.pose):
-            hold(session, 1, *(("DOWN",) if f % 3 < 2 else ()), reason=f"{label}_m1")
-        elif st.samus_y < 285:
-            btn = ("RIGHT",) if st.samus_x < 104 else (("LEFT",) if st.samus_x > 107 else ())
-            hold(session, 1, *btn, reason=f"{label}_c6")
-        else:
-            if st.samus_y >= 340 and st.vertical_direction == 0 and f % 52 == 0:
-                hold(session, 2, "LEFT", "X", reason=f"{label}_b22")
-            else:
-                hold(session, 1, "LEFT", reason=f"{label}_dl")
-
-    # 3. Roll beside r25 c6 (x>=86) and lay 1 bomb; immediately beam-search mockball east + ceiling door!
+    # 2. Lay 1 bomb beside (r25, c6) and unmorph/run left for the mockball runway while the fuse burns.
     if not is_morph(session.state.pose):
         morph_pose_confirmed(session, label=f"{label}_m2")
     if read_room_tile_type(env, 25, 6) != 0:
-        for _ in range(30):
-            if session.state.samus_x >= 86:
+        for _ in range(15):
+            if session.state.samus_x >= 85:
                 break
             hold(session, 1, "RIGHT", reason=f"{label}_to_c5")
         hold(session, 2, "RIGHT", "X", reason=f"{label}_bomb_c6")
+        for f in range(45):
+            st = session.state
+            if not is_morph(st.pose) and st.pose not in (39, 40, 55, 56, 61, 62) and st.samus_x <= 42:
+                break
+            btns = ["LEFT", "B"]
+            if (is_morph(st.pose) or st.pose in (39, 40, 55, 56, 61, 62)) and f % 2 == 0:
+                btns.append("UP")
+            hold(session, 1, *btns, reason=f"{label}_runup")
 
+        # 3. Local lookahead for the fastest mockball/roll east through exploding (r25, c6) to x>=355.
+        snap_ru = env.em.get_state()
+        best_mb: tuple[int, tuple[int, int, int]] | None = None
+        for wait0 in (0, 2, 4, 6, 8):
+            for run_f in (14, 16, 18, 20):
+                for d_hold in (2, 3, 4):
+                    env.em.set_state(snap_ru)
+                    env.data.update_ram()
+                    probe = RolloutSession(env)
+                    if wait0:
+                        hold(probe, wait0, reason="p_w")
+                    hold(probe, run_f, "RIGHT", "B", reason="p_r")
+                    hold(probe, 1, "RIGHT", "B", "A", reason="p_j")
+                    hold(probe, d_hold, "DOWN", reason="p_d")
+                    hold(probe, 1, "A", reason="p_a")
+                    hold(probe, 1, "DOWN", "RIGHT", reason="p_m")
+                    for k in range(95):
+                        pst = probe.state
+                        if pst.samus_x >= 355:
+                            if best_mb is None or probe.frame < best_mb[0]:
+                                best_mb = (probe.frame, (wait0, run_f, d_hold))
+                            break
+                        if pst.vertical_direction == 0 and not is_morph(pst.pose) and k > 10:
+                            break
+                        hold(probe, 1, "RIGHT", reason="p_roll")
+        env.em.set_state(snap_ru)
+        env.data.update_ram()
+        if best_mb is not None:
+            wait0, run_f, d_hold = best_mb[1]
+            if wait0:
+                hold(session, wait0, reason=f"{label}_mb_w")
+            hold(session, run_f, "RIGHT", "B", reason=f"{label}_mb_r")
+            hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_mb_j")
+            hold(session, d_hold, "DOWN", reason=f"{label}_mb_d")
+            hold(session, 1, "A", reason=f"{label}_mb_a")
+            hold(session, 1, "DOWN", "RIGHT", reason=f"{label}_mb_m")
+            for _ in range(95):
+                if session.state.samus_x >= 355:
+                    break
+                hold(session, 1, "RIGHT", reason=f"{label}_mb_roll")
+
+    # 4. Fast beam climb straight up through the ceiling door (also handles fallback if mockball skipped).
     st = session.state
     b6 = _door_tile(25, 6, 32)
     cap = _door_tile(19, 23, 32)
-    door_spec = BeamSpec(
-        room=ROOM_ZEELA,
-        guide=((st.samus_x, st.samus_y), (120, 409), (260, 409), (394, 405), (398, 345), (400, 275)),
-        chords=(
-            "-", "L", "R", "A", "U", "D", "R+B", "R+B+A",
-            "D+A", "R+D+A", "R+B+D+A", "U+X", "R+U+X", "U+A", "U+A+X", "R+A", "L+A",
-        ),
-        goal="door",
-        goal_x=(368, 432),
-        goal_y=(240, 310),
-        chunk=3,
-        width=160,
-        per_cell=16,
-        jobs=24,
-        tube=140.0,
-        watch=((b6, 0x1000), (cap, 0x1000)),
-        reward=((b6, 0x1000, 0, 140.0), (cap, 0x1000, 0, 280.0)),
-        max_drop=64,
-        miss_cost=12.0,
-        footing_quota=0.2,
-        no_damage=True,
-        max_frames=300,
-    )
-    return play_door_leg(session, (door_spec,), ROOM_WAREHOUSE_KIHUNTER, label=f"{label}_door", keep=3)
+    if st.samus_x >= 340:
+        door_spec = BeamSpec(
+            room=ROOM_ZEELA,
+            guide=((st.samus_x, st.samus_y), (398, 405), (400, 330), (400, 275)),
+            chords=(
+                "-", "L", "R", "A", "U", "U+X", "U+A", "U+A+X",
+                "R+U+X", "R+A", "L+A", "R+B", "R+B+A", "r+X", "r+A+X",
+            ),
+            goal="door",
+            goal_x=(368, 432),
+            goal_y=(240, 310),
+            chunk=2,
+            width=160,
+            per_cell=20,
+            tube=120.0,
+            speed_weight=8.0,
+            watch=((cap, 0x1000),),
+            reward=((cap, 0x1000, 8, 220.0), (cap, 0x1000, 0, 380.0)),
+            no_damage=True,
+            max_frames=95,
+        )
+    else:
+        door_spec = BeamSpec(
+            room=ROOM_ZEELA,
+            guide=((st.samus_x, st.samus_y), (120, 409), (260, 409), (394, 405), (398, 345), (400, 275)),
+            chords=with_pumps((
+                "-", "L", "R", "A", "U", "D", "R+B", "R+B+A",
+                "D+A", "R+D+A", "R+B+D+A", "U+X", "R+U+X", "U+A", "U+A+X", "R+A", "L+A",
+            )),
+            goal="door",
+            goal_x=(368, 432),
+            goal_y=(240, 310),
+            chunk=2,
+            width=180,
+            per_cell=18,
+            tube=140.0,
+            speed_weight=12.0,
+            watch=((b6, 0x1000), (cap, 0x1000)),
+            reward=((b6, 0x1000, 0, 140.0), (cap, 0x1000, 8, 180.0), (cap, 0x1000, 0, 320.0)),
+            max_drop=64,
+            miss_cost=12.0,
+            footing_quota=0.2,
+            no_damage=True,
+            max_frames=240,
+        )
+    return play_door_leg(session, (door_spec,), ROOM_WAREHOUSE_KIHUNTER, label=f"{label}_door", keep=5)
 
 
 def play_prkd_kihunter_to_baby_kraid(session: ControllerSession) -> SuperMetroidState:
@@ -835,7 +896,7 @@ def play_prkd_kihunter_return(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_zeela_return(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 148 (0xA471 -> 0xA6A1): mockball west to r25 c6, bomb, climb directly to Warehouse door."""
+    """PRKD Row 148 (0xA471 -> 0xA6A1): fast roll west to r25 c6, bomb, tight climb to Warehouse door."""
     from super_metroid.routes.controller_common import is_morph, read_room_tile_type
     from super_metroid.routes.skills.beam import play_door_leg
 
@@ -844,38 +905,36 @@ def play_prkd_zeela_return(session: ControllerSession) -> SuperMetroidState:
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
 
-    # 1. Mockball / fast-roll west through the 1-tile tunnel (r25) to c=7 (x~120) beside bomb block (r25, c6).
+    # 1. Fast-roll west through the 1-tile tunnel (r25) to c=7 (x~120) beside bomb block (r25, c6).
     st = session.state
-    b6 = _door_tile(25, 6, 32)
     west_spec = BeamSpec(
         room=0xA471,
-        guide=((st.samus_x, st.samus_y), (390, 395), (345, 409), (230, 409), (120, 409)),
+        guide=((st.samus_x, st.samus_y), (355, 409), (240, 409), (120, 409)),
         chords=(
-            "-", "L", "R", "A", "D", "L+B", "L+B/L+B+l", "R+B", "L+A", "L+B+A",
-            "D+A", "L+D", "L+D+A", "L+B+D", "L+B+D+A", "L+X", "X",
+            "-", "L", "R", "A", "D", "U", "L+B", "L+B/L+B+l", "L+A", "L+B+A",
+            "D+A", "L+D", "L+D+A", "L+B+D", "L+B+D+A",
         ),
         goal="region",
-        goal_x=(114, 128),
+        goal_x=(114, 126),
         goal_y=(402, 414),
-        watch=((b6, 0x1000), (0x0B42, 1), (0x0A1C, 1)),
-        reward=((b6, 0x1000, 0, 200.0),),
-        speed_weight=16.0,
+        watch=((0x0B42, 1), (0x0B46, 1), (0x0A1C, 1)),
+        speed_weight=28.0,
         chunk=2,
-        width=200,
-        per_cell=20,
-        tube=80.0,
-        max_frames=170,
-        extra_frames=4,
+        width=220,
+        per_cell=24,
+        tube=96.0,
+        max_frames=140,
+        extra_frames=0,
     )
     play_beam(session, west_spec, label=f"{label}_west")
 
     # 2. Lay bomb immediately on frame 0 and push left against (r25, c6) until it breaks.
     if read_room_tile_type(session.env, 25, 6) != 0:
         if not is_morph(session.state.pose):
-            for _ in range(16):
+            for f in range(16):
                 if is_morph(session.state.pose):
                     break
-                hold(session, 1, "DOWN", reason=f"{label}_morph")
+                hold(session, 1, *(("DOWN",) if f % 2 == 0 else ()), reason=f"{label}_morph")
         hold(session, 2, "LEFT", "X", reason=f"{label}_bomb0")
         for f in range(95):
             if read_room_tile_type(session.env, 25, 6) == 0:
@@ -890,39 +949,37 @@ def play_prkd_zeela_return(session: ControllerSession) -> SuperMetroidState:
         room=0xA471,
         guide=(
             (st.samus_x, st.samus_y),
-            (104, 405),
-            (104, 345),
-            (107, 293),
-            (100, 253),
-            (86, 237),
-            (74, 217),
-            (61, 219),
-            (43, 188),
-            (39, 153),
-            (18, 139),
+            (90, 383),
+            (98, 320),
+            (103, 268),
+            (80, 232),
+            (60, 215),
+            (41, 178),
+            (17, 138),
         ),
         chords=(
             "-", "L", "R", "A", "U", "X", "U+L", "U+R",
             "L+A", "R+A", "L+B", "R+B", "L+B+A", "R+B+A",
             "U+X", "U+A", "U+A+X", "L+X", "L+B+X", "L+A+X", "L+B+A+X",
-            "L+U+X", "R+U+X",
+            "L+U+X", "R+U+X", "L+r+X", "L+r+A+X",
         ),
         goal="door",
         goal_x=(0, 48),
         goal_y=(90, 170),
         chunk=2,
-        width=260,
+        width=240,
         per_cell=26,
-        tube=80.0,
-        max_frames=220,
-        extra_frames=4,
-        watch=((shot_blk, 0x1000), (door_cap, 0x1000), (0x0CCE, 1)),
-        reward=((shot_blk, 0x1000, 0, 220.0), (door_cap, 0x1000, 0, 260.0)),
+        tube=96.0,
+        speed_weight=10.0,
+        max_frames=185,
+        extra_frames=0,
+        watch=((shot_blk, 0x1000), (door_cap, 0x1000)),
+        reward=((shot_blk, 0x1000, 0, 260.0), (door_cap, 0x1000, 8, 180.0), (door_cap, 0x1000, 0, 340.0)),
         max_drop=64,
-        miss_cost=25.0,
-        footing_quota=0.25,
+        miss_cost=20.0,
+        footing_quota=0.2,
     )
-    return play_door_leg(session, (spec,), 0xA6A1, label=label, settle_frames=280, keep=6)
+    return play_door_leg(session, (spec,), 0xA6A1, label=label, settle_frames=280, keep=5)
 
 
 def play_prkd_warehouse_east_to_boyon(session: ControllerSession) -> SuperMetroidState:

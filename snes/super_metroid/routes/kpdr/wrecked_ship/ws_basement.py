@@ -624,15 +624,17 @@ def play_ws_basement_fast_entry(
             def _eval_scout(cand_list: list, mf: int) -> bool:
                 nonlocal best_scout
                 for n_f, off, seq, entry_snap, _erng in cand_list:
-                    hit = scout_phantoon_fast_entry(entry_snap, max_frames=mf, width=112, rom_path=resolved_rom)
+                    hit = scout_phantoon_fast_entry(entry_snap, max_frames=mf, width=160, rom_path=resolved_rom)
                     if hit is None:
                         continue
                     kf, ds = hit
                     core_ok = ds[0] >= 4 and ds[1] >= 3 and ds[3] >= 5
                     meets = core_ok and ds[2] >= 140
+                    ideal = meets and kf <= 1_440
                     s_rank = (
                         int(meets),
                         int(core_ok),
+                        int(ds[1] >= 4),
                         int(ds[0] >= 4),
                         int(ds[1] >= 3),
                         int(ds[3] >= 5),
@@ -647,11 +649,11 @@ def play_ws_basement_fast_entry(
                     )
                     if best_scout is None or s_rank > best_scout[0]:
                         best_scout = (s_rank, off, seq, msg)
-                    if meets:
+                    if ideal:
                         return True
-                return False
+                return best_scout is not None and bool(best_scout[0][0])
 
-            if not _eval_scout(fast_cands[:6], 1_460):
+            if not _eval_scout(fast_cands[:3], 1_460):
                 _eval_scout(fast_cands[:2], 1_760)
             if best_scout is not None:
                 _, off, seq, chosen_msg = best_scout

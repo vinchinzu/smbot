@@ -368,40 +368,164 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
                 reward=_shot_rewards(first, 200.0),
                 max_frames=160,
             ), label=f"{label}_entry_kill")
-            play_beam(session, replace(
-                _NOOB_ENTRY,
-                guide=((155, 171), (195, 171)),
-                goal="region", goal_x=(120, 235), goal_y=(140, 185),
-                goal_grounded=False,
-                goal_words=((_SUPERS, 1, want1),),
-                chunk=2, width=220, per_cell=22, speed_weight=0.0,
-                watch=((_FRAME, 6), (_SUPERS, 1)),
-                reward=((_SUPERS, 1, want1, 600.0),),
-                max_frames=120,
-            ), label=f"{label}_entry_pickup")
-            play_beam(session, replace(
-                _NOOB_ENTRY,
-                guide=((session.state.samus_x, session.state.samus_y), (226, 171), (240, 100), (290, 75)),
-                chords=("R+B", "R+B/R+B+l", "R", "R+B+A", "R+A", "A", "L", "L+B", "-"),
-                goal_x=(260, 335), goal_y=(60, 80), goal_grounded=True,
-                chunk=2, width=220, per_cell=22, speed_weight=8.0,
-                max_frames=120,
-            ), label=f"{label}_entry_mount")
+            env_m = getattr(session, "env", None)
+            did_fast_mount = False
+            if env_m is not None:
+                import numpy as np
+                from super_metroid.routes.skills.race import RolloutSession
+
+                class _FastCap(RolloutSession):
+                    def __init__(self, e: object) -> None:
+                        super().__init__(e)
+                        self.actions: list[np.ndarray] = []
+
+                    def step(self, action: np.ndarray, reason: str = "") -> Any:
+                        self.actions.append(np.asarray(action, dtype=np.int8).copy())
+                        return super().step(action, reason)
+
+                snap_k1 = env_m.em.get_state()
+                e_m0 = int(session.state.health)
+                best_m: tuple[int, list[np.ndarray]] | None = None
+                try:
+                    for back_f in (10, 8, 12, 14, 6):
+                        for j_x in (165, 170, 175, 180):
+                            for j_h in (26, 24):
+                                env_m.em.set_state(snap_k1)
+                                env_m.data.update_ram()
+                                mc = _FastCap(env_m)
+                                hold(mc, back_f, "LEFT", "B", reason=f"{label}_m_bk")
+                                got_s, jumped = False, 0
+                                for t in range(72):
+                                    if best_m is not None and len(mc.actions) >= best_m[0]:
+                                        break
+                                    stm = mc.state
+                                    if stm.health < e_m0:
+                                        break
+                                    if stm.super_missiles >= want1:
+                                        got_s = True
+                                    if got_s and stm.samus_x >= 258 and stm.samus_y <= 78 and stm.vertical_direction == 0:
+                                        best_m = (len(mc.actions), mc.actions)
+                                        break
+                                    if jumped > 0:
+                                        jumped -= 1
+                                        hold(mc, 1, "RIGHT", "B", "A", reason=f"{label}_m_j")
+                                    elif got_s and stm.samus_x >= j_x and stm.vertical_direction == 0:
+                                        jumped = j_h - 1
+                                        hold(mc, 1, "RIGHT", "B", "A", reason=f"{label}_m_j0")
+                                    else:
+                                        hold(
+                                            mc, 1, "RIGHT", "B",
+                                            *(("L",) if (t % 2 == 0 and stm.vertical_direction == 0) else ()),
+                                            reason=f"{label}_m_r",
+                                        )
+                finally:
+                    env_m.em.set_state(snap_k1)
+                    env_m.data.update_ram()
+                if best_m is not None:
+                    for act in best_m[1]:
+                        session.step(act, f"{label}_fast_mount")
+                    did_fast_mount = True
+            if not did_fast_mount:
+                play_beam(session, replace(
+                    _NOOB_ENTRY,
+                    guide=((155, 171), (195, 171)),
+                    goal="region", goal_x=(120, 235), goal_y=(140, 185),
+                    goal_grounded=False,
+                    goal_words=((_SUPERS, 1, want1),),
+                    chunk=2, width=220, per_cell=22, speed_weight=0.0,
+                    watch=((_FRAME, 6), (_SUPERS, 1)),
+                    reward=((_SUPERS, 1, want1, 600.0),),
+                    max_frames=120,
+                ), label=f"{label}_entry_pickup")
+                st_m = session.state
+                play_beam(session, replace(
+                    _NOOB_ENTRY,
+                    guide=((st_m.samus_x, st_m.samus_y), (185, 162), (217, 117), (247, 87), (270, 75)),
+                    chords=("R+B", "R+B/R+B+l", "R+B+l/R+B", "R", "R+B+A", "R+A", "A", "R+l", "l", "L", "L+B", "-"),
+                    goal_x=(258, 335), goal_y=(62, 78), goal_grounded=False,
+                    chunk=2, width=260, per_cell=26, tube=110.0, speed_weight=8.0,
+                    max_frames=90,
+                ), label=f"{label}_entry_mount")
         else:
             play_beam(session, _NOOB_ENTRY, label=f"{label}_entry")
         if want2 > int(session.state.super_missiles):
             kill = ((_hp_word(last), 10),)
-            play_beam(session, replace(
-                _NOOB_EXIT_KILL,
-                guide=((session.state.samus_x, session.state.samus_y), (1150, 75), (1230, 171), (1392, 171), (1462, 139)),
-                chords=(
-                    "R+B", "R+B/R+B+l", "R+B+l/R+B", "R", "R+B+X", "R+X", "X",
-                    "D", "D+X", "R+B+A", "R+A", "A", "L", "L+X", "-",
-                ),
-                goal_words=((0x0F78 + 0x40 * last, 1, 0),),
-                chunk=2, width=320, per_cell=28, speed_weight=8.0, max_frames=380,
-                watch=((_CHARGE, 8), *kill, *_SHOTS), reward=_shot_rewards(last, 200.0),
-            ), label=f"{label}_kill")
+            # Fast bridge arm-pump + Charge Beam one-shot on Cacatac #2 when Charge Beam is equipped.
+            env = getattr(session, "env", None)
+            did_fast_kill = False
+            if env is not None and (int(session.state.equipped_beams) & 0x1000) and session.state.samus_y <= 82:
+                import numpy as np
+                from super_metroid.routes.skills.race import RolloutSession
+
+                class _BrCap(RolloutSession):
+                    def __init__(self, e: object) -> None:
+                        super().__init__(e)
+                        self.actions: list[np.ndarray] = []
+
+                    def step(self, action: np.ndarray, reason: str = "") -> Any:
+                        self.actions.append(np.asarray(action, dtype=np.int8).copy())
+                        return super().step(action, reason)
+
+                snap_br = env.em.get_state()
+                e_br0 = int(session.state.health)
+                best_br: tuple[int, list[np.ndarray]] | None = None
+                try:
+                    bcap = _BrCap(env)
+                    for bf in range(245):
+                        stb = bcap.state
+                        if stb.samus_y > 95 and stb.samus_x < 1120:
+                            break
+                        if stb.samus_x >= 1230 and read_wram_u16(env, _CHARGE) >= 60:
+                            break
+                        if stb.samus_x >= 1000:
+                            hold(bcap, 1, "RIGHT", "B", "X", reason=f"{label}_br_chg")
+                        elif stb.vertical_direction == 0 and bf % 2 == 0:
+                            hold(bcap, 1, "RIGHT", "B", "L", reason=f"{label}_br_pump")
+                        else:
+                            hold(bcap, 1, "RIGHT", "B", reason=f"{label}_br_run")
+                    if bcap.state.samus_x >= 1220 and bcap.state.health >= e_br0 and read_wram_u16(env, _CHARGE) >= 60:
+                        prefix_acts = list(bcap.actions)
+                        snap_drop = env.em.get_state()
+                        for rel_delay in range(0, 26, 2):
+                            for mode in ("L", "DOWN"):
+                                env.em.set_state(snap_drop)
+                                env.data.update_ram()
+                                rc = _BrCap(env)
+                                for _ in range(rel_delay):
+                                    hold(rc, 1, "RIGHT", "B", "X", reason=f"{label}_br_hold")
+                                if mode == "L":
+                                    hold(rc, 1, "RIGHT", "B", "L", reason=f"{label}_br_rel")
+                                else:
+                                    hold(rc, 2, "DOWN", "X", reason=f"{label}_br_cr")
+                                    hold(rc, 1, "DOWN", reason=f"{label}_br_rel")
+                                for _ in range(30):
+                                    if best_br is not None and len(prefix_acts) + len(rc.actions) >= best_br[0]:
+                                        break
+                                    if rc.state.health < e_br0:
+                                        break
+                                    if read_wram_u16(env, 0x0F78 + 0x40 * last) == 0:
+                                        best_br = (len(prefix_acts) + len(rc.actions), prefix_acts + rc.actions)
+                                        break
+                                    hold(rc, 1, "RIGHT", "B", reason=f"{label}_br_fly")
+                finally:
+                    env.em.set_state(snap_br)
+                    env.data.update_ram()
+                if best_br is not None:
+                    for act in best_br[1]:
+                        session.step(act, f"{label}_fast_kill")
+                    did_fast_kill = True
+            if not did_fast_kill:
+                play_beam(session, replace(
+                    _NOOB_EXIT_KILL,
+                    guide=((session.state.samus_x, session.state.samus_y), (1150, 75), (1240, 130), (1345, 171), (1395, 171)),
+                    chords=(
+                        "R+B", "R+B/R+B+l", "R+B+l/R+B", "R", "R+B+X", "R+X", "X",
+                        "D", "D+X", "R+B+A", "R+B+A+X", "R+A", "R+A+X", "A", "L", "L+X", "-",
+                    ),
+                    goal_words=((0x0F78 + 0x40 * last, 1, 0),),
+                    chunk=2, width=360, per_cell=30, speed_weight=10.0, max_frames=360,
+                    watch=((_CHARGE, 8), *kill, *_SHOTS), reward=_shot_rewards(last, 220.0),
+                ), label=f"{label}_kill")
             env = getattr(session, "env", None)
             if env is not None and int(session.state.super_missiles) >= 1:
                 snap_k2 = env.em.get_state()
@@ -421,40 +545,42 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
                     cap = _Cap(env)
                     kill_x = int(cap.state.samus_x)
                     s_want = int(cap.state.super_missiles)
-                    for _ in range(8):
-                        if cap.state.selected_item == 2:
+                    for _ in range(18):
+                        st_a = cap.state
+                        if st_a.selected_item == 2 and st_a.samus_x >= 1375:
                             break
-                        hold(cap, 1, "SELECT", reason=f"{label}_pre_sel")
-                        if cap.state.selected_item == 2:
-                            break
-                        hold(cap, 1, reason=f"{label}_pre_sel_g")
-                    for f in range(25):
+                        if st_a.selected_item != 2:
+                            hold(cap, 1, "RIGHT", "B", "SELECT", reason=f"{label}_pre_sel")
+                            if cap.state.selected_item != 2 or cap.state.samus_x < 1375:
+                                hold(cap, 1, "RIGHT", "B", reason=f"{label}_pre_sel_g")
+                        else:
+                            hold(cap, 1, "RIGHT", "B", reason=f"{label}_pre_app")
+                    for f in range(28):
                         st_p = cap.state
                         if st_p.super_missiles < s_want:
                             break
-                        if st_p.samus_y <= 145:
-                            hold(cap, 1, "RIGHT", "X" if f % 2 == 0 else "B", reason=f"{label}_pre_super")
+                        if st_p.samus_y <= 146:
+                            hold(cap, 1, "RIGHT", "A", "X" if f % 2 == 0 else "B", reason=f"{label}_pre_super")
                         else:
                             hold(cap, 1, "A", reason=f"{label}_pre_hop")
                     if cap.state.super_missiles < s_want:
-                        hold(cap, 1, "Y", reason=f"{label}_pre_cancel")
+                        hold(cap, 1, "RIGHT", "B", "Y", reason=f"{label}_pre_cancel")
                         st2 = cap.state
-                        drop_x = min(kill_x, int(st2.samus_x))
                         leg_door = BeamSpec(
                             room=ROOM_NOOB,
-                            guide=((st2.samus_x, st2.samus_y), (drop_x, 171), (1415, 171), (1468, 139), (1522, 139)),
-                            chords=("R+B", "R+B/R+B+l", "R+B+A", "R+A", "R", "L+B", "L", "L+A", "A", "-"),
+                            guide=((st2.samus_x, st2.samus_y), (1395, 171), (1440, 128), (1475, 139), (1522, 139)),
+                            chords=("R+B", "R+B/R+B+l", "R+B+l/R+B", "R+B+A", "R+A", "R", "L+B", "L", "L+A", "A", "-"),
                             goal="door",
                             goal_x=(1495, 1536),
                             goal_y=(115, 155),
                             goal_words=((_SUPERS, 1, s_want),),
                             chunk=2,
-                            width=300,
+                            width=320,
                             per_cell=30,
-                            tube=110.0,
-                            speed_weight=0.0,
+                            tube=115.0,
+                            speed_weight=8.0,
                             energy_weight=40.0,
-                            max_frames=120,
+                            max_frames=100,
                             extra_frames=6,
                             watch=((_FRAME, 4), (_SUPERS, 1)),
                             reward=((_SUPERS, 1, s_want, 1200.0),),

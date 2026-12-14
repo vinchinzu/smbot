@@ -267,12 +267,13 @@ def play_tourian_first_room_direct(session: ControllerSession) -> SuperMetroidSt
                 btns = ("RIGHT", "B") if x < 78 else ("LEFT", "B")
             hold(session, 1, *btns, reason=f"{label}_acid_rec")
             continue
-        if k in (23, 25):
+        if k in (20, 22):
             hold(session, 1, "DOWN", reason=f"{label}_morph")
-        elif k == 24:
+        elif k == 21:
             hold(session, 1, reason=f"{label}_morph_gap")
         elif y <= 698:
-            hold(session, 1, "LEFT", "B", reason=f"{label}_step_off")
+            pump_e = st.vertical_direction == 0 and (k % 2 == 0)
+            hold(session, 1, "LEFT", "B", *(("L",) if pump_e else ()), reason=f"{label}_step_off")
         elif y < 785:
             if x < 115:
                 hold(session, 1, "RIGHT", "B", reason=f"{label}_r49_r")
@@ -280,7 +281,7 @@ def play_tourian_first_room_direct(session: ControllerSession) -> SuperMetroidSt
                 hold(session, 1, "LEFT", reason=f"{label}_r49_l")
             else:
                 hold(session, 1, reason=f"{label}_r49_c")
-        elif y < 875:
+        elif y < 872:
             if x < 130:
                 hold(session, 1, "RIGHT", "B", reason=f"{label}_r53_r")
             else:
@@ -288,13 +289,14 @@ def play_tourian_first_room_direct(session: ControllerSession) -> SuperMetroidSt
         elif is_morph(st.pose) or st.pose in CROUCH_POSES:
             hold(session, 1, "UP", "LEFT", reason=f"{label}_unmorph")
         else:
-            shoot = (k % 4 == 1) and y >= 870 and x <= 145
+            shoot = (k % 3 == 1) and y >= 870 and (x >= 112 or x <= 62)
             hop = (st.vertical_direction == 0 and 60 <= x <= 114) or (
-                st.vertical_direction == 1 and y > 872
+                st.vertical_direction == 1 and y > 880
             )
+            pump = (not hop) and (not shoot) and st.vertical_direction == 0 and (k % 2 == 0)
             hold(
                 session, 1, "LEFT", "B",
-                *(("A",) if hop else ()), *(("X",) if shoot else ()),
+                *(("A",) if hop else ()), *(("X",) if shoot else ()), *(("L",) if pump else ()),
                 reason=f"{label}_door",
             )
     raise TimeoutError(f"{label}: Metroid Room 1 door missed: {session.state}")
@@ -1093,18 +1095,18 @@ def _play_prkd_landing_site_fast_skip(session: ControllerSession, label: str) ->
                 continue
         else:
             wall_stall = 0
-        # Fire Wave shot at x<=650 so the Parlor hatch opens before arrival, carrying vx=7, sb=True into R179.
-        shoot = ((not fired_door) and st.samus_x <= 650) or (
-            st.samus_x <= 650 and (f % 16 == 0)
-        ) or (
-            st.samus_x <= 48 and st.velocity_x == 0 and (f % 8 == 1)
+        # Fire Wave shot across the x=430..620 mound (y=1195) so the Parlor hatch opens before
+        # arrival while carrying vx=7, sb=True straight into R179.
+        shoot = (st.samus_x <= 620 and (f % 4 == 0)) or (
+            st.samus_x <= 48 and st.velocity_x == 0 and (f % 6 == 1)
         )
         if shoot:
             fired_door = True
-        # Only arm-pump once past the east x=2024..1877 slope/speed-wall stretch so slopes never kill sb.
+        # Arm-pump only on flat stretches (avoiding the x=1100..1420 Gunship slope where pumping
+        # launches Samus into a non-spin fall and kills Speed Booster at x=1151).
         pump = (
             st.speed_boosting
-            and 650 < st.samus_x < 1850
+            and (1420 < st.samus_x < 1850 or 650 < st.samus_x < 1100)
             and (f % 2 == 0)
             and st.vertical_direction == 0
             and not shoot
@@ -1239,7 +1241,7 @@ _PRKD_PARLOR_EXIT_CHORDS = (
 
 
 def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 179: Parlor (0x92FD -> 0x990D) 1-leg blue-speed blast through c15, with 2-leg bomb fallback."""
+    """PRKD Row 179: Parlor (0x92FD -> 0x990D) fast upper crossing, tight c15 bomb, and pre-shot door exit."""
     from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     label = "prkd_parlor_to_terminator"
@@ -1247,42 +1249,9 @@ def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidSt
     ensure_beam_ready(session, label=label)
     env = session.env
     st0 = session.state
+    parlor_west_cap = 0x10002 + 2 * (6 * 80 + 1)  # 0x103C4
 
-    # 0. When entering with carried Speed Booster from R178, blast straight through c15 at blue speed
-    # in a single searched leg (~173f play = 346f total, -126f vs bomb wait!).
-    if st0.speed_boosting:
-        try:
-            one_leg_chords = with_pumps((
-                "-", "L", "R", "A", "L+A", "L+B", "L+A+B", "D", "L+D", "D+A", "L+D+A",
-                "U", "L+U", "L+X", "L+B+X", "L+A+B+X",
-            ))
-            one_leg = BeamSpec(
-                room=ROOM_PARLOR,
-                guide=(
-                    (st0.samus_x, st0.samus_y), (1120, 110), (960, 86), (760, 118),
-                    (540, 118), (360, 125), (255, 145), (150, 139), (16, 139),
-                ),
-                chords=one_leg_chords,
-                goal="door",
-                goal_x=(-16, 36),
-                goal_y=(90, 175),
-                chunk=3,
-                width=220,
-                per_cell=34,
-                tube=115.0,
-                max_frames=195,
-                no_damage=True,
-                watch=((0x105C0, 4096),),
-                reward=((0x105C0, 4096, 0, 250.0),),
-                smooth=True,
-            )
-            play_beam(session, one_leg, label=f"{label}_1leg")
-            return wait_ordinary_room(session, ROOM_TERMINATOR, settle_frames=320, label=label)
-        except (RuntimeError, TimeoutError):
-            pass
-
-    # 1. Fallback (e.g. vx=0 offset entry): cross upper Parlor onto c17..18 ledge, bomb c15, exit west.
-    st0 = session.state
+    # 1. Cross upper Parlor over c56..63 rock hump onto the c17..18 ledge (x=266..284, y=147..158).
     try:
         play_beam(
             session,
@@ -1326,7 +1295,7 @@ def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidSt
             ),
             label=f"{label}_cross_fb",
         )
-    # 2. If r09 c15 bomb wall is intact: lay 1 bomb at x<=279, dodge right onto c18 (x=290), and roll through.
+    # 2. If r09 c15 bomb wall is intact: lay 1 bomb at x<=279, dodge right onto c18 (x=288), and roll through on break.
     if read_room_tile_type(env, 9, 15) != 0 or read_room_tile_type(env, 7, 15) != 0:
         if not is_morph(session.state.pose):
             hold(session, 1, reason=f"{label}_brake")
@@ -1351,7 +1320,7 @@ def play_prkd_parlor_to_terminator(session: ControllerSession) -> SuperMetroidSt
                 hold(session, 1, "RIGHT", reason=f"{label}_dodge_c15")
             else:
                 hold(session, 1, reason=f"{label}_wait_c15")
-    # 3. Fast unmorph-in-motion + arm-pumped door beam straight into Terminator (0x990D).
+    # 3. Fast unmorph-in-motion + arm-pumped pre-shot door beam straight into Terminator (0x990D) grounded.
     st1 = session.state
     try:
         door_spec = BeamSpec(

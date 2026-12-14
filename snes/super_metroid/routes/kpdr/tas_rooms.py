@@ -225,9 +225,12 @@ def play_baby_kraid_return_tas(session: ControllerSession) -> object:
         raise RuntimeError(f"{label} requires room 0x{BABY_RETURN.room:04X}, in 0x{session.state.room_id:04X}")
     ref = TasRoom.load(BABY_RETURN.room, TAS_SLICE_DIR / BABY_RETURN.slices).sanitized()
     spend = min(BABY_RETURN_MISSILES, session.state.missiles)
+    # With <5 Missiles (e.g. fast 1-cycle Kraid leave), allow spending 1 Super on Mini-Kraid;
+    # Mini-Kraid drops 3 Supers on the exit path so net Super stock still increases.
+    sup_spend = 1 if (session.state.missiles < 5 and session.state.super_missiles >= 2) else 0
     guard = Follow(
         width=BABY_RETURN.width, per_cell=BABY_RETURN.per_cell, max_frames=BABY_RETURN.max_frames,
-        pickups=((0, SUPERS, 0), (0, MISSILES, -spend)),
+        pickups=((0, SUPERS, -sup_spend), (0, MISSILES, -spend)),
     )
     try:
         return play_tas_room(session, ref, (guard,), dest=BABY_RETURN.dest, label=label, join=3)

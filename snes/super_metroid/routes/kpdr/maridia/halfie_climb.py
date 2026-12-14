@@ -131,18 +131,20 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
     # - r32..34 (y=512..544) is open at cols 4..11 (x=64..191)
     # Select the door weapon during the fall so Samus can fire on arrival.
     # Try a fast moonfall off the top ledge when Moonwalk ($09E4) is enabled:
-    # 4 tiny read-only lookahead trials (~0.05s) pick the fastest uncapped drop past y=210.
+    # tiny read-only lookahead (~0.04s) picks the fastest uncapped drop past y=210.
     env = getattr(session, "env", None)
     did_moonfall = False
     if env is not None and hasattr(env, "em") and s0.moonwalk_enabled:
         from retro_harness.actions import buttons as _btns, idle_action as _idle
 
         snap_mf = env.em.get_state()
-        best_mf: tuple[int, int, int] | None = None
-        for wf in (0, 1):
-            for mw in (7, 6):
+        best_mf: tuple[int, int, int, int] | None = None
+        for run_r, wf in ((2, 0), (3, 0), (0, 2), (0, 1), (0, 0)):
+            for mw in range(4, 15):
                 env.em.set_state(snap_mf)
                 env.data.update_ram()
+                for _ in range(run_r):
+                    env.step(_btns("RIGHT", "B"))
                 for _ in range(wf):
                     env.step(_idle())
                 env.step(_btns("LEFT"))
@@ -150,6 +152,7 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
                 for _ in range(mw):
                     env.step(_btns("RIGHT", "X"))
                 env.step(_btns("RIGHT", "A", "X"))
+                found_mw = False
                 for df in range(1, 68):
                     env.step(_idle())
                     ram = env.get_ram()
@@ -157,17 +160,21 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
                     vd = int(ram[0x0B36])
                     if yy >= 210:
                         if vd == 0:
-                            # Prefer mw=7 (farther east off the ledge -> faster bottom door clear).
-                            tot = wf + mw + 3 + df - (10 if mw == 7 else 0)
+                            tot = run_r + wf + mw + 3 + df
                             if best_mf is None or tot < best_mf[0]:
-                                best_mf = (tot, wf, mw)
+                                best_mf = (tot, run_r, wf, mw)
+                            found_mw = True
                         break
                     if vd == 0 and yy == 139 and df > 18:
                         break
+                if found_mw:
+                    break
         env.em.set_state(snap_mf)
         env.data.update_ram()
         if best_mf is not None:
-            _, wf, mw = best_mf
+            _, run_r, wf, mw = best_mf
+            if run_r:
+                hold(session, run_r, "RIGHT", "B", reason=f"{label}_mf_run")
             if wf:
                 hold(session, wf, reason=f"{label}_mf_wait")
             hold(session, 1, "LEFT", reason=f"{label}_mf_turn")
@@ -183,7 +190,7 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
     sel_cool = 0
     for _ in range(260):
         s = session.state
-        if s.samus_y >= 638:
+        if s.samus_y >= 635:
             break
         btns: list[str] = []
         if did_moonfall:
@@ -192,16 +199,16 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
                     btns.append("RIGHT")
                 elif s.samus_x > 100:
                     btns.append("LEFT")
-            elif s.samus_y < 385:
+            elif s.samus_y < 360:
                 if s.samus_x > 82:
                     btns.append("LEFT")
-                elif s.samus_x < 62:
+                elif s.samus_x < 68:
                     btns.append("RIGHT")
             else:
-                if s.samus_x > 84:
-                    btns.append("LEFT")
-                elif s.samus_x < 66:
+                if s.samus_x < 78:
                     btns.append("RIGHT")
+                elif s.samus_x > 94:
+                    btns.append("LEFT")
         elif s.samus_y < 165:
             if s.samus_x < 78:
                 btns.extend(("RIGHT", "B"))
@@ -249,14 +256,14 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
                 break
             eye_open = (
                 read_wram_u16(session.env, _PLM_INSTRUCTIONS + eye_slot) == _DRAYGON_EYE_OPEN
-                and read_wram_u16(session.env, _PLM_TIMERS + eye_slot) >= 10
+                and read_wram_u16(session.env, _PLM_TIMERS + eye_slot) >= 6
             )
             s = session.state
-            if eye_open and 54 <= s.samus_x <= 90 and s.samus_y >= 648 and s.vertical_direction == 0 and s.facing == 4:
+            if eye_open and 45 <= s.samus_x <= 95 and s.samus_y >= 642 and s.facing == 4:
                 break
-            if s.samus_x > 82:
+            if s.samus_x > 70:
                 hold(session, 1, "LEFT", "B", reason=f"{label}_to_eye")
-            elif s.samus_x < 58:
+            elif s.samus_x < 50:
                 hold(session, 1, "RIGHT", reason=f"{label}_eye_space")
             elif s.facing != 4:
                 hold(session, 1, "LEFT", reason=f"{label}_face_eye")
@@ -336,10 +343,16 @@ ETANK_BACK = BeamSpec(
 # the run. The eastern windows are quickest but rarely clear; from the western
 # one the boost is on before Samus reaches them (about a third of its run-ups
 # clear, some 110f slower). All are raced and the fastest clear one is played.
-_SEAT_WINDOWS = ((456, 512), (380, 440), (60, 140))
+_SEAT_TIERS = (
+    ((456, 512), (380, 440)),
+    ((260, 380),),
+    ((60, 140),),
+)
+_SEAT_WINDOWS = tuple(w for tier in _SEAT_TIERS for w in tier)
 _SEAT_PX = 10
 _POSES_PER_SEAT = 2
 _TURN_TAPS = (1, 2, 4)
+_PLANT_FRAMES_FAST = tuple(range(0, 29, 4))
 _PLANT_FRAMES = tuple(range(0, 15, 2))
 # One shot from here: the blue door has to finish opening before a full-speed
 # Samus arrives, and a shot from past about x=1220 is too late.
@@ -392,8 +405,14 @@ def _seats(hits: list[BeamHit]) -> list[BeamHit]:
     return [hit for _spot, poses in sorted(spots.items()) for hit in poses.values()]
 
 
-def _back_spec(window: tuple[int, int]) -> BeamSpec:
-    return replace(ETANK_BACK, goal_x=window, guide=ETANK_BACK.guide + ((window[0] - 36, 155),))
+def _back_spec(window: tuple[int, int], *, energy_weight: float = 2.0, extra_frames: int = 45) -> BeamSpec:
+    return replace(
+        ETANK_BACK,
+        goal_x=window,
+        guide=ETANK_BACK.guide + ((window[0] - 36, 155),),
+        energy_weight=energy_weight,
+        extra_frames=extra_frames,
+    )
 
 
 def play_botwoon_etank_to_halfie(session: ControllerSession) -> SuperMetroidState:
@@ -413,24 +432,42 @@ def play_botwoon_etank_to_halfie(session: ControllerSession) -> SuperMetroidStat
     play_beam(session, replace(ETANK_PICKUP, goal_items=capacity), label=f"{label}_pickup")
     wait_message(session, label=label, held=("LEFT",))
     start = env.em.get_state()
-    seats = [
-        seat
-        for window in _SEAT_WINDOWS
-        for seat in _seats(beam_search(start, _back_spec(window), keep=6000))
-    ]
-    if not seats:
+    job = frames = clears = total_jobs = None
+    for tier_idx, windows in enumerate(_SEAT_TIERS):
+        # On eastern tiers, also allow energy_weight=0.0 seats (taking 15 dmg on walk-back
+        # grants 60f I-frames past the Puyos while at 399 HP, saving ~140f vs western tier).
+        ew_opts = (0.0, 2.0) if tier_idx == 0 else (2.0,)
+        ex_f = 70 if tier_idx == 0 else 45
+        plants = _PLANT_FRAMES_FAST if tier_idx == 0 else _PLANT_FRAMES
+        taps = (1, 2) if tier_idx == 0 else _TURN_TAPS
+        raw_hits: list[BeamHit] = []
+        for window in windows:
+            for ew in ew_opts:
+                raw_hits.extend(
+                    beam_search(start, _back_spec(window, energy_weight=ew, extra_frames=ex_f), keep=3000)
+                )
+        raw_hits.sort(key=lambda h: len(h.actions))
+        seats = _seats(raw_hits)
+        if not seats:
+            continue
+        jobs = [
+            (seat.actions, tap, plant, stutter)
+            for seat in seats
+            for tap in taps
+            for plant in plants
+            for stutter in (False, True)
+        ]
+        try:
+            job, frames, clears = race(session, _run_up, jobs, label=label)
+            total_jobs = len(jobs)
+            break
+        except (RuntimeError, TimeoutError):
+            continue
+    if job is None:
         raise TimeoutError(f"{label}: no way back to the run-up: {session.state}")
-    jobs = [
-        (seat.actions, tap, plant, stutter)
-        for seat in seats
-        for tap in _TURN_TAPS
-        for plant in _PLANT_FRAMES
-        for stutter in (False, True)
-    ]
-    job, frames, clears = race(session, _run_up, jobs, label=label)
     back, tap, plant, stutter = job
     print(
-        f"[{label}] {clears}/{len(jobs)} run-ups reach Halfie boosted; walk back {len(back)}f, "
+        f"[{label}] {clears}/{total_jobs} run-ups reach Halfie boosted; walk back {len(back)}f, "
         f"turn {tap}f, phase wait {plant}f, {'stutter' if stutter else 'plain'} charge, {frames}f",
         flush=True,
     )
@@ -451,13 +488,15 @@ def play_halfie_charge_to_colosseum(session: ControllerSession) -> SuperMetroidS
     require_room(session, ROOM_HALFIE_CLIMB, label)
     if not session.state.speed_boosting:
         return play_halfie_climb_walljump(session)
-    store_x, frames, clears = race(session, _carry_charge_into_colosseum, list(_STORE_XS), label=label)
+    jobs = [(sx, so) for sx in _STORE_XS for so in (3, 5)]
+    best, frames, clears = race(session, _carry_charge_into_colosseum, jobs, label=label)
+    store_x, shoot_off = best
     print(
-        f"[{label}] {clears}/{len(_STORE_XS)} crouch spots reach the Colosseum; "
-        f"x={store_x}, {frames}f",
+        f"[{label}] {clears}/{len(jobs)} crouch spots reach the Colosseum; "
+        f"x={store_x} shoot_off={shoot_off}, {frames}f",
         flush=True,
     )
-    _carry_charge_into_colosseum(session, store_x)
+    _carry_charge_into_colosseum(session, best)
     return session.state
 
 
@@ -513,9 +552,12 @@ def _carry_speed_into_halfie(session: ControllerSession) -> None:
     raise TimeoutError(f"{label}: failed to enter Halfie Climb: {session.state}")
 
 
-def _carry_charge_into_colosseum(session: ControllerSession, store_x: int = _STORE_X) -> None:
+def _carry_charge_into_colosseum(
+    session: ControllerSession, spec: int | tuple[int, int] = _STORE_X,
+) -> None:
     """Crouch-store the carried boost at ``store_x`` and wall-kick up to the Colosseum."""
     label = "full_halfie_r207"
+    store_x, shoot_off = spec if isinstance(spec, tuple) else (spec, 3)
     for _ in range(40):
         if session.state.samus_x >= store_x:
             break
@@ -557,10 +599,10 @@ def _carry_charge_into_colosseum(session: ControllerSession, store_x: int = _STO
                 hold(session, 2, "LEFT", reason=f"{label}_latch")
             hold(session, 1, "LEFT", "A", reason=f"{label}_kick")
             if state.samus_y <= 205 and not fired:
-                # Shoot during the final kick so the hatch opens before landing.
-                hold(session, 5, "RIGHT", "B", "A", reason=f"{label}_return")
+                # Shoot early during the final kick so the hatch opens without bonking at x=219.
+                hold(session, shoot_off, "RIGHT", "B", "A", reason=f"{label}_return")
                 hold(session, 1, "RIGHT", "B", "A", "X", reason=f"{label}_shoot_door")
-                hold(session, 5, "RIGHT", "B", "A", reason=f"{label}_return")
+                hold(session, max(1, 10 - shoot_off), "RIGHT", "B", "A", reason=f"{label}_return")
                 fired = True
             else:
                 hold(session, 11, "RIGHT", "B", "A", reason=f"{label}_return")
@@ -583,11 +625,15 @@ def play_colosseum_spark_to_precious(session: ControllerSession) -> SuperMetroid
     if env is not None and hasattr(env, "em"):
         from super_metroid.routes.skills.race import RolloutSession as _RS
         snap_c = env.em.get_state()
-        for rf, jf in ((3, 7), (4, 7), (5, 6), (4, 8), (6, 6)):
+        for rf, jf in (
+            (3, 7), (5, 6), (4, 7), (4, 8), (6, 6),
+            *((r, j) for r in (0, 1, 2, 3, 4, 5) for j in (7, 8, 9, 10, 11, 12)),
+        ):
             env.em.set_state(snap_c)
             env.data.update_ram()
             probe = _RS(env)
-            hold(probe, rf, "RIGHT", "B", reason="probe_r")
+            if rf:
+                hold(probe, rf, "RIGHT", "B", reason="probe_r")
             hold(probe, jf, "RIGHT", "B", "A", reason="probe_j")
             st_p = hold(probe, 1, "R", reason="probe_u")
             if 102 <= st_p.samus_y <= 109 and st_p.pose in SPARK_POSES:
@@ -595,7 +641,8 @@ def play_colosseum_spark_to_precious(session: ControllerSession) -> SuperMetroid
                 break
         env.em.set_state(snap_c)
         env.data.update_ram()
-    hold(session, run_f, "RIGHT", "B", reason=f"{label}_run")
+    if run_f:
+        hold(session, run_f, "RIGHT", "B", reason=f"{label}_run")
     hold(session, jmp_f, "RIGHT", "B", "A", reason=f"{label}_jump")
     state = hold(session, 1, "R", reason=f"{label}_unspin")
     if not (102 <= state.samus_y <= 109 and state.pose in SPARK_POSES):
@@ -625,8 +672,8 @@ def play_colosseum_spark_to_precious(session: ControllerSession) -> SuperMetroid
             for e in list_enemies(session)
         )
         btns: list[str] = []
-        if s.samus_y < 316:
-            if s.samus_x > 1705:
+        if s.samus_y < 290:
+            if s.samus_x > 1702:
                 btns.extend(("LEFT", "B"))
             elif s.samus_x < 1694:
                 btns.extend(("RIGHT", "B"))

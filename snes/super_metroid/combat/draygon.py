@@ -302,7 +302,7 @@ _PHASE_BY_AI: dict[int, str] = {
     **{fn: "dying" for fn in DYING_AI_FUNCS},
 }
 _GRAB_ALL_POSES = frozenset({186, 187, 188, 189, 190, 191, 236, 237, 238, 239, 240})
-_MORPH_POSES = frozenset({0x1D, 0x41, 0x31, 0x32, 0x37, 0x38, 0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E, 0x7F, 0x80})
+_MORPH_POSES = frozenset({0x1D, 0x1E, 0x1F, 0x31, 0x32, 0x37, 0x38, 0x41, 0x42, 0x43, 0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E, 0x7F, 0x80})
 _CROUCH_POSES = frozenset({39, 40, 53, 54, 61, 62, 113, 114, 115, 116})
 _HURT_POSES = frozenset({83, 84})
 
@@ -824,19 +824,30 @@ def _fast_stand_now(session: ControllerSession) -> None:
 
 
 def _launch_horizontal_spark(
-    session: ControllerSession, spark_dir: str, target_y: int, *, fast_stand: bool = False,
+    session: ControllerSession,
+    spark_dir: str,
+    target_y: int,
+    *,
+    fast_stand: bool = False,
+    blue_suit_kill: bool = False,
 ) -> int:
     env, hp0, want_right = session.env, _u16(session.env.get_ram(), 0x0F8C), (spark_dir == "RIGHT")
     (_fast_stand_now if fast_stand else _fast_stand)(session)
     for _ in range(8):
         if bool(_u16(env.get_ram(), 0x0A1E) & 0x08) == want_right: break
         hold(session, 1, spark_dir, reason="draygon_spark_turn")
+    if blue_suit_kill:
+        for _ in range(10):
+            if _u16(env.get_ram(), 0x0B3C) == 0: break
+            hold(session, 1, reason="draygon_spark_bs_clr")
+    run_btns: tuple[str, ...] = (spark_dir,) if blue_suit_kill else (spark_dir, "B")
+    jmp_btns: tuple[str, ...] = (spark_dir, "A") if blue_suit_kill else (spark_dir, "B", "A")
     for _ in range(12):
-        hold(session, 1, spark_dir, "B", reason="draygon_spark_run")
+        hold(session, 1, *run_btns, reason="draygon_spark_run")
         if session.state.movement_type == 1 and bool(_u16(env.get_ram(), 0x0A1E) & 0x08) == want_right: break
     for _ in range(45):
         if session.state.pose in _HURT_POSES or _u16(env.get_ram(), 0x0A68) == 0: break
-        hold(session, 1, spark_dir, "B", "A", reason="draygon_spark_jump")
+        hold(session, 1, *jmp_btns, reason="draygon_spark_jump")
         if session.state.samus_y <= target_y or session.state.pose in SPARK_POSES: break
     for _ in range(12):
         if session.state.pose in SPARK_POSES or session.state.pose in _HURT_POSES or session.state.movement_type != 3: break
@@ -850,6 +861,8 @@ def _launch_horizontal_spark(
     for _ in range(110):
         if session.state.pose not in SPARK_POSES: break
         hold(session, 1, reason="draygon_spark_cruise")
+    if _u16(env.get_ram(), 0x0F8C) == 0 and has_blue_suit(env):
+        return hp0
     for _ in range(95):
         st = session.state
         if st.samus_y == DRAYGON_FLOOR_Y and st.vertical_direction == 0 and 72 <= st.samus_x <= 406: break
@@ -1016,6 +1029,92 @@ def _climb_to_top_right_walljump(session: ControllerSession, *, allow_beam: bool
     return session.state.samus_x >= 400 and session.state.samus_y <= 155
 
 
+def _climb_to_top_right_bluesuit(session: ControllerSession) -> bool:
+    """Zero-B RAM-timer IBJ climb onto top-right ledge (0xD78F door), preserving Blue Suit ($0B3F == 4)."""
+    env = session.env
+    _select_item(session, 0)
+    # 1. Fall clear of Draygon's dying hitbox (steer away from dx while airborne), morph (never B!), roll to x=376..382.
+    dx0 = _s16(env.get_ram(), 0x0F7A)
+    away = "LEFT" if session.state.samus_x < dx0 else "RIGHT"
+    for _ in range(36):
+        st = session.state
+        if st.vertical_direction == 0 and st.samus_y >= 440:
+            break
+        dx = _s16(env.get_ram(), 0x0F7A)
+        dy = _s16(env.get_ram(), 0x0F7E)
+        if abs(st.samus_x - dx) < 88 and abs(st.samus_y - dy) < 72:
+            hold(session, 1, away, reason="draygon_bs_clear")
+        else:
+            hold(session, 1, "RIGHT" if st.samus_x < 378 else "LEFT", reason="draygon_bs_fall")
+    move_dir = "RIGHT" if session.state.samus_x < 380 else "LEFT"
+    for _ in range(12):
+        if session.state.pose in _MORPH_POSES:
+            break
+        hold(session, 2, "DOWN", move_dir, reason="draygon_bs_morph")
+        if session.state.pose in _MORPH_POSES:
+            break
+        hold(session, 2, move_dir, reason="draygon_bs_morph")
+    for _ in range(220):
+        st = session.state
+        if st.vertical_direction == 0 and 372 <= st.samus_x <= 384 and st.samus_y >= 440:
+            break
+        hold(session, 1, "RIGHT" if st.samus_x < 378 else "LEFT", reason="draygon_bs_roll")
+    for _ in range(30):
+        ram = env.get_ram()
+        if _u16(ram, 0x0B42) == 0 and _u16(ram, 0x0B44) == 0 and _u16(ram, 0x0B46) == 0 and _u16(ram, 0x0B48) == 0:
+            break
+        hold(session, 1, reason="draygon_bs_brake")
+    if not has_blue_suit(env):
+        return False
+
+    # 2. Lag-proof RAM-timer IBJ (bomb timer thresh=34) straight up to y<=152 at x~380.
+    def _active_bombs() -> list[int]:
+        ram = env.get_ram()
+        return [
+            _u16(ram, 0x0C7C + 2 * i)
+            for i in range(5, 10)
+            if (_u16(ram, 0x0C18 + 2 * i) & 0x0F00) == 0x0500 and _u16(ram, 0x0C7C + 2 * i) > 0
+        ]
+
+    def _drop_bomb() -> None:
+        bt0 = _active_bombs()
+        for _ in range(4):
+            hold(session, 1, "X", reason="draygon_bs_ibj")
+            bt1 = _active_bombs()
+            if len(bt1) > len(bt0) or (bt1 and max(bt1) > 54):
+                break
+        hold(session, 1, reason="draygon_bs_ibj_r")
+
+    for _ in range(720):
+        if session.state.samus_y <= 158:
+            break
+        if session.state.health <= 0 or not has_blue_suit(env):
+            return False
+        bt = _active_bombs()
+        if (not bt) or (len(bt) < 3 and max(bt) <= 34):
+            _drop_bomb()
+        else:
+            hold(session, 1, reason="draygon_bs_ibj_w")
+    if session.state.samus_y > 165:
+        return False
+
+    # 3. Roll right onto ledge (x>=412) and unmorph cleanly without pressing B; shoot door early if already unlocked!
+    for k in range(95):
+        st = session.state
+        if st.samus_x >= 445 and st.samus_y <= 145 and st.pose not in _MORPH_POSES and st.pose not in _CROUCH_POSES:
+            return has_blue_suit(env)
+        if st.samus_x < 412:
+            hold(session, 1, "RIGHT", reason="draygon_bs_ledge")
+        elif st.pose in _MORPH_POSES or st.pose in _CROUCH_POSES:
+            hold(session, 1, "UP", reason="draygon_bs_unmorph")
+            if session.state.pose in _MORPH_POSES or session.state.pose in _CROUCH_POSES:
+                hold(session, 1, "RIGHT", reason="draygon_bs_unmorph")
+        else:
+            shoot = _draygon_defeated(env) and (k % 5 == 0)
+            hold(session, 1, "RIGHT", *(("X",) if shoot else ()), reason="draygon_bs_ledge")
+    return session.state.samus_x >= 400 and session.state.samus_y <= 145 and st.pose not in _MORPH_POSES and has_blue_suit(env)
+
+
 def exit_draygon_to_precious(
     session: ControllerSession,
     *,
@@ -1030,11 +1129,8 @@ def exit_draygon_to_precious(
     if on_ledge:
         exit_method = "already_on_ledge"
     else:
-        if has_blue_suit(env) and session.state.health >= spark_min_hp:
-            if _u16(env.get_ram(), 0x0A68) == 0:
-                blue_suit_store_spark(session)
-            if _launch_vertical_spark_to_top_right(session):
-                on_ledge, exit_method = True, "bluesuit_vertical_spark"
+        if has_blue_suit(env) and _climb_to_top_right_bluesuit(session):
+            on_ledge, exit_method = True, "bluesuit_ibj"
         if not on_ledge and _climb_to_top_right_walljump(session, allow_beam=False):
             on_ledge, exit_method = True, "walljump_fast"
         if not on_ledge and session.state.health >= spark_min_hp:
@@ -1058,7 +1154,7 @@ def exit_draygon_to_precious(
             boss_bit_frame = session.frame
             break
         if has_blue_suit(env):
-            hold(session, 1, *(("RIGHT", "B") if session.state.samus_x < 466 else (("RIGHT",) if session.state.facing != 8 else ())), reason="draygon_ledge_wait")
+            hold(session, 1, *(("RIGHT",) if (session.state.samus_x < 466 or session.state.facing != 8) else ()), reason="draygon_ledge_wait")
         else:
             ram = env.get_ram()
             ai, dy, sx = _u16(ram, 0x0FA8), _s16(ram, 0x0F7E), session.state.samus_x
@@ -1082,7 +1178,7 @@ def exit_draygon_to_precious(
         if st.room_id == ROOM_PRECIOUS:
             hold(session, 1, reason="draygon_precious_settle")
         elif has_blue_suit(env):
-            hold(session, 1, "RIGHT", *(["X"] if k % 5 == 0 else []), reason="draygon_precious_door_bs")
+            hold(session, 1, "RIGHT", *(["X"] if k in (0, 1, 5, 6, 11, 12) or k % 6 == 0 else []), reason="draygon_precious_door_bs")
         else:
             btns = ("RIGHT", "B", "X") if k in (0, 1, 5, 6, 12, 13, 19, 20) else ("RIGHT", "B")
             hold(session, 1, *btns, reason="draygon_precious_door")
@@ -1292,9 +1388,11 @@ def play_draygon_clean_fight_and_exit(
                 hold(session, 1, reason="draygon_spark_hold")
                 continue
             if window is not None:
+                kill_bs = config.exit_room == ROOM_PRECIOUS and _u16(ram, 0x0F8C) <= 2400
                 spark_damages.append(_launch_horizontal_spark(
                     session, window[0], window[1] + y_off,
                     fast_stand=(config.fast_stand_s3 and len(spark_damages) >= 2),
+                    blue_suit_kill=kill_bs,
                 ))
                 min_health = min(min_health, session.state.health)
                 break
@@ -1439,8 +1537,8 @@ def race_draygon_plan(session: ControllerSession, base: DraygonCleanConfig) -> D
     return replace(best, allow_beam_exit=True)
 
 
-def _post_intro_eval_worker(env: object, config: DraygonCleanConfig) -> tuple[int, int, int, int, int] | None:
-    """Worker for ``race_map``: run post-intro Draygon fight, return ``(frames, dmg1, hp, m, s)`` or None."""
+def _post_intro_eval_worker(env: object, config: DraygonCleanConfig) -> tuple[int, int, int, int, int, int] | None:
+    """Worker for ``race_map``: run post-intro Draygon fight, return ``(score, frames, dmg1, hp, s, bs)`` or None."""
     from super_metroid.routes.skills.race import RolloutSession
 
     sess = RolloutSession(env)
@@ -1455,27 +1553,42 @@ def _post_intro_eval_worker(env: object, config: DraygonCleanConfig) -> tuple[in
     ):
         return None
     dmg1 = res.spark_damages[0] if res.spark_damages else 0
-    return (sess.frame, dmg1, res.final_health, res.missiles, res.supers)
+    bs = 1 if res.exit_blue_suit else 0
+    # Blue Suit saves ~480f in R165 Colosseum; E>=180 lets Colosseum spark preserve E>=88 for R172 430f Everest hspark (-210f);
+    # E>=205 allows immediate x=1558 spark + E>=88 (-40f more); extra S saves ~100f at R173 pipe.
+    bonus = 0
+    if bs:
+        bonus += 420
+        if res.final_health >= 203:
+            bonus += 260
+        elif res.final_health >= 183:
+            bonus += 245
+        elif res.final_health >= 152:
+            bonus += 100
+    bonus += min(res.supers, 4) * 60
+    return (sess.frame - bonus, sess.frame, dmg1, res.final_health, res.supers, bs)
 
 
 def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) -> DraygonCleanConfig:
-    """3-stage fast post-intro race on fastcore: Spark 1 -> Spark 2 -> Spark 3."""
+    """3-stage fast post-intro race on fastcore: Spark 1 -> Spark 2 -> Spark 3 (optimizing R163 + Blue Suit Colosseum)."""
     from super_metroid.routes.skills.race import race_map
 
-    def _run_batch(jobs: list[DraygonCleanConfig]) -> list[tuple[int, int, DraygonCleanConfig]]:
+    def _run_batch(jobs: list[DraygonCleanConfig]) -> list[tuple[int, int, int, int, int, int, DraygonCleanConfig]]:
         outs = race_map(session, _post_intro_eval_worker, jobs)
-        hits = [(o[0], o[1], cfg) for cfg, o in zip(jobs, outs) if o is not None]
+        hits = [(o[0], o[1], o[2], o[3], o[4], o[5], cfg) for cfg, o in zip(jobs, outs) if o is not None]
         hits.sort(key=lambda x: x[0])
         return hits
 
     # Stage 1: Spark 1 (intro_spark_frame, y1, d1) + early goop Spark 2 window (max_goop_bx).
+    # Allow min_exit_hp=45 in Stage 1 seeding so immediate-goop_r 2100-dmg openers reach Stage 2 refinement!
+    s1_hp_seed = min(base.min_exit_hp, 45)
     s1_jobs = [
         replace(
-            base, skip_intro=True, max_fight_frames=1900,
+            base, skip_intro=True, max_fight_frames=2150, min_exit_hp=s1_hp_seed,
             intro_spark_frame=isf, max_goop_bx=bx, spark_plan=((y1, d1),),
         )
-        for isf in (1348, 1356, 1368)
-        for y1 in (-5, 2, 6)
+        for isf in (1348, 1356, 1364)
+        for y1 in (-4, 0, 2, 5)
         for d1 in (0, 4)
         for bx in (425, 442, 458)
     ]
@@ -1498,53 +1611,55 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
     if not s1_hits:
         return replace(base, skip_intro=True, allow_beam_exit=True)
 
-    best_f, _, best_cfg = s1_hits[0]
-    print(f"[draygon_fast] stage1: {len(s1_hits)}/{len(s1_jobs)} clear, best post={best_f}f", flush=True)
+    # Prefer a Stage 1 hit meeting base.min_exit_hp as baseline; otherwise take fastest overall.
+    full_s1 = [h for h in s1_hits if h[3] >= base.min_exit_hp]
+    best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = full_s1[0] if full_s1 else s1_hits[0]
+    print(f"[draygon_fast] stage1: {len(s1_hits)}/{len(s1_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
-    # Stage 2: refine Spark 2 (max_goop_bx, y2, d2) on top 2 fastest + highest-dmg1 (2100+ dmg -> 3-spark kill!).
+    # Stage 2: refine Spark 2 (max_goop_bx, y2, d2) on top 2 scored + fastest dmg1>=2100 (immediate goop_r!).
     top_s1: list[DraygonCleanConfig] = []
     seen_s1: set[tuple[int, tuple[tuple[int, int], ...]]] = set()
-    for _, _, cfg in s1_hits:
+    for _, _, _, _, _, _, cfg in (full_s1 or s1_hits):
         key = (cfg.intro_spark_frame, cfg.spark_plan)
         if key not in seen_s1:
             seen_s1.add(key)
-            top_s1.append(cfg)
+            top_s1.append(replace(cfg, min_exit_hp=base.min_exit_hp))
             if len(top_s1) >= 2:
                 break
-    for _, dmg1, cfg in sorted(s1_hits, key=lambda x: (-x[1], x[0])):
-        if len(top_s1) >= 3:
+    for _, _, dmg1, _, _, _, cfg in sorted(s1_hits, key=lambda x: (-x[2], x[1])):
+        if len(top_s1) >= 4:
             break
         key = (cfg.intro_spark_frame, cfg.spark_plan)
         if key not in seen_s1 and dmg1 >= 2100:
             seen_s1.add(key)
-            top_s1.append(cfg)
-    cap2 = min(best_f + 25, 1950)
+            top_s1.append(replace(cfg, min_exit_hp=base.min_exit_hp))
+    cap2 = min(best_f + 220, 2250)
     s2_jobs = [
         replace(cfg, max_fight_frames=cap2, max_goop_bx=bx, spark_plan=cfg.spark_plan + ((y2, d2),))
         for cfg in top_s1
-        for bx in (442, 450, 458, 466)
+        for bx in (425, 442, 450, 458)
         for y2 in (-16, -8, 0, 8)
-        for d2 in (0, 3, 6, 9, 12)
+        for d2 in (0, 4, 8, 12)
     ]
     s2_hits = _run_batch(s2_jobs)
-    if s2_hits and s2_hits[0][0] < best_f:
-        best_f, _, best_cfg = s2_hits[0]
-        print(f"[draygon_fast] stage2: {len(s2_hits)}/{len(s2_jobs)} clear, best post={best_f}f", flush=True)
+    if s2_hits and s2_hits[0][0] < best_sc:
+        best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = s2_hits[0]
+        print(f"[draygon_fast] stage2: {len(s2_hits)}/{len(s2_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
-    # Stage 3: refine Spark 3 (goop_r / goop_leave kill) on top 2 Stage 2 winners.
-    top_s2: list[DraygonCleanConfig] = [cfg for _, _, cfg in s2_hits[:2]] if s2_hits else [best_cfg]
-    cap3 = best_f + 15
+    # Stage 3: refine Spark 3 (kill + Blue Suit + high E!) on top 2 Stage 2 winners.
+    top_s2: list[DraygonCleanConfig] = [cfg for *_, cfg in s2_hits[:2]] if s2_hits else [best_cfg]
+    cap3 = best_f + 160
     s3_jobs = [
         replace(cfg, max_fight_frames=cap3, fast_stand_s3=fs3, spark_plan=cfg.spark_plan[:2] + ((y3, d3),))
         for cfg in top_s2
         for fs3 in (False, True)
-        for y3 in (-10, -4, 0, 6, 12, 18)
-        for d3 in (0, 2, 4, 7)
+        for y3 in (-8, -4, 0, 4, 8, 12)
+        for d3 in (0, 2, 4, 6, 8)
     ]
     s3_hits = _run_batch(s3_jobs)
-    if s3_hits and s3_hits[0][0] < best_f:
-        best_f, _, best_cfg = s3_hits[0]
-        print(f"[draygon_fast] stage3: {len(s3_hits)}/{len(s3_jobs)} clear, best post={best_f}f", flush=True)
+    if s3_hits and s3_hits[0][0] < best_sc:
+        best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = s3_hits[0]
+        print(f"[draygon_fast] stage3: {len(s3_hits)}/{len(s3_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
     return replace(best_cfg, max_fight_frames=max(best_cfg.max_fight_frames + 300, 4000), allow_beam_exit=True)
 
@@ -1555,11 +1670,11 @@ def play_draygon_to_precious(
     seek_bluesuit: bool = False,
     min_exit_hp: int = 45,
 ) -> DraygonCleanResult:
-    """Adaptive post-intro raced Draygon shinespark kill + top-right exit to 0xD78F (Precious Room)."""
+    """Adaptive post-intro raced Draygon shinespark kill + Blue Suit top-right exit to 0xD78F."""
     st = session.state
     start_frame = session.frame
     low_m = st.missiles < 5
-    # Break both TR and BR turrets with Supers when S>=3, while keeping S>=2 when S>=4 (or S>=1 when S==3).
+    # Break both TR and BR turrets with Supers when S>=3 (BR shoots straight through x=380 IBJ and drains HP!).
     keep_s = 2 if st.super_missiles >= 4 else min(1, st.super_missiles)
     hp_floor = max(min_exit_hp, 115) if st.health >= 230 else min(min_exit_hp, max(20, st.health - 170))
     base = DraygonCleanConfig(

@@ -740,7 +740,7 @@ _SEARCH_DOUBLE_TAPS = ("", "UP", "R")
 class PhantoonSearchConfig:
     """Beam size and scoring weights for :func:`search_phantoon_fight`."""
 
-    width: int = 112
+    width: int = 160
     intro_width: int = 48
     macro_frames: int = 8
     max_frames: int = 12_000
@@ -1650,8 +1650,8 @@ def _search_doppler(
                     dscores = pool.map(_scout_death_drops, sjobs, chunksize=1)
                     def _dkey(ds_t: tuple[int, int, int, int, int]) -> tuple:
                         s_v, pb_v, e_v, m_v, df_v = ds_t
-                        ok = int(s_v >= 4 and pb_v >= 3 and m_v >= 5 and e_v >= 140)
-                        return (ok, min(s_v, 4), min(pb_v, 3), min(m_v, 5), min(e_v, 150), s_v, pb_v, e_v, m_v, df_v)
+                        ok = int(s_v >= 4 and pb_v >= 3 and e_v >= 165)
+                        return (ok, int(e_v >= 165), min(s_v, 4), min(pb_v, 3), min(e_v, 175), min(m_v, 5), min(pb_v, 4), s_v, pb_v, e_v, m_v, df_v)
                     ranked_kills = sorted(zip(dscores, pool_cands), key=lambda x: (_dkey(x[0]), _kill_rank(x[1])), reverse=True)
                     picked = [c for _, c in ranked_kills[:keep]]
                     ds, bw = ranked_kills[0][0], picked[0][2]
@@ -1664,8 +1664,7 @@ def _search_doppler(
                     best_ok = (
                         best_unbiased[0][0] >= 4
                         and best_unbiased[0][1] >= 3
-                        and best_unbiased[0][2] >= 140
-                        and best_unbiased[0][3] >= 5
+                        and best_unbiased[0][2] >= 165
                     )
                     if best_ok or frame - unbiased_frame >= 60:
                         if out_drops is not None:
@@ -1814,8 +1813,8 @@ def _exit_expand(job: tuple) -> tuple:
 
 
 def play_phantoon_fast_exit(
-    session: ControllerSession, *, min_energy: int = 140, min_missiles: int = 5,
-    min_supers: int = 4, min_pbs: int = 3,
+    session: ControllerSession, *, min_energy: int = 175, min_missiles: int = 5,
+    min_supers: int = 4, min_pbs: int = 4,
     width: int = 96, chunk: int = 3, max_frames: int = 320, jobs: int = 0,
     rom_path: str | None = None,
 ) -> SuperMetroidState | None:
