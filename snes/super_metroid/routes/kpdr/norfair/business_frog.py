@@ -564,38 +564,39 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
     env = session.env
     ensure_beam_ready(session, label=label)
 
-    # 1. If east of the dividing pillar and above the PB floor, climb over the top (x<=246, y<=170).
+    # 1. If east of the dividing pillar and above the PB floor, climb over the top (x<=250, y<=175).
     if session.state.samus_x > 245 and session.state.samus_y < 672:
+        from super_metroid.routes.skills.beam import with_pumps
+
         st = session.state
-        chords = (
+        chords = with_pumps((
             "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B",
-            "L+A+B", "R+A+B", "L+B+X", "L+A+X", "L+X", "U",
-        )
+            "L+A+B", "R+A+B", "L+B+X", "L+A+X",
+        ))
         climb = BeamSpec(
             room=ROOM_BUBBLE,
             guide=(
                 (st.samus_x, st.samus_y),
-                (420, 345), (365, 275), (355, 195), (335, 126), (268, 114), (218, 132),
+                (400, 340), (360, 240), (350, 140), (240, 140),
             ),
             chords=chords,
             goal="region",
-            goal_x=(180, 246),
-            goal_y=(90, 170),
+            goal_x=(180, 250),
+            goal_y=(90, 175),
             goal_grounded=False,
-            chunk=2,
-            width=200,
-            per_cell=20,
-            tube=115.0,
-            speed_weight=6.0,
+            chunk=3,
+            width=240,
+            per_cell=24,
+            tube=130.0,
+            speed_weight=12.0,
             no_damage=True,
-            max_frames=250,
-            watch=((0x0F8C + 7 * 0x40, 1),),
-            reward=((0x0F8C + 7 * 0x40, 1, 0, 50.0),),
+            max_frames=220,
         )
         play_beam(session, climb, label=f"{label}_chimney")
 
-    # 2. Pure freefall down the left shaft: morph + arm PB early in mid-air, lay 1 PB at y>=505
-    # (within blast radius of r42 c04 y=672!) so the floor breaks ~45-65f earlier, then align to c04.
+    # 2. Pure freefall down the left shaft: pure-DOWN mid-air morph (no L/R on DOWN frames so morph
+    # succeeds immediately), arm PB while falling, and drop 1 PB right onto r42 c04..05 (y>=658)
+    # where blast travel is ~0px (76f break vs 131f from y=520), then center on c04 (x=72).
     if session.state.samus_y < 674:
         pb0 = session.state.power_bombs
         pb_laid = read_room_tile_type(env, 42, 4) == 0
@@ -605,15 +606,14 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
             st = check_alive_and_room(session, (ROOM_BUBBLE,), label=label)
             if st.samus_y >= 674:
                 break
-            if st.samus_y < 250:
+            if st.samus_y < 240:
                 tx = 195
-            elif st.samus_y < 535:
+            elif st.samus_y < 510:
                 tx = 122
-            elif st.samus_y < 595:
-                tx = 96
+            elif st.samus_y < 580:
+                tx = 92
             else:
                 tx = 72
-            dash = st.samus_y < 540
             if pb_laid and st.samus_y >= 640:
                 pb_wait += 1
                 if pb_wait >= 130 and read_room_tile_type(env, 42, 4) != 0 and st.power_bombs > 0:
@@ -627,10 +627,15 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
                 else:
                     hold(session, 1, *steer, reason=f"{label}_pb_wait")
                 continue
-            if st.samus_x > tx + 3:
-                steer = ("LEFT", "B") if dash else ("LEFT",)
-            elif st.samus_x < tx - 3:
-                steer = ("RIGHT", "B") if dash else ("RIGHT",)
+            if not pb_laid and not is_morph(st.pose) and st.samus_y >= 175 and st.samus_x <= 245:
+                btns = ("DOWN",) if down_t % 2 == 0 else ()
+                down_t += 1
+                hold(session, 1, *btns, reason=f"{label}_morph_fall")
+                continue
+            if st.samus_x > tx + 2:
+                steer = ("LEFT",)
+            elif st.samus_x < tx - 2:
+                steer = ("RIGHT",)
             else:
                 steer = ()
             if pb_laid:
@@ -639,16 +644,11 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
                 else:
                     hold(session, 1, *steer, reason=f"{label}_pb_fall")
                 continue
-            if st.samus_y >= 220 and not is_morph(st.pose):
-                btns = ("DOWN", *steer) if down_t % 2 == 0 else steer
-                down_t += 1
-                hold(session, 1, *btns, reason=f"{label}_morph_fall")
-                continue
-            if st.samus_y >= 260 and is_morph(st.pose) and st.selected_item != 3:
+            if is_morph(st.pose) and st.selected_item != 3:
                 hold(session, 1, "SELECT", *steer, reason=f"{label}_sel_pb")
                 hold(session, 1, *steer, reason=f"{label}_sel_rel")
                 continue
-            if st.samus_y >= 535 and is_morph(st.pose) and st.selected_item == 3 and 66 <= st.samus_x <= 135:
+            if is_morph(st.pose) and st.selected_item == 3 and st.samus_y >= 658:
                 hold(session, 1, "X", *steer, reason=f"{label}_lay_pb")
                 if session.state.power_bombs < pb0:
                     pb_laid = True
@@ -660,10 +660,12 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
             )
 
     # 3. Drop straight through the narrow r42..r47 c04 chute, then beam east past r52 c05,
-    # unmorph, shoot bottom-left door cap, and exit to Farming Room.
-    for _ in range(45):
+    # unmorph, shoot bottom-left door cap, and exit with camera_y aligned (0x0915 watch).
+    from super_metroid.routes.skills.beam import with_pumps
+
+    for _ in range(70):
         st = check_alive_and_room(session, (ROOM_BUBBLE,), label=label)
-        if st.samus_y >= 760:
+        if st.samus_y >= 754:
             break
         steer = ("LEFT",) if st.samus_x > 73 else ("RIGHT",) if st.samus_x < 70 else ()
         hold(session, 1, *steer, reason=f"{label}_chute")
@@ -673,23 +675,24 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
         room=ROOM_BUBBLE,
         guide=(
             (st_l.samus_x, st_l.samus_y),
-            (92, 811), (114, 825), (116, 875), (75, 907), (18, 907),
+            (108, 825), (108, 885), (70, 907), (18, 907),
         ),
-        chords=("-", "L", "R", "U", "L+U", "R+U", "L+B", "L+B/L+B+l", "L+B+X", "L+X", "L+A", "L+A+B", "R+B", "R+A", "D"),
+        chords=with_pumps(("-", "L", "R", "U", "L+U", "R+U", "L+B", "L+B+X", "L+X", "L+A", "L+A+B", "L+B+A+X", "R+B", "R+B+X", "R+X", "R+A", "D")),
         goal="door",
         goal_x=(10, 48),
-        goal_y=(875, 920),
+        goal_y=(885, 920),
         chunk=2,
-        width=180,
+        width=200,
         per_cell=20,
-        tube=85.0,
-        speed_weight=8.0,
+        tube=95.0,
+        speed_weight=10.0,
         no_damage=True,
-        max_frames=200,
-        watch=((cap, 0x1000), (0x0CCE, 1), (0x0A1C, 1)),
+        max_frames=180,
+        extra_frames=18,
+        watch=((cap, 0x1000), (0x0CCE, 1), (0x0A1C, 1), (0x0915, 4)),
         reward=((cap, 0x1000, 0, 260.0),),
     )
-    return play_door_leg(session, (door_spec,), ROOM_UPPER_NORFAIR_FARM, label=f"{label}_door", keep=6)
+    return play_door_leg(session, (door_spec,), ROOM_UPPER_NORFAIR_FARM, label=f"{label}_door", keep=20)
 
 
 def play_prkd_business_center_to_warehouse(session: ControllerSession) -> SuperMetroidState:
@@ -845,12 +848,15 @@ def _search_bomb_wall_pass(
             env.data.update_ram()
             rec = _ProbeRec(env)
             ok = False
-            for _ in range(70):
+            for run_f in range(70):
                 st = rec.state
                 if st.samus_x <= jx and st.vertical_direction == 0:
                     ok = True
                     break
-                hold(rec, 1, "LEFT", "B", reason="run")
+                if run_f & 1:
+                    hold(rec, 1, "LEFT", "B", "L", reason="run")
+                else:
+                    hold(rec, 1, "LEFT", "B", reason="run")
             if not ok:
                 continue
             hold(rec, 1, "LEFT", "B", "A", reason="j0")
@@ -915,12 +921,15 @@ def _search_bomb_wall_pass(
                 else:
                     hold(rec, 1, reason="wait")
             passed = False
-            for _ in range(48):
+            for sp_f in range(48):
                 st = rec.state
                 if st.samus_x <= pass_x and st.samus_y >= 182 and st.vertical_direction == 0:
                     passed = True
                     break
-                hold(rec, 1, "LEFT", "B", reason="sprint")
+                if sp_f & 1:
+                    hold(rec, 1, "LEFT", "B", "L", reason="sprint")
+                else:
+                    hold(rec, 1, "LEFT", "B", reason="sprint")
             if passed:
                 tot = arr_f + len(rec.acts)
                 if best_frames is None or tot < best_frames:
@@ -945,7 +954,7 @@ def play_prkd_single_chamber_return(session: ControllerSession) -> SuperMetroidS
     """
     from super_metroid.routes.controller_common import morph_pose_confirmed
     from super_metroid.routes.kpdr.norfair import ridley_return as rr
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     label = "prkd_single_chamber_return"
     room = rr.ROOM_SINGLE_CHAMBER
@@ -958,18 +967,18 @@ def play_prkd_single_chamber_return(session: ControllerSession) -> SuperMetroidS
         session,
         BeamSpec(
             room=room,
-            guide=((st.samus_x, st.samus_y), (1440, 123), (1405, 107), (1350, 91), (1320, 91)),
-            chords=("-", "L", "L+B", "L+B/L+A+B", "L+A+B", "L+A", "A", "L+l", "L+B+l", "L+B+X"),
+            guide=((st.samus_x, st.samus_y), (1440, 123), (1405, 107), (1350, 91), (1314, 91)),
+            chords=with_pumps(("-", "L", "L+B", "L+B+A", "L+A", "A")),
             goal="region",
-            goal_x=(1316, 1344),
+            goal_x=(1304, 1326),
             goal_y=(86, 95),
             goal_grounded=True,
             chunk=2,
-            width=120,
+            width=160,
             tube=85.0,
-            speed_weight=6.0,
+            speed_weight=10.0,
             no_damage=True,
-            max_frames=140,
+            max_frames=130,
         ),
         label=f"{label}_stairs",
     )
@@ -979,12 +988,12 @@ def play_prkd_single_chamber_return(session: ControllerSession) -> SuperMetroidS
     if not _search_bomb_wall_pass(
         session,
         room_id=room,
-        jump_x_range=(1214, 1208, 1202, 1196),
-        j_frames_range=(18, 20, 22, 24, 26),
+        jump_x_range=(1220, 1214, 1208, 1202, 1196),
+        j_frames_range=(16, 18, 20, 22, 24, 26),
         wall_col=61,
         wall_x=1008,
         pass_x=990,
-        sprint_ats=(40, 44, 48, 52),
+        sprint_ats=(32, 36, 40, 44, 48, 52),
         label=f"{label}_c61",
     ):
         st = session.state
@@ -1010,12 +1019,12 @@ def play_prkd_single_chamber_return(session: ControllerSession) -> SuperMetroidS
     if not _search_bomb_wall_pass(
         session,
         room_id=room,
-        jump_x_range=(990, 984, 978, 972),
-        j_frames_range=(18, 20, 22, 24, 26),
+        jump_x_range=(992, 986, 980, 974, 968),
+        j_frames_range=(16, 18, 20, 22, 24, 26),
         wall_col=48,
         wall_x=800,
         pass_x=780,
-        sprint_ats=(48, 52, 56, 60),
+        sprint_ats=(36, 40, 44, 48, 52, 56),
         label=f"{label}_c48",
     ):
         st = session.state
@@ -1095,17 +1104,18 @@ def play_prkd_single_chamber_return(session: ControllerSession) -> SuperMetroidS
         goal_x=(12, 52),
         goal_y=(100, 155),
         chunk=2,
-        width=200,
+        width=220,
         per_cell=20,
         tube=115.0,
-        speed_weight=10.0,
+        speed_weight=12.0,
         no_damage=True,
         max_frames=205,
-        watch=((cap, 0x1000), (0x0CCE, 1)),
-        reward=((cap, 0x1000, 0, 180.0),),
+        extra_frames=16,
+        watch=((cap, 0x1000), (0x0CCE, 1), (0x0915, 4)),
+        reward=((cap, 0x1000, 0, 200.0),),
     )
     try:
-        return play_door_leg(session, (door_spec,), ROOM_BUBBLE, label=f"{label}_door", keep=8)
+        return play_door_leg(session, (door_spec,), ROOM_BUBBLE, label=f"{label}_door", keep=16)
     except TimeoutError:
         door_fb = BeamSpec(
             room=room,

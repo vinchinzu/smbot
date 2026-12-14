@@ -575,8 +575,8 @@ def _kraid_lag_reduced_rise(
     # its critical-health (< 30 HP) drop-table override (which turns all 16
     # Kraid drops into Energy and yields 0 Power Bombs / 0 Supers).
     e0 = session.state.health
-    use_spike_morph = e0 >= (46 if has_grav else 56)
-    pit_ey_in = 700 if (not has_grav or e0 >= 54) else (580 if e0 >= 50 else 545)
+    use_spike_morph = e0 >= (54 if has_grav else 56)
+    pit_ey_in = 700
     if pit_eye and use_spike_morph:
         for step_i in range(900):
             st = session.state
@@ -866,7 +866,7 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
     drops and shoots the rear door open mid-air.
     """
     from super_metroid.dev.common import make_search_env
-    from super_metroid.routes.skills.beam import with_pumps
+    from super_metroid.routes.skills.beam import play_beam, with_pumps
 
     env = session.env
     ensure_beam_ready(session, label=label)
@@ -961,115 +961,141 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
     if body_hp(session.state) != 0:
         raise RuntimeError(f"{label}: Kraid survived with HP={body_hp(session.state)}")
 
-    # Zero-lag wait while Kraid sinks to ey=568, then pre-position at x~145 right behind the
-    # drop cloud (x=158..358) so Samus scoops all needed drops in one forward sprint without backtracking.
+    # Zero-lag sink wait, stage at floor x~92, then rolling-start RIGHT+B at ey=596 so Samus
+    # hits the drop cloud (x=150..360) already at run speed the exact frame drops spawn.
     ensure_beam_ready(session, label=f"{label}_post_beam")
-    for _ in range(210):
-        if read_wram_u16(env, 0x0F7E) >= 568:
+    for _ in range(180):
+        if read_wram_u16(env, 0x0F7E) >= 500 or live_drops(env.get_ram()):
             break
         hold(session, 1, reason=f"{label}_sink_wait")
-    for _ in range(110):
-        st = session.state
-        if live_drops(env.get_ram()):
+    for _ in range(40):
+        if (session.state.samus_y >= 425 and session.state.vertical_direction == 0) or live_drops(env.get_ram()):
             break
-        if st.samus_x < 145:
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_pre_pos")
+        hold(session, 1, "RIGHT", reason=f"{label}_drop_floor")
+    for _ in range(40):
+        if session.state.samus_x <= 92 or live_drops(env.get_ram()):
+            break
+        hold(session, 1, "LEFT", reason=f"{label}_stage_92")
+    if not live_drops(env.get_ram()):
+        hold(session, 2, "RIGHT", reason=f"{label}_face_r")
+    drops: list[tuple[int, int, int]] = []
+    for _ in range(150):
+        drops = live_drops(env.get_ram())
+        if drops:
+            break
+        if read_wram_u16(env, 0x0F7E) >= 597:
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_runway")
         else:
             hold(session, 1, reason=f"{label}_pre_wait")
 
-    # Fast single eastbound beam leg scoops PB/Super/Missile/Energy drops in stride,
-    # short-hops the rear lip, opens the blue door mid-air, and settles in Varia Suit Room.
+    # Leg 1: fast eastbound sweep of live Super/PB/Missile drops; Leg 2: pure speed door exit.
     st = session.state
-    cap = 0x10002 + 2 * (22 * 32 + 30)
-    watch = ((cap, 0x1000), (0x09C2, 20), (0x09C6, 3), (0x09CA, 1), (0x09CE, 1))
-    e0_bin = st.health // 20
-    m0_bin = st.missiles // 3
-    reward_list: list[tuple[int, int, int, float]] = [
-        (cap, 0x1000, 8, 120.0),
-        (cap, 0x1000, 0, 220.0),
+    n_m = sum(1 for r, _, _ in drops if r == 1)
+    n_s = sum(1 for r, _, _ in drops if r == 2)
+    n_pb = sum(1 for r, _, _ in drops if r == 3)
+    reach_s = min(st.max_super_missiles, st.super_missiles + n_s)
+    reach_pb = min(st.max_power_bombs, st.power_bombs + n_pb)
+    reach_m = min(st.max_missiles, st.missiles + 2 * n_m)
+    want_pb = min(4, reach_pb)
+    want_m = min(reach_m, st.missiles + 2 * min(n_m, 3))
+    ammo_xs = [x for r, x, _ in drops if r in (1, 2, 3)]
+    sweep_x0 = max(295, min(375, (max(ammo_xs) - 10) if ammo_xs else 315))
+    watch_sw = ((0x09C6, 2), (0x09CA, 1), (0x09CE, 1))
+    rew_sw: list[tuple[int, int, int, float]] = []
+    for m in range(st.missiles // 2 + 1, want_m // 2 + 1):
+        rew_sw.append((0x09C6, 2, m, 75.0 * (m - st.missiles // 2)))
+    for sv in range(st.super_missiles + 1, reach_s + 1):
+        rew_sw.append((0x09CA, 1, sv, 190.0 * (sv - st.super_missiles)))
+    for pb in range(st.power_bombs + 1, want_pb + 1):
+        rew_sw.append((0x09CE, 1, pb, 120.0 * (pb - st.power_bombs)))
+    guide_sw = [(st.samus_x, st.samus_y)] + [
+        (gx, gy) for gx, gy in ((160, 366), (208, 354), (252, 395), (330, 395))
+        if gx > st.samus_x + 12
     ]
-    for k in range(e0_bin + 1, 7):
-        reward_list.append((0x09C2, 20, k, 40.0 * (k - e0_bin)))
-    for m in range(m0_bin + 1, 6):
-        reward_list.append((0x09C6, 3, m, 35.0 * (m - m0_bin)))
-    for sv in range(st.super_missiles + 1, 8):
-        reward_list.append((0x09CA, 1, sv, 45.0 * (sv - st.super_missiles)))
-    for pb in range(st.power_bombs + 1, 5):
-        reward_list.append((0x09CE, 1, pb, 120.0))
-    chords = with_pumps((
-        "-", "L", "R", "A", "R+B", "L+B", "R+A", "R+B+A",
-        "R+X", "R+B+X", "R+A+X", "R+B+A+X",
+    chords_sw = with_pumps(("-", "L", "R", "A", "R+B", "L+B", "R+A", "L+A", "R+B+A"))
+    mid_s = max(st.super_missiles, reach_s - 1) if n_s >= 2 else reach_s
+    sweep_tiers: list[tuple[tuple[int, int, int], ...]] = []
+    for raw in (
+        (
+            (0x09CA, reach_s, 1) if reach_s > st.super_missiles else None,
+            (0x09CE, want_pb, 1) if want_pb > st.power_bombs else None,
+            (0x09C6, want_m, 1) if want_m > st.missiles else None,
+        ),
+        (
+            (0x09CA, reach_s, 1) if reach_s > st.super_missiles else None,
+            (0x09CE, min(3, reach_pb), 1) if reach_pb > st.power_bombs else None,
+        ),
+        (
+            (0x09CA, mid_s, 1) if mid_s > st.super_missiles else None,
+            (0x09CE, min(3, reach_pb), 1) if reach_pb > st.power_bombs else None,
+        ),
+    ):
+        gw = tuple(g for g in raw if g is not None)
+        if gw and gw not in sweep_tiers:
+            sweep_tiers.append(gw)
+    for ti, gw in enumerate(sweep_tiers):
+        try:
+            play_beam(
+                session,
+                BeamSpec(
+                    room=ROOM_KRAID,
+                    guide=tuple(guide_sw),
+                    chords=chords_sw,
+                    goal="region",
+                    goal_x=(sweep_x0, 450),
+                    goal_y=(330, 435),
+                    goal_words=gw,
+                    chunk=2,
+                    width=200,
+                    per_cell=24,
+                    tube=160.0,
+                    speed_weight=14.0,
+                    energy_weight=2.0,
+                    watch=watch_sw,
+                    reward=tuple(rew_sw),
+                    no_damage=True,
+                    max_frames=100 if ti == 0 else 120,
+                    extra_frames=0,
+                ),
+                label=f"{label}_sweep" if ti == 0 else f"{label}_sweep_{ti}",
+            )
+            break
+        except TimeoutError:
+            continue
+
+    st1 = session.state
+    cap = 0x10002 + 2 * (22 * 32 + 30)
+    chords_dr = with_pumps((
+        "-", "R", "A", "R+B", "R+A", "R+B+A",
+        "R+X", "R+B+X", "R+A+X", "R+B+A+X", "R+r+X", "R+B+r+X",
     ))
-    guide_pts = [(st.samus_x, st.samus_y)]
-    for gx, gy in ((212, 390), (285, 390), (355, 395), (425, 418), (445, 395), (492, 395)):
-        if gx > st.samus_x + 20:
-            guide_pts.append((gx, gy))
-    want_pb = min(4, st.max_power_bombs)
-    want_m = min(15, st.max_missiles)
-    want_s = min(7, st.max_super_missiles)
-    full_goals = tuple(
-        g for g in (
-            (0x09CE, want_pb, 1) if want_pb >= 3 else None,
-            (0x09C2, 90, 1),
-            (0x09C6, want_m, 1) if want_m >= 10 else None,
-            (0x09CA, want_s, 1) if want_s >= 5 else None,
-        )
-        if g is not None
-    )
-    mid_goals = tuple(
-        g for g in (
-            (0x09CE, want_pb, 1) if want_pb >= 3 else None,
-            (0x09C2, 86, 1),
-            (0x09C6, min(14, st.max_missiles), 1) if st.max_missiles >= 10 else None,
-            (0x09CA, min(6, st.max_super_missiles), 1) if st.max_super_missiles >= 5 else None,
-        )
-        if g is not None
-    )
-    pb_goal: tuple[tuple[int, int, int], ...] = ((0x09CE, min(3, st.max_power_bombs), 1),) if st.max_power_bombs >= 3 else ()
-    base_spec = BeamSpec(
+    guide_dr = [(st1.samus_x, st1.samus_y)] + [
+        (gx, gy) for gx, gy in ((425, 418), (445, 395), (492, 395))
+        if gx > st1.samus_x + 12
+    ]
+    door_spec = BeamSpec(
         room=ROOM_KRAID,
-        guide=tuple(guide_pts),
-        chords=chords,
+        guide=tuple(guide_dr),
+        chords=chords_dr,
         goal="door",
         goal_x=(472, 512),
         goal_y=(360, 420),
-        goal_words=full_goals,
         chunk=2,
         width=200,
-        per_cell=22,
-        tube=160.0,
-        speed_weight=14.0,
-        energy_weight=8.0,
-        watch=watch,
-        reward=tuple(reward_list),
+        per_cell=24,
+        tube=140.0,
+        speed_weight=22.0,
+        energy_weight=2.0,
+        watch=((cap, 0x1000),),
+        reward=((cap, 0x1000, 8, 180.0), (cap, 0x1000, 0, 320.0)),
         no_damage=True,
-        max_frames=195,
+        max_frames=150,
         extra_frames=0,
     )
-    exit_bonus = lambda s: (
-        (340.0 if s.power_bombs >= want_pb else 110.0 * s.power_bombs)
-        + (180.0 if s.health >= 90 else 2.0 * s.health)
-        + 45.0 * min(s.missiles, want_m)
-        + 90.0 * min(s.super_missiles, want_s)
-    )
-    attempts: list[tuple[str, tuple[tuple[int, int, int], ...], int, int]] = [
-        (f"{label}_exit", full_goals, 5, 0),
-    ]
-    if mid_goals != full_goals:
-        attempts.append((f"{label}_exit_mid", mid_goals, 8, 6))
-    if pb_goal != full_goals and pb_goal != mid_goals:
-        attempts.append((f"{label}_exit_pb", pb_goal, 18, 10))
-    if pb_goal:
-        attempts.append((f"{label}_exit_any", (), 18, 10))
-    for attempt_label, gw, keep_n, extra_f in attempts:
-        try:
-            spec_try = BeamSpec(**{**base_spec.__dict__, "goal_words": gw, "extra_frames": extra_f})
-            return play_door_leg(
-                session, (spec_try,), ROOM_VARIA, label=attempt_label,
-                keep=keep_n, exit_bonus=exit_bonus if extra_f else None,
-            )
-        except TimeoutError:
-            continue
+    try:
+        return play_door_leg(session, (door_spec,), ROOM_VARIA, label=f"{label}_door", keep=5)
+    except TimeoutError:
+        pass
     sweep_drops(session, label=label, exit_x=427)
     for _ in range(KraidStrategy().boss_bit_grace_frames):
         if kraid_defeated(env):

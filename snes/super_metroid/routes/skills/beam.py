@@ -90,7 +90,7 @@ def inventory_chords(
     """Build a beam-search chord palette tailored to ``caps`` and leg needs."""
     out: list[str] = ["-", "L", "R", "L+B", "R+B", "L+A", "R+A", "L+B+A", "R+B+A"]
     if needs_shoot:
-        out.extend(("L+X", "R+X", "A+X"))
+        out.extend(("L+X", "R+X", "A+X", "L+B+X", "R+B+X", "L+B+A+X", "R+B+A+X"))
     if ascending:
         out.append("A")
     if caps.space_jump:

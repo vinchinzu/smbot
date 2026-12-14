@@ -124,11 +124,11 @@ BASEMENT_HATCH = BeamSpec(
 
 BASEMENT_TUNNEL_FAST = replace(
     BASEMENT_TUNNEL,
-    guide=((1240, 139), (1165, 165), (1120, 201), (1088, 201), (1040, 201), (978, 201)),
-    chords=with_pumps(("-", "L", "L+B", "L+A", "L+A+B", "D", "D+L", "D+L+B", "D+A", "D+L+A", "X", "L+X", "A", "U", "R")),
-    goal_x=(945, 990), goal_y=(170, 215),
-    chunk=2, width=280, per_cell=60, tube=64.0, speed_weight=5.0, max_frames=240, extra_frames=6,
-    reward=_TUNNEL_OPEN + ((_BOMB_X, 16, 67, 50.0), (_BOMB_X, 16, 68, 50.0)),
+    guide=((1240, 139), (1185, 175), (1140, 201), (1088, 201), (1035, 201), (955, 187)),
+    chords=with_pumps(("-", "L", "L+B", "L+A", "L+A+B", "D", "D+L", "D+L+B", "D+A", "D+L+A", "X", "L+X", "A", "U", "U+L", "U+L+B", "R")),
+    goal_x=(935, 975), goal_y=(160, 215),
+    chunk=2, width=260, per_cell=56, tube=72.0, speed_weight=10.0, lookahead_segs=2, max_frames=200, extra_frames=6,
+    reward=_TUNNEL_OPEN + ((_BOMB_X, 16, 67, 70.0), (_BOMB_X, 16, 68, 70.0)),
     smooth=False,
 )
 _HATCH_CAP_WORD = _LEVEL_DATA + 2 * (2 * _BASEMENT_WIDTH + 38)
@@ -138,12 +138,12 @@ _HATCH_FAST_CHORDS = with_pumps(("-", "L", "L+B", "L+A", "L+A+B", "A", "R", "R+A
 BASEMENT_HATCH_FAST = (
     replace(
         BASEMENT_HATCH,
-        guide=((978, 195), (930, 191), (875, 128), (800, 191), (725, 130), (660, 111), (645, 55), (640, 20)),
+        guide=((955, 187), (880, 128), (795, 168), (725, 122), (660, 111), (645, 55), (640, 20)),
         chords=_HATCH_FAST_CHORDS,
-        chunk=2, width=320, per_cell=44, tube=96.0, speed_weight=10.0, lookahead_segs=2,
-        max_frames=220, extra_frames=6,
+        chunk=3, width=320, per_cell=48, tube=112.0, speed_weight=12.0, lookahead_segs=2,
+        max_frames=240, extra_frames=6,
         watch=_HATCH_WATCH,
-        reward=((_HATCH_CAP_WORD, 0x1000, 8, 160.0), (_HATCH_CAP_WORD, 0x1000, 0, 240.0)),
+        reward=((_HATCH_CAP_WORD, 0x1000, 8, 180.0), (_HATCH_CAP_WORD, 0x1000, 0, 260.0)),
         smooth=False,
     ),
 )
@@ -275,13 +275,12 @@ _SHAFT_LOWER_MID_FAST = BeamSpec(
     goal_y=(600, 668),
     goal_grounded=False,
     chunk=2,
-    width=400,
-    per_cell=40,
-    tube=108.0,
-    speed_weight=3.5,
-    lookahead_segs=2,
-    max_frames=560,
-    extra_frames=10,
+    width=360,
+    per_cell=38,
+    tube=100.0,
+    speed_weight=2.5,
+    max_frames=540,
+    extra_frames=8,
     smooth=False,
     no_damage=True,
     max_drop=56,
@@ -296,13 +295,12 @@ _SHAFT_BIN_FAST = BeamSpec(
     goal_y=(492, 522),
     goal_grounded=False,
     chunk=2,
-    width=300,
+    width=280,
     per_cell=40,
     tube=96.0,
-    speed_weight=4.0,
-    lookahead_segs=2,
+    speed_weight=2.5,
     max_frames=160,
-    extra_frames=8,
+    extra_frames=6,
     smooth=False,
     no_damage=True,
     watch=_SHAFT_BIN_W + _SHAFT_PROJ_WATCH,
@@ -315,18 +313,17 @@ _SHAFT_BOUT_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
     guide=((1226, 519), (1150, 515), (1080, 515), (1080, 445)),
     chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "L+B/L+B+l", "L+A+B",
-            "L+X", "L+B+X", "L+A+X", "U+X", "U+A+X", "U+L+A+X"),
+            "L+X", "L+B+X", "L+A+X", "L+A+B+X", "U+X", "U+A+X", "U+L+A+X", "U+L+A+B+X"),
     goal_x=(1055, 1145),
     goal_y=(405, 458),
     goal_grounded=False,
     chunk=2,
-    width=300,
+    width=280,
     per_cell=40,
     tube=84.0,
-    speed_weight=4.0,
-    lookahead_segs=2,
+    speed_weight=3.0,
     max_frames=180,
-    extra_frames=8,
+    extra_frames=6,
     smooth=False,
     no_damage=True,
     watch=_SHAFT_BOUT_W1 + _SHAFT_BOUT_W2 + _SHAFT_PROJ_WATCH,
@@ -343,15 +340,14 @@ _SHAFT_E1_FAST = BeamSpec(
     goal_y=(75, 128),
     goal_grounded=False,
     chunk=2,
-    width=320,
+    width=300,
     per_cell=40,
     tube=108.0,
-    speed_weight=3.0,
-    max_frames=180,
+    speed_weight=2.5,
+    max_frames=200,
     extra_frames=6,
     smooth=False,
     no_damage=True,
-    lookahead_segs=2,
     max_drop=96,
     miss_cost=30.0,
     footing_quota=0.25,
@@ -828,12 +824,14 @@ def _attic_run_macro(
         pump = ("L",) if (vd == 0 and (k & 1)) else ()
         btns: tuple[str, ...] = ()
 
-        if mid in (0, 1):  # Arm-pump sprint LEFT/RIGHT + door shot near west door
+        if mid in (0, 1):  # Arm-pump sprint LEFT/RIGHT + jump/door shot near west door
             d = "LEFT" if mid == 0 else "RIGHT"
             if sel != 0:
                 btns = (d, "B", "Y") + pump
-            elif mid == 0 and sx <= 200 and cd == 0 and not prev_x:
-                btns = (d, "B", "X")
+            elif mid == 0 and sx <= 200:
+                ja = ("A",) if (sx <= 110 and sy > 142 and vd != 2) else ()
+                fx = ("X",) if (cd == 0 and not prev_x) else ()
+                btns = (d, "B") + ja + fx + (() if (ja or fx) else pump)
             else:
                 btns = (d, "B") + pump
         elif mid in (2, 3):  # Arm-pump sprint LEFT/RIGHT + hold Charge
@@ -998,9 +996,7 @@ def _attic_run_macro(
                     btns = (tdir, "B") + sb
                 elif aim == "UP":
                     btns = ("UP", "X") if (cd == 0 and not prev_x and sel == want_w) else ("UP",) + sb
-                elif (tdir == "LEFT") != face_l:
-                    btns = (tdir, "B") + sb
-                elif sel != want_w:
+                elif (tdir == "LEFT") != face_l or sel != want_w:
                     btns = (tdir, "B") + sb
                 else:
                     am = ("R",) if aim == "DIAG" else (("L",) if aim == "DOWN_DIAG" else ())
@@ -1134,9 +1130,11 @@ def _attic_search_leg(
                         val += 120.0
                     val += 550.0 * (min(obs["PB"], pb_goal) - min(start_obs["PB"], pb_goal))
                     val += 480.0 * (min(obs["S"], req_s) - min(start_obs["S"], req_s))
-                    val += 70.0 * max(0, obs["S"] - req_s) + 12.0 * max(0, obs["M"] - keep_m)
+                    val += 18.0 * max(0, obs["S"] - req_s) + 4.0 * max(0, obs["M"] - keep_m)
                     if obs["sel"] == 0:
-                        val += (11.5 if any(hp > 60 for hp, _, _ in alive_k.values()) else 3.0) * min(obs["chg"], 60)
+                        need_ps = obs["S"] <= keep_s
+                        chg_w = (9.5 if need_ps else 3.0) if any(hp > 60 for hp, _, _ in alive_k.values()) else 2.0
+                        val += chg_w * min(obs["chg"], 60)
                         if obs["chg"] >= 60 and obs["mv"] == 3 and alive_k:
                             if any(abs(ex - sx) <= 125 and abs(ey - sy) <= 115 for _, ex, ey in alive_k.values()):
                                 val += 260.0
@@ -1260,16 +1258,20 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
         s_mid = min(s0 - 3, 6)
         s_lo = min(s0 - 4, 5)
         # Always target >=177 E out of Attic so suitless Bowling Alley (120 HP spikes) exits >=55 E
-        # and R066 Kihunter skips its energy farm.
+        # and R066 Kihunter skips its energy farm. Spend 3S on east (10,6,4) -> 1S on (0,7) ->
+        # 0S Pseudo-Screw on Atomic 8 -> 1S on Kihunter 2 -> 0S Pseudo-Screw/Missiles on Atomic 9.
         want_e = max(e0, 177)
-        sweep_4_s5: list[tuple[Any, ...]] = [
-            ((10, 6, 4), False, s_hi,  s_hi,  0, 135, False, 104, 280),
-            ((0, 7),     False, s_hi,  s_hi,  0, 135, True,  104, 270),
-            ((8, 2),     False, s_mid, s_mid, 0, 135, True,  112, 270),
-            ((9,),       True,  s_lo,  s_lo,  0, want_e, True, 104, 210),
+        s_east = min(s0 - 3, 6)
+        s_west = min(s0 - 4, 5)
+        s_exit = max(4, min(s0 - 5, 4))
+        sweep_fast_5: list[tuple[Any, ...]] = [
+            ((10, 6, 4), False, s_east, s_east, 0, 135, False, 104, 240),
+            ((0, 7),     False, s_west, s_west, 0, 135, True,  104, 220),
+            ((8,),       False, s_west, s_west, 0, 135, True,  104, 200),
+            ((2,),       False, s_exit, s_exit, 0, 135, True,  104, 220),
+            ((9,),       True,  s_exit, s_exit, 0, want_e, True, 104, 240),
         ]
-        # Reliable 5-leg sweep: 1S per Kihunter (10,4,0,2) + Pseudo-Screw Atomics (6,7,8) + 1S Atomic 9.
-        # Keeps S>=4 (or S>=5 if any Kihunter drops a Super) and E>=177 across shifted R057 entries.
+        # Reliable 5-leg fallback when arriving with fewer Supers or shifted timing.
         sweep_5_s4: list[tuple[Any, ...]] = [
             ((10, 6, 4), False, s_hi,  s_hi,  0, 135, False, 104, 280),
             ((0, 7),     False, s_mid, s_mid, 0, 135, True,  104, 250),
@@ -1278,7 +1280,7 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
             ((9,),       True,  max(4, s_lo - 1), max(4, s_lo - 1), 0, want_e, True, 104, 240),
         ]
         wpb = 3 if pb0 < 3 else 0
-        east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_4_s5))
+        east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_fast_5))
         east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_5_s4))
         east_legs: list[tuple[Any, ...]] = [
             ((10, 6, 4), False, s_hi,  135, False, 96, 280),
@@ -1606,9 +1608,14 @@ BOWLING_GRAB_PRKD = replace(
 BOWLING_GRAB_PRKD_FAST = replace(
     BOWLING_GRAB_PRKD,
     chords=with_pumps(BOWLING_GRAB_PRKD.chords),
+    width=360,
+    per_cell=48,
+    speed_weight=10.0,
+    lookahead_segs=2,
+    energy_weight=2.0,
     smooth=False,
     extra_frames=6,
-    max_frames=460,
+    max_frames=430,
 )
 
 
@@ -1656,6 +1663,25 @@ def _bowling(
     else:
         raise TimeoutError(f"{label}: the statue never let go: {session.state}")
     print(f"[{label}] forced wait: statue ride {session.frame - grabbed}f", flush=True)
+    # Direct unmorph + shoot blue door + jump in (~57f, 0 search overhead); falls back to BOWLING_EXIT.
+    jump_left = 0
+    for k in range(72):
+        st = session.state
+        if st.room_id != ROOM_BOWLING or st.game_state != 8:
+            return wait_ordinary_room(session, ROOM_GRAVITY, settle_frames=_DOOR_SETTLE, label=f"{label}_exit")
+        if k < 8:
+            btns: tuple[str, ...] = ("UP", "LEFT") if (k & 1) == 0 else ("LEFT",)
+        elif k < 16:
+            btns = ("LEFT", "X") if (k & 1) == 0 else ("LEFT", "B")
+        elif jump_left > 0:
+            jump_left -= 1
+            btns = ("A",) if jump_left == 9 else ("LEFT", "A")
+        elif st.samus_y > 650 and st.vertical_direction == 0:
+            jump_left = 10
+            btns = ("A",)
+        else:
+            btns = ("LEFT", "B", "X") if (k & 3) == 0 else ("LEFT", "B")
+        hold(session, 1, *btns, reason=f"{label}_exit_fast")
     return _through_door(session, BOWLING_EXIT, ROOM_GRAVITY, f"{label}_exit")
 
 

@@ -809,36 +809,15 @@ def play_botwoon_clean_fight(
         elapsed = session.frame - start_frame
         if int(st.health) <= 0 or st.phase is GameplayPhase.DEATH_OR_GAME_OVER:
             return BotwoonCleanResult(
-                outcome="samus_died",
-                frames=elapsed,
-                kill_frame=mem.kill_frame,
-                health=0,
-                min_health=0,
-                missiles=int(st.missiles),
-                super_missiles=int(st.super_missiles),
-                power_bombs=int(st.power_bombs),
-                hits_landed=hits,
-                damage_taken_events=dmgs,
-                boss_bit_set=botwoon_boss_bit_set(session),
+                "samus_died", elapsed, mem.kill_frame, 0, 0, int(st.missiles),
+                int(st.super_missiles), int(st.power_bombs), hits, dmgs, botwoon_boss_bit_set(session),
             )
-        if (
-            int(st.room_id) == ROOM_BOTWOON_ETANK
-            and int(st.game_state) == 8
-            and int(st.door_transition) == 0
-        ):
+        if int(st.room_id) == ROOM_BOTWOON_ETANK and int(st.game_state) == 8 and int(st.door_transition) == 0:
             bit_set = botwoon_boss_bit_set(session)
             return BotwoonCleanResult(
-                outcome="botwoon_cleared" if bit_set else "exited_without_boss_bit",
-                frames=elapsed,
-                kill_frame=mem.kill_frame,
-                health=int(st.health),
-                min_health=min_hp,
-                missiles=int(st.missiles),
-                super_missiles=int(st.super_missiles),
-                power_bombs=int(st.power_bombs),
-                hits_landed=hits,
-                damage_taken_events=dmgs,
-                boss_bit_set=bit_set,
+                "botwoon_cleared" if bit_set else "exited_without_boss_bit", elapsed, mem.kill_frame,
+                int(st.health), min_hp, int(st.missiles), int(st.super_missiles), int(st.power_bombs),
+                hits, dmgs, bit_set,
             )
         if (
             int(st.room_id) != ROOM_BOTWOON
@@ -878,17 +857,9 @@ def play_botwoon_clean_fight(
 
     st = session.state
     return BotwoonCleanResult(
-        outcome="timeout",
-        frames=session.frame - start_frame,
-        kill_frame=mem.kill_frame,
-        health=int(st.health),
-        min_health=min_hp,
-        missiles=int(st.missiles),
-        super_missiles=int(st.super_missiles),
-        power_bombs=int(st.power_bombs),
-        hits_landed=hits,
-        damage_taken_events=dmgs,
-        boss_bit_set=botwoon_boss_bit_set(session),
+        "timeout", session.frame - start_frame, mem.kill_frame, int(st.health), min_hp,
+        int(st.missiles), int(st.super_missiles), int(st.power_bombs), hits, dmgs,
+        botwoon_boss_bit_set(session),
     )
 
 
@@ -934,6 +905,7 @@ class BotwoonFastConfig:
     prefire_charge: bool = True
     final_delay: int = 0
     zero_waste_missiles: bool = False
+    missiles_last: bool = False
     finish_ammo_first: bool = True
     horizon_ammo: int = 28
     horizon_beam: int = 26
@@ -1239,9 +1211,9 @@ def play_botwoon_verified_fight(
                         hold(session, 1, "DOWN", reason="botwoon_pk_crouch_spit")
                         continue
                 # Never cross through Botwoon's body/head; stay on our current safe side unless pinned at right hole.
-                can_duck_left = bx >= 208 and by < 152 and not any(py >= 150 and px < sx for px, py in snap.body_segments)
-                safe_x = 108 if (sx < bx or can_duck_left) else 232
-                if abs(sx - safe_x) > 6:
+                can_duck_left = bx >= 176 and by < 152 and not any(py >= 150 and px < sx for px, py in snap.body_segments)
+                safe_x = 88 if (sx < bx or can_duck_left) else 235
+                if abs(sx - safe_x) > 2:
                     a_prev = False
                     mv = "RIGHT" if sx < safe_x else "LEFT"
                     hold(session, 1, mv, "B", reason="botwoon_avoid_corpse")
@@ -1272,14 +1244,14 @@ def play_botwoon_verified_fight(
                 else:
                     need_jump = (
                         grounded and (
-                            (252 <= sx <= 292 and sy >= 172)
-                            or (330 <= sx <= 372 and sy >= 156)
-                            or (412 <= sx <= 452 and sy >= 140)
+                            (252 <= sx <= 292 and sy >= 170)
+                            or (330 <= sx <= 372 and sy >= 152)
+                            or (412 <= sx <= 452 and sy >= 136)
                         )
                     ) or (vdir == 1 and (
-                        (sx < 288 and sy > 160)
-                        or (288 <= sx < 372 and sy > 144)
-                        or (sx >= 372 and sy > 128)
+                        (sx < 288 and sy > 158)
+                        or (288 <= sx < 372 and sy > 142)
+                        or (sx >= 372 and sy > 126)
                     ))
                     if need_jump and (not grounded or not a_prev):
                         btns.append("A")
@@ -1511,14 +1483,18 @@ def play_botwoon_verified_fight(
             continue
 
         want_super = int(st.super_missiles) > cfg.super_reserve and snap.boss_hp >= 200
-        if cfg.zero_waste_missiles:
+        avail_m = max(0, int(st.missiles) - eff_m_res)
+        if cfg.missiles_last and not want_super:
+            in_flight_m = 100 if (sel == WEAPON_MISSILES and (f - last_fired_f) <= 16) else 0
+            want_missile = avail_m > 0 and max(0, snap.boss_hp - in_flight_m) <= 100 * avail_m
+        elif cfg.zero_waste_missiles:
             in_flight_m = 100 if (sel == WEAPON_MISSILES and (f - last_fired_f) <= 16) else 0
             eff_hp = max(0, snap.boss_hp - in_flight_m)
             rem_hp = eff_hp % 300
             need_m = 3 if rem_hp == 0 else (rem_hp + 99) // 100
-            want_missile = (not want_super) and (int(st.missiles) - eff_m_res) >= need_m
+            want_missile = (not want_super) and avail_m >= need_m
         else:
-            want_missile = (not want_super) and int(st.missiles) > eff_m_res
+            want_missile = (not want_super) and avail_m > 0
         desired_sel = WEAPON_BEAM if has_charged else (
             WEAPON_SUPERS if want_super else (WEAPON_MISSILES if want_missile else WEAPON_BEAM)
         )
@@ -1666,51 +1642,58 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
     from super_metroid.routes.skills.race import race_map
 
     # Fast shot-verified candidate grid (raced in parallel via fastcore).
-    # Targets S>=5 exit stock (R161 -1S, R162 -1S fast eye door, R163 -2S turrets -> S>=1).
-    # Botwoon drops energy/missiles (not Supers), so exit S == super_reserve.
-    # Tuple format: (ox, wx, rbx, sr, mr, c1m, zwm, rsd, sas)
-    grid: list[tuple[int, int, int, int, int, int, bool, bool, int]] = [
-        # Fast S>=5 lines: wx=200..212 with 6 Missiles (m_res=2) + 3 Supers + 5 Charges (~1,456..1,480f)
-        (168, 200, 150, 5, 2, 2, False, True, 4),
-        (168, 200, 150, 5, 2, 2, False, True, 5),
-        (168, 204, 150, 5, 2, 2, False, False, 5),
-        (168, 204, 150, 5, 2, 2, False, True, 4),
-        (168, 208, 150, 5, 2, 2, False, True, 4),
-        (168, 208, 150, 5, 2, 2, False, False, 4),
-        (174, 212, 150, 5, 2, 2, False, False, 4),
-        (174, 212, 150, 5, 2, 2, False, True, 4),
-        (156, 208, 150, 5, 2, 2, False, True, 4),
-        (156, 212, 150, 5, 2, 2, False, False, 4),
-        (144, 208, 150, 5, 2, 2, False, True, 4),
-        (162, 208, 150, 5, 0, 0, True, False, 4),
-        (156, 212, 150, 5, 0, 0, True, True, 4),
-        (168, 212, 150, 5, 0, 0, True, True, 5),
-        (168, 212, 150, 5, 0, 8, True, True, 5),
-        # Reliable S>=5 wall backups across offsets
-        (156, 224, 146, 5, 0, 0, True, True, 0),
-        (168, 224, 150, 5, 0, 0, True, False, 0),
-        (218, 218, 190, 5, 0, 0, True, False, 0),
-        (156, 224, 146, 5, 0, 6, True, True, 5),
-        (168, 224, 150, 5, 0, 8, True, True, 5),
-        # Fast S>=4 & lower-stock backups (for entries with S<8 or rare offset misses)
-        (168, 218, 150, 4, 0, 0, True, True, 5),
-        (168, 212, 150, 4, 0, 0, True, True, 5),
-        (156, 220, 150, 4, 0, 2, True, True, 4),
-        (168, 204, 150, 4, 2, 2, False, True, 5),
-        (218, 218, 190, 4, 0, 0, True, False, 0),
-        (168, 218, 150, 3, 0, 0, False, True, 5),
-        (156, 224, 146, 3, 0, 0, False, True, 0),
-        (168, 224, 150, 2, 0, 0, False, False, 0),
+    # Botwoon drops Supers, PBs, Missiles, and Energy when Samus stays >=30 HP, so aggressive
+    # low-reserve lines (sr=0..3) with skip_peek_kill + final_delay RNG shifts clear ~300-600f
+    # faster while exiting stocked (S>=5..8, PB>=3..4) for Draygon.
+    # Tuple format: (ox, wx, rbx, sr, mr, sas, spk, fd, rsd)
+    grid: list[tuple[int, int, int, int, int, int, bool, int, bool]] = [
+        # Aggressive low-reserve fast kills + drop RNG shifts (fd=0,3,6)
+        (168, 200, 150, 0, 0, 6, True, 0, False),
+        (168, 200, 150, 0, 0, 6, True, 3, False),
+        (168, 204, 150, 0, 0, 6, True, 0, False),
+        (168, 218, 150, 0, 0, 0, True, 0, False),
+        (168, 200, 150, 1, 0, 6, True, 0, False),
+        (168, 200, 150, 1, 0, 6, True, 3, False),
+        (168, 200, 150, 1, 0, 6, True, 6, False),
+        (156, 200, 150, 1, 0, 5, True, 0, False),
+        (168, 204, 150, 1, 0, 6, True, 3, False),
+        (168, 218, 150, 1, 0, 0, True, 0, False),
+        (168, 200, 150, 2, 0, 6, True, 0, False),
+        (168, 200, 150, 2, 0, 6, True, 3, False),
+        (168, 204, 150, 2, 0, 6, True, 3, False),
+        (168, 218, 150, 2, 0, 0, True, 0, False),
+        (168, 200, 150, 3, 0, 5, True, 0, True),
+        (168, 204, 150, 3, 0, 6, True, 0, False),
+        (168, 218, 150, 3, 0, 0, True, 0, False),
+        # Safe-wall Cycle-1 bursts for stocked entries (S>=6..8, M>=8..11, even low E=45..55)
+        (156, 224, 165, 1, 0, 8, True, 0, False),
+        (168, 224, 165, 2, 0, 8, True, 0, False),
+        (168, 232, 165, 2, 0, 9, True, 0, False),
+        (156, 232, 165, 3, 0, 8, True, 0, False),
+        (168, 224, 165, 3, 0, 8, True, 3, False),
+        (168, 232, 165, 4, 0, 7, True, 0, True),
+        # High-stock / non-skip_peek_kill & reliable wall backups across offsets and S=0 entries
+        (168, 200, 150, 1, 0, 5, False, 0, True),
+        (156, 200, 150, 2, 0, 5, False, 0, False),
+        (168, 200, 150, 3, 0, 5, False, 0, True),
+        (168, 208, 150, 4, 0, 5, True, 0, True),
+        (168, 212, 150, 5, 0, 5, True, 0, True),
+        (156, 224, 146, 0, 0, 0, True, 0, False),
+        (168, 224, 150, 2, 0, 0, False, 0, False),
+        (218, 218, 190, 0, 0, 0, False, 0, False),
+        (218, 218, 190, 4, 0, 0, False, 0, False),
     ]
+    max_ff = 2_100 if (st0.super_missiles < 3 and st0.missiles < 4) else 1_700
     fast_jobs = [
         BotwoonFastConfig(
-            open_x=ox, wall_x=wx, retreat_bx=rbx, shift_after_shots=sas, skip_peek_kill=False,
+            open_x=ox, wall_x=wx, retreat_bx=rbx, shift_after_shots=sas, skip_peek_kill=spk,
             super_reserve=min(sr, st0.super_missiles), missile_reserve=min(mr, st0.missiles),
-            c1_missile_reserve=min(c1m, st0.missiles),
-            retreat_on_supers_done=rsd, prefire_charge=True, final_delay=0,
-            zero_waste_missiles=zwm, finish_ammo_first=True, max_fight_frames=1_750,
+            c1_missile_reserve=0, retreat_on_supers_done=rsd, prefire_charge=True, final_delay=fd,
+            zero_waste_missiles=False, finish_ammo_first=True,
+            harvest_min_supers=10, harvest_min_missiles=10, harvest_min_health=180, harvest_min_pb=4,
+            max_fight_frames=max_ff,
         )
-        for ox, wx, rbx, sr, mr, c1m, zwm, rsd, sas in grid
+        for ox, wx, rbx, sr, mr, sas, spk, fd, rsd in grid
     ]
 
     outcomes = race_map(session, _eval_fast_botwoon_worker, fast_jobs)
@@ -1721,16 +1704,18 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
         if out is None:
             continue
         frames, s_out, m_out, e_out, pb_out = out
-        # R159 heals to full 399 HP (any e_out >= 18 survives the 144f pickup run). Downstream
-        # R161..R163 strongly prefers S>=5 (R161 -1S, R162 -1S fast eye door, R163 -2S turrets -> S=1).
-        if s_out >= 5 and pb_out >= 1 and e_out >= min_e:
-            rank = (0, frames)
+        # Prefer S>=5..6 & PB>=2..3 for Draygon; R159 heals to full 399 HP.
+        bonus = (25 if s_out >= 6 else 0) + (15 if pb_out >= 3 else 0)
+        if s_out >= 5 and pb_out >= 2 and e_out >= min_e:
+            rank = (0, frames - bonus)
+        elif s_out >= 5 and pb_out >= 1 and e_out >= min_e:
+            rank = (0, frames + 30 - bonus)
+        elif s_out >= 4 and pb_out >= 2 and e_out >= min_e:
+            rank = (1, frames - bonus)
         elif s_out >= 4 and pb_out >= 1 and e_out >= min_e:
-            rank = (1, frames)
-        elif s_out >= 3 and m_out >= 3 and pb_out >= 1 and e_out >= min_e:
+            rank = (1, frames + 30)
+        elif s_out >= 3 and pb_out >= 1 and e_out >= min_e:
             rank = (2, frames)
-        elif s_out >= 3 and e_out >= min(35, min_e):
-            rank = (2, frames + 80)
         elif s_out >= 2 and e_out >= min(30, min_e):
             rank = (3, frames)
         else:
@@ -1739,7 +1724,8 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
             best_fast_rank = rank
             best_fast = cfg
 
-    if best_fast is not None and best_fast_rank[0] <= 1:
+    accept_tier = 3 if st0.super_missiles < 3 else 1
+    if best_fast is not None and best_fast_rank[0] <= accept_tier:
         res = play_botwoon_verified_fight(session, config=best_fast)
         if res.outcome == "botwoon_cleared" and res.boss_bit_set:
             return session.state

@@ -496,8 +496,11 @@ _CATERPILLAR_GUIDE_LOWER_FAST = (
 
 
 def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMetroidState:
-    """Caterpillar Room (0xA322 -> 0x962A) damage-free wall-kick climb and elevator ride."""
-    from super_metroid.routes.skills.beam import BeamSpec, play_climb
+    """Caterpillar Room (0xA322 -> 0x962A) fast wall-kick climb (+1 Super when E>=50) and elevator ride."""
+    from dataclasses import replace
+
+    from super_metroid.combat.enemies.scan import list_enemies
+    from super_metroid.routes.skills.beam import BeamSpec, play_climb, with_pumps
 
     label = "caterpillar_to_elevator_searched"
     require_room(session, ROOM_CATERPILLAR, label)
@@ -537,7 +540,7 @@ def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMe
                 max_frames=300,
                 extra_frames=4,
                 no_damage=True,
-                smooth=True,
+                smooth=False,
                 max_drop=32,
                 miss_cost=60.0,
                 footing_quota=0.25,
@@ -545,8 +548,58 @@ def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMe
                 reward=_CATERPILLAR_REWARD_LOWER,
             )
             play_climb(cap, (lower,), label=f"{label}_low")
+            # Grab +1 Super from the row-80 ledge Cacatac (60 HP -> 1-shot by 1 Missile!) when
+            # E>=50 and Supers < max so R052 enters with S>=2 and one-shots Phantoon's Gadora!
             st1 = cap.state
-            guide_hi = ((st1.samus_x, st1.samus_y),) + _CATERPILLAR_GUIDE_UPPER[1:]
+            supers0 = int(st1.super_missiles)
+            want_super = (
+                st1.health + st1.reserve_health >= 50
+                and supers0 < int(st1.max_super_missiles)
+            )
+            if want_super:
+                ledge = [e for e in list_enemies(cap) if e.enemy_id == _CACATAC and 1200 <= e.y <= 1320]
+                if ledge:
+                    hp = 0x0F8C + 0x40 * ledge[0].slot
+                    snap_s = env.em.get_state()
+                    n_s = len(cap.actions)
+                    use_m = int(st1.missiles) >= 2
+                    m0 = int(st1.missiles)
+                    if use_m and int(cap.state.selected_item) != 1:
+                        hold(cap, 1, "SELECT", reason=f"{label}_sel_m")
+                    take = BeamSpec(
+                        room=ROOM_CATERPILLAR,
+                        guide=((cap.state.samus_x, cap.state.samus_y), (145, 1290), (185, 1283), (185, 1220)),
+                        chords=_CATERPILLAR_SHOOT_CHORDS + ("R+B+X", "R+A+B+X", "r+R+X", "r+R+A+X"),
+                        goal="region",
+                        goal_x=(30, 225),
+                        goal_y=(1050, 1340),
+                        goal_words=((_SUPERS, 1, supers0 + 1),),
+                        chunk=2,
+                        width=320,
+                        per_cell=40,
+                        tube=100.0,
+                        speed_weight=4.0,
+                        max_frames=180,
+                        extra_frames=4,
+                        no_damage=True,
+                        smooth=False,
+                        watch=((hp, 10), *_SHOTS, (_FRAME, 6)) + (((0x09C6, 1),) if use_m else ((_CHARGE, 8),)),
+                        need=((0x09C6, 1, m0), (0x09C6, 1, m0 - 1)) if use_m else (),
+                        reward=((hp, 20, 2, 30.0), (hp, 20, 1, 60.0), (hp, 1, 0, 140.0), (_SUPERS, 1, supers0 + 1, 300.0)),
+                    )
+                    try:
+                        play_climb(cap, (take,), label=f"{label}_super")
+                        if int(cap.state.selected_item) != 0:
+                            hold(cap, 1, "Y", reason=f"{label}_unsel_m")
+                    except TimeoutError as exc:
+                        print(f"[{label}] super grab skipped ({exc})", flush=True)
+                        env.em.set_state(snap_s)
+                        env.data.update_ram()
+                        del cap.actions[n_s:]
+
+            st2 = cap.state
+            rest = tuple(p for p in _CATERPILLAR_GUIDE_UPPER if p[1] < st2.samus_y) or _CATERPILLAR_GUIDE_UPPER[-1:]
+            guide_hi = ((st2.samus_x, st2.samus_y),) + rest
             upper = BeamSpec(
                 room=ROOM_CATERPILLAR,
                 guide=guide_hi,
@@ -557,15 +610,15 @@ def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMe
                 goal_grounded=True,
                 chunk=2,
                 width=320,
-                per_cell=34,
-                tube=100.0,
-                speed_weight=10.0,
-                max_frames=400,
+                per_cell=36,
+                tube=110.0,
+                speed_weight=4.0,
+                max_frames=380,
                 extra_frames=4,
                 no_damage=True,
-                smooth=True,
-                max_drop=32,
-                miss_cost=60.0,
+                smooth=False,
+                max_drop=48,
+                miss_cost=50.0,
                 footing_quota=0.25,
             )
             snap_hi = env.em.get_state()
@@ -573,12 +626,10 @@ def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMe
             try:
                 play_climb(cap, (upper,), label=f"{label}_hi")
             except TimeoutError as exc:
-                print(f"[{label}] fast upper fallback to chunk=3: {exc}", flush=True)
+                print(f"[{label}] fast upper fallback: {exc}", flush=True)
                 env.em.set_state(snap_hi)
                 env.data.update_ram()
                 del cap.actions[n_low:]
-                from dataclasses import replace
-
                 _, base_upper = _caterpillar_climb_legs()
                 play_climb(cap, (replace(base_upper, guide=guide_hi, tube=100.0),), label=f"{label}_hi_fb")
             actions = cap.actions

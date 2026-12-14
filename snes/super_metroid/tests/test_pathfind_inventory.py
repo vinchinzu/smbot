@@ -722,6 +722,8 @@ def test_lookahead_segs_controls_progress_window() -> None:
 def test_inventory_chords_and_watch() -> None:
     base = beam.inventory_chords(InventoryCaps())
     assert "-" in base and "L+B+A" in base and "L+X" in base
+    for dash_shoot in ("L+B+X", "R+B+X", "L+B+A+X", "R+B+A+X"):
+        assert dash_shoot in base
     assert "L+A/L/L" not in base
     assert "D/-/-" not in base
     assert "X/-/-" not in base

@@ -150,7 +150,7 @@ def _dash_speed_hall_return(
         if want_shot:
             btns.append("X")
             fired = True
-        elif st.pose in (10, 12):
+        elif st.pose in (10, 12) and (fired or st.samus_x > 370):
             btns.append("L")
         state = hold(session, 1, *btns, reason=f"{label}_hall_dash")
         if state.room_id == ROOM_BAT_CAVE or state.door_transition:
@@ -433,10 +433,10 @@ def play_speed_pickup_to_hall(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_speed_pickup_to_hall_fast(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 98 (0xAD1B -> 0xACF0): fast run-hop-shoot Speed Booster grab + beam exit."""
+    """PRKD Row 98 (0xAD1B -> 0xACF0): searched Speed Booster grab + fast arm-pump beam exit."""
     from super_metroid.routes.controller_common import is_morph
-    from super_metroid.routes.kpdr.wave.searched import wait_message
-    from super_metroid.routes.skills.beam import BeamSpec, play_door_leg
+    from super_metroid.routes.kpdr.wave.searched import block_addr, cap_open, wait_message
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     label = "prkd_speed_fast"
     require_room(session, ROOM_SPEED, label)
@@ -445,39 +445,67 @@ def play_prkd_speed_pickup_to_hall_fast(session: ControllerSession) -> SuperMetr
     if int(session.state.selected_item) != 0:
         select_weapon(session, 0)
     if not (session.state.collected_items & ITEM_SPEED):
-        jump_left = 0
-        for f in range(160):
-            st = session.state
-            if st.collected_items & ITEM_SPEED:
-                break
-            if jump_left == 0 and st.samus_x >= 95 and st.samus_y >= 135 and st.vertical_direction == 0:
-                jump_left = 10
-            shoot = ("X",) if f % 5 == 0 else ()
-            hop = ("A",) if jump_left > 0 else ()
-            if jump_left > 0:
-                jump_left -= 1
-            if st.samus_x >= 166 and st.vertical_direction == 0:
-                hold(session, 1, "RIGHT", *shoot, reason=f"{label}_orb_shoot")
-            else:
-                hold(session, 1, "RIGHT", "B", *hop, *shoot, reason=f"{label}_grab")
-        if not (session.state.collected_items & ITEM_SPEED):
-            return play_speed_pickup_to_hall(session)
+        orb_tile = 0x10002 + 2 * (6 * 16 + 11)
+        st0 = session.state
+        grab_chords = with_pumps((
+            "-", "R", "R+B", "A", "R+A", "R+B+A",
+            "X", "R+X", "R+B+X", "R+A+X", "R+B+A+X", "R+r+X", "R+B+r+X",
+        ))
+        grab_spec = BeamSpec(
+            room=ROOM_SPEED,
+            guide=((st0.samus_x, st0.samus_y), (110, 128), (150, 118), (180, 118)),
+            chords=grab_chords,
+            goal="item",
+            goal_items=ITEM_SPEED,
+            goal_x=(120, 220),
+            goal_y=(60, 160),
+            watch=((orb_tile, 0x1000),),
+            reward=((orb_tile, 0x1000, 0, 180.0),),
+            chunk=2,
+            width=200,
+            per_cell=28,
+            tube=85.0,
+            speed_weight=14.0,
+            no_damage=True,
+            max_frames=120,
+            smooth=True,
+        )
+        try:
+            play_beam(session, grab_spec, label=f"{label}_grab")
+        except (RuntimeError, TimeoutError):
+            jump_left = 0
+            for f in range(160):
+                st = session.state
+                if st.collected_items & ITEM_SPEED:
+                    break
+                if jump_left == 0 and st.samus_x >= 95 and st.samus_y >= 135 and st.vertical_direction == 0:
+                    jump_left = 10
+                shoot = ("X",) if f % 5 == 0 else ()
+                hop = ("A",) if jump_left > 0 else ()
+                if jump_left > 0:
+                    jump_left -= 1
+                if st.samus_x >= 166 and st.vertical_direction == 0:
+                    hold(session, 1, "RIGHT", *shoot, reason=f"{label}_orb_shoot")
+                else:
+                    hold(session, 1, "RIGHT", "B", *hop, *shoot, reason=f"{label}_grab")
+            if not (session.state.collected_items & ITEM_SPEED):
+                return play_speed_pickup_to_hall(session)
     wait_message(session, label=f"{label}_msg", held=("LEFT", "B"))
     st = session.state
-    chords = (
+    chords = with_pumps((
         "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
         "L+X", "L+B+X", "L+A+X", "L+A+B+X", "X",
-    )
+    ))
     spec = BeamSpec(
         room=ROOM_SPEED,
         guide=((st.samus_x, st.samus_y), (110, 128), (56, 139), (16, 139)),
         chords=chords,
         goal="door",
         goal_x=(0, 38),
-        goal_y=(96, 168),
+        goal_y=(115, 160),
         chunk=3,
-        width=180,
-        jobs=16,
+        width=200,
+        per_cell=26,
         tube=95.0,
         no_damage=True,
         max_frames=180,
@@ -540,21 +568,32 @@ def _farm_upper_gamets_scout(
 
     def _position_face_left() -> None:
         recovering_r = False
+        braked = 0
+        from_far = session.state.samus_x > 150
         for f in range(90):
             st = session.state
             if st.samus_y > 149:
                 recovering_r = True
+                from_far = False
                 hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_dip_rec")
             elif st.samus_x < 116 or (multi_wave and recovering_r and st.samus_x < 121):
                 recovering_r = True
+                from_far = False
                 hold(session, 1, "RIGHT", "B", reason=f"{label}_pos_r")
-            elif st.samus_x > (152 if multi_wave else 130):
+            elif from_far and multi_wave and st.samus_x > 138 and braked == 0:
                 recovering_r = False
                 btns = ("LEFT", "B", "L") if (f % 2 == 1 and st.vertical_direction == 0) else ("LEFT", "B")
                 hold(session, 1, *btns, reason=f"{label}_pos_l")
-            elif multi_wave and st.samus_x > 130:
+            elif from_far and multi_wave and braked < 3:
+                braked += 1
+                hold(session, 1, "RIGHT", reason=f"{label}_brake_r")
+            elif not from_far and st.samus_x > (152 if multi_wave else 130):
                 recovering_r = False
-                if st.facing_left and st.pose in (10, 12, 136, 137):
+                btns = ("LEFT", "B", "L") if (f % 2 == 1 and st.vertical_direction == 0) else ("LEFT", "B")
+                hold(session, 1, *btns, reason=f"{label}_pos_l")
+            elif multi_wave and (st.samus_x > 122 or st.samus_y < 145):
+                recovering_r = False
+                if not from_far and st.facing_left and st.pose in (10, 12, 136, 137):
                     hold(session, 1, reason=f"{label}_brake_l")
                 else:
                     hold(session, 1, "LEFT", reason=f"{label}_walk_l")
@@ -619,10 +658,11 @@ def _farm_upper_gamets_scout(
         e_drops0 = (need_e + 19) // 20 if need_e > 0 else 0
         rem0 = need_pb + need_s + (need_m + 1) // 2 + e_drops0
         waves0 = (rem0 + 4) // 5
-        best = (-100_000, 0, 36 if multi_wave else 38, (0, 0, 0, 0), rem0)
-        d_limit = (min(scout_frames, 36) if rem0 > 5 else scout_frames) if multi_wave else scout_frames
-        max_ext = min(76, max(scout_frames + 24, 64)) if multi_wave else min(112, max(scout_frames + 48, 96))
-        k_max, k_wait, k_left = (44, 21, 35) if multi_wave else (48, 20, 38)
+        best = (-100_000, 0, 34 if multi_wave else 38, (0, 0, 0, 0), rem0)
+        d_limit = (min(scout_frames, 28) if rem0 > 5 else scout_frames) if multi_wave else scout_frames
+        max_ext = min(68, max(scout_frames + 20, 56)) if multi_wave else min(112, max(scout_frames + 48, 96))
+        k_max, k_wait, k_left = (42, 23, 35) if multi_wave else (48, 20, 38)
+        x_grab = 113 if multi_wave else 108
         try:
             d = 0
             while d < d_limit:
@@ -632,7 +672,7 @@ def _farm_upper_gamets_scout(
                     cur_snap = env.em.get_state()
                 env.step(act_fire)
                 best_k_sc = -100_000
-                best_k = 36 if multi_wave else 38
+                best_k = 34 if multi_wave else 38
                 best_delta = (0, 0, 0, 0)
                 best_rem = rem0
                 for k in range(k_max):
@@ -640,7 +680,7 @@ def _farm_upper_gamets_scout(
                         env.step(act_none)
                     elif k < k_left:
                         st1 = _parse_state(env.get_ram())
-                        env.step(act_l if st1.samus_x > 108 else act_none)
+                        env.step(act_l if st1.samus_x > x_grab else act_none)
                     else:
                         st1 = _parse_state(env.get_ram())
                         env.step(act_rba if (multi_wave and st1.samus_y >= 149) else (act_rb if st1.samus_x < 122 else act_none))
@@ -664,20 +704,20 @@ def _farm_upper_gamets_scout(
                         collected = rem0 - rem_d
                         # Filling max_health turns off Gamet energy drops (47% weight) on later waves.
                         full_hp_bonus = 420 if (multi_wave and e0 < st0.max_health and st1.health >= st0.max_health and waves_rem >= 1) else 0
-                        # Every saved wave is worth ~130f -> weight waves_rem heavily,
-                        # and weight frame cost (d + k) realistically (~20 pts/f) so we
-                        # never stall 50f unless it actually eliminates a full wave.
+                        # Every saved wave is worth ~118f -> weight waves_rem heavily,
+                        # and weight frame cost (d + k) strongly (~32 pts/f) so we
+                        # grab fast without stalling for cosmetic overkill drops.
                         sc = (
                             (waves0 - waves_rem) * 2600
                             + (2200 if rem_d == 0 else 0)
                             + collected * 520
-                            + min(dpb, need_pb) * 280
+                            + min(dpb, need_pb) * 260
                             - rem_pb * 220
                             + full_hp_bonus
-                            + dpb * 90
-                            + ds * (150 if multi_wave else 45)
-                            + dm * (24 if multi_wave else 8)
-                            - (d + k) * (20 if multi_wave else 18)
+                            + dpb * 60
+                            + ds * (110 if multi_wave else 45)
+                            + dm * (20 if multi_wave else 8)
+                            - (d + k) * (32 if multi_wave else 18)
                         )
                         if sc > best_k_sc:
                             best_k_sc = sc
@@ -690,12 +730,12 @@ def _farm_upper_gamets_scout(
                     best = (best_k_sc, d, best_k, best_delta, best_rem)
                 dpb, ds, dm, de = best[3]
                 rem_best = best[4]
-                if rem_best == 0 and d <= (12 if multi_wave else 16):
+                if rem_best == 0 and d <= (8 if multi_wave else 16):
                     break
-                if rem_best == 0 and d >= best[1] + (6 if multi_wave else 8):
+                if rem_best == 0 and d >= best[1] + (5 if multi_wave else 8):
                     break
-                pb_ok = (need_pb == 0) or (dpb >= need_pb) or (need_pb >= 2 and d >= 22 and dpb >= 1 and rem_best <= 5 * max(1, waves0 - 1))
-                if rem0 > 5 and rem_best <= 5 * (waves0 - 1) and pb_ok and d >= 16:
+                pb_ok = (need_pb == 0) or (dpb >= need_pb) or (need_pb >= 2 and d >= 10 and dpb >= 1 and rem_best <= 5 * max(1, waves0 - 1) - 2)
+                if rem0 > 5 and (rem0 - rem_best) >= 4 and rem_best <= 5 * (waves0 - 1) and pb_ok and d >= 8:
                     break
                 d += 1
                 if d == d_limit and d_limit < max_ext:
@@ -716,7 +756,7 @@ def _farm_upper_gamets_scout(
                 hold(session, 1, reason=f"{label}_grab_w")
             elif k < k_left:
                 st1 = session.state
-                hold(session, 1, *(("LEFT",) if st1.samus_x > 108 else ()), reason=f"{label}_grab_l")
+                hold(session, 1, *(("LEFT",) if st1.samus_x > x_grab else ()), reason=f"{label}_grab_l")
             else:
                 st1 = session.state
                 if multi_wave and st1.samus_y >= 149:
@@ -777,14 +817,14 @@ def _descend_bat_cave_fast(session: ControllerSession, label: str) -> SuperMetro
         chords=chords,
         goal="region",
         goal_x=(128, 178),
-        goal_y=(335, 412),
+        goal_y=(370, 412),
         watch=((b1, 0x1000), (b2, 0x1000), (0x0CCE, 1)),
         reward=((b1, 0x1000, 0, 200.0), (b2, 0x1000, 0, 220.0)),
         chunk=3,
-        width=180,
+        width=200,
         per_cell=26,
         tube=76.0,
-        speed_weight=8.0,
+        speed_weight=10.0,
         energy_weight=6.0,
         max_frames=190,
         smooth=True,

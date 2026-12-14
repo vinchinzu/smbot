@@ -359,37 +359,37 @@ def _power_bomb_drops(session: ControllerSession) -> list[tuple[int, int]]:
 
 _KIHUNTER_SHAFT_FAST = BeamSpec(
     room=ROOM_KIHUNTER,
-    guide=((728, 139), (610, 150), (490, 170), (384, 175), (376, 230), (350, 275)),
+    guide=((728, 139), (600, 155), (485, 170), (384, 175), (376, 225), (360, 265)),
     chords=with_pumps(("-", "L", "L+B", "L+A", "L+A+B", "A", "R", "R+A", "L+X", "L+A+X", "L+B+X",
-                       "X", "D+X", "A+D+X", "L+A+D+X", "l+L+B+X")),
-    goal_x=(330, 395), goal_y=(235, 285),
-    chunk=2, width=280, per_cell=36, tube=80.0, speed_weight=6.0,
-    max_frames=210, extra_frames=4, no_damage=True,
-    watch=((_SHAFT_BLOCK, 0x1000),), reward=((_SHAFT_BLOCK, 0x1000, 0, 140.0),),
+                       "L+A+B+X", "X", "D+X", "A+D+X", "L+A+D+X", "l+L+B+X", "l+L+A+B+X")),
+    goal_x=(325, 405), goal_y=(225, 290),
+    chunk=2, width=280, per_cell=36, tube=84.0, speed_weight=10.0, lookahead_segs=2,
+    max_frames=190, extra_frames=4, no_damage=True,
+    watch=((_SHAFT_BLOCK, 0x1000),), reward=((_SHAFT_BLOCK, 0x1000, 0, 160.0),),
     smooth=False,
 )
 _KIHUNTER_DESCENT_FAST = BeamSpec(
     room=ROOM_KIHUNTER,
-    guide=((373, 242), (336, 320), (394, 405), (355, 480), (396, 545)),
+    guide=((376, 240), (336, 320), (384, 408), (356, 480), (404, 545)),
     chords=("-", "L", "R", "L+B", "R+B", "D", "D+L", "D+R", "L+A", "R+A"),
     goal_x=(345, 440), goal_y=(535, 580),
-    chunk=2, width=280, per_cell=36, tube=90.0, speed_weight=6.0,
-    max_frames=180, extra_frames=4, no_damage=True,
+    chunk=2, width=300, per_cell=40, tube=96.0, speed_weight=8.0, lookahead_segs=2,
+    max_frames=155, extra_frames=4, no_damage=True,
     watch=((0x0B2E, 2),), smooth=False,
 )
 _KIHUNTER_DESCENT_FAST_NOPB = replace(
     _KIHUNTER_DESCENT_FAST,
-    guide=((373, 242), (336, 320), (394, 405), (355, 480), (402, 555), (380, 585)),
-    goal_x=(345, 440), goal_y=(560, 615),
+    guide=((376, 240), (336, 320), (384, 408), (356, 480), (404, 555), (380, 585)),
+    goal_x=(345, 440), goal_y=(555, 615),
 )
 # Drop through the left half of the yellow hatch (x~364; col 21 solid wall ends at x=352,
 # Samus half-width=8 -> x>=360 clears cleanly) for a faster R067 entry.
 _KIHUNTER_HATCH_FAST = BeamSpec(
     room=ROOM_KIHUNTER,
-    guide=((370, 537), (392, 575), (358, 640), (364, 700), (364, 750)),
+    guide=((370, 537), (364, 650), (364, 705), (364, 750)),
     chords=("-", "L", "R", "A", "L+A", "R+A", "D", "U", "L+B", "R+B"),
     goal="door", goal_x=(356, 378), goal_y=(690, 780),
-    chunk=2, width=260, per_cell=40, tube=96.0, speed_weight=5.0, max_frames=220, extra_frames=4,
+    chunk=2, width=260, per_cell=40, tube=96.0, speed_weight=10.0, lookahead_segs=2, max_frames=220, extra_frames=4,
     no_damage=True,
     watch=((_POWER_BOMB_RADIUS, 0x800), (_SHAFT_CAP, 0x1000), (_POWER_BOMB_FUSE, 8)),
     reward=((_SHAFT_CAP, 0x1000, 8, 120.0), (_SHAFT_CAP, 0x1000, 0, 180.0)), smooth=False,
@@ -464,48 +464,65 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
                 label=f"{label}_lower_pb",
             )
             print(f"[{label}] Fast lower PB grab: E={session.state.health} PB={session.state.power_bombs}", flush=True)
-            here = (session.state.samus_x, session.state.samus_y)
-            try:
-                play_beam(session, replace(_KIHUNTER_HATCH_FAST, guide=(here, *_KIHUNTER_HATCH_FAST.guide[1:])),
-                          label=f"{label}_hatch_fast")
-            except TimeoutError:
-                play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
-            return wait_ordinary_room(session, ROOM_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
+            if session.state.power_bombs >= 2:
+                here = (session.state.samus_x, session.state.samus_y)
+                try:
+                    play_beam(session, replace(_KIHUNTER_HATCH_FAST, guide=(here, *_KIHUNTER_HATCH_FAST.guide[1:])),
+                              label=f"{label}_hatch_fast")
+                except TimeoutError:
+                    play_beam(session, replace(KIHUNTER_HATCH, guide=(here, *KIHUNTER_HATCH.guide)), label=f"{label}_hatch")
+                return wait_ordinary_room(session, ROOM_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
         except TimeoutError:
             pass
-        here = (session.state.samus_x, session.state.samus_y)
-        any_pb = replace(
-            KIHUNTER_UPPER_DROP,
-            guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
-            chords=KIHUNTER_UPPER_DROP.chords + ("X", "L+X", "R+X", "L+A+B", "R+A+B"),
-            goal_x=(310, 480),
-            goal_y=(400, 660),
-            width=320,
-            max_frames=300,
-            watch=((_POWER_BOMB_RADIUS, 0x800), (0x05B6, 4), (0x05E5, 8)),
-            goal_words=((_POWER_BOMBS, 1, left + 1),),
-        )
-        try:
-            play_beam(session, any_pb, label=f"{label}_upper_drop")
-            for target in _power_bomb_drops(session)[:1]:
-                here = (session.state.samus_x, session.state.samus_y)
-                lower = replace(KIHUNTER_LOWER_DROP, guide=(here, target),
-                                goal_words=((_POWER_BOMBS, 1, left + 2),))
-                try:
-                    play_beam(session, lower, label=f"{label}_lower_drop")
-                except TimeoutError:
-                    pass
-        except TimeoutError:
-            print(f"[{label}] no PB drop rolled from shaft crabs (PB={session.state.power_bombs}); proceeding to hatch", flush=True)
+        if session.state.power_bombs < 2:
+            here = (session.state.samus_x, session.state.samus_y)
+            cur_pb = session.state.power_bombs
+            any_pb = replace(
+                KIHUNTER_UPPER_DROP,
+                guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
+                chords=KIHUNTER_UPPER_DROP.chords + ("X", "L+X", "R+X", "L+A+B", "R+A+B"),
+                goal_x=(310, 480),
+                goal_y=(400, 660),
+                width=320,
+                max_frames=300,
+                watch=((_POWER_BOMB_RADIUS, 0x800), (0x05B6, 4), (0x05E5, 8)),
+                goal_words=((_POWER_BOMBS, 1, cur_pb + 1),),
+            )
+            try:
+                play_beam(session, any_pb, label=f"{label}_upper_drop")
+                if session.state.power_bombs < 2:
+                    for target in _power_bomb_drops(session)[:1]:
+                        here = (session.state.samus_x, session.state.samus_y)
+                        lower = replace(KIHUNTER_LOWER_DROP, guide=(here, target),
+                                        goal_words=((_POWER_BOMBS, 1, session.state.power_bombs + 1),))
+                        try:
+                            play_beam(session, lower, label=f"{label}_lower_drop")
+                        except TimeoutError:
+                            pass
+            except TimeoutError:
+                print(f"[{label}] no PB drop rolled from shaft crabs (PB={session.state.power_bombs}); proceeding to hatch", flush=True)
     elif session.state.health < 50:
-        # Below 30 HP the blast-killed crabs roll guaranteed energy drops; grab them so
-        # Below Spazer arrives >= 50 HP and rolls its natural Super drop for Hi-Jump.
+        # Below 50 HP: grab the lower crab's guaranteed energy drop fast so Below Spazer arrives >= 50 HP.
         here = (session.state.samus_x, session.state.samus_y)
         target_bucket = (session.state.health + 20) // 20
-        upper_e = replace(KIHUNTER_UPPER_DROP, guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
-                          goal_words=((0x09C2, 20, target_bucket),))
-        play_beam(session, upper_e, label=f"{label}_upper_energy")
-        if session.state.health < 60:
+        try:
+            play_beam(
+                session,
+                replace(
+                    KIHUNTER_UPPER_DROP,
+                    guide=(here, (365, 568), (341, 568)),
+                    goal_x=(310, 440), goal_y=(500, 650),
+                    goal_words=((0x09C2, 20, target_bucket),),
+                    watch=((_POWER_BOMB_RADIUS, 0x800), (_POWER_BOMB_FUSE, 8), (0x09C2, 20)),
+                    chunk=2, width=280, max_frames=200, no_damage=True, smooth=False,
+                ),
+                label=f"{label}_fast_energy",
+            )
+        except TimeoutError:
+            upper_e = replace(KIHUNTER_UPPER_DROP, guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
+                              goal_words=((0x09C2, 20, target_bucket),))
+            play_beam(session, upper_e, label=f"{label}_upper_energy")
+        if session.state.health < 50:
             here = (session.state.samus_x, session.state.samus_y)
             lower_e = replace(KIHUNTER_LOWER_DROP, guide=(here, (380, 620)),
                               goal_words=((0x09C2, 20, (session.state.health + 20) // 20),))
@@ -634,12 +651,12 @@ CATERPILLAR_HATCH = BeamSpec(
 
 _CATERPILLAR_FAST_DROP = BeamSpec(
     room=ROOM_CATERPILLAR,
-    guide=((128, 680), (64, 730), (64, 825), (120, 935), (80, 1055), (44, 1160), (50, 1185)),
-    chords=("-", "L", "R", "L+B", "R+B", "L+A", "R+A", "L+A+B", "R+A+B"),
-    goal="region", goal_x=(24, 96), goal_y=(1155, 1215),
-    chunk=2, width=280, per_cell=48, tube=110.0, speed_weight=6.0, lookahead_segs=2,
+    guide=((128, 680), (62, 725), (62, 816), (122, 928), (74, 1056), (44, 1152), (48, 1200)),
+    chords=("-", "L", "R", "L+B", "R+B", "L+A", "R+A", "L+A+B", "R+A+B", "D", "D+L", "D+R"),
+    goal="region", goal_x=(24, 96), goal_y=(1195, 1235),
+    chunk=2, width=300, per_cell=48, tube=112.0, speed_weight=8.0, lookahead_segs=2,
     watch=((0x0B2E, 2),),
-    max_frames=170, extra_frames=4, max_damage=40, smooth=False,
+    max_frames=190, extra_frames=4, max_damage=40, smooth=False,
 )
 _CATERPILLAR_FAST_DOWN = replace(
     CATERPILLAR_DOWN,
@@ -676,6 +693,7 @@ def play_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidState
             break
         hold(session, 1, "LEFT", "B", *(("SELECT",) if (k & 1) == 0 else ()), reason=f"{label}_sel_pb")
 
+    pb0 = session.state.power_bombs
     fast_drop_ok = False
     try:
         here = (session.state.samus_x, session.state.samus_y)
@@ -690,25 +708,25 @@ def play_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidState
         except TimeoutError:
             play_beam(session, CATERPILLAR_DOWN, label=f"{label}_down_fb")
 
-    if fast_drop_ok:
-        pb0 = session.state.power_bombs
-        for k in range(28):
-            st = session.state
-            if st.power_bombs < pb0:
-                break
-            btns: list[str] = []
-            if st.selected_item != _ITEM_POWER_BOMB and (k & 1) == 0:
-                btns.append("SELECT")
-            if not is_morph(st.pose):
-                if (k & 1) == 0:
-                    btns.append("DOWN")
-            elif st.samus_y >= 1202 and st.selected_item == _ITEM_POWER_BOMB and (k & 1) == 0:
-                btns.append("X")
-            hold(session, 1, *btns, reason=f"{label}_lay_midair")
-        if session.state.power_bombs >= pb0:
+    if session.state.power_bombs >= pb0:
+        if fast_drop_ok:
+            for k in range(28):
+                st = session.state
+                if st.power_bombs < pb0:
+                    break
+                btns: list[str] = []
+                if st.selected_item != _ITEM_POWER_BOMB and (k & 1) == 0:
+                    btns.append("SELECT")
+                if not is_morph(st.pose):
+                    if (k & 1) == 0:
+                        btns.append("DOWN")
+                elif st.samus_y >= 1196 and st.selected_item == _ITEM_POWER_BOMB and (k & 1) == 0:
+                    btns.append("X")
+                hold(session, 1, *btns, reason=f"{label}_lay_midair")
+            if session.state.power_bombs >= pb0:
+                _lay_power_bomb_fast(session, label)
+        else:
             _lay_power_bomb_fast(session, label)
-    else:
-        _lay_power_bomb_fast(session, label)
     if session.state.selected_item != 0:
         hold(session, 1, "Y", reason=f"{label}_beam")
     # Drop through r81 gap (x~75..105) to the Hellway door floor (y=1419) during the PB fuse and enter immediately.

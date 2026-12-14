@@ -835,9 +835,53 @@ def play_prkd_kraid_to_varia(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_varia_collect_and_return(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 143 (0xA6E2 -> 0xA59F): collect Varia Suit and exit west back to Kraid's Room."""
-    play_varia_collect_prompt(session)
-    return play_varia_to_kraid_searched(session)
+    """PRKD Row 143 (0xA6E2 -> 0xA59F): arm-pumped Varia pickup and fast west door return to Kraid Room."""
+    from super_metroid.routes.skills.beam import play_door_leg, with_pumps
+
+    label = "prkd_varia_collect"
+    require_room(session, ROOM_VARIA, label)
+    if session.state.selected_item:
+        hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_beam")
+    st = session.state
+    pickup_spec = BeamSpec(
+        room=ROOM_VARIA,
+        guide=((st.samus_x, st.samus_y), (80, 128), (112, 140)),
+        chords=with_pumps(("-", "R", "R+B", "X", "R+X", "R+B+X", "A", "R+A", "R+B+A", "R+B+A+X", "L")),
+        goal="item",
+        goal_items=VARIA_MASK,
+        goal_x=(0, 255),
+        goal_y=(0, 255),
+        chunk=2,
+        width=220,
+        per_cell=28,
+        tube=64.0,
+        speed_weight=16.0,
+        max_frames=120,
+        extra_frames=0,
+        watch=((_door_tile(9, 7, 16), 1),),
+    )
+    play_beam(session, pickup_spec, label=label)
+    wait_item_box(session, label=label)
+    st2 = session.state
+    cap = _door_tile(6, 1, 16)
+    exit_spec = BeamSpec(
+        room=ROOM_VARIA,
+        guide=((st2.samus_x, st2.samus_y), (88, 128), (44, 134), (8, 139)),
+        chords=with_pumps(("-", "L", "L+B", "L+A", "L+B+A", "X", "L+X", "L+B+X", "L+A+X", "L+B+A+X", "A")),
+        goal="door",
+        goal_x=(0, 80),
+        goal_y=(80, 190),
+        chunk=2,
+        width=200,
+        per_cell=26,
+        tube=64.0,
+        speed_weight=16.0,
+        max_frames=160,
+        extra_frames=0,
+        watch=((cap, 0x1000),),
+        reward=((cap, 0x1000, 8, 90.0), (cap, 0x1000, 0, 160.0)),
+    )
+    return play_door_leg(session, (exit_spec,), ROOM_KRAID, label="prkd_varia_exit", keep=5)
 
 
 def play_prkd_kihunter_return(session: ControllerSession) -> SuperMetroidState:

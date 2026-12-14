@@ -1030,36 +1030,28 @@ def _climb_to_top_right_walljump(session: ControllerSession, *, allow_beam: bool
 
 
 def _climb_to_top_right_bluesuit(session: ControllerSession) -> bool:
-    """Zero-B RAM-timer IBJ climb onto top-right ledge (0xD78F door), preserving Blue Suit ($0B3F == 4)."""
+    """Zero-B L-pump upright walk + RAM-timer IBJ climb onto top-right ledge (0xD78F door), preserving Blue Suit."""
     env = session.env
     _select_item(session, 0)
-    # 1. Fall clear of Draygon's dying hitbox (steer away from dx while airborne), morph (never B!), roll to x=376..382.
-    dx0 = _s16(env.get_ram(), 0x0F7A)
-    away = "LEFT" if session.state.samus_x < dx0 else "RIGHT"
-    for _ in range(36):
-        st = session.state
-        if st.vertical_direction == 0 and st.samus_y >= 440:
-            break
-        dx = _s16(env.get_ram(), 0x0F7A)
-        dy = _s16(env.get_ram(), 0x0F7E)
-        if abs(st.samus_x - dx) < 88 and abs(st.samus_y - dy) < 72:
-            hold(session, 1, away, reason="draygon_bs_clear")
-        else:
-            hold(session, 1, "RIGHT" if st.samus_x < 378 else "LEFT", reason="draygon_bs_fall")
-    move_dir = "RIGHT" if session.state.samus_x < 380 else "LEFT"
-    for _ in range(12):
-        if session.state.pose in _MORPH_POSES:
-            break
-        hold(session, 2, "DOWN", move_dir, reason="draygon_bs_morph")
-        if session.state.pose in _MORPH_POSES:
-            break
-        hold(session, 2, move_dir, reason="draygon_bs_morph")
-    for _ in range(220):
+    # 1. Immediately steer RIGHT and L-pump walk upright to x=376..382 (~132f vs ~260f morph-rolling, keeping Blue Suit!).
+    if session.state.pose in _MORPH_POSES or session.state.pose in _CROUCH_POSES:
+        _fast_stand_now(session)
+    for f_w in range(215):
         st = session.state
         if st.vertical_direction == 0 and 372 <= st.samus_x <= 384 and st.samus_y >= 440:
             break
-        hold(session, 1, "RIGHT" if st.samus_x < 378 else "LEFT", reason="draygon_bs_roll")
-    for _ in range(30):
+        if st.samus_x < 378:
+            hold(session, 1, "RIGHT", *(("L",) if f_w % 2 == 0 and st.vertical_direction == 0 else ()), reason="draygon_bs_walk")
+        else:
+            hold(session, 1, "LEFT", *(("L",) if f_w % 2 == 0 and st.vertical_direction == 0 else ()), reason="draygon_bs_walk")
+    for _ in range(12):
+        if session.state.pose in _MORPH_POSES:
+            break
+        hold(session, 2, "DOWN", reason="draygon_bs_morph")
+        if session.state.pose in _MORPH_POSES:
+            break
+        hold(session, 2, reason="draygon_bs_morph")
+    for _ in range(24):
         ram = env.get_ram()
         if _u16(ram, 0x0B42) == 0 and _u16(ram, 0x0B44) == 0 and _u16(ram, 0x0B46) == 0 and _u16(ram, 0x0B48) == 0:
             break
@@ -1098,12 +1090,12 @@ def _climb_to_top_right_bluesuit(session: ControllerSession) -> bool:
     if session.state.samus_y > 165:
         return False
 
-    # 3. Roll right onto ledge (x>=412) and unmorph cleanly without pressing B; shoot door early if already unlocked!
+    # 3. Roll right onto ledge (x>=406) and unmorph cleanly without pressing B; L-pump walk to door & shoot early if unlocked!
     for k in range(95):
         st = session.state
-        if st.samus_x >= 445 and st.samus_y <= 145 and st.pose not in _MORPH_POSES and st.pose not in _CROUCH_POSES:
+        if st.samus_x >= 468 and st.samus_y <= 145 and st.pose not in _MORPH_POSES and st.pose not in _CROUCH_POSES:
             return has_blue_suit(env)
-        if st.samus_x < 412:
+        if st.samus_x < 406:
             hold(session, 1, "RIGHT", reason="draygon_bs_ledge")
         elif st.pose in _MORPH_POSES or st.pose in _CROUCH_POSES:
             hold(session, 1, "UP", reason="draygon_bs_unmorph")
@@ -1111,7 +1103,7 @@ def _climb_to_top_right_bluesuit(session: ControllerSession) -> bool:
                 hold(session, 1, "RIGHT", reason="draygon_bs_unmorph")
         else:
             shoot = _draygon_defeated(env) and (k % 5 == 0)
-            hold(session, 1, "RIGHT", *(("X",) if shoot else ()), reason="draygon_bs_ledge")
+            hold(session, 1, "RIGHT", *(("X",) if shoot else ("L",) if k % 2 == 0 else ()), reason="draygon_bs_ledge")
     return session.state.samus_x >= 400 and session.state.samus_y <= 145 and st.pose not in _MORPH_POSES and has_blue_suit(env)
 
 
@@ -1178,7 +1170,8 @@ def exit_draygon_to_precious(
         if st.room_id == ROOM_PRECIOUS:
             hold(session, 1, reason="draygon_precious_settle")
         elif has_blue_suit(env):
-            hold(session, 1, "RIGHT", *(["X"] if k in (0, 1, 5, 6, 11, 12) or k % 6 == 0 else []), reason="draygon_precious_door_bs")
+            sh = k in (0, 1, 5, 6, 11, 12) or k % 6 == 0
+            hold(session, 1, "RIGHT", *(("X",) if sh else ("L",) if k % 2 == 1 else ()), reason="draygon_precious_door_bs")
         else:
             btns = ("RIGHT", "B", "X") if k in (0, 1, 5, 6, 12, 13, 19, 20) else ("RIGHT", "B")
             hold(session, 1, *btns, reason="draygon_precious_door")
@@ -1559,8 +1552,8 @@ def _post_intro_eval_worker(env: object, config: DraygonCleanConfig) -> tuple[in
     bonus = 0
     if bs:
         bonus += 420
-        if res.final_health >= 203:
-            bonus += 260
+        if res.final_health >= 202:
+            bonus += 305
         elif res.final_health >= 183:
             bonus += 245
         elif res.final_health >= 152:
@@ -1587,7 +1580,7 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
             base, skip_intro=True, max_fight_frames=2150, min_exit_hp=s1_hp_seed,
             intro_spark_frame=isf, max_goop_bx=bx, spark_plan=((y1, d1),),
         )
-        for isf in (1348, 1356, 1364)
+        for isf in (1340, 1348, 1356)
         for y1 in (-4, 0, 2, 5)
         for d1 in (0, 4)
         for bx in (425, 442, 458)
@@ -1638,7 +1631,7 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
         replace(cfg, max_fight_frames=cap2, max_goop_bx=bx, spark_plan=cfg.spark_plan + ((y2, d2),))
         for cfg in top_s1
         for bx in (425, 442, 450, 458)
-        for y2 in (-16, -8, 0, 8)
+        for y2 in (-24, -18, -12, -4)
         for d2 in (0, 4, 8, 12)
     ]
     s2_hits = _run_batch(s2_jobs)

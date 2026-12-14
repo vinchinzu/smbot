@@ -67,8 +67,10 @@ ROOM_FISH_TANK = 0xD017
 
 
 def play_prkd_main_street_to_fish_tank(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 152 (0xCFC9 -> 0xD017): climb lower Main Street shaft to the Fish Tank east blue door."""
-    from super_metroid.routes.skills.beam import play_door_leg
+    """PRKD Row 152 (0xCFC9 -> 0xD017): fast climb + sc=4 Speed Booster spin-jump into Fish Tank."""
+    from super_metroid.routes.controller_common import read_room_tile_type
+    from super_metroid.routes.skills.beam import play_beam, play_door_leg, with_pumps
+    from super_metroid.routes.skills.race import RolloutSession
 
     label = "prkd_main_street_to_fish_tank"
     require_room(session, ROOM_MAIN_STREET, label)
@@ -76,6 +78,97 @@ def play_prkd_main_street_to_fish_tank(session: ControllerSession) -> SuperMetro
     if state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_item_cancel")
     cap152 = 0x10002 + 2 * (102 * 48 + 46)
+    ch152 = with_pumps(_CHORDS)
+    # 1. Fast chunk=2 climb onto the lower-east corridor floor (x=340..395, y=1675) facing right.
+    try:
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_MAIN_STREET,
+                guide=((state.samus_x, state.samus_y), (330, 1890), (285, 1790), (330, 1690), (365, 1675)),
+                chords=ch152,
+                goal="region",
+                goal_x=(340, 395),
+                goal_y=(1660, 1688),
+                goal_grounded=True,
+                goal_words=((0x0A1E, 8, 1),),
+                chunk=2,
+                width=260,
+                per_cell=35,
+                tube=120.0,
+                max_frames=120,
+                max_drop=64,
+                miss_cost=25.0,
+                footing_quota=0.25,
+                no_damage=True,
+                smooth=True,
+            ),
+            label=f"{label}_climb",
+        )
+        # 2. Probe fastest sc=4 Speed Booster spin-jump entry that clears R153's r36 ceiling!
+        env = session.env
+        snap_cor = env.em.get_state()
+        best_cor: tuple[int, int, int, int] | None = None
+        try:
+            for wf in range(0, 22):
+                for jx in (732, 735, 738, 741, 744):
+                    env.em.set_state(snap_cor)
+                    env.data.update_ram()
+                    p = RolloutSession(env)
+                    hit_sc4 = False
+                    for f in range(115):
+                        st = p.state
+                        if st.room_id == ROOM_FISH_TANK or st.door_transition:
+                            break
+                        if int(env.get_ram()[0x0B3F]) >= 4:
+                            hit_sc4 = True
+                        btns = ["RIGHT"]
+                        if f >= wf:
+                            btns.append("B")
+                        if st.samus_x >= 470 and read_room_tile_type(env, 102, 46) == 0xC and f % 5 == 0:
+                            btns.append("X")
+                        if hit_sc4 and st.samus_x >= jx:
+                            btns.append("A")
+                        hold(p, 1, *btns, reason="p")
+                    if p.state.door_transition and hit_sc4:
+                        df = p.frame
+                        wait_ordinary_room(p, ROOM_FISH_TANK, settle_frames=300, label="p")
+                        st153 = p.state
+                        if st153.pose == 25 and st153.velocity_y >= 6:
+                            p2 = RolloutSession(env)
+                            for _ in range(18):
+                                hold(p2, 1, "RIGHT", "B", "A", reason="t")
+                            if p2.state.samus_y <= 545:
+                                cand = (p.frame, df, wf, jx)
+                                if best_cor is None or cand < best_cor:
+                                    best_cor = cand
+                if best_cor is not None and best_cor[1] <= 90:
+                    break
+        finally:
+            env.em.set_state(snap_cor)
+            env.data.update_ram()
+        if best_cor is not None:
+            _, _, wf_w, jx_w = best_cor
+            hit_sc4 = False
+            for f in range(125):
+                st = session.state
+                if st.room_id == ROOM_FISH_TANK or st.door_transition:
+                    return wait_ordinary_room(session, ROOM_FISH_TANK, settle_frames=300, label=label)
+                if int(env.get_ram()[0x0B3F]) >= 4:
+                    hit_sc4 = True
+                btns = ["RIGHT"]
+                if f >= wf_w:
+                    btns.append("B")
+                if st.samus_x >= 470 and read_room_tile_type(env, 102, 46) == 0xC and f % 5 == 0:
+                    btns.append("X")
+                if hit_sc4 and st.samus_x >= jx_w:
+                    btns.append("A")
+                hold(session, 1, *btns, reason=f"{label}_boost_door")
+    except (RuntimeError, TimeoutError):
+        pass
+
+    # Fallback: single-leg beam directly to east door.
+    state = session.state
     guide152 = (
         (state.samus_x, state.samus_y),
         (330, 1890),
@@ -86,30 +179,6 @@ def play_prkd_main_street_to_fish_tank(session: ControllerSession) -> SuperMetro
         (750, 1664),
     )
     chords152 = _CHORDS + ("R+X", "R+B+X", "R+A+X", "R+A+B+X")
-    spec_grounded = BeamSpec(
-        room=ROOM_MAIN_STREET,
-        guide=guide152,
-        chords=chords152,
-        goal="door",
-        goal_x=(720, 768),
-        goal_y=(1660, 1690),
-        goal_grounded=True,
-        goal_words=((0x0A1E, 8, 1),),
-        chunk=3,
-        width=280,
-        per_cell=35,
-        tube=130.0,
-        speed_weight=6.0,
-        max_frames=270,
-        extra_frames=0,
-        max_drop=64,
-        miss_cost=25.0,
-        footing_quota=0.25,
-        energy_weight=8.0,
-        watch=((cap152, 0x1000),),
-        reward=((cap152, 0x1000, 8, 160.0), (cap152, 0x1000, 0, 280.0)),
-        smooth=False,
-    )
     spec_fb = BeamSpec(
         room=ROOM_MAIN_STREET,
         guide=guide152,
@@ -131,164 +200,299 @@ def play_prkd_main_street_to_fish_tank(session: ControllerSession) -> SuperMetro
         reward=((cap152, 0x1000, 8, 120.0), (cap152, 0x1000, 0, 240.0)),
         smooth=True,
     )
-    try:
-        return play_door_leg(session, (spec_grounded,), ROOM_FISH_TANK, label=label, settle_frames=300, keep=5)
-    except TimeoutError:
-        return play_door_leg(session, (spec_fb,), ROOM_FISH_TANK, label=f"{label}_fb", settle_frames=300, keep=5)
+    return play_door_leg(session, (spec_fb,), ROOM_FISH_TANK, label=f"{label}_fb", settle_frames=300, keep=5)
 
 
 def play_prkd_fish_tank_to_everest(session: ControllerSession) -> SuperMetroidState:
-    """PRKD Row 153 (0xD017 -> 0xD0B9): 0-damage brake-fall, fast c12 climb, R+X hatch shot, direct c12 wall-kick."""
+    """PRKD Row 153 (0xD017 -> 0xD0B9): blue-speed shaft climb (or brake-fall fallback), R+X hatch shot, c12 wall-kick."""
     from super_metroid.routes.controller_common import read_room_tile_type
     from super_metroid.routes.skills.beam import play_beam
+    from super_metroid.routes.skills.race import RolloutSession
 
     label = "prkd_fish_tank_to_everest"
     require_room(session, ROOM_FISH_TANK, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_item_cancel")
 
-    # 1. If entering mid-spin near the r37 door slope, unspin first so Samus does not wedge into pose 39.
-    if session.state.pose in (25, 26) and session.state.samus_y < 655:
-        hold(session, 1, "R", "RIGHT", "B", reason=f"{label}_unspin_entry")
-    for _ in range(12):
-        st = session.state
-        if st.pose not in (39, 40) and st.pose not in (0x1D, 0x1E, 0x1F, 0x79, 0x7A):
-            break
-        if st.pose in (39, 40) and st.samus_y < 660:
-            hold(session, 1, "DOWN", "RIGHT", reason=f"{label}_unwedge")
-        else:
-            hold(session, 1, "UP", reason=f"{label}_uncrouch")
-    for _ in range(40):
-        st = session.state
-        if st.vertical_direction == 0 and st.velocity_y == 0 and st.samus_y >= 680:
-            break
-        if st.pose in (39, 40) and st.samus_y < 660:
-            hold(session, 1, "DOWN", "RIGHT", reason=f"{label}_unwedge_f")
-        elif st.pose in (39, 40, 0x1D, 0x1E, 0x1F, 0x79, 0x7A):
-            hold(session, 1, "UP", reason=f"{label}_uncrouch_f")
-        elif st.samus_x < 108:
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_fall_r")
-        elif st.samus_x > 118:
-            hold(session, 1, "LEFT", "B", reason=f"{label}_brake_l")
-        else:
-            hold(session, 1, reason=f"{label}_fall")
-    for _ in range(8):
-        if session.state.pose not in (39, 40, 0x1D, 0x1E, 0x1F, 0x79, 0x7A):
-            break
-        hold(session, 1, "UP", reason=f"{label}_stand")
-        hold(session, 1, reason=f"{label}_stand_rel")
-    if session.state.samus_x > 122:
-        for _ in range(55):
-            if session.state.samus_x <= 112 and session.state.vertical_direction == 0:
+    def _run_sc4_full(sess: ControllerSession, fr: int, fs: int, step_l: int, kick_y: int) -> bool:
+        prev_x = -1
+        touch = 0
+        for _ in range(155):
+            st = sess.state
+            if st.samus_y <= 120 and st.samus_x >= 194:
                 break
-            hold(session, 1, "LEFT", "B", reason=f"{label}_align_chimney")
-    elif session.state.samus_x < 88:
-        for _ in range(25):
-            if session.state.samus_x >= 88 and session.state.vertical_direction == 0:
-                break
-            hold(session, 1, "RIGHT", "B", reason=f"{label}_align_chimney_r")
-    hold(session, 2, "RIGHT", "B", reason=f"{label}_run_right")
-    hold(session, 18, "RIGHT", "B", "A", reason=f"{label}_j0")
-
-    # 2. Single-wall jump up c10 -> c12 with tight step transition (fr=8) and crest onto c12 (y=107).
-    prev_x = -1
-    touch = 0
-    for _ in range(210):
-        st = session.state
-        if st.samus_y <= 120 and st.samus_x >= 194:
-            break
-        if st.vertical_direction == 0 and st.velocity_y == 0:
-            if st.samus_x > 122 and st.samus_y > 560:
-                for _ in range(60):
-                    if session.state.samus_x <= 110:
-                        break
-                    hold(session, 1, "LEFT", "B", reason=f"{label}_realign")
-            hold(session, 2, "RIGHT", "B", reason=f"{label}_r")
-            hold(session, 18, "RIGHT", "B", "A", reason=f"{label}_rejump")
-            touch = 0
-            prev_x = -1
-            continue
-        in_shaft = st.samus_x <= 195 or st.samus_y <= 500
-        touch = touch + 1 if (st.samus_x == prev_x and st.samus_x >= 145 and in_shaft) else 0
-        prev_x = st.samus_x
-        if (st.pose == 83 or touch >= 2) and st.samus_x >= 140 and in_shaft:
-            ky = st.samus_y
-            if st.pose != 83:
-                hold(session, 2, "LEFT", reason=f"{label}_lr")
-            hold(session, 2, "LEFT", "A", reason=f"{label}_kr")
-            if ky <= 165:
-                hold(session, 6, "RIGHT", "B", "A", reason=f"{label}_crest_a")
-                hold(session, 6, "RIGHT", "B", reason=f"{label}_crest_l")
-            elif ky <= 210:
-                hold(session, 6, "LEFT", "B", "A", reason=f"{label}_crest_la")
-                hold(session, 14, "RIGHT", "B", "A", reason=f"{label}_crest_ra")
-                hold(session, 6, "RIGHT", "B", reason=f"{label}_crest_rl")
-            elif 370 <= ky <= 440:
-                hold(session, 8, "RIGHT", "B", "A", reason=f"{label}_fs")
+            if st.vertical_direction == 0 and st.samus_y > 500:
+                return False
+            touch = touch + 1 if (st.samus_x == prev_x and st.samus_x >= 145) else 0
+            prev_x = st.samus_x
+            if (st.pose == 83 or touch >= 2) and st.samus_x >= 145:
+                ky = st.samus_y
+                if st.pose != 83:
+                    hold(sess, 2, "LEFT", reason=f"{label}_lr")
+                hold(sess, 2, "LEFT", "B", "A", reason=f"{label}_kr")
+                if ky <= 165 and st.samus_x >= 180:
+                    hold(sess, 5, "RIGHT", "B", "A", reason=f"{label}_crest_a")
+                    hold(sess, 5, "RIGHT", "B", reason=f"{label}_crest_l")
+                elif ky <= 215 and st.samus_x >= 180:
+                    hold(sess, 4, "LEFT", "B", "A", reason=f"{label}_crest_la")
+                    hold(sess, 11, "RIGHT", "B", "A", reason=f"{label}_crest_ra")
+                    hold(sess, 4, "RIGHT", "B", reason=f"{label}_crest_rl")
+                elif 360 <= ky <= 440:
+                    hold(sess, fs, "RIGHT", "B", "A", reason=f"{label}_fs")
+                else:
+                    hold(sess, fr, "RIGHT", "B", "A", reason=f"{label}_fr")
+                touch = 0
+                prev_x = -1
             else:
-                hold(session, 12, "RIGHT", "B", "A", reason=f"{label}_fr")
-            touch = 0
-            prev_x = -1
+                hold(sess, 1, "RIGHT", "B", "A", reason=f"{label}_s")
         else:
-            hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_s")
+            return False
+        for _ in range(30):
+            st = sess.state
+            if st.vertical_direction == 0 and st.samus_y <= 112 and 194 <= st.samus_x <= 198 and st.facing == 4 and st.pose not in (37, 38):
+                break
+            if st.vertical_direction != 0:
+                hold(sess, 1, "RIGHT" if st.samus_x < 196 else "LEFT", reason=f"{label}_land_c12")
+            elif st.samus_x > 196:
+                hold(sess, 1, "LEFT", "B", reason=f"{label}_c12_l")
+            elif st.samus_x < 194:
+                hold(sess, 1, "RIGHT", reason=f"{label}_c12_r")
+            else:
+                hold(sess, 1, "LEFT", reason=f"{label}_c12_face_l")
+        if not (sess.state.vertical_direction == 0 and sess.state.samus_y <= 112 and 194 <= sess.state.samus_x <= 198):
+            return False
+        hold(sess, 1, "R", reason=f"{label}_aim_r")
+        hold(sess, 1, "R", "X", reason=f"{label}_shoot_west_hatch")
+        for _ in range(step_l):
+            if sess.state.vertical_direction != 0:
+                break
+            hold(sess, 1, "LEFT", "B", reason=f"{label}_edge_step")
+        if sess.state.vertical_direction == 0:
+            hold(sess, 1, "LEFT", "A", reason=f"{label}_edge_hop")
+        kicked = False
+        wk_prev_x = -1
+        wk_touch = 0
+        for _ in range(90):
+            st = sess.state
+            if st.room_id == ROOM_EVEREST or st.door_transition:
+                return True
+            if not kicked:
+                wk_touch = wk_touch + 1 if (st.samus_x == wk_prev_x and st.samus_x >= 184) else 0
+                wk_prev_x = st.samus_x
+                if st.samus_y >= kick_y and st.samus_x >= 184 and (st.pose == 83 or wk_touch >= 2) and st.pose in (25, 26, 83):
+                    if st.pose != 83:
+                        hold(sess, 2, "LEFT", reason=f"{label}_wk_lr")
+                    hold(sess, 2, "LEFT", "B", "A", reason=f"{label}_wk_kr")
+                    if sess.state.vertical_direction == 1:
+                        kicked = True
+                    wk_touch = 0
+                    wk_prev_x = -1
+                elif st.samus_y < 110 and st.samus_x > 183:
+                    hold(sess, 1, "LEFT", reason=f"{label}_wk_clear")
+                else:
+                    hold(sess, 1, "RIGHT", reason=f"{label}_wk_fall")
+            else:
+                hold(sess, 1, "LEFT", "B", "A", reason=f"{label}_wk_up")
+                if st.samus_y > 220 and st.vertical_direction == 2:
+                    return False
+        return False
 
-    # 3. Settle on c12 facing left (x<=196 so R+X hits r02 c6..9 cleanly), aim R for 1f then fire R+X.
+    # 0. Fast path when entering in a blue-speed spin-jump (pose=25, vy>=6) from R152:
+    # probe fastest complete climb -> R+X -> c12 wall-kick straight into Mt. Everest (~395f, 0 damage!).
+    st0 = session.state
+    if st0.pose == 25 and st0.vertical_direction == 1 and st0.velocity_y >= 6 and st0.samus_y <= 665:
+        env = session.env
+        snap0 = env.em.get_state()
+        e0 = st0.health
+        best_sc4: tuple[int, int, int, int, int] | None = None
+        try:
+            for fr in (10, 8, 6, 12):
+                for fs in (5, 7, 8, 10):
+                    for step_l in (1, 2, 0):
+                        for kick_y in (160, 158, 163):
+                            env.em.set_state(snap0)
+                            env.data.update_ram()
+                            p = RolloutSession(env)
+                            if _run_sc4_full(p, fr, fs, step_l, kick_y) and p.state.health >= e0:
+                                cand = (p.frame, fr, fs, step_l, kick_y)
+                                if best_sc4 is None or cand < best_sc4:
+                                    best_sc4 = cand
+        finally:
+            env.em.set_state(snap0)
+            env.data.update_ram()
+        if best_sc4 is not None:
+            _, fr_w, fs_w, sl_w, ky_w = best_sc4
+            if _run_sc4_full(session, fr_w, fs_w, sl_w, ky_w):
+                return wait_ordinary_room(session, ROOM_EVEREST, settle_frames=300, label=label)
+
+    if True:
+        # 1. If entering mid-spin near the r37 door slope, unspin first so Samus does not wedge into pose 39.
+        if session.state.pose in (25, 26) and session.state.samus_y < 655:
+            hold(session, 1, "R", "RIGHT", "B", reason=f"{label}_unspin_entry")
+        for _ in range(12):
+            st = session.state
+            if st.pose not in (39, 40) and st.pose not in (0x1D, 0x1E, 0x1F, 0x79, 0x7A):
+                break
+            if st.pose in (39, 40) and st.samus_y < 660:
+                hold(session, 1, "DOWN", "RIGHT", reason=f"{label}_unwedge")
+            else:
+                hold(session, 1, "UP", reason=f"{label}_uncrouch")
+        for _ in range(40):
+            st = session.state
+            if st.vertical_direction == 0 and st.velocity_y == 0 and st.samus_y >= 680:
+                break
+            if st.pose in (39, 40) and st.samus_y < 660:
+                hold(session, 1, "DOWN", "RIGHT", reason=f"{label}_unwedge_f")
+            elif st.pose in (39, 40, 0x1D, 0x1E, 0x1F, 0x79, 0x7A):
+                hold(session, 1, "UP", reason=f"{label}_uncrouch_f")
+            elif st.samus_x < 108:
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_fall_r")
+            elif st.samus_x > 118:
+                hold(session, 1, "LEFT", "B", reason=f"{label}_brake_l")
+            else:
+                hold(session, 1, reason=f"{label}_fall")
+        for _ in range(8):
+            if session.state.pose not in (39, 40, 0x1D, 0x1E, 0x1F, 0x79, 0x7A):
+                break
+            hold(session, 1, "UP", reason=f"{label}_stand")
+            hold(session, 1, reason=f"{label}_stand_rel")
+        if session.state.samus_x > 122:
+            for _ in range(55):
+                if session.state.samus_x <= 112 and session.state.vertical_direction == 0:
+                    break
+                hold(session, 1, "LEFT", "B", reason=f"{label}_align_chimney")
+        elif session.state.samus_x < 88:
+            for _ in range(25):
+                if session.state.samus_x >= 88 and session.state.vertical_direction == 0:
+                    break
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_align_chimney_r")
+        hold(session, 2, "RIGHT", "B", reason=f"{label}_run_right")
+        hold(session, 18, "RIGHT", "B", "A", reason=f"{label}_j0")
+
+        # 2. Single-wall jump up c10 -> c12 with tight step transition (fr=8) and crest onto c12 (y=107).
+        prev_x = -1
+        touch = 0
+        for _ in range(210):
+            st = session.state
+            if st.samus_y <= 120 and st.samus_x >= 194:
+                break
+            if st.vertical_direction == 0 and st.velocity_y == 0:
+                if st.samus_x > 122 and st.samus_y > 560:
+                    for _ in range(60):
+                        if session.state.samus_x <= 110:
+                            break
+                        hold(session, 1, "LEFT", "B", reason=f"{label}_realign")
+                hold(session, 2, "RIGHT", "B", reason=f"{label}_r")
+                hold(session, 18, "RIGHT", "B", "A", reason=f"{label}_rejump")
+                touch = 0
+                prev_x = -1
+                continue
+            in_shaft = st.samus_x <= 195 or st.samus_y <= 500
+            touch = touch + 1 if (st.samus_x == prev_x and st.samus_x >= 145 and in_shaft) else 0
+            prev_x = st.samus_x
+            if (st.pose == 83 or touch >= 2) and st.samus_x >= 140 and in_shaft:
+                ky = st.samus_y
+                if st.pose != 83:
+                    hold(session, 2, "LEFT", reason=f"{label}_lr")
+                hold(session, 2, "LEFT", "A", reason=f"{label}_kr")
+                if ky <= 165:
+                    hold(session, 6, "RIGHT", "B", "A", reason=f"{label}_crest_a")
+                    hold(session, 6, "RIGHT", "B", reason=f"{label}_crest_l")
+                elif ky <= 210:
+                    hold(session, 6, "LEFT", "B", "A", reason=f"{label}_crest_la")
+                    hold(session, 14, "RIGHT", "B", "A", reason=f"{label}_crest_ra")
+                    hold(session, 6, "RIGHT", "B", reason=f"{label}_crest_rl")
+                elif 370 <= ky <= 440:
+                    hold(session, 8, "RIGHT", "B", "A", reason=f"{label}_fs")
+                else:
+                    hold(session, 12, "RIGHT", "B", "A", reason=f"{label}_fr")
+                touch = 0
+                prev_x = -1
+            else:
+                hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_s")
+
+    # 3. Settle on c12 facing left (194<=x<=198 so R+X hits r02 c6..9 cleanly and Samus stays on ledge).
     for _ in range(30):
         st = session.state
-        if st.vertical_direction == 0 and st.samus_y <= 112 and st.samus_x <= 196 and st.facing == 4 and st.pose not in (37, 38):
+        if st.vertical_direction == 0 and st.samus_y <= 112 and 194 <= st.samus_x <= 198 and st.facing == 4 and st.pose not in (37, 38):
             break
         if st.vertical_direction != 0:
-            if st.samus_x < 194:
+            if st.samus_x < 196:
                 hold(session, 1, "RIGHT", reason=f"{label}_land_c12")
-            elif st.samus_x >= 196 or st.velocity_x > 0:
+            elif st.samus_x >= 198 or st.velocity_x > 0:
                 hold(session, 1, "LEFT", reason=f"{label}_land_c12")
             else:
                 hold(session, 1, reason=f"{label}_land_c12")
         elif st.samus_x > 196:
             hold(session, 1, "LEFT", "B", reason=f"{label}_c12_l")
+        elif st.samus_x < 194:
+            hold(session, 1, "RIGHT", reason=f"{label}_c12_r")
         else:
             hold(session, 1, "LEFT", reason=f"{label}_c12_face_l")
     hold(session, 1, "R", reason=f"{label}_aim_r")
     hold(session, 1, "R", "X", reason=f"{label}_shoot_west_hatch")
 
-    # 4. If Skultera (enemy0) is still west of c12 (x<=114), do an immediate 1f edge-hop + direct c12 wall-kick
-    # straight into r00 (~456f, 0 damage, zero fish wait). Otherwise freeze enemy0 as a 0-damage launchpad.
+    # 4. If Skultera (enemy0) is still west of c12 (x<=114), probe fastest 1f edge-hop + direct c12 wall-kick
+    # straight into r00 (0 damage, zero fish wait). Otherwise freeze enemy0 as a 0-damage launchpad.
     if session.state.enemy0_x <= 114:
-        if session.state.samus_x > 192 and session.state.vertical_direction == 0:
-            for _ in range(6):
-                if session.state.samus_x <= 192 or session.state.vertical_direction != 0:
-                    break
-                hold(session, 1, "LEFT", "B", reason=f"{label}_edge_align")
-        if session.state.samus_x >= 191 and session.state.vertical_direction == 0:
-            hold(session, 1, "LEFT", "B", reason=f"{label}_edge_step")
-        if session.state.vertical_direction == 0:
-            hold(session, 1, "LEFT", "A", reason=f"{label}_edge_hop")
-        kicked = False
-        wk_prev_x = -1
-        wk_touch = 0
-        for _ in range(90):
-            st = session.state
-            if st.room_id == ROOM_EVEREST or st.door_transition:
-                return wait_ordinary_room(session, ROOM_EVEREST, settle_frames=300, label=label)
-            if not kicked:
-                wk_touch = wk_touch + 1 if (st.samus_x == wk_prev_x and st.samus_x >= 184) else 0
-                wk_prev_x = st.samus_x
-                if st.samus_y >= 161 and st.samus_x >= 184 and (st.pose == 83 or wk_touch >= 2) and st.pose in (25, 26, 83):
-                    if st.pose != 83:
-                        hold(session, 2, "LEFT", reason=f"{label}_wk_lr")
-                    hold(session, 2, "LEFT", "B", "A", reason=f"{label}_wk_kr")
-                    if session.state.vertical_direction == 1:
-                        kicked = True
-                    wk_touch = 0
-                    wk_prev_x = -1
-                elif st.samus_y < 110 and st.samus_x > 183:
-                    hold(session, 1, "LEFT", reason=f"{label}_wk_clear")
+        def _run_c12_kick(sess: ControllerSession, step_l: int, kick_y: int) -> bool:
+            if step_l > 0:
+                for _ in range(step_l):
+                    if sess.state.vertical_direction != 0:
+                        break
+                    hold(sess, 1, "LEFT", "B", reason=f"{label}_edge_step")
+            if sess.state.vertical_direction == 0:
+                hold(sess, 1, "LEFT", "A", reason=f"{label}_edge_hop")
+            kicked = False
+            wk_prev_x = -1
+            wk_touch = 0
+            for _ in range(90):
+                st = sess.state
+                if st.room_id == ROOM_EVEREST or st.door_transition:
+                    return True
+                if not kicked:
+                    wk_touch = wk_touch + 1 if (st.samus_x == wk_prev_x and st.samus_x >= 184) else 0
+                    wk_prev_x = st.samus_x
+                    if st.samus_y >= kick_y and st.samus_x >= 184 and (st.pose == 83 or wk_touch >= 2) and st.pose in (25, 26, 83):
+                        if st.pose != 83:
+                            hold(sess, 2, "LEFT", reason=f"{label}_wk_lr")
+                        hold(sess, 2, "LEFT", "B", "A", reason=f"{label}_wk_kr")
+                        if sess.state.vertical_direction == 1:
+                            kicked = True
+                        wk_touch = 0
+                        wk_prev_x = -1
+                    elif st.samus_y < 110 and st.samus_x > 183:
+                        hold(sess, 1, "LEFT", reason=f"{label}_wk_clear")
+                    else:
+                        hold(sess, 1, "RIGHT", reason=f"{label}_wk_fall")
                 else:
-                    hold(session, 1, "RIGHT", reason=f"{label}_wk_fall")
-            else:
-                hold(session, 1, "LEFT", "B", "A", reason=f"{label}_wk_up")
-                if st.samus_y > 220 and st.vertical_direction == 2:
-                    break
+                    hold(sess, 1, "LEFT", "B", "A", reason=f"{label}_wk_up")
+                    if st.samus_y > 220 and st.vertical_direction == 2:
+                        return False
+            return False
+
+        env = session.env
+        snap_k = env.em.get_state()
+        best_k: tuple[int, int, int] | None = None
+        try:
+            for step_l in (1, 2, 3, 0):
+                for kick_y in (158, 160, 162, 165):
+                    env.em.set_state(snap_k)
+                    env.data.update_ram()
+                    p = RolloutSession(env)
+                    if _run_c12_kick(p, step_l, kick_y):
+                        cand = (p.frame, step_l, kick_y)
+                        if best_k is None or cand < best_k:
+                            best_k = cand
+        finally:
+            env.em.set_state(snap_k)
+            env.data.update_ram()
+        if best_k is not None:
+            _, sl_w, ky_w = best_k
+            if _run_c12_kick(session, sl_w, ky_w):
+                return wait_ordinary_room(session, ROOM_EVEREST, settle_frames=300, label=label)
+        elif _run_c12_kick(session, 2, 161):
+            return wait_ordinary_room(session, ROOM_EVEREST, settle_frames=300, label=label)
     else:
         # Fish is already east of x=118: settle at x~200..206 facing left (exact L+X ray onto e0) and freeze it.
         for _ in range(20):
