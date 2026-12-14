@@ -15,8 +15,15 @@ from typing import Any
 import stable_retro as retro
 
 from retro_harness.actions import idle_action
+from retro_harness.cores import (
+    CoreSpec,
+    core_ids,
+    detect_state_backend,
+    get_core,
+    raw_state_size,
+)
 from retro_harness.env import add_custom_integrations, make_env, read_state_bytes, write_state_bytes
-from super_metroid.paths import GAME, GAME_DIR
+from super_metroid.paths import GAME, GAME_DIR, SHARED_ROM
 from super_metroid.ram import (
     ADDR_DOOR_DEF_PTR,
     ADDR_GAME_STATE,
@@ -28,29 +35,70 @@ from super_metroid.ram import (
 )
 
 
-BACKENDS = ("snes9x", "lsnes")
+BACKENDS = core_ids()
 # $80:8343 LDA $05B4 / BNE: the main loop waiting for the NMI handler to clear its flag.
 WAIT_FOR_NMI = 0x808343
 BACKEND_ENV = "RETRO_SM_BACKEND"
 
 
+def available_backends() -> tuple[str, ...]:
+    """Return all currently registered Super Metroid backend IDs."""
+    return core_ids()
+
+
+def core_spec(backend: str) -> CoreSpec:
+    """Return the :class:`CoreSpec` for ``backend``."""
+    return get_core(backend)
+
+
 def emulator_backend(recorded: str | None = None) -> str:
     backend = os.environ.get(BACKEND_ENV) or recorded or "snes9x"
-    if backend not in BACKENDS:
-        raise ValueError(f"unknown Super Metroid backend {backend!r}; choose from {BACKENDS}")
+    get_core(backend)  # validates against the live registry
     return backend
 
 
-def make_dev_env(*, backend: str | None = None, movie: Path | None = None) -> Any:
+def _default_rom_path() -> Path:
+    try:
+        add_custom_integrations(GAME_DIR)
+        return Path(retro.data.get_romfile_path(GAME, retro.data.Integrations.CUSTOM)).resolve()
+    except Exception:
+        return SHARED_ROM.resolve()
+
+
+def make_dev_env(
+    *,
+    backend: str | None = None,
+    movie: Path | None = None,
+    rom_path: Path | str | None = None,
+    render: bool = True,
+    audio: bool = True,
+    core_path: Path | str | None = None,
+    options: dict[str, str] | None = None,
+) -> Any:
     """Create the emulator used by headless scripts and live route skills."""
     backend = backend or emulator_backend()
-    if backend == "lsnes":
+    spec = get_core(backend)
+    if spec.kind == "lsnes":
         from super_metroid.dev.lsnes import LsnesEnv
 
         return LsnesEnv(movie=movie)
-    if backend != "snes9x" or movie is not None:
-        raise ValueError(f"unsupported emulator or native movie for {backend!r}")
-    return make_env(GAME, "NONE", GAME_DIR, render_mode="rgb_array")
+    if movie is not None:
+        raise ValueError(f"native movie playback is only supported on lsnes, not {backend!r}")
+    if spec.kind == "libretro":
+        from retro_harness.libretro import make_libretro_env
+
+        resolved_rom = Path(rom_path).resolve() if rom_path is not None else _default_rom_path()
+        return make_libretro_env(
+            resolved_rom,
+            backend=backend,
+            core_path=core_path,
+            options=options,
+            render=render,
+            audio=audio,
+        )
+    if spec.kind == "stable_retro":
+        return make_env(GAME, "NONE", GAME_DIR, render_mode="rgb_array")
+    raise ValueError(f"unsupported core kind {spec.kind!r} for backend {backend!r}")
 
 
 def make_search_env(
@@ -59,26 +107,36 @@ def make_search_env(
     skip_dsp: bool = False,
     rom_path: Path | str | None = None,
     idle_loop: int = WAIT_FOR_NMI,
+    core_path: Path | str | None = None,
+    options: dict[str, str] | None = None,
 ) -> Any:
     """Emulator for a rollout worker that only steps, restores and reads RAM.
 
     snes9x workers get the fast core (``retro_harness.fastcore``) when it is
     built: the same emulation without drawing, with CPU and SPC700 wait loops
-    fast-forwarded bit-exactly. When ``skip_dsp=True``, SPC_DSP audio synthesis
-    is also skipped (CPU, WRAM, PPU and SMP stay bit-identical on Super Metroid;
-    only use for action-returning searches replayed on the caller's stock core).
-    ``FASTCORE=0`` turns it off; ``FASTCORE_SKIP_DSP=0`` forces DSP on.
-
-    When ``rom_path`` is provided, loads that ROM directly via fastcore (e.g. a
-    Map Rando seed). If fastcore is disabled or unavailable, falls back to
-    ``make_dev_env`` only when ``rom_path`` matches the default integration ROM;
-    otherwise raises ``RuntimeError``.
+    fast-forwarded bit-exactly. Libretro backends (``bsnes``, ``mesen_s``,
+    ``snes9x_libretro``, ``smedit_snes9x``, etc.) load directly via
+    ``retro_harness.libretro`` with video and audio capture disabled.
+    ``FASTCORE=0`` turns off fastcore; ``FASTCORE_SKIP_DSP=0`` forces DSP on.
     """
     backend = backend or emulator_backend()
-    use_skip_dsp = skip_dsp and os.environ.get("FASTCORE_SKIP_DSP", "1") != "0"
+    spec = get_core(backend)
+    if spec.kind == "libretro":
+        from retro_harness.libretro import make_libretro_env
+
+        resolved_rom = Path(rom_path).resolve() if rom_path is not None else _default_rom_path()
+        return make_libretro_env(
+            resolved_rom,
+            backend=backend,
+            core_path=core_path,
+            options=options,
+            render=False,
+            audio=False,
+        )
+    use_skip_dsp = skip_dsp and spec.supports_skip_dsp and os.environ.get("FASTCORE_SKIP_DSP", "1") != "0"
     if rom_path is not None:
         resolved = str(Path(rom_path).resolve())
-        if backend == "snes9x":
+        if spec.kind == "stable_retro":
             from retro_harness import fastcore
 
             if fastcore.available() and os.environ.get("FASTCORE", "1") != "0":
@@ -94,11 +152,11 @@ def make_search_env(
             if default_rom is not None and resolved == default_rom:
                 return make_dev_env(backend=backend)
         raise RuntimeError(
-            f"cannot load custom ROM {resolved} without fastcore "
+            f"cannot load custom ROM {resolved} without fastcore or a libretro core "
             f"(backend={backend!r}, FASTCORE={os.environ.get('FASTCORE', '1')!r}); "
-            "build retro_harness/fastcore and keep FASTCORE enabled"
+            "build retro_harness/fastcore, keep FASTCORE enabled, or pick a libretro backend"
         )
-    if backend == "snes9x":
+    if spec.kind == "stable_retro":
         from retro_harness import fastcore
 
         if fastcore.available():
@@ -119,11 +177,18 @@ def env_rom_path(env: Any) -> str | None:
 def make_maprando_env(
     rom_path: Path | str,
     *,
+    backend: str | None = None,
     render: bool = False,
     skip_dsp: bool = False,
     idle_loop: int = WAIT_FOR_NMI,
 ) -> Any:
-    """Create a fastcore emulator directly for a Map Rando ROM."""
+    """Create a headless/fast emulator directly for a Map Rando ROM."""
+    selected = backend or emulator_backend()
+    spec = get_core(selected)
+    if spec.kind == "libretro":
+        from retro_harness.libretro import make_libretro_env
+
+        return make_libretro_env(Path(rom_path).resolve(), backend=selected, render=render, audio=False)
     from retro_harness import fastcore
 
     return fastcore.make_fast_env(
@@ -143,11 +208,15 @@ class SearchEnvFactory:
         skip_dsp: bool = False,
         rom_path: Path | str | None = None,
         idle_loop: int = WAIT_FOR_NMI,
+        core_path: Path | str | None = None,
+        options: dict[str, str] | None = None,
     ) -> None:
         self.backend = backend
         self.skip_dsp = skip_dsp
         self.rom_path = str(Path(rom_path).resolve()) if rom_path is not None else None
         self.idle_loop = idle_loop
+        self.core_path = str(Path(core_path).resolve()) if core_path is not None else None
+        self.options = dict(options) if options else None
 
     def __call__(self) -> Any:
         return make_search_env(
@@ -155,6 +224,8 @@ class SearchEnvFactory:
             skip_dsp=self.skip_dsp,
             rom_path=self.rom_path,
             idle_loop=self.idle_loop,
+            core_path=self.core_path,
+            options=self.options,
         )
 
 
@@ -166,12 +237,37 @@ def endpoint_digest(env: Any) -> str:
 
 def state_backend(state: bytes) -> str:
     """Choose the core for a rollout worker receiving repository state bytes."""
-    return "lsnes" if state.startswith(b"PK\x03\x04") else "snes9x"
+    return detect_state_backend(state, default="snes9x")
+
+
+def supports_state_slots(backend: str) -> bool:
+    return get_core(backend).supports_state_slots
+
+
+def supports_skip_dsp(backend: str) -> bool:
+    return get_core(backend).supports_skip_dsp
+
+
+def supports_fork(backend: str) -> bool:
+    return get_core(backend).supports_fork
+
+
+def supports_video(backend: str) -> bool:
+    return get_core(backend).supports_video
+
+
+def input_lag_offset(backend: str) -> int:
+    return get_core(backend).input_lag_offset
 
 
 def rollout_jobs(backend: str, requested: int = 0) -> int:
-    """Use a small default pool for the process-backed native emulator."""
-    jobs = requested or (2 if backend == "lsnes" else max(1, (os.cpu_count() or 8) - 4))
+    """Choose worker count for ``backend`` (respecting ``RETRO_SM_MAX_JOBS``)."""
+    default_jobs = 0
+    try:
+        default_jobs = get_core(backend).default_rollout_jobs
+    except ValueError:
+        default_jobs = 0
+    jobs = requested or (default_jobs if default_jobs > 0 else max(1, (os.cpu_count() or 8) - 4))
     cap = int(os.environ.get("RETRO_SM_MAX_JOBS", "0") or 0)
     return min(jobs, cap) if cap > 0 else jobs
 

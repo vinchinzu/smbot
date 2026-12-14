@@ -488,8 +488,10 @@ def follow_pickup_leg(
             stall=120,
             pickups=((goal_tau, pickup_addr, need),),
         )
+        from super_metroid.dev.common import supports_skip_dsp
+
         n_jobs = rollout_jobs(backend, 0)
-        skip_dsp = backend == "snes9x"
+        skip_dsp = supports_skip_dsp(backend)
         rom_path = env_rom_path(env)
         pool_key = (backend, skip_dsp) if rom_path is None else (backend, skip_dsp, rom_path)
         pool, owned = get_pool(

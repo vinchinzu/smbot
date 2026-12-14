@@ -278,10 +278,15 @@ def _run_pure(
     headed: bool = False,
     backend: str | None = None,
 ) -> dict[str, object]:
+    from super_metroid.dev.common import core_spec
+
     backend = backend or emulator_backend()
-    native = backend == "lsnes"
-    if native and (headed or place_x is not None):
-        raise ValueError("lsnes probes run headless from the checkpoint's exact entry")
+    spec = core_spec(backend)
+    native = spec.kind == "lsnes"
+    if headed and not spec.supports_video:
+        raise ValueError(f"{backend} probes run headless (backend does not expose video frames)")
+    if place_x is not None and not spec.supports_wram_write:
+        raise ValueError(f"{backend} probes cannot teleport Samus (backend exposes read-only WRAM)")
     env = make_dev_env(backend=backend)
     assist = UnlimitedResourcesAssist(unlimited_ammo=not native, unlimited_energy=not native)
     red_diag = red_diag and not native

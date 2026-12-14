@@ -15,6 +15,7 @@ not their own ffmpeg pipes.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 import shutil
 import subprocess
@@ -36,6 +37,31 @@ from retro_harness.video_layout import (
 FOOTER_HEIGHT = 16
 
 
+FpsLike = int | float | Fraction | str
+
+
+def parse_fps(fps: FpsLike) -> tuple[float, str]:
+    """Normalize integer, float, ``Fraction``, or ``'num/den'`` FPS to ``(float_fps, ffmpeg_str)``."""
+    if isinstance(fps, Fraction):
+        val = float(fps)
+        spec = f"{fps.numerator}/{fps.denominator}" if fps.denominator != 1 else str(fps.numerator)
+    elif isinstance(fps, str):
+        text = fps.strip()
+        if "/" in text:
+            frac = Fraction(text)
+            val = float(frac)
+            spec = f"{frac.numerator}/{frac.denominator}"
+        else:
+            val = float(text)
+            spec = text
+    else:
+        val = float(fps)
+        spec = str(fps)
+    if val <= 0:
+        raise ValueError("fps must be positive")
+    return val, spec
+
+
 @dataclass(frozen=True)
 class VideoCaptureConfig:
     """Capture settings (encode quality, audio, footer, start gate).
@@ -49,7 +75,7 @@ class VideoCaptureConfig:
     When both are set, room latch wins (frame gate is ignored after room opens).
     """
 
-    fps: int = 60
+    fps: FpsLike = 60
     scale: int = 2
     crf: int = 17
     preset: str = "medium"
@@ -66,8 +92,7 @@ class VideoCaptureConfig:
     buttons: str = "snes"
 
     def __post_init__(self) -> None:
-        if self.fps <= 0:
-            raise ValueError("fps must be positive")
+        parse_fps(self.fps)
         if self.scale < 0:
             raise ValueError("scale must be >= 0 (0 = auto-fit youtube canvas)")
         if self.layout == "native" and self.scale < 1:
@@ -119,8 +144,9 @@ class VideoCaptureConfig:
         return cls(**base)
 
     def to_dict(self) -> dict[str, object]:
+        fps_val, _ = parse_fps(self.fps)
         return {
-            "fps": self.fps,
+            "fps": int(fps_val) if fps_val.is_integer() else round(fps_val, 6),
             "scale": self.scale,
             "crf": self.crf,
             "preset": self.preset,
@@ -321,7 +347,7 @@ class FrameVideoWriter:
         *,
         width: int,
         height: int,
-        fps: int = 60,
+        fps: FpsLike = 60,
         scale: int = 2,
         crf: int = 17,
         preset: str = "medium",
@@ -335,8 +361,7 @@ class FrameVideoWriter:
     ) -> None:
         if width <= 0 or height <= 0:
             raise ValueError("frame dimensions must be positive")
-        if fps <= 0:
-            raise ValueError("fps must be positive")
+        fps_float, fps_ffmpeg = parse_fps(fps)
         if scale < 0:
             raise ValueError("scale must be >= 0")
         if layout not in ("native", "youtube"):
@@ -354,7 +379,8 @@ class FrameVideoWriter:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.width = width
         self.height = height
-        self.fps = fps
+        self.fps = fps_float
+        self.fps_spec = fps_ffmpeg
         self.scale = scale
         self.crf = crf
         self.preset = preset
@@ -414,11 +440,14 @@ class FrameVideoWriter:
             "-video_size",
             f"{self._pipe_width}x{self._pipe_height}",
             "-framerate",
-            str(fps),
+            self.fps_spec,
             "-i",
             "-",
             "-vf",
-            f"scale=iw*{self._vf_scale}:ih*{self._vf_scale}:flags=neighbor",
+            (
+                f"scale=iw*{self._vf_scale}:ih*{self._vf_scale}:flags=neighbor,"
+                "pad=ceil(iw/2)*2:ceil(ih/2)*2"
+            ),
             "-an",
             "-c:v",
             "libx264",

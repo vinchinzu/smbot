@@ -1082,7 +1082,7 @@ def replay_tape_chain(*, stem: Path) -> dict[str, Any]:
                 and rom_vanilla and load_attempts[0] == 0 and write_attempts[0] == 0
             ),
             "backend": backend,
-            "start_state": "power_on/retro.State.NONE" if backend == "snes9x" else "power_on/lsnes",
+            "start_state": "power_on/retro.State.NONE" if backend == "snes9x" else f"power_on/{backend}",
             "rom_sha1": rom_sha1, "rom_vanilla": rom_vanilla,
             "state_loads": load_attempts[0], "ram_writes": write_attempts[0],
             "deaths": deaths, "total_frames": session.frame,

@@ -34,7 +34,14 @@ from pathlib import Path
 
 import numpy as np
 
-from super_metroid.dev.common import BACKENDS, BACKEND_ENV, endpoint_digest, make_dev_env, tape_backend
+from super_metroid.dev.common import (
+    BACKEND_ENV,
+    available_backends,
+    endpoint_digest,
+    make_dev_env,
+    supports_video,
+    tape_backend,
+)
 
 GAME = "SuperMetroid-Snes"
 GAME_DIR = Path(__file__).resolve().parents[2]
@@ -49,12 +56,24 @@ def word(ram: np.ndarray, addr: int) -> int:
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--stem", default="master_tape_clean")
-    ap.add_argument("--backend", choices=BACKENDS)
+    ap.add_argument("--backend", choices=available_backends())
     ap.add_argument("--headed", action="store_true")
     ap.add_argument("--from-frame", type=int, default=0)
     ap.add_argument("--max-frames", type=int, default=0)
     ap.add_argument("--video", type=Path, default=None, help="write an MP4 of the replay from --from-frame")
     ap.add_argument("--video-layout", choices=("native", "youtube"), default="native")
+    ap.add_argument(
+        "--native-fps",
+        action="store_true",
+        help="encode MP4 at the core's native screen rate with unmodified audio (no 60↔60.1 Hz rescaling)",
+    )
+    ap.add_argument(
+        "--export-movie",
+        type=Path,
+        default=None,
+        help="after PASS, export the verified tape as a TASVideos movie (.bk2, .lsmv, or .smv)",
+    )
+    ap.add_argument("--export-author", default="retro_harness", help="Author header for --export-movie")
     args = ap.parse_args()
 
     from os import environ
@@ -70,8 +89,8 @@ def main() -> int:
     assert hashlib.sha256(tape.tobytes()).hexdigest() == report["tape_sha256"], "tape digest"
 
     backend = tape_backend(report)
-    if backend == "lsnes" and (args.headed or args.video):
-        ap.error("lsnes tape audit supports headless WRAM verification; video requires snes9x")
+    if not supports_video(backend) and (args.headed or args.video):
+        ap.error(f"{backend} tape audit supports headless WRAM verification; video/headed requires a video-capable core")
     rom = (GAME_DIR / "custom_integrations" / GAME / "rom.sfc").resolve()
     sha1 = hashlib.sha1(rom.read_bytes()).hexdigest()
     print(f"rom {rom} sha1 {sha1} vanilla={sha1 == VANILLA_SHA1}")
@@ -96,11 +115,15 @@ def audit(env, args, report: dict, tape: np.ndarray, sha1: str) -> int:
 
         cfg = VideoCaptureConfig.youtube() if args.video_layout == "youtube" else VideoCaptureConfig(scale=3, preset="veryfast")
         h, w = env.observation_space.shape[:2]
-        # The SNES runs at ~60.1 fps but the footer clock and every report use
-        # 60. Slow the audio by the same ratio so it stays in sync for an hour.
-        audio_rate = env.em.get_audio_rate() * cfg.fps / env.em.get_screen_rate()
+        if args.native_fps:
+            fps = env.em.get_screen_rate()
+            audio_rate = env.em.get_audio_rate()
+        else:
+            # 60 fps clock mode: scale audio by the same ratio so it stays in sync.
+            fps = cfg.fps
+            audio_rate = env.em.get_audio_rate() * float(cfg.fps) / env.em.get_screen_rate()
         writer = FrameVideoWriter(
-            args.video, width=w, height=h, fps=cfg.fps, scale=cfg.scale, crf=cfg.crf,
+            args.video, width=w, height=h, fps=fps, scale=cfg.scale, crf=cfg.crf,
             preset=cfg.preset, audio_rate=audio_rate, footer=cfg.footer, layout=cfg.layout,
         )
     for i in range(frames):
@@ -183,6 +206,29 @@ def audit(env, args, report: dict, tape: np.ndarray, sha1: str) -> int:
         print(f"frames {frames}  PARTIAL RUN: nothing compared (full tape is {len(tape)} frames)")
         return 0
     print(f"frames {frames}  RESULT {'PASS' if ok else 'MISMATCH'}")
+    if args.export_movie is not None:
+        if not ok:
+            print("skipping --export-movie because audit did not PASS")
+        else:
+            from retro_harness.tas_export import MovieExportMetadata, export_movie
+
+            backend = tape_backend(report)
+            meta = MovieExportMetadata(
+                author=args.export_author,
+                rom_sha1=sha1,
+                rom_sha256=report.get("rom_sha256"),
+                rerecord_count=int(report.get("rollout_restores") or 0),
+                backend=backend,
+                comments=[
+                    f"AuditedStem: {args.stem}",
+                    f"AuthoringBackend: {backend}",
+                    f"TapeSHA256: {report.get('tape_sha256', '')}",
+                    f"EndpointSHA256: {report.get('endpoint_sha256', '')}",
+                    "AuditResult: PASS",
+                ],
+            )
+            out = export_movie(tape.tolist(), args.export_movie, meta=meta)
+            print(f"exported TASVideos movie: {out} ({frames} frames, {out.stat().st_size} B)")
     return 0 if ok else 1
 
 

@@ -408,11 +408,14 @@ def _follow(
 
     A waypoint hit is ``(rank, tau, actions)``; a door hit is ``(frames, actions)``.
     """
+    from super_metroid.dev.common import raw_state_size, supports_state_slots
+
     final = step.goal is None
     empty = np.zeros((0, 12), dtype=np.int8)
     slots = (
-        StateSlots.create(len(seeds[0].blob), max(len(seeds), step.width, 1))
-        if backend == "snes9x" else None
+        StateSlots.create(raw_state_size(seeds[0].blob), max(len(seeds), step.width, 1))
+        if supports_state_slots(backend)
+        else None
     )
     hits: list[tuple] = []
     first: int | None = None
@@ -629,8 +632,10 @@ def play_tas_room(
         tau = min(range(min(join, len(ref.states))), key=lambda j: cost(motion, ref.states[j]))
     seeds = [Seed(start, tau, np.zeros((0, 12), dtype=np.int8))]
     doors: list[tuple] = []
+    from super_metroid.dev.common import supports_skip_dsp
+
     n_jobs = rollout_jobs(backend, jobs)
-    skip_dsp = backend == "snes9x"
+    skip_dsp = supports_skip_dsp(backend)
     rom_path = env_rom_path(env)
     pool_key = (backend, skip_dsp) if rom_path is None else (backend, skip_dsp, rom_path)
     pool, owned = get_pool(

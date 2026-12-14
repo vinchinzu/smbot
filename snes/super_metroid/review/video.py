@@ -78,13 +78,14 @@ def row_span(t: Telemetry, first: int, last: int) -> tuple[int, int]:
 class Replayer:
     """One emulator that yields ``(index, rgb, audio)`` for any frame span."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, backend: str | None = None) -> None:
+        self.backend = backend
         self._power_on()
 
     def _power_on(self) -> None:
         from super_metroid.dev.common import make_dev_env
 
-        self.env = make_dev_env()
+        self.env = make_dev_env(backend=self.backend)
         self.env.reset()
         self.fresh = True
 
@@ -107,8 +108,15 @@ class Replayer:
 
     def _seek(self, t: Telemetry, start: int) -> int:
         """Restore the nearest row-leave checkpoint at or before ``start``."""
+        from super_metroid.dev.common import tape_backend
+
         report = json.loads(Path(t.stem).with_suffix(".json").read_text())
-        directory = checkpoint_dir_for(report["tape_sha256"])
+        backend = self.backend or tape_backend(report)
+        if getattr(self.env, "backend", "snes9x") != backend:
+            self.backend = backend
+            self.env.close()
+            self._power_on()
+        directory = checkpoint_dir_for(report["tape_sha256"], backend=backend)
         for first, end, row in reversed(t.row_bounds()):
             if end <= start:
                 path = directory / f"row{int(row['row']):03d}_leave.state"
@@ -125,8 +133,10 @@ class Replayer:
     def close(self) -> None:
         self.env.close()
 
-    def audio_rate(self, fps: int = 60) -> float:
-        # The core runs at ~60.1 fps and every clock here is 60, as in the audit.
+    def audio_rate(self, fps: float | None = 60) -> float:
+        # When fps is None, preserve the core's native sample rate (zero 60↔60.1 Hz rescaling).
+        if fps is None:
+            return float(self.env.em.get_audio_rate())
         return self.env.em.get_audio_rate() * fps / self.env.em.get_screen_rate()
 
 

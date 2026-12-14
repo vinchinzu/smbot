@@ -169,12 +169,13 @@ def _snipe(lab: _Lab, aims: list[tuple[str, ...]], waits: range, *,
     trying each on the ROM, a grid row per fork worker.
     """
     import multiprocessing
-    from super_metroid.dev.common import state_backend
+    from super_metroid.dev.common import state_backend, supports_fork
 
     base = lab.blob()
     backend = state_backend(base)
-    context = multiprocessing.get_context("spawn" if backend == "lsnes" else "fork")
-    inherited = None if backend == "lsnes" else lab.env
+    can_fork = supports_fork(backend)
+    context = multiprocessing.get_context("fork" if can_fork else "spawn")
+    inherited = lab.env if can_fork else None
     alive = len(zeelas(lab.env))
     tasks = [(base, alive, aim, spot, wait, settle, period, shots, limit)
              for spot in spots for aim in aims for wait in waits]

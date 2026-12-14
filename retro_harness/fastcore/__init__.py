@@ -502,11 +502,14 @@ class StateSlots:
         return self.base + slot * self.stride
 
     def put(self, slot: int, blob: bytes) -> int:
+        from retro_harness.cores import unwrap_state
+
         self._check_slot(slot)
-        if len(blob) > self.size:
-            raise ValueError(f"StateSlots.put: blob length {len(blob)} exceeds slot size {self.size}")
+        _, raw = unwrap_state(blob)
+        if len(raw) > self.size:
+            raise ValueError(f"StateSlots.put: blob length {len(raw)} exceeds slot size {self.size}")
         off = slot * self.stride
-        self.mm[off : off + len(blob)] = blob
+        self.mm[off : off + len(raw)] = raw
         return slot
 
     def copy(self, src: int, dst: int) -> None:
