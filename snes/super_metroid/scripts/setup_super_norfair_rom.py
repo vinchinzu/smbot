@@ -41,8 +41,8 @@ IPS_URL = (
     "projects/Super%20Norfair/Super%20Norfair-v1.1.ips"
 )
 IPS_FILENAME = "Super_Norfair-v1.1.ips"
-EXPECTED_ROM_SIZE = 3_145_728
-EXPECTED_SN_SHA1 = "9ec74495819dd474f61481af55d3196433cd531c"
+EXPECTED_ROM_SIZE = 4_194_304
+EXPECTED_SN_SHA1 = "3bf91061c853398951cf12f5aaaf5f5e9266d57c"
 
 
 def _sha1(path: Path) -> str:

@@ -49,9 +49,12 @@ from super_metroid.routes.kpdr.room_ids import (
     ROOM_CLIMB,
     ROOM_CONSTRUCTION,
     ROOM_FIRST_MISSILE,
+    ROOM_FLYWAY,
+    ROOM_LANDING_SITE,
     ROOM_MORPH,
     ROOM_PARLOR,
     ROOM_PIT,
+    ROOM_TERMINATOR,
 )
 from super_metroid.routes.kpdr.wave.searched import cap_open
 from super_metroid.routes.runtime import ControllerSession
@@ -693,8 +696,212 @@ def play_sn_climb_return(session: ControllerSession) -> SuperMetroidState:
     return play_climb_return_tas(session)
 
 
+def _parlor_block(row: int, col: int) -> tuple[int, int]:
+    """Level word of a Parlor (0x92FD, 80 wide) block."""
+    return (0x10002 + 2 * (row * 80 + col), 0x1000)
+
+
+_PARLOR_EAST_TOP_CAP = _parlor_block(6, 78)
+_PARLOR_FLYWAY_CAP = _parlor_block(38, 62)
+
+
+def play_sn_parlor_to_landing(session: ControllerSession) -> SuperMetroidState:
+    """R16: Parlor climb from Climb hatch -> top-right door to Landing Site (0x92FD -> 0x91F8)."""
+    from super_metroid.routes.kpdr.crateria.parlor_descent import _RETURN_UP
+
+    label = "sn_rbo_parlor_to_landing"
+    require_room(session, ROOM_PARLOR, label)
+    st = session.state
+    play_beam(session, BeamSpec(
+        room=ROOM_PARLOR,
+        guide=((st.samus_x, st.samus_y),) + _RETURN_UP[1:],
+        chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "U", "X", "L+X", "R+X"),
+        goal_x=(470, 600),
+        goal_y=(80, 200),
+        chunk=3,
+        width=140,
+        per_cell=16,
+        tube=80.0,
+        max_frames=700,
+        extra_frames=4,
+        max_damage=24,
+        max_drop=80,
+        miss_cost=14.0,
+        footing_quota=0.45,
+    ), label=f"{label}_up")
+
+    st = session.state
+    spec_east = BeamSpec(
+        room=ROOM_PARLOR,
+        guide=((st.samus_x, st.samus_y), (660, 175), (860, 100), (1050, 145), (1180, 145), (1256, 139)),
+        chords=("R+B", "R+B+A", "R+A", "R+B+X", "R+X", "A", "R", "-"),
+        goal="door",
+        goal_x=(1210, 1280),
+        goal_y=(100, 168),
+        chunk=3,
+        width=120,
+        per_cell=16,
+        tube=80.0,
+        max_frames=260,
+        extra_frames=8,
+        max_damage=18,
+        watch=(_PARLOR_EAST_TOP_CAP, (0x0CCE, 1)),
+        reward=((*_PARLOR_EAST_TOP_CAP, 8, 80.0), (*_PARLOR_EAST_TOP_CAP, 0, 140.0)),
+    )
+    play_door_leg(session, [spec_east], ROOM_LANDING_SITE, label=f"{label}_door", keep=3, settle_frames=320)
+    return session.state
+
+
+def play_sn_landing_gunship_refill(session: ControllerSession) -> SuperMetroidState:
+    """R17: Landing Site Gunship pit-stop (99/99 HP + 10/10 M) and return to Parlor (0x91F8 -> 0x92FD)."""
+    from super_metroid.routes.kpdr.early_spine import (
+        HorizontalDoorExitConfig,
+        dash_exit_horizontal,
+    )
+
+    label = "sn_rbo_gunship_refill"
+    require_room(session, ROOM_LANDING_SITE, label)
+    st = session.state
+    # 1. Dash east across Landing Site and hop onto the Gunship hatch (x ≈ 1152, y ≈ 1088).
+    play_beam(session, BeamSpec(
+        room=ROOM_LANDING_SITE,
+        guide=(
+            (st.samus_x, st.samus_y), (180, 1210), (450, 1220), (720, 1220),
+            (920, 1185), (1040, 1135), (1152, 1088),
+        ),
+        chords=("R+B", "R+B+A", "R+A", "A", "R", "L", "-"),
+        goal_x=(1140, 1164),
+        goal_y=(1080, 1094),
+        goal_grounded=True,
+        chunk=3,
+        width=120,
+        per_cell=14,
+        tube=96.0,
+        max_frames=360,
+        extra_frames=4,
+        max_damage=18,
+    ), label=f"{label}_to_ship")
+
+    # 2. Center over the Gunship hatch and press DOWN to refill Energy + Missiles.
+    docked = False
+    for _ in range(45):
+        st = session.state
+        if read_wram_u16(session.env, 0x0A42) != 0xE695:
+            docked = True
+            break
+        if st.samus_x > 1156:
+            hold(session, 1, "LEFT", reason=f"{label}_center_l")
+        elif st.samus_x < 1148:
+            hold(session, 1, "RIGHT", reason=f"{label}_center_r")
+        else:
+            hold(session, 1, "DOWN", reason=f"{label}_dock")
+    if not docked:
+        raise RuntimeError(f"{label}: Gunship refill did not dock at {session.state}")
+
+    # Wait for Samus to lower into the ship (y >= 1136), decline Save (RIGHT -> A),
+    # wait for full Energy+Missile refill, then dismiss the Recharge Complete box (B)
+    # until Samus lifts out ($0A42 == 0xE695).
+    for _ in range(240):
+        if session.state.samus_y >= 1136:
+            break
+        hold(session, 1, reason=f"{label}_lower")
+    hold(session, 20, reason=f"{label}_prompt_wait")
+    hold(session, 2, "RIGHT", reason=f"{label}_save_no")
+    hold(session, 8, reason=f"{label}_save_no_settle")
+    hold(session, 2, "A", reason=f"{label}_save_confirm_no")
+
+    refilled = False
+    for tick in range(520):
+        st = session.state
+        if st.health >= st.max_health and st.missiles >= st.max_missiles:
+            refilled = True
+        if refilled and read_wram_u16(session.env, 0x0A42) == 0xE695:
+            break
+        if refilled and tick % 8 in (0, 1):
+            hold(session, 1, "B", reason=f"{label}_dismiss_complete")
+        else:
+            hold(session, 1, reason=f"{label}_refilling")
+    else:
+        raise RuntimeError(f"{label}: Gunship refill did not finish: {session.state}")
+
+    # 3. Dash west straight back into Parlor (0x92FD).
+    cfg = HorizontalDoorExitConfig(
+        direction="LEFT",
+        shoot_x_range=(20, 215),
+        shoot_y_range=(1135, 1220),
+        shoot_aim="R",
+        shoot_every=0,
+        arm_pump=False,
+        carry_momentum=True,
+        wait_cutscene_pose0=False,
+        preload_cutscene_input=False,
+        timeout=600,
+        allowed_rooms=(ROOM_LANDING_SITE, ROOM_PARLOR),
+    )
+    return dash_exit_horizontal(session, ROOM_PARLOR, cfg, label=f"{label}_to_parlor")
+
+
+def play_sn_parlor_to_flyway(session: ControllerSession) -> SuperMetroidState:
+    """R18: Parlor east door (from Landing Site) -> over arch -> right chute to Flyway (0x92FD -> 0x9879)."""
+    from super_metroid.routes.kpdr.crateria.parlor_descent import _RETURN_DOWN
+
+    label = "sn_rbo_parlor_to_flyway"
+    require_room(session, ROOM_PARLOR, label)
+    st = session.state
+    if st.samus_x > 800 and st.samus_y < 180:
+        # Leg 1: Dash west over the upper rock mound to the tunnel mouth at (720, 188).
+        play_beam(session, BeamSpec(
+            room=ROOM_PARLOR,
+            guide=((st.samus_x, st.samus_y), (1100, 145), (920, 96), (760, 165), (720, 188)),
+            chords=("L+B", "L+B+A", "L+A", "L", "A", "-"),
+            goal_x=(690, 745),
+            goal_y=(170, 200),
+            goal_grounded=True,
+            chunk=3,
+            width=120,
+            per_cell=14,
+            tube=80.0,
+            max_frames=220,
+            extra_frames=4,
+            max_damage=16,
+        ), label=f"{label}_over_arch")
+    # Leg 2: Morph at the tunnel mouth (x≈720, y=171) and roll right into the col-52 chute (x>=836, y>=205).
+    for _ in range(90):
+        st = session.state
+        if st.samus_y >= 205:
+            break
+        if st.samus_y < 180:
+            hold(session, 1, "DOWN", reason=f"{label}_morph")
+            hold(session, 1, "RIGHT", reason=f"{label}_morph_gap")
+        else:
+            hold(session, 1, "RIGHT", reason=f"{label}_roll_chute")
+    # Unmorph while falling so Samus can shoot the Flyway blue door cap.
+    hold(session, 2, "UP", reason=f"{label}_unmorph")
+
+    st = session.state
+    spec = BeamSpec(
+        room=ROOM_PARLOR,
+        guide=((st.samus_x, st.samus_y),) + _RETURN_DOWN[5:],
+        chords=("-", "L", "R", "R+B", "L+B", "R+A", "L+A", "R+A+B", "U", "X", "R+X", "R+B+X", "D+X"),
+        goal="door",
+        goal_x=(960, 1040),
+        goal_y=(600, 690),
+        chunk=3,
+        width=140,
+        per_cell=16,
+        tube=80.0,
+        max_frames=300,
+        extra_frames=8,
+        max_damage=20,
+        watch=(_PARLOR_FLYWAY_CAP, (0x0CCE, 1)),
+        reward=((*_PARLOR_FLYWAY_CAP, 8, 80.0), (*_PARLOR_FLYWAY_CAP, 0, 140.0)),
+    )
+    play_door_leg(session, [spec], ROOM_FLYWAY, label=f"{label}_drop", keep=3, settle_frames=320)
+    return session.state
+
+
 def play_sn_bomb_torizo(session: ControllerSession) -> SuperMetroidState:
-    """R18: Bomb Torizo Room (0x9804 -> 0x9879) with Super Norfair fast Bomb box dismissal."""
+    """R20: Bomb Torizo Room (0x9804 -> 0x9879) with Super Norfair fast Bomb box dismissal."""
     from super_metroid.combat.bomb_torizo import (
         play_bomb_torizo_pickup,
         play_bomb_torizo_room,
@@ -707,3 +914,181 @@ def play_sn_bomb_torizo(session: ControllerSession) -> SuperMetroidState:
         play_bomb_torizo_pickup(session)
         wait_sn_message(session, label="sn_rbo_bombs_msg")
     return play_bomb_torizo_room(session)
+
+
+def play_sn_parlor_alcatraz(session: ControllerSession) -> SuperMetroidState:
+    """R22: Post-Bombs Parlor Alcatraz exit to Terminator (0x92FD -> 0x990D), heat-safe."""
+    from super_metroid.routes.kpdr.crateria.alcatraz_escape import (
+        ROLLOUT_MAX_X,
+        ROLLOUT_MAX_Y,
+        _BOMB_WATCH,
+        _CHIMNEY_CHORDS,
+        _CHIMNEY_GUIDE,
+        _CORRIDOR_CHORDS,
+        _CORRIDOR_GUIDE,
+        _HOLE_CHORDS,
+        _HOLE_GUIDE,
+        _dash_to_terminator,
+        _unmorph_in_place,
+    )
+    from super_metroid.routes.kpdr.wave.searched import block_addr
+
+    label = "sn_rbo_alcatraz"
+    require_room(session, ROOM_PARLOR, label)
+    st = session.state
+    # 1. Climb the Alcatraz chimney to the upper lip.
+    play_beam(session, BeamSpec(
+        room=ROOM_PARLOR,
+        guide=((st.samus_x, st.samus_y),) + _CHIMNEY_GUIDE[1:],
+        chords=_CHIMNEY_CHORDS,
+        goal_x=(780, 880),
+        goal_y=(100, 300),
+        chunk=3,
+        width=180,
+        per_cell=18,
+        tube=80.0,
+        max_frames=480,
+        extra_frames=4,
+        max_damage=24,
+        max_drop=80,
+        miss_cost=14.0,
+        footing_quota=0.45,
+    ), label=f"{label}_chute")
+    # 2. Morph into the top hole.
+    st = session.state
+    play_beam(session, BeamSpec(
+        room=ROOM_PARLOR,
+        guide=((st.samus_x, st.samus_y),) + _HOLE_GUIDE[1:],
+        chords=_HOLE_CHORDS,
+        goal_x=(600, ROLLOUT_MAX_X),
+        goal_y=(100, ROLLOUT_MAX_Y),
+        chunk=2,
+        width=120,
+        per_cell=18,
+        tube=64.0,
+        max_frames=140,
+        extra_frames=4,
+        max_damage=16,
+    ), label=f"{label}_hole")
+    # 3. Cross top corridor and bomb through the west bomb wall.
+    wall_block = block_addr(240, 144, 80)
+    st = session.state
+    play_beam(session, BeamSpec(
+        room=ROOM_PARLOR,
+        guide=((st.samus_x, st.samus_y),) + tuple(p for p in _CORRIDOR_GUIDE if p[0] < st.samus_x - 8),
+        chords=_CORRIDOR_CHORDS,
+        goal_x=(0, 180),
+        goal_y=(80, 200),
+        chunk=3,
+        width=240,
+        per_cell=48,
+        tube=72.0,
+        max_frames=420,
+        extra_frames=6,
+        max_damage=24,
+        watch=_BOMB_WATCH + ((wall_block, 0x1000),),
+        reward=((wall_block, 0x1000, 0, 160.0),),
+    ), label=f"{label}_wall")
+    _unmorph_in_place(session)
+    return _dash_to_terminator(session, label)
+
+
+def play_sn_terminator_etank(session: ControllerSession) -> SuperMetroidState:
+    """R23: Terminator Room (0x990D -> 0x99BD) E-Tank pickup (+100 HP full heal) + west exit."""
+    from super_metroid.routes.kpdr.room_ids import ROOM_GREEN_PIRATES
+    from super_metroid.routes.kpdr.wave.searched import block_addr
+
+    label = "sn_rbo_terminator"
+    require_room(session, ROOM_TERMINATOR, label)
+    st = session.state
+    target_max_e = st.max_health + 100
+    # 1. Cross Terminator Room from east door (1496, 139) down to the Energy Tank at (132, 667).
+    play_beam(session, BeamSpec(
+        room=ROOM_TERMINATOR,
+        guide=(
+            (st.samus_x, st.samus_y), (1352, 171), (1208, 222), (1069, 292),
+            (929, 362), (793, 429), (651, 494), (510, 571), (367, 635),
+            (224, 699), (132, 667),
+        ),
+        chords=("L+B", "L+B+A", "L+A", "L+B+X", "L+X", "L", "A", "D", "-"),
+        goal="energy",
+        goal_items=target_max_e,
+        goal_x=(100, 180),
+        goal_y=(620, 690),
+        chunk=3,
+        width=120,
+        per_cell=14,
+        tube=96.0,
+        max_frames=460,
+        extra_frames=4,
+        max_damage=28,
+    ), label=f"{label}_etank")
+    wait_sn_message(session, label=f"{label}_msg")
+
+    # 2. Morph under the low west slope and exit into Green Pirates Shaft (0x99BD).
+    west_cap = (block_addr(16, 608, 96), 0x1000)
+    st = session.state
+    spec = BeamSpec(
+        room=ROOM_TERMINATOR,
+        guide=((st.samus_x, st.samus_y), (96, 667), (80, 675), (60, 665), (20, 665)),
+        chords=("L", "L+B", "L+X", "L+B+X", "L+A", "A", "D", "D+L", "D+A", "U", "-"),
+        goal="door",
+        goal_x=(0, 42),
+        goal_y=(630, 695),
+        chunk=2,
+        width=160,
+        per_cell=20,
+        tube=64.0,
+        max_frames=140,
+        extra_frames=6,
+        max_damage=16,
+        watch=(west_cap, (0x0CCE, 1)),
+        reward=((*west_cap, 8, 80.0), (*west_cap, 0, 140.0)),
+    )
+    play_door_leg(session, [spec], ROOM_GREEN_PIRATES, label=f"{label}_exit", keep=3, settle_frames=320)
+    return session.state
+
+
+def play_sn_green_pirates(session: ControllerSession) -> SuperMetroidState:
+    """R24: Green Pirates Shaft (0x99BD -> 0x9969) firing 1 spare Missile on Pirate 0 (+20 HP)."""
+    from super_metroid.routes.controller_common import beam_door_exit, wait_ordinary_room
+    from super_metroid.routes.kpdr.room_ids import ROOM_GREEN_PIRATES, ROOM_LOWER_MUSHROOMS
+    from super_metroid.routes.kpdr.tourian.entry import (
+        green_pirates_fast_target_x,
+        green_pirates_run_buttons,
+    )
+
+    label = "sn_rbo_green_pirates"
+    require_room(session, ROOM_GREEN_PIRATES, label)
+    if session.state.selected_item != 0:
+        hold(session, 1, "Y", reason=f"{label}_beam")
+    used_msl = False
+    for f in range(760):
+        st = session.state
+        if st.room_id == ROOM_LOWER_MUSHROOMS or st.game_state != 8 or st.door_transition:
+            return wait_ordinary_room(session, ROOM_LOWER_MUSHROOMS, settle_frames=320, label=label)
+        if st.samus_y >= 1668 and st.vertical_direction == 0 and st.samus_x <= 72:
+            return beam_door_exit(
+                session,
+                ROOM_LOWER_MUSHROOMS,
+                "LEFT",
+                label=label,
+                shoot_y=(1632, 1690),
+                allowed_rooms=(ROOM_GREEN_PIRATES, ROOM_LOWER_MUSHROOMS),
+            )
+        ram = session.env.get_ram()
+        p0_hp = int(ram[0x0F78 + 0x14]) | (int(ram[0x0F78 + 0x15]) << 8)
+        if 1235 <= st.samus_y <= 1250 and not used_msl and p0_hp > 0 and st.missiles > 5:
+            if st.selected_item != 1:
+                hold(session, 1, "RIGHT", "SELECT", reason=f"{label}_sel_m")
+                continue
+            hold(session, 2, "RIGHT", "X", reason=f"{label}_kill_p0")
+            used_msl = True
+            hold(session, 1, "RIGHT", "Y", reason=f"{label}_cancel_m")
+            continue
+        tx = 20 if st.samus_y >= 1600 else green_pirates_fast_target_x(st.samus_y)
+        btns = list(green_pirates_run_buttons(st, tx))
+        if st.samus_y >= 1650 and st.samus_x <= 150 and st.facing_left and f % 8 == 0:
+            btns.append("X")
+        hold(session, 1, *btns, reason=f"{label}_desc")
+    raise TimeoutError(f"{label}: descent timed out at {session.state}")
