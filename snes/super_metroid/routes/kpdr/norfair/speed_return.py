@@ -976,9 +976,9 @@ def play_prkd_bat_cave_return(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_bat_cave_return_ridley_stock(session: ControllerSession) -> SuperMetroidState:
-    """Stock M>=6 + S>=7 + PB>=2 + E>=295 (skip farm when already stocked), then fast-descend."""
+    """Stock M>=5 + S>=7 + PB>=3 + E>=295 (skip farm when already stocked), then fast-descend."""
     return _play_prkd_bat_cave_return(
-        session, min_supers=7, min_missiles=6, min_pbs=2, min_health=295, farm_frames=2400
+        session, min_supers=7, min_missiles=5, min_pbs=3, min_health=295, farm_frames=2400
     )
 
 
@@ -1022,16 +1022,15 @@ def play_bat_cave_to_speed_fast(session: ControllerSession) -> SuperMetroidState
             energy_weight=8.0, max_frames=320, smooth=True,
         )
         play_beam(session, shelf, label=f"{label}_shelf")
-        # RNG-scout 1 wave for S>=2 + full HP (E==299 disables energy drops in R100 Ridley stock!).
-        max_hp = session.state.max_health
+        # RNG-scout 1 wave for S>=1 (keeps Speed Hall on 1-Super fast door instead of 5M fallback).
         _farm_upper_gamets_scout(
             session,
             label,
-            min_supers=2,
+            min_supers=1,
             min_missiles=0,
             min_pbs=0,
-            min_health=max_hp,
-            stocked=lambda st: st.super_missiles >= 2 and st.health >= st.max_health,
+            min_health=0,
+            stocked=lambda st: st.super_missiles >= 1,
             max_waves=1,
             scout_frames=84,
         )

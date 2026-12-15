@@ -995,7 +995,7 @@ def play_prkd_bubble_to_bat_cave(session: ControllerSession) -> SuperMetroidStat
             play_climb(session, (middle,), label=f"{label}_2")
     else:
         play_climb(session, (middle,), label=f"{label}_2")
-    if session.state.super_missiles == 0:
+    if session.state.super_missiles < 2 and session.state.missiles < 5:
         st = session.state
         cacatac = next((enemy for enemy in list_enemies(session) if enemy.enemy_id == 0xCFFF), None)
         if cacatac is None:
@@ -1003,12 +1003,13 @@ def play_prkd_bubble_to_bat_cave(session: ControllerSession) -> SuperMetroidStat
         hp = 0x0F8C + 0x40 * cacatac.slot
         freeze = 0x0F9E + 0x40 * cacatac.slot
         supers = 0x09CA
+        want_s = st.super_missiles + 1
         play_beam(session, BeamSpec(
             room=ROOM_BUBBLE, guide=((st.samus_x, st.samus_y), (285, 155), (268, 149)),
             chords=("-", "L", "R", "X", "L+X", "R+X", "D+X", "L+A+X", "R+A+X", "A", "R+A", "L+A"),
-            goal_x=(248, 322), goal_y=(105, 166), goal_words=((supers, 1, 1),),
+            goal_x=(248, 322), goal_y=(105, 166), goal_words=((supers, 1, want_s),),
             watch=((hp, 1), (freeze, 32), (0x0CCE, 2), (0x05B6, 4)),
-            reward=((freeze, 1, 0, -50.0), (hp, 1, 0, 100.0), (supers, 1, 1, 250.0)),
+            reward=((freeze, 1, 0, -50.0), (hp, 1, 0, 100.0), (supers, 1, want_s, 250.0)),
             width=130, per_cell=18, chunk=2, max_frames=175, tube=45.0, energy_weight=2.0,
             smooth=True, jobs=12,
         ), label=f"{label}_cacatac")

@@ -943,17 +943,30 @@ def play_prkd_red_kihunter_return(session: ControllerSession) -> SuperMetroidSta
 
     # 2b+2c. Wall-kick up c1..3 past r58, cross r57 east and climb the r49 east gap (c10..14).
     st = session.state
-    play_beam(
-        session,
-        BeamSpec(
-            room=rr.ROOM_RED_KIHUNTER,
-            guide=((st.samus_x, st.samus_y), (40, 888), (145, 891), (204, 830), (200, 755)),
-            chords=_DASH_CLIMB_10_PUMP, goal_x=(164, 232), goal_y=(720, 772),
-            chunk=3, width=260, jobs=24, tube=105, speed_weight=14.0, no_damage=True, watch=_WATCH_IFRAMES,
-            max_frames=180, max_drop=120, miss_cost=16, footing_quota=0.28,
-        ),
-        label=f"{label}_leg1b2a",
+    leg1b2a_spec = BeamSpec(
+        room=rr.ROOM_RED_KIHUNTER,
+        guide=((st.samus_x, st.samus_y), (40, 888), (145, 891), (204, 830), (200, 755)),
+        chords=_DASH_CLIMB_10_PUMP, goal_x=(164, 232), goal_y=(720, 772),
+        chunk=3, width=260, jobs=24, tube=105, speed_weight=14.0, no_damage=True, watch=_WATCH_IFRAMES,
+        max_frames=240, max_drop=120, miss_cost=16, footing_quota=0.28,
     )
+    try:
+        play_beam(session, leg1b2a_spec, label=f"{label}_leg1b2a")
+    except TimeoutError:
+        play_beam(
+            session,
+            replace(
+                leg1b2a_spec,
+                chords=_DASH_CLIMB_PUMP,
+                width=320,
+                tube=125,
+                no_damage=False,
+                max_damage=40,
+                energy_weight=6.0,
+                max_frames=320,
+            ),
+            label=f"{label}_leg1b2a_fb",
+        )
 
     # 2d. Cross r48 west past lower Red Kihunter and climb up r44 west gap (c1..3).
     st = session.state

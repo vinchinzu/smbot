@@ -307,12 +307,12 @@ def play_precious_room_direct(session: ControllerSession, *, keep_supers: int = 
 
 
 def play_precious_room_keep_super(session: ControllerSession) -> SuperMetroidState:
-    """PRKD: open Draygon's eye door with 1 Super when at least 2 Supers remain after, else 3 Missiles.
+    """PRKD: open Draygon's eye door with 1 Super when at least 1 Super remains after, else 3 Missiles.
 
-    Keeping ``>= 2`` Supers guarantees R174 Caterpillar (needs 1 Super) plus spare margin
-    for Draygon while taking the fast 1-Super eye clear whenever stocked (e.g. S=4 -> S=3).
+    Keeping ``>= 1`` Super preserves Draygon/R174 Caterpillar ammo while taking the
+    fast 1-Super eye clear (-206f vs 3 Missiles) whenever entering with ``S >= 2``.
     """
-    return play_precious_room_direct(session, keep_supers=2)
+    return play_precious_room_direct(session, keep_supers=1)
 
 
 # ------------------------------------------------------- Botwoon Energy Tank

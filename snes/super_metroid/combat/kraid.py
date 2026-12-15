@@ -575,7 +575,7 @@ def _kraid_lag_reduced_rise(
     # its critical-health (< 30 HP) drop-table override (which turns all 16
     # Kraid drops into Energy and yields 0 Power Bombs / 0 Supers).
     e0 = session.state.health
-    use_spike_morph = e0 >= (54 if has_grav else 56)
+    use_spike_morph = e0 >= (50 if has_grav else 56)
     pit_ey_in = 700
     if pit_eye and use_spike_morph:
         for step_i in range(900):
@@ -952,6 +952,85 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
             volley_acts = _search_kraid_quick_volley(look_env, (2, 2, 2, 2), targets, wide=True)
         if volley_acts is None:
             raise RuntimeError(f"{label}: quick-kill volley search failed")
+
+        # Closed-loop drop-RNG guard: if the fastest volley rolls a Super-starved
+        # (or low-HP Energy-starved) 16-drop table, insert a 1..6f neutral delay
+        # before the 4th killing shot (reusing the exact volley) to land a rich drop roll.
+        snap_v = look_env.em.get_state()
+        ram_v = _restored_ram(look_env)
+        s_pre = _ram_u16(ram_v, 0x09CA)
+        e_pre = _ram_u16(ram_v, 0x09C2)
+        pb_pre = _ram_u16(ram_v, 0x09CE)
+        shot4_idx = 0
+        for i, act in enumerate(volley_acts):
+            look_env.em.set_button_mask(act, 0)
+            look_env.em.step()
+            ram_v = _restored_ram(look_env)
+            if _ram_u16(ram_v, 0x0F8C) <= 100 and shot4_idx == 0:
+                shot4_idx = i + 1
+        if shot4_idx > 0:
+            _restore_kraid_state(look_env, snap_v)
+            for act in volley_acts[:shot4_idx]:
+                look_env.em.set_button_mask(act, 0)
+                look_env.em.step()
+            snap_s3 = look_env.em.get_state()
+            rem_acts = volley_acts[shot4_idx:]
+            want_e92 = e_pre < 92
+            best_dly = 0
+            best_key = (-1, -1, -1, -1, 0)
+            for dly in range(0, 7):
+                _restore_kraid_state(look_env, snap_s3)
+                for _ in range(dly):
+                    look_env.em.set_button_mask(buttons(), 0)
+                    look_env.em.step()
+                for act in rem_acts:
+                    look_env.em.set_button_mask(act, 0)
+                    look_env.em.step()
+                ram_v = _restored_ram(look_env)
+                if _ram_u16(ram_v, 0x0F8C) != 0:
+                    continue
+                e_aft = _ram_u16(ram_v, 0x09C2)
+                s_aft = _ram_u16(ram_v, 0x09CA)
+                pb_aft = _ram_u16(ram_v, 0x09CE)
+                d_sim: list[tuple[int, int, int]] = []
+                for _ in range(260):
+                    d_sim = live_drops(ram_v)
+                    if d_sim:
+                        break
+                    look_env.em.set_button_mask(buttons(), 0)
+                    look_env.em.step()
+                    ram_v = _restored_ram(look_env)
+                n_be = 0
+                n_se = 0
+                for _sl in range(18):
+                    if _ram_u16(ram_v, 0x1997 + 2 * _sl) != 0xF337:
+                        continue
+                    _il = _ram_u16(ram_v, 0x1B47 + 2 * _sl)
+                    if 0xEDA0 <= _il < 0xEDB9:
+                        n_be += 1
+                    elif 0xED8D <= _il < 0xEDA0:
+                        n_se += 1
+                e_reach = e_aft + 20 * n_be + 5 * n_se
+                ns = sum(1 for r, _, _ in d_sim if r == 2)
+                npb = sum(1 for r, _, _ in d_sim if r == 3)
+                s_cap = min(5, s_aft + ns)
+                pb_cap = min(4, pb_aft + npb)
+                if want_e92:
+                    # Entering Maridia with E>=92 saves ~600f across R153/R154/R156/R158 (avoids low-HP climb + <30HP Botwoon override).
+                    has_e92 = 1 if e_reach >= 96 else 0
+                    key = (has_e92, min(4, s_cap), min(120, e_reach), pb_cap, -dly)
+                else:
+                    key = (1, min(4, s_cap), min(120, e_reach), pb_cap, -dly)
+                if key > best_key:
+                    best_key = key
+                    best_dly = dly
+                if (not want_e92 or e_reach >= 96) and s_aft + ns >= 4 and pb_aft + npb >= 4:
+                    break
+            if best_dly > 0:
+                volley_acts = volley_acts[:shot4_idx] + [buttons()] * best_dly + rem_acts
+        _restore_kraid_state(look_env, snap_v)
+        if not hasattr(look_env, "wram"):
+            look_env.data.update_ram()
     finally:
         if search_env is not None:
             search_env.close()
@@ -988,34 +1067,82 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
         else:
             hold(session, 1, reason=f"{label}_pre_wait")
 
-    # Leg 1: fast eastbound sweep of live Super/PB/Missile drops; Leg 2: pure speed door exit.
+    # Leg 1: fast eastbound sweep of live Super/PB/Missile (+ Energy if low & reachable) drops; Leg 2: pure speed door exit.
     st = session.state
+    ram_sw = env.get_ram()
+    n_big_e = 0
+    n_sm_e = 0
+    for _slot in range(18):
+        if _ram_u16(ram_sw, 0x1997 + 2 * _slot) != 0xF337:
+            continue
+        _il = _ram_u16(ram_sw, 0x1B47 + 2 * _slot)
+        if 0xEDA0 <= _il < 0xEDB9:
+            n_big_e += 1
+        elif 0xED8D <= _il < 0xEDA0:
+            n_sm_e += 1
+    n_e = n_big_e + n_sm_e
     n_m = sum(1 for r, _, _ in drops if r == 1)
     n_s = sum(1 for r, _, _ in drops if r == 2)
     n_pb = sum(1 for r, _, _ in drops if r == 3)
+    need_e = 92 if st.health < 92 and st.health + 20 * n_big_e + 5 * n_sm_e >= 92 else 0
     reach_s = min(st.max_super_missiles, st.super_missiles + n_s)
     reach_pb = min(st.max_power_bombs, st.power_bombs + n_pb)
     reach_m = min(st.max_missiles, st.missiles + 2 * n_m)
     want_pb = min(4, reach_pb)
     want_m = min(reach_m, st.missiles + 2 * min(n_m, 3))
-    ammo_xs = [x for r, x, _ in drops if r in (1, 2, 3)]
-    sweep_x0 = max(295, min(375, (max(ammo_xs) - 10) if ammo_xs else 315))
-    watch_sw = ((0x09C6, 2), (0x09CA, 1), (0x09CE, 1))
+    target_xs = [x for r, x, _ in drops if r in (1, 2, 3) or (need_e and r == 0)]
+    sweep_x0 = max(295, min(375, (max(target_xs) - 10) if target_xs else 315))
+    watch_sw: tuple[tuple[int, int], ...] = (
+        ((0x09C2, 20), (0x09C6, 2), (0x09CA, 1), (0x09CE, 1))
+        if need_e
+        else ((0x09C6, 2), (0x09CA, 1), (0x09CE, 1))
+    )
     rew_sw: list[tuple[int, int, int, float]] = []
+    if need_e:
+        top_e = min(st.max_health, max(need_e + 19, st.health + 20 * min(n_e, 4)))
+        for eb in range(st.health // 20 + 1, top_e // 20 + 1):
+            rew_sw.append((0x09C2, 20, eb, 180.0 * (eb - st.health // 20)))
     for m in range(st.missiles // 2 + 1, want_m // 2 + 1):
         rew_sw.append((0x09C6, 2, m, 75.0 * (m - st.missiles // 2)))
     for sv in range(st.super_missiles + 1, reach_s + 1):
         rew_sw.append((0x09CA, 1, sv, 190.0 * (sv - st.super_missiles)))
     for pb in range(st.power_bombs + 1, want_pb + 1):
         rew_sw.append((0x09CE, 1, pb, 120.0 * (pb - st.power_bombs)))
+    guide_pts = ((160, 366), (208, 354), (252, 395), (330, 395), (395, 395))
     guide_sw = [(st.samus_x, st.samus_y)] + [
-        (gx, gy) for gx, gy in ((160, 366), (208, 354), (252, 395), (330, 395))
+        (gx, gy) for gx, gy in guide_pts
         if gx > st.samus_x + 12
     ]
     chords_sw = with_pumps(("-", "L", "R", "A", "R+B", "L+B", "R+A", "L+A", "R+B+A"))
     mid_s = max(st.super_missiles, reach_s - 1) if n_s >= 2 else reach_s
-    sweep_tiers: list[tuple[tuple[int, int, int], ...]] = []
-    for raw in (
+    low_s = max(st.super_missiles, min(3, reach_s))
+    e_req = (0x09C2, need_e, 1) if need_e else None
+    raw_tiers: list[tuple[tuple[int, int, int] | None, ...]] = []
+    if e_req is not None:
+        raw_tiers.extend([
+            (
+                e_req,
+                (0x09CA, reach_s, 1) if reach_s > st.super_missiles else None,
+                (0x09CE, want_pb, 1) if want_pb > st.power_bombs else None,
+                (0x09C6, want_m, 1) if want_m > st.missiles else None,
+            ),
+            (
+                e_req,
+                (0x09CA, reach_s, 1) if reach_s > st.super_missiles else None,
+                (0x09CE, min(3, reach_pb), 1) if reach_pb > st.power_bombs else None,
+            ),
+            (
+                e_req,
+                (0x09CA, mid_s, 1) if mid_s > st.super_missiles else None,
+                (0x09CE, min(3, reach_pb), 1) if reach_pb > st.power_bombs else None,
+            ),
+            (
+                e_req,
+                (0x09CA, low_s, 1) if low_s > st.super_missiles else None,
+                (0x09CE, min(3, reach_pb), 1) if reach_pb > st.power_bombs else None,
+            ),
+        ])
+    raw_tiers.extend([
         (
             (0x09CA, reach_s, 1) if reach_s > st.super_missiles else None,
             (0x09CE, want_pb, 1) if want_pb > st.power_bombs else None,
@@ -1029,7 +1156,9 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
             (0x09CA, mid_s, 1) if mid_s > st.super_missiles else None,
             (0x09CE, min(3, reach_pb), 1) if reach_pb > st.power_bombs else None,
         ),
-    ):
+    ])
+    sweep_tiers: list[tuple[tuple[int, int, int], ...]] = []
+    for raw in raw_tiers:
         gw = tuple(g for g in raw if g is not None)
         if gw and gw not in sweep_tiers:
             sweep_tiers.append(gw)

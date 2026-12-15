@@ -520,11 +520,19 @@ def play_prkd_fish_tank_to_everest(session: ControllerSession) -> SuperMetroidSt
                     break
                 btns = ["LEFT", "B"] if st.samus_x > fx + 2 else (["RIGHT"] if st.samus_x < fx - 2 else [])
                 hold(session, 1, *btns, reason=f"{label}_land_fish")
+            # Re-open the ceiling blue door cap if it closed while freezing the fish (stay on fish!).
+            if read_room_tile_type(session.env, 2, 6) != 0:
+                if session.state.facing != 4:
+                    hold(session, 1, "LEFT", reason=f"{label}_reopen_face_l")
+                for k in range(28):
+                    if read_room_tile_type(session.env, 2, 6) == 0:
+                        break
+                    hold(session, 1, "R", *(("X",) if k % 4 == 1 else ()), reason=f"{label}_reopen_cap")
             st = session.state
             spec = BeamSpec(
                 room=ROOM_FISH_TANK,
                 guide=((st.samus_x, st.samus_y), (144, 72), (136, 32)),
-                chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B"),
+                chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "U+X", "U+A+X", "L+r+X"),
                 goal="door",
                 goal_x=(96, 160),
                 goal_y=(0, 64),
@@ -535,22 +543,30 @@ def play_prkd_fish_tank_to_everest(session: ControllerSession) -> SuperMetroidSt
                 speed_weight=6.0,
                 energy_weight=25.0,
                 max_damage=0,
-                max_frames=70,
+                max_frames=100,
                 smooth=False,
             )
-            play_beam(session, spec, label=f"{label}_fish_enter")
-            return wait_ordinary_room(session, ROOM_EVEREST, settle_frames=300, label=label)
+            try:
+                play_beam(session, spec, label=f"{label}_fish_enter")
+                return wait_ordinary_room(session, ROOM_EVEREST, settle_frames=300, label=label)
+            except TimeoutError:
+                pass
 
     # Fallback if the direct wall-kick missed (e.g., unusual entry offset): confirm cap open and beam in.
-    for _ in range(30):
+    for k in range(36):
         if read_room_tile_type(session.env, 2, 6) == 0:
             break
-        hold(session, 1, reason=f"{label}_wait_cap")
+        hold(session, 1, "UP", *(("X",) if k % 6 == 2 else ()), reason=f"{label}_wait_cap")
     st = session.state
+    fb_guide = (
+        ((st.samus_x, st.samus_y), (140, 90), (128, 32))
+        if st.samus_y < 150
+        else ((st.samus_x, st.samus_y), (186, 172), (140, 90), (128, 32))
+    )
     west_enter = BeamSpec(
         room=ROOM_FISH_TANK,
-        guide=((st.samus_x, st.samus_y), (186, 172), (140, 90), (128, 32)),
-        chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "R+X", "L+r+X", "U+X"),
+        guide=fb_guide,
+        chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "R+X", "L+r+X", "R+r+X", "U+X", "U+A+X"),
         goal="door",
         goal_x=(96, 160),
         goal_y=(0, 64),
@@ -559,7 +575,7 @@ def play_prkd_fish_tank_to_everest(session: ControllerSession) -> SuperMetroidSt
         per_cell=35,
         tube=180.0,
         energy_weight=25.0,
-        max_frames=165,
+        max_frames=210,
         max_drop=160,
         miss_cost=10.0,
         footing_quota=0.2,

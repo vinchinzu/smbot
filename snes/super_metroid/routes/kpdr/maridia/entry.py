@@ -279,8 +279,106 @@ def play_prkd_everest_from_fish_tank(session: ControllerSession) -> SuperMetroid
     require_room(session, ROOM_EVEREST, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
-    if session.state.samus_x < 700:
+    if session.state.samus_x < 700 and session.state.health >= 86:
         return _play_prkd_everest_west_spark(session, label)
+    if session.state.samus_x < 700:
+        # Low-HP west entry (E < 86 cannot finish the 57-HP full diagonal spark):
+        # zero-spark beam climb over the central hill onto r29 plateau (1228, 420), then c93..94 wall to Crab Shaft!
+        from super_metroid.routes.skills.beam import play_beam
+
+        st = session.state
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_EVEREST,
+                guide=(
+                    (st.samus_x, st.samus_y),
+                    (740, 940),
+                    (920, 880),
+                    (1024, 736),
+                    (1180, 620),
+                    (1218, 540),
+                ),
+                chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B", "R+X", "R+B+X"),
+                goal="region",
+                goal_x=(1160, 1240),
+                goal_y=(500, 600),
+                goal_grounded=False,
+                chunk=3,
+                width=240,
+                per_cell=30,
+                tube=160.0,
+                max_frames=360,
+                max_drop=96,
+                miss_cost=25.0,
+                footing_quota=0.25,
+                energy_weight=8.0,
+                max_damage=20,
+                smooth=True,
+            ),
+            label=f"{label}_lowhp_wall",
+        )
+        st = session.state
+        play_beam(
+            session,
+            BeamSpec(
+                room=ROOM_EVEREST,
+                guide=(
+                    (st.samus_x, st.samus_y),
+                    (1224, 530),
+                    (1140, 410),
+                ),
+                chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B"),
+                goal="region",
+                goal_x=(1060, 1180),
+                goal_y=(330, 425),
+                goal_grounded=False,
+                chunk=2,
+                width=260,
+                per_cell=35,
+                tube=180.0,
+                max_frames=220,
+                max_drop=180,
+                miss_cost=15.0,
+                footing_quota=0.2,
+                energy_weight=8.0,
+                max_damage=20,
+                smooth=False,
+            ),
+            label=f"{label}_lowhp_lip",
+        )
+        st = session.state
+        spec_low = BeamSpec(
+            room=ROOM_EVEREST,
+            guide=(
+                (st.samus_x, st.samus_y),
+                (1240, 415),
+                (1495, 443),
+                (1485, 340),
+                (1450, 250),
+                (1410, 180),
+                (1470, 139),
+                (1520, 139),
+            ),
+            chords=(
+                "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B",
+                "R+X", "R+B+X", "R+A+X", "R+A+B+X", "X",
+            ),
+            goal="door",
+            goal_x=(1488, 1536),
+            goal_y=(90, 175),
+            chunk=3,
+            width=280,
+            per_cell=35,
+            tube=160.0,
+            max_frames=450,
+            max_drop=80,
+            miss_cost=30.0,
+            footing_quota=0.25,
+            energy_weight=6.0,
+            smooth=True,
+        )
+        return play_door_leg(session, (spec_low,), ROOM_CRAB_SHAFT, label=f"{label}_lowhp_door", settle_frames=320)
     # 1. Climb out of the c=70..73 chimney (y=954 -> y<=780).
     # Starting left avoids the east-rim enemy hit when arriving with low HP (<110).
     if session.state.health < 110:

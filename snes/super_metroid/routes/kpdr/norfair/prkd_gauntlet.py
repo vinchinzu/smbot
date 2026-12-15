@@ -576,25 +576,31 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
     if session.state.power_bombs >= 3 and (
         read_room_tile_type(env, 71, 9) != 0 or read_room_tile_type(env, 72, 12) != 0
     ):
-        for k in range(28):
+        if not is_morph(session.state.pose):
+            morph_pose_confirmed(session, label=f"{label}_pb1_m")
+        if session.state.selected_item != 3:
+            fast_select_weapon(session, 3, label=f"{label}_pb1_sel")
+        for _ in range(45):
             st = session.state
-            if is_morph(st.pose) and st.selected_item == 3 and st.samus_y >= 1138 and st.samus_x >= 126:
+            if st.samus_y < 1136:
+                hold(session, 1, "LEFT" if st.samus_x > 114 else "RIGHT", reason=f"{label}_pb1_drop")
+            elif st.samus_x >= 134 and st.vertical_direction == 0:
                 break
-            btns: list[str] = ["RIGHT"] if st.samus_x < 134 else []
-            if not is_morph(st.pose) and k % 2 == 0:
-                btns.append("DOWN")
-            if st.selected_item != 3 and k % 2 == 1:
-                btns.append("SELECT")
-            hold(session, 1, *btns, reason=f"{label}_pb1_prep")
+            else:
+                hold(session, 1, "RIGHT", reason=f"{label}_pb1_pos")
         pb0 = session.state.power_bombs
         if is_morph(session.state.pose) and session.state.selected_item == 3:
             hold(session, 1, "RIGHT", "X", reason=f"{label}_pb1_drop")
         if session.state.power_bombs == pb0:
             place_power_bomb(session, label=f"{label}_pb1_fb")
         for _ in range(150):
-            if read_room_tile_type(env, 72, 12) == 0 and session.state.samus_x >= 198:
+            st = session.state
+            if read_room_tile_type(env, 72, 12) == 0 and st.samus_x >= 198 and st.samus_y >= 1148:
                 break
-            hold(session, 1, "RIGHT", reason=f"{label}_pb1_push")
+            if st.samus_y < 1136:
+                hold(session, 1, "LEFT" if st.samus_x > 114 else "RIGHT", reason=f"{label}_pb1_redrop")
+            else:
+                hold(session, 1, "RIGHT", reason=f"{label}_pb1_push")
     else:
         if not is_morph(session.state.pose):
             morph_pose_confirmed(session, label=f"{label}_bm")
@@ -666,16 +672,16 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
     # Roll east, pre-select PB on the move, and lay PB at x>=360 (once any prior PB finishes) so the blast
     # opens both (71,35) and the yellow floor hatch (77,38) while Samus rolls into the shaft.
     pb_laid = read_room_tile_type(env, 77, 38) == 0
-    for f in range(380):
+    for f in range(480):
         st = check_alive_and_room(session, (g.ROOM_RED_KIHUNTER, g.ROOM_WASTELAND), label=label)
         if st.room_id == g.ROOM_WASTELAND or st.game_state != 8 or st.door_transition:
             return wait_ordinary_room(session, g.ROOM_WASTELAND, settle_frames=320, label=label)
         if not pb_laid:
             if st.selected_item != 3:
                 hold(session, 1, "RIGHT", *(("SELECT",) if f % 2 == 0 else ()), reason=f"{label}_tun_sel")
-            elif st.samus_x >= 360 and read_wram_u16(env, 0x0CEE) == 0:
+            elif st.samus_x >= 460 and read_wram_u16(env, 0x0CEE) == 0:
                 pb0 = st.power_bombs
-                hold(session, 1, "RIGHT", "X", reason=f"{label}_tunnel_pb")
+                hold(session, 1, "RIGHT", *(("X",) if f % 2 == 0 else ()), reason=f"{label}_tunnel_pb")
                 if session.state.power_bombs == pb0 - 1:
                     pb_laid = True
             else:
@@ -1037,6 +1043,7 @@ def _plowerhouse_direct_run(
     hop_l: int,
     jump_x: int,
     j_len: int,
+    brake_f: int = 0,
     max_f: int = 215,
 ) -> tuple[int, int] | None:
     """Drop into Gap 1, arm-pump sprint along the bottom floor, jump out Gap 4 and shoot straight into the door."""
@@ -1048,6 +1055,9 @@ def _plowerhouse_direct_run(
             return None
         if st.room_id == g.ROOM_LN_FARMING or st.game_state != 8 or st.door_transition:
             return (f, st.health)
+        if brake_f > 0 and f < brake_f:
+            hold(session, 1, "RIGHT", *(("X",) if f == 0 else ()), reason="prkd_plowerhouse_brake")
+            continue
         btns = ["LEFT", "B"]
         if hop_l > 0 and hop_s <= f < hop_s + hop_l:
             btns.append("A")
@@ -1075,26 +1085,32 @@ def play_prkd_plowerhouse(session: ControllerSession) -> SuperMetroidState:
     # Fast bottom Speed-Booster route when Samus has comfortable HP (~64 HP cost; ~355-365f vs 543f top).
     if st0.health >= 90:
         snap = env.em.get_state()
-        best_direct: tuple[tuple[float, int], tuple[int, int, int, int]] | None = None
+        best_direct: tuple[tuple[float, int], tuple[int, int, int, int, int]] | None = None
+        brake_opts = (0, 3, 6, 10) if st0.vertical_direction != 0 else (0,)
         try:
-            for hop_s, hop_l in ((14, 1), (10, 2), (12, 1), (8, 3), (8, 4), (0, 0)):
-                for jump_x in (148, 140, 156, 132):
-                    for j_len in (12, 14, 16):
-                        env.em.set_state(snap)
-                        env.data.update_ram()
-                        p = RolloutSession(env)
-                        res = _plowerhouse_direct_run(p, hop_s=hop_s, hop_l=hop_l, jump_x=jump_x, j_len=j_len)
-                        if res is not None:
-                            f_arr, hp_arr = res
-                            key = (f_arr - max(0, hp_arr - 45) * 0.1, -hp_arr)
-                            if best_direct is None or key < best_direct[0]:
-                                best_direct = (key, (hop_s, hop_l, jump_x, j_len))
+            for brake_f in brake_opts:
+                for hop_s, hop_l in ((14, 1), (10, 2), (12, 1), (8, 3), (8, 4), (0, 0)):
+                    for jump_x in (148, 140, 156, 132):
+                        for j_len in (12, 14, 16):
+                            env.em.set_state(snap)
+                            env.data.update_ram()
+                            p = RolloutSession(env)
+                            res = _plowerhouse_direct_run(
+                                p, hop_s=hop_s, hop_l=hop_l, jump_x=jump_x, j_len=j_len, brake_f=brake_f,
+                            )
+                            if res is not None:
+                                f_arr, hp_arr = res
+                                key = (f_arr - max(0, hp_arr - 45) * 0.1, -hp_arr)
+                                if best_direct is None or key < best_direct[0]:
+                                    best_direct = (key, (hop_s, hop_l, jump_x, j_len, brake_f))
         finally:
             env.em.set_state(snap)
             env.data.update_ram()
         if best_direct is not None:
-            hop_s, hop_l, jump_x, j_len = best_direct[1]
-            res = _plowerhouse_direct_run(session, hop_s=hop_s, hop_l=hop_l, jump_x=jump_x, j_len=j_len, max_f=225)
+            hop_s, hop_l, jump_x, j_len, brake_f = best_direct[1]
+            res = _plowerhouse_direct_run(
+                session, hop_s=hop_s, hop_l=hop_l, jump_x=jump_x, j_len=j_len, brake_f=brake_f, max_f=225,
+            )
             if res is not None:
                 return wait_ordinary_room(session, g.ROOM_LN_FARMING, settle_frames=320, label=label)
             env.em.set_state(snap)

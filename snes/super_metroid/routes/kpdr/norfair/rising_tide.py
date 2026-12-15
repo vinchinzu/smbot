@@ -690,31 +690,37 @@ def play_cathedral_fast(session: ControllerSession) -> SuperMetroidState:
     if session.state.selected_item != 0:
         hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_beam")
     st0 = session.state
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_CATHEDRAL,
-            guide=((st0.samus_x, st0.samus_y),) + _HIGH_CATHEDRAL_GUIDE[1:],
-            chords=with_pumps((
-                "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
-                "R+B+X", "R+X", "X", "D",
-            )),
-            goal="region",
-            goal_x=(682, 720),
-            goal_y=(170, 270),
-            chunk=3,
-            width=320,
-            per_cell=34,
-            tube=110.0,
-            speed_weight=8.0,
-            energy_weight=2.0,
-            max_damage=30,
-            max_frames=380,
-            extra_frames=9,
-            smooth=True,
-        ),
-        label=label,
+    from dataclasses import replace as _replace
+
+    spec = BeamSpec(
+        room=ROOM_CATHEDRAL,
+        guide=((st0.samus_x, st0.samus_y),) + _HIGH_CATHEDRAL_GUIDE[1:],
+        chords=with_pumps((
+            "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
+            "R+B+X", "R+X", "X", "D",
+        )),
+        goal="region",
+        goal_x=(682, 720),
+        goal_y=(170, 270),
+        chunk=3,
+        width=320,
+        per_cell=34,
+        tube=110.0,
+        speed_weight=8.0,
+        energy_weight=2.0,
+        max_damage=30,
+        max_frames=380,
+        extra_frames=9,
+        smooth=True,
     )
+    try:
+        play_beam(session, spec, label=label)
+    except TimeoutError:
+        play_beam(
+            session,
+            _replace(spec, width=380, tube=130.0, max_damage=90, max_frames=460),
+            label=f"{label}_fb",
+        )
     entry_s = session.state.super_missiles
     if entry_s < 1:
         raise RuntimeError(f"{label}: need >=1 Super for green exit door")

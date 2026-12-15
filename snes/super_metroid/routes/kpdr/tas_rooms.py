@@ -133,6 +133,7 @@ BABY_RETURN = TasLeg(
 )
 KIHUNTER_RETURN = TasLeg(
     "warehouse_out_4010M", 0xA4DA, 0xA471, (__name__, "_play_kihunter_return_precise"),
+    keep_ammo=True,
 )
 ZEELA_TO_ETANK = TasLeg(
     "warehouse_out_4010M", 0xA471, 0xA4B1, (_FROM_KRAID, "play_zeela_to_etank_clean"),
@@ -235,9 +236,20 @@ def play_baby_kraid_return_tas(session: ControllerSession) -> object:
     try:
         return play_tas_room(session, ref, (guard,), dest=BABY_RETURN.dest, label=label, join=3)
     except TimeoutError as error:
-        module, func = BABY_RETURN.fallback
-        print(f"[{label}] {error}; falling back to {func}", flush=True)
-        return getattr(importlib.import_module(module), func)(session)
+        # Retry with wider beam / stall tolerance and uncapped ammo before the 1,600f fallback;
+        # Mini-Kraid's drops replenish Supers on the exit path.
+        wide_guard = Follow(
+            width=max(280, BABY_RETURN.width),
+            per_cell=max(32, BABY_RETURN.per_cell),
+            stall=160,
+            max_frames=BABY_RETURN.max_frames,
+        )
+        try:
+            return play_tas_room(session, ref, (wide_guard,), dest=BABY_RETURN.dest, label=f"{label}_wide", join=3)
+        except TimeoutError as error2:
+            module, func = BABY_RETURN.fallback
+            print(f"[{label}] {error} / {error2}; falling back to {func}", flush=True)
+            return getattr(importlib.import_module(module), func)(session)
 
 
 def play_kihunter_return_tas(session: ControllerSession) -> object:
@@ -250,12 +262,13 @@ def _play_kihunter_return_precise(session: ControllerSession) -> object:
 
     leg = KIHUNTER_RETURN
     label = "kihunter_return_precise"
-    ref = beam_first(TasRoom.load(leg.room, TAS_SLICE_DIR / leg.slices).sanitized(), session.state.selected_item)
+    ref = beam_first(without_select(TasRoom.load(leg.room, TAS_SLICE_DIR / leg.slices).sanitized()), session.state.selected_item)
     # After jumping into the shaft, the horizontal turn has to wait for the lip.
     # One-frame steps let the rising aim pose survive a different number of lag frames.
     steps = (
-        Follow(goal=53, width=160),
+        Follow(goal=53, width=160, pickups=((0, SUPERS, 0),)),
         Follow(chunk=1, width=240, per_cell=24, stall=110,
+               pickups=((0, SUPERS, 0),),
                chords=MOVE_CHORDS + ("A+l", "A+r", "U+A", "U+A+X", "A+L", "A+R")),
     )
     try:

@@ -223,9 +223,8 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
     single morph bomb, grabs the E-Tank standing, and shoots the unlocked right
     door on the run.
     """
-    from super_metroid.routes.controller_common import fast_select_weapon
     from super_metroid.routes.skills.basic_moves import dismiss_item_box
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam
     from super_metroid.routes.skills.morph_bomb import bomb_block_and_roll
 
     label = "hj_shaft_return_fast"
@@ -233,24 +232,6 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
     if session.state.selected_item != 0:
         hold(session, 1, "Y", reason=f"{label}_beam")
     entry_max_m = session.state.max_missiles
-    env = getattr(session, "env", None)
-    etank_addr = _tile_addr(8, 23, 32)
-
-    def _w(addr: int) -> int:
-        ram = env.data.memory.blocks[0x7E0000]
-        return int(ram[addr]) | (int(ram[addr + 1]) << 8)
-
-    etank_present = (
-        bool(_w(etank_addr) >> 12)
-        if env is not None
-        else session.state.max_health < 299
-    )
-    right_unlocked = (
-        bool(env.data.memory.blocks[0x7E0000][0xD8BA] & 1)
-        if env is not None
-        else True
-    )
-    use_pb_blast = (not etank_present) and (not right_unlocked) and session.state.power_bombs >= 1
 
     # Leg 4a: Fast Hi-Jump wall-kick climb up the left shaft and morph-roll through
     # r06,c5..c7 to c8 (x=118..134, y=105), leaving room to unmorph and jump over Missile at (152,104).
@@ -287,22 +268,6 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
         label=f"{label}_climb",
     )
 
-    # When E-Tank was already collected on entry (R080) and the right gray door is still
-    # locked (Sova alive), lay 1 Power Bomb right here at (128, 105) while morphed so its
-    # ~110f fuse ticks during skip_missile, blasting open c13 + killing Sova with 0 wait!
-    pb_laid = False
-    if use_pb_blast and session.state.power_bombs >= 1:
-        pb0 = session.state.power_bombs
-        fast_select_weapon(session, 3, label=f"{label}_sel_pb")
-        if session.state.pose not in (29, 30, 31, 49, 50, 55, 56, 65, 121, 122):
-            ensure_morph(session)
-        for _ in range(4):
-            if session.state.power_bombs < pb0:
-                pb_laid = True
-                break
-            hold(session, 1, "X", reason=f"{label}_lay_pb")
-        hold(session, 1, "Y", reason=f"{label}_pb_beam")
-
     # Leg 4b: Unmorph and hop cleanly over the Missile pack at (152,104) straight
     # into the r05 one-tile morph tunnel flush against bomb block c13 (x>=194, y~89).
     here = (session.state.samus_x, session.state.samus_y)
@@ -311,10 +276,10 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
         BeamSpec(
             room=ROOM_HJ_SHAFT,
             guide=(here, (138, 86), (160, 74), (184, 86), (200, 89)),
-            chords=with_pumps((
-                "-", "R", "R+B", "A", "R+A", "R+B+A",
+            chords=(
+                "-", "R", "R+B", "R+B/R+B+l", "A", "R+A", "R+B+A",
                 "U", "U/R", "U+R", "U+R+A", "D", "D+R", "D+A", "D+R+A", "L",
-            )),
+            ),
             goal="region",
             goal_x=(194, 206),
             goal_y=(84, 96),
@@ -323,43 +288,49 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
             width=260,
             per_cell=32,
             tube=56.0,
-            speed_weight=16.0,
+            speed_weight=14.0,
             max_frames=110,
             extra_frames=4,
             smooth=True,
         ),
         label=f"{label}_skip_missile",
     )
-    # Clear bomb block c13 (either by the already-ticking PB blast or 1 fast morph bomb),
-    # rolling into c13 right as it opens so Samus carries full 3.28 px/f morph speed!
+    # Roll flush against bomb block c13 (x>=201), lay 1 bomb, step slightly left
+    # to avoid the detonation bounce, then roll grounded at full 3.28 px/f morph
+    # speed the exact frame c13 opens.
     c13_addr = _tile_addr(5, 13, 32)
+    env = getattr(session, "env", None)
     if env is not None:
         if session.state.pose not in (29, 30, 31, 49, 50, 55, 56, 65, 121, 122):
             ensure_morph(session)
-        if pb_laid:
-            for _ in range(95):
-                if (_w(c13_addr) >> 12) == 0:
-                    break
-                hold(
-                    session,
-                    1,
-                    *(("RIGHT",) if session.state.samus_x < 201 else ()),
-                    reason=f"{label}_pb_c13",
-                )
-        roll_target = 282 if etank_present else 308
-        if (_w(c13_addr) >> 12) != 0:
+        for _ in range(12):
+            if session.state.samus_x >= 201:
+                break
+            hold(session, 1, "RIGHT", reason=f"{label}_bomb_flush")
+        hold(session, 1, "RIGHT", "X", reason=f"{label}_bomb_lay")
+        for _ in range(7):
+            if session.state.samus_x <= 185:
+                break
+            hold(session, 1, "LEFT", reason=f"{label}_bomb_back")
+        for _ in range(44):
+            ram = env.data.memory.blocks[0x7E0000]
+            if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0:
+                break
+            hold(session, 1, reason=f"{label}_bomb_fuse")
+        for _ in range(55):
+            ram = env.data.memory.blocks[0x7E0000]
+            if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0 and session.state.samus_x >= 285:
+                break
+            hold(session, 1, "RIGHT", reason=f"{label}_bomb_roll")
+        ram = env.data.memory.blocks[0x7E0000]
+        if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) != 0 or session.state.samus_x < 282:
             bomb_block_and_roll(
                 session,
                 direction="RIGHT",
                 tile_addr=c13_addr,
-                exit_x=roll_target,
-                label=f"{label}_bomb",
+                exit_x=282,
+                label=f"{label}_bomb_fb",
             )
-        else:
-            for _ in range(60):
-                if session.state.samus_x >= roll_target:
-                    break
-                hold(session, 1, "RIGHT", reason=f"{label}_pb_roll")
     else:
         bomb_block_and_roll(
             session,
@@ -369,7 +340,13 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
             label=f"{label}_bomb",
         )
 
-    # Leg 4c: Fallback E-Tank pickup if entered without E-Tank collected yet.
+    # Leg 4c: Drop out of r05 onto the Energy Tank (if present).
+    etank_addr = _tile_addr(8, 23, 32)
+    etank_present = (
+        bool((int(env.data.memory.blocks[0x7E0000][etank_addr]) | (int(env.data.memory.blocks[0x7E0000][etank_addr + 1]) << 8)) >> 12)
+        if env is not None
+        else session.state.max_health < 399
+    )
     if etank_present:
         want_energy = session.state.max_health + 100
         here = (session.state.samus_x, session.state.samus_y)
@@ -378,7 +355,7 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
             BeamSpec(
                 room=ROOM_HJ_SHAFT,
                 guide=(here, (315, 100), (345, 135), (372, 137)),
-                chords=with_pumps(("-", "R", "R+B", "U", "U+R", "A", "R+A", "R+B+A", "L")),
+                chords=("-", "R", "R+B", "R+B/R+B+l", "U", "U+R", "A", "R+A", "R+B+A", "L"),
                 goal="energy",
                 goal_items=want_energy,
                 goal_x=(320, 420),
@@ -396,19 +373,14 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
         )
         dismiss_item_box(session, buttons=("RIGHT", "B", "UP"), label=f"{label}_etank")
 
-    # Leg 4d: Drop out of r05 / unmorph, shoot the unlocked right door on the run, enter Business Center.
+    # Leg 4d: Unmorph, shoot the already-unlocked right door on the run, enter Business Center.
     door_tile = _tile_addr(6, 30, 32)
     here = (session.state.samus_x, session.state.samus_y)
-    exit_guide = (
-        (here, (345, 134), (415, 139), (465, 130), (488, 120))
-        if here[0] < 345
-        else (here, (415, 139), (465, 130), (488, 120))
-    )
     play_beam(
         session,
         BeamSpec(
             room=ROOM_HJ_SHAFT,
-            guide=exit_guide,
+            guide=(here, (415, 139), (465, 130), (488, 120)),
             chords=(
                 "-", "R", "R+B", "U", "U+R", "A", "R+A", "R+B+A",
                 "X", "R+X", "R+B+X", "R+A+X", "R+B+A+X",

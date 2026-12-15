@@ -275,12 +275,13 @@ _SHAFT_LOWER_MID_FAST = BeamSpec(
     goal_y=(600, 668),
     goal_grounded=False,
     chunk=2,
-    width=360,
-    per_cell=38,
-    tube=100.0,
-    speed_weight=2.5,
-    max_frames=540,
-    extra_frames=8,
+    width=400,
+    per_cell=40,
+    tube=108.0,
+    speed_weight=3.5,
+    lookahead_segs=2,
+    max_frames=560,
+    extra_frames=10,
     smooth=False,
     no_damage=True,
     max_drop=56,
@@ -295,12 +296,13 @@ _SHAFT_BIN_FAST = BeamSpec(
     goal_y=(492, 522),
     goal_grounded=False,
     chunk=2,
-    width=280,
+    width=300,
     per_cell=40,
     tube=96.0,
-    speed_weight=2.5,
+    speed_weight=4.0,
+    lookahead_segs=2,
     max_frames=160,
-    extra_frames=6,
+    extra_frames=8,
     smooth=False,
     no_damage=True,
     watch=_SHAFT_BIN_W + _SHAFT_PROJ_WATCH,
@@ -318,12 +320,13 @@ _SHAFT_BOUT_FAST = BeamSpec(
     goal_y=(405, 458),
     goal_grounded=False,
     chunk=2,
-    width=280,
+    width=300,
     per_cell=40,
     tube=84.0,
-    speed_weight=3.0,
+    speed_weight=4.0,
+    lookahead_segs=2,
     max_frames=180,
-    extra_frames=6,
+    extra_frames=8,
     smooth=False,
     no_damage=True,
     watch=_SHAFT_BOUT_W1 + _SHAFT_BOUT_W2 + _SHAFT_PROJ_WATCH,
@@ -340,14 +343,15 @@ _SHAFT_E1_FAST = BeamSpec(
     goal_y=(75, 128),
     goal_grounded=False,
     chunk=2,
-    width=300,
+    width=320,
     per_cell=40,
     tube=108.0,
-    speed_weight=2.5,
-    max_frames=200,
+    speed_weight=3.0,
+    max_frames=180,
     extra_frames=6,
     smooth=False,
     no_damage=True,
+    lookahead_segs=2,
     max_drop=96,
     miss_cost=30.0,
     footing_quota=0.25,
@@ -1253,43 +1257,43 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
     t0 = time.monotonic()
     exit_e_lo = max(e0, 130)
     east_plans: list[tuple[int, int, int, int, int, list[tuple[Any, ...]]]] = []
-    if s0 >= 8 and e0 >= 135:
-        s_hi = min(s0 - 2, 7)
-        s_mid = min(s0 - 3, 6)
-        s_lo = min(s0 - 4, 5)
-        # Always target >=177 E out of Attic so suitless Bowling Alley (120 HP spikes) exits >=55 E
-        # and R066 Kihunter skips its energy farm. Spend 3S on east (10,6,4) -> 1S on (0,7) ->
-        # 0S Pseudo-Screw on Atomic 8 -> 1S on Kihunter 2 -> 0S Pseudo-Screw/Missiles on Atomic 9.
+    if s0 >= 7 and e0 >= 70:
+        mid_e = min(135, max(50, e0))
         want_e = max(e0, 177)
-        s_east = min(s0 - 3, 6)
-        s_west = min(s0 - 4, 5)
-        s_exit = max(4, min(s0 - 5, 4))
-        sweep_fast_5: list[tuple[Any, ...]] = [
-            ((10, 6, 4), False, s_east, s_east, 0, 135, False, 104, 240),
-            ((0, 7),     False, s_west, s_west, 0, 135, True,  104, 220),
-            ((8,),       False, s_west, s_west, 0, 135, True,  104, 200),
-            ((2,),       False, s_exit, s_exit, 0, 135, True,  104, 220),
-            ((9,),       True,  s_exit, s_exit, 0, want_e, True, 104, 240),
-        ]
-        # Reliable 5-leg fallback when arriving with fewer Supers or shifted timing.
-        sweep_5_s4: list[tuple[Any, ...]] = [
-            ((10, 6, 4), False, s_hi,  s_hi,  0, 135, False, 104, 280),
-            ((0, 7),     False, s_mid, s_mid, 0, 135, True,  104, 250),
-            ((8,),       False, s_mid, s_mid, 0, 135, True,  104, 220),
-            ((2,),       False, s_lo,  s_lo,  0, 135, True,  104, 250),
-            ((9,),       True,  max(4, s_lo - 1), max(4, s_lo - 1), 0, want_e, True, 104, 240),
-        ]
+        alt_exit_e = max(mid_e, 140)
         wpb = 3 if pb0 < 3 else 0
-        east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_fast_5))
-        east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_5_s4))
-        east_legs: list[tuple[Any, ...]] = [
-            ((10, 6, 4), False, s_hi,  135, False, 96, 280),
-            ((0, 7),     False, s_mid, 135, True,  88, 240),
-            ((8,),       False, s_lo,  135, True,  88, 200),
-            ((2,),       False, s_lo,  135, True,  96, 240),
-            ((9,),       True,  max(4, s_lo - 1), 135, True, 96, 220),
-        ]
-        east_plans.append((135, 4, 0, res_pb, 0, east_legs))
+        # Preserve S>=7 (or S>=6 fallback) when entering with S>=10 so R072..R099 stay stocked.
+        if s0 >= 10:
+            # Plan A: 2S on east (10,6,4) -> 1S on (0,7) -> 0S on (8,)/(2,)/(9,) => exits S>=7!
+            # Plan B: 3S on east (10,6,4) -> 1S on (0,7) -> 0S on (8,)/(2,)/(9,) => exits S>=6!
+            # Plan C: 3S on east (10,6,4) -> 1S on (0,7) -> 1S on (2,) => exits S>=5!
+            tiers = (
+                (8, 7, 7, 7),
+                (7, 6, 6, 6),
+                (7, 6, 5, 5),
+            )
+        else:
+            s_hi = max(4, s0 - 2)
+            s_mid = max(4, s0 - 3)
+            s_lo = max(4, s0 - 4)
+            tiers = ((s_hi, s_mid, s_lo, max(4, s_lo - 1)),)
+        for s_hi, s_mid, s_lo, s_keep in tiers:
+            sweep_e177: list[tuple[Any, ...]] = [
+                ((10, 6, 4), False, s_hi,   s_hi,   0, mid_e, False, 104, 280),
+                ((0, 7),     False, s_mid,  s_mid,  0, mid_e, True,  104, 260),
+                ((8,),       False, s_lo,   s_lo,   0, mid_e, True,  104, 220),
+                ((2,),       False, s_keep, s_keep, 0, mid_e, True,  104, 260),
+                ((9,),       True,  s_keep, s_keep, 0, want_e, True, 104, 260),
+            ]
+            sweep_e140: list[tuple[Any, ...]] = [
+                ((10, 6, 4), False, s_hi,   s_hi,   0, mid_e, False, 104, 280),
+                ((0, 7),     False, s_mid,  s_mid,  0, mid_e, True,  104, 260),
+                ((8,),       False, s_lo,   s_lo,   0, mid_e, True,  104, 220),
+                ((2,),       False, s_keep, s_keep, 0, mid_e, True,  104, 260),
+                ((9,),       True,  s_keep, s_keep, 0, alt_exit_e, True, 104, 260),
+            ]
+            east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_e177))
+            east_plans.append((alt_exit_e, 4, 0, res_pb, 0, sweep_e140))
     last_err: Exception | None = None
     for leg_exit_e, ch, km, kpb, wpb, leg_defs in east_plans:
         try:
@@ -1348,11 +1352,16 @@ def play_prkd_attic_to_ocean(session: ControllerSession) -> SuperMetroidState:
             return wait_ordinary_room(session, ROOM_WEST_OCEAN, settle_frames=_DOOR_SETTLE, label=label)
         except TimeoutError as exc:
             print(f"[{label}] fast planner fallback to clear_room: {exc}", flush=True)
-    # Fallback: suitless Bowling Alley takes two 60-HP spike hits (120 HP); ensure at least 125 HP.
+    # Fallback: suitless Bowling Alley takes two 60-HP spike hits (120 HP); ensure at least 125 HP
+    # and preserve S>=7 when entering with S>=9 so R072..R099 never starve before R100 farm.
+    keep_s = 7 if session.state.super_missiles >= 9 else max(1, session.state.super_missiles - 2)
+    keep_pb = min(3, session.state.power_bombs)
     spec = replace(
         ATTIC_CLEAR_PRKD,
+        reserve=(0, keep_s, keep_pb),
+        keep=(0, keep_s, keep_pb),
         min_energy=session.state.health,
-        exit_min_energy=125 if session.state.health < 125 else 0,
+        exit_min_energy=135 if session.state.health < 135 else 0,
     )
     clear_room(session, spec, label=label)
     return wait_ordinary_room(session, ROOM_WEST_OCEAN, settle_frames=_DOOR_SETTLE, label=label)

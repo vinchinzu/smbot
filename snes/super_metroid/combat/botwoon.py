@@ -1683,7 +1683,7 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
         (218, 218, 190, 0, 0, 0, False, 0, False),
         (218, 218, 190, 4, 0, 0, False, 0, False),
     ]
-    max_ff = 2_100 if (st0.super_missiles < 3 and st0.missiles < 4) else 1_700
+    max_ff = 2_100
     fast_jobs = [
         BotwoonFastConfig(
             open_x=ox, wall_x=wx, retreat_bx=rbx, shift_after_shots=sas, skip_peek_kill=spk,
@@ -1699,7 +1699,7 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
     outcomes = race_map(session, _eval_fast_botwoon_worker, fast_jobs)
     best_fast: BotwoonFastConfig | None = None
     best_fast_rank = (9, 999_999)
-    min_e = min(45, max(18, int(st0.health)))
+    min_e = min(45, max(12, int(st0.health) - 15))
     for cfg, out in zip(fast_jobs, outcomes):
         if out is None:
             continue
@@ -1724,7 +1724,10 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
             best_fast_rank = rank
             best_fast = cfg
 
-    accept_tier = 3 if st0.super_missiles < 3 else 1
+    # Rank strictly prefers higher s_out (5 > 4 > 3 > 2). Require s_out >= 3
+    # (tier <= 2) so R161 (-1S) + R162 (-1S) still enter R163 Draygon with S >= 1
+    # (avoiding the ~980f R163/R165/R172/R173 S=0 cascade).
+    accept_tier = 2
     if best_fast is not None and best_fast_rank[0] <= accept_tier:
         res = play_botwoon_verified_fight(session, config=best_fast)
         if res.outcome == "botwoon_cleared" and res.boss_bit_set:

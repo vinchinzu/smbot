@@ -143,10 +143,18 @@ def _colosseum_bluesuit_spark(session: ControllerSession, label: str) -> SuperMe
             pmp = (not sh) and (k % 2 == 1) and st.vertical_direction == 0
             hold(session, 1, "LEFT", "B", *(("X",) if sh else ("L",) if pmp else ()), reason=f"{label}_bs_door")
     st = session.state
+    far = st.samus_x > 160
+    bs_guide = (
+        ((st.samus_x, st.samus_y), (320, 330), (220, 340), (125, 305), (125, 160), (80, 139), (12, 139))
+        if far
+        else ((st.samus_x, st.samus_y), (min(st.samus_x, 120), 120), (12, 139))
+    )
     door_spec = BeamSpec(
-        room=ROOM_COLOSSEUM, guide=((st.samus_x, st.samus_y), (min(st.samus_x, 120), 120), (12, 139)),
+        room=ROOM_COLOSSEUM, guide=bs_guide,
         chords=_WEST_CLIMB, goal="door", goal_x=(0, 38), goal_y=(90, 175),
-        chunk=2, width=240, per_cell=35, tube=140.0, max_frames=180, no_damage=True, smooth=True,
+        chunk=3 if far else 2, width=260 if far else 240, per_cell=35,
+        tube=260.0 if far else 140.0, max_frames=420 if far else 180,
+        max_drop=320 if far else None, no_damage=True, smooth=True,
     )
     return play_door_leg(session, (door_spec,), ROOM_HALFIE_CLIMB, label=f"{label}_bs_door", settle_frames=320)
 
@@ -157,7 +165,7 @@ def play_prkd_colosseum_return(session: ControllerSession) -> SuperMetroidState:
     require_room(session, ROOM_COLOSSEUM, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
-    bs_out = _colosseum_bluesuit_spark(session, label)
+    bs_out = _colosseum_bluesuit_spark(session, label) if session.state.health >= 118 else None
     if bs_out is not None:
         return bs_out
     wj_chords = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "L+A+B", "R+A+B")
@@ -259,13 +267,14 @@ def play_prkd_halfie_to_botwoon_etank(session: ControllerSession) -> SuperMetroi
     require_room(session, ROOM_HALFIE_CLIMB, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
-    # Conditional zero-detour +20E scoop on entry Mochtroid when 65<=E<88 (unlocks R172's 430f Everest hspark, -230f net!).
-    if 65 <= session.state.health < 88:
+    # Conditional zero-detour +20E scoop on entry Mochtroid when E<88 (unlocks R172 fast spark!).
+    if session.state.health < 88:
         from super_metroid.routes.skills.race import RolloutSession
 
         env = session.env
         snap = env.em.get_state()
         e0 = session.state.health
+        target_e = min(88, e0 + 20)
         best_sc: tuple[int, int, int, int, int] | None = None
 
         def _try_scoop(sess: ControllerSession, wait_f: int, hx: int, fs: int, lim: int) -> bool:
@@ -274,7 +283,7 @@ def play_prkd_halfie_to_botwoon_etank(session: ControllerSession) -> SuperMetroi
                 st_p = sess.state
                 if st_p.health < e0:
                     return False
-                if st_p.health >= 88:
+                if st_p.health >= target_e:
                     return True
                 fire = f >= fs and (f - fs) % 5 == 0
                 if f < wait_f:
@@ -287,7 +296,7 @@ def play_prkd_halfie_to_botwoon_etank(session: ControllerSession) -> SuperMetroi
                 if use_a:
                     j_rem -= 1
                 hold(sess, 1, "LEFT", "B", *(("A",) if use_a else ()), *(("X",) if fire else ()), reason=f"{label}_scoop_e")
-            return sess.state.health >= 88
+            return sess.state.health >= target_e
 
         try:
             for wait_f in (0, 6, 12, 18, 24):
@@ -835,6 +844,55 @@ def play_prkd_crab_shaft_return(session: ControllerSession) -> SuperMetroidState
                 )
             except (RuntimeError, TimeoutError) as exc:
                 print(f"[{label}] spark-carry failed ({exc}); falling back to standard climb", flush=True)
+
+    # Low-HP top-up (when E < 55, e.g. after Blue Suit Colosseum spark): R172 Mt. Everest's
+    # diagonal spark needs E >= 45 (safely >= 55). Shoot the r54 Sciser while running west
+    # (probing shot phase via read-only save/restore for a +20E drop) and hop to scoop it (~35f).
+    if session.state.health < 70:
+        from super_metroid.routes.skills.beam import live_drops
+
+        env = session.env
+        snap_sc = env.em.get_state()
+        best_sh: int | None = None
+        try:
+            for sh0 in range(0, 20):
+                env.em.set_state(snap_sc)
+                env.data.update_ram()
+                p = RolloutSession(env)
+                for f_p in range(95):
+                    sh = f_p >= sh0 and ((f_p - sh0) % 5 == 0)
+                    hold(p, 1, "LEFT", "B", "R", *(("X",) if sh else ()), reason="p")
+                    if any(k == 0 for k, _, _ in live_drops(env.get_ram(), include_enemy_drops=True)):
+                        best_sh = sh0
+                        break
+                if best_sh is not None:
+                    break
+        finally:
+            env.em.set_state(snap_sc)
+            env.data.update_ram()
+        if best_sh is not None:
+            e_start = session.state.health
+            for f in range(95):
+                sh = f >= best_sh and ((f - best_sh) % 5 == 0)
+                hold(session, 1, "LEFT", "B", "R", *(("X",) if sh else ()), reason=f"{label}_sciser_kill")
+                if any(k == 0 for k, _, _ in live_drops(env.get_ram(), include_enemy_drops=True)):
+                    break
+            for _ in range(90):
+                st = session.state
+                if st.health >= max(65, e_start + 15):
+                    break
+                edrops = [(dx, dy) for k, dx, dy in live_drops(env.get_ram(), include_enemy_drops=True) if k == 0]
+                if not edrops:
+                    break
+                dx, dy = edrops[0]
+                btns: list[str] = []
+                if st.samus_x < dx - 4:
+                    btns.extend(("RIGHT", "B"))
+                elif st.samus_x > dx + 4:
+                    btns.extend(("LEFT", "B"))
+                if abs(st.samus_x - dx) < 42 and st.samus_y > dy:
+                    btns.append("A")
+                hold(session, 1, *btns, reason=f"{label}_sciser_grab")
 
     # Standard fallback: run west along bottom corridor to x<=200, then beam climb up c7..8.
     for f in range(180):
@@ -1626,15 +1684,15 @@ def _topup_red_fish_pipe(
     scout_target = _RED_FISH_PIPE_FALLBACK_SUPERS if need_s >= _RED_FISH_PIPE_FALLBACK_SUPERS else need_s
     wave_plan: list[tuple[int, int, int, int]] = []
     p_try = RolloutSession(env)
-    ok_try = _run_wave_pipe(p_try, scout_target, record=wave_plan)
+    ok_try = _run_wave_pipe(p_try, scout_target, max_waves=7 if st0.super_missiles == 0 else 5, record=wave_plan)
     nf_try = p_try.frame if ok_try else 999
     env.em.set_state(snap_scout)
     env.data.update_ram()
 
     snap = env.em.get_state()
     best: tuple[int, int, int, int] | None = None
-    tiers = (scout_target,)
-    max_cap = min(480, nf_try - 1) if ok_try else 480
+    tiers = (scout_target, 1) if scout_target > 1 else (scout_target,)
+    max_cap = min(680, nf_try - 1) if ok_try else 680
     try:
         for target_s in tiers:
             for shoot_x in (112, 106, 117):
@@ -1653,8 +1711,8 @@ def _topup_red_fish_pipe(
         env.em.set_state(snap)
         env.data.update_ram()
 
-    if best is None and ok_try and nf_try <= 540:
-        _run_wave_pipe(session, scout_target, plan=wave_plan)
+    if best is None and ok_try and nf_try <= 700:
+        _run_wave_pipe(session, scout_target, max_waves=7 if st0.super_missiles == 0 else 5, plan=wave_plan)
         print(f"[{label}] wave pipe top-up +{session.frame - f_start}f (tgt_s={scout_target}) -> E={session.state.health} M={session.state.missiles} S={session.state.super_missiles}", flush=True)
         return
     if best is None:

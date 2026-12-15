@@ -1547,17 +1547,19 @@ def _post_intro_eval_worker(env: object, config: DraygonCleanConfig) -> tuple[in
         return None
     dmg1 = res.spark_damages[0] if res.spark_damages else 0
     bs = 1 if res.exit_blue_suit else 0
-    # Blue Suit saves ~480f in R165 Colosseum; E>=180 lets Colosseum spark preserve E>=88 for R172 430f Everest hspark (-210f);
-    # E>=205 allows immediate x=1558 spark + E>=88 (-40f more); extra S saves ~100f at R173 pipe.
+    # Blue Suit saves ~480f in R165 Colosseum when E>=152 (full spark to door) or ~200f at E>=118;
+    # below E=118 the horizontal spark runs dry mid-room and cannot finish Colosseum, so grant no BS bonus.
+    # E>=183 preserves E>=88 for R172 430f Everest hspark (-210f); E>=202 allows immediate spark (-40f more).
     bonus = 0
     if bs:
-        bonus += 420
         if res.final_health >= 202:
-            bonus += 305
+            bonus += 725
         elif res.final_health >= 183:
-            bonus += 245
+            bonus += 665
         elif res.final_health >= 152:
-            bonus += 100
+            bonus += 520
+        elif res.final_health >= 118:
+            bonus += 220
     bonus += min(res.supers, 4) * 60
     return (sess.frame - bonus, sess.frame, dmg1, res.final_health, res.supers, bs)
 
@@ -1635,22 +1637,37 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
         for d2 in (0, 4, 8, 12)
     ]
     s2_hits = _run_batch(s2_jobs)
-    if s2_hits and s2_hits[0][0] < best_sc:
+    if s2_hits and (best_e < base.min_exit_hp or s2_hits[0][0] < best_sc):
         best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = s2_hits[0]
         print(f"[draygon_fast] stage2: {len(s2_hits)}/{len(s2_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
-    # Stage 3: refine Spark 3 (kill + Blue Suit + high E!) on top 2 Stage 2 winners.
-    top_s2: list[DraygonCleanConfig] = [cfg for *_, cfg in s2_hits[:2]] if s2_hits else [best_cfg]
-    cap3 = best_f + 160
+    # Stage 3: refine Spark 3 (kill + Blue Suit + high E>=152/183/202!) on top diverse Stage 2 winners.
+    top_s2: list[DraygonCleanConfig] = []
+    if s2_hits:
+        seen_s2: set[tuple[int, int, tuple[tuple[int, int], ...]]] = set()
+        for cand_list, cap_n in (
+            (s2_hits, 2),
+            (sorted(s2_hits, key=lambda x: (-x[5], -x[3], x[1])), 4),
+        ):
+            for *_, cfg in cand_list:
+                if len(top_s2) >= cap_n:
+                    break
+                key2 = (cfg.intro_spark_frame, cfg.max_goop_bx, cfg.spark_plan)
+                if key2 not in seen_s2:
+                    seen_s2.add(key2)
+                    top_s2.append(cfg)
+    else:
+        top_s2 = [replace(best_cfg, min_exit_hp=base.min_exit_hp)]
+    cap3 = best_f + 180
     s3_jobs = [
         replace(cfg, max_fight_frames=cap3, fast_stand_s3=fs3, spark_plan=cfg.spark_plan[:2] + ((y3, d3),))
         for cfg in top_s2
         for fs3 in (False, True)
-        for y3 in (-8, -4, 0, 4, 8, 12)
+        for y3 in (-14, -10, -6, -2, 2, 6, 10, 14)
         for d3 in (0, 2, 4, 6, 8)
     ]
     s3_hits = _run_batch(s3_jobs)
-    if s3_hits and s3_hits[0][0] < best_sc:
+    if s3_hits and (best_e < base.min_exit_hp or s3_hits[0][0] < best_sc):
         best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = s3_hits[0]
         print(f"[draygon_fast] stage3: {len(s3_hits)}/{len(s3_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
