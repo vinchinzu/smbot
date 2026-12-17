@@ -914,6 +914,9 @@ class BotwoonFastConfig:
     harvest_min_health: int = 55
     harvest_min_pb: int = 2
     harvest_until_dt: int = 340
+    # Keep sweeping drops after the east wall opens (until harvest_until_dt): the owner saw
+    # v10 leave a Super and three Missile drops floating on the path to the wall.
+    harvest_after_wall: bool = False
     max_fight_frames: int = 1_650
 
 
@@ -1185,10 +1188,11 @@ def play_botwoon_verified_fight(
                 hold(session, 1, "UP", reason="botwoon_pk_stand")
                 continue
             super_drops = [p for p in snap.pickups if _is_super_drop(p[0])]
+            late = cfg.harvest_after_wall and dt < cfg.harvest_until_dt
             need_s_drop = bool(super_drops) and int(st.super_missiles) < cfg.harvest_min_supers and (
-                not snap.wall_row5_open or (int(st.super_missiles) < 5 and not snap.wall_open)
+                late or not snap.wall_row5_open or (int(st.super_missiles) < 5 and not snap.wall_open)
             )
-            need_other_drop = (not snap.wall_row4_open) and bool(snap.pickups) and (
+            need_other_drop = (late or not snap.wall_row4_open) and bool(snap.pickups) and (
                 (int(st.health) < cfg.harvest_min_health and any(_is_energy_drop(p[0]) for p in snap.pickups))
                 or (int(st.missiles) < cfg.harvest_min_missiles and any(_is_missile_drop(p[0]) for p in snap.pickups))
                 or (int(st.power_bombs) < cfg.harvest_min_pb and any(_is_pb_drop(p[0]) for p in snap.pickups))
@@ -1672,6 +1676,13 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
         (156, 232, 165, 3, 0, 8, True, 0, False),
         (168, 224, 165, 3, 0, 8, True, 3, False),
         (168, 232, 165, 4, 0, 7, True, 0, True),
+        # On-peek kills when entering stocked (sr=3 already guarantees S>=3 without drops!)
+        (168, 200, 150, 3, 0, 6, False, 0, False),
+        (168, 204, 150, 3, 0, 6, False, 0, False),
+        (156, 200, 150, 3, 0, 6, False, 0, False),
+        (168, 224, 165, 3, 0, 8, False, 0, False),
+        (156, 224, 165, 3, 0, 8, False, 0, False),
+        (168, 200, 150, 3, 0, 8, False, 0, True),
         # High-stock / non-skip_peek_kill & reliable wall backups across offsets and S=0 entries
         (168, 200, 150, 1, 0, 5, False, 0, True),
         (156, 200, 150, 2, 0, 5, False, 0, False),
@@ -1690,7 +1701,9 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
             super_reserve=min(sr, st0.super_missiles), missile_reserve=min(mr, st0.missiles),
             c1_missile_reserve=0, retreat_on_supers_done=rsd, prefire_charge=True, final_delay=fd,
             zero_waste_missiles=False, finish_ammo_first=True,
-            harvest_min_supers=10, harvest_min_missiles=10, harvest_min_health=180, harvest_min_pb=4,
+            # After a boss, take the drops: every type up to capacity, past the wall opening.
+            harvest_min_supers=99, harvest_min_missiles=999, harvest_min_health=999, harvest_min_pb=99,
+            harvest_after_wall=True, harvest_until_dt=420,
             max_fight_frames=max_ff,
         )
         for ox, wx, rbx, sr, mr, sas, spk, fd, rsd in grid
@@ -1704,29 +1717,28 @@ def play_botwoon_stocked(session: ControllerSession) -> SuperMetroidState:
         if out is None:
             continue
         frames, s_out, m_out, e_out, pb_out = out
-        # Prefer S>=5..6 & PB>=2..3 for Draygon; R159 heals to full 399 HP.
-        bonus = (25 if s_out >= 6 else 0) + (15 if pb_out >= 3 else 0)
-        if s_out >= 5 and pb_out >= 2 and e_out >= min_e:
+        # Smoothly price exit stock: s_out >= 5 gives Draygon S>=3 (2 turret Supers + S>=1 exit,
+        # unlocking E>=152 Blue Suit Colosseum for -620f across R163+R165). Keep s_out >= 3 as tier 1.
+        bonus = (
+            min(max(0, s_out - 5), 2) * 35
+            + (25 if pb_out >= 2 else 0)
+            + (15 if pb_out >= 3 else 0)
+            + (35 if m_out >= 5 else 0)
+        )
+        if s_out >= 5 and pb_out >= 1 and e_out >= min_e:
             rank = (0, frames - bonus)
-        elif s_out >= 5 and pb_out >= 1 and e_out >= min_e:
-            rank = (0, frames + 30 - bonus)
-        elif s_out >= 4 and pb_out >= 2 and e_out >= min_e:
-            rank = (1, frames - bonus)
-        elif s_out >= 4 and pb_out >= 1 and e_out >= min_e:
-            rank = (1, frames + 30)
         elif s_out >= 3 and pb_out >= 1 and e_out >= min_e:
-            rank = (2, frames)
+            rank = (1, frames - bonus)
         elif s_out >= 2 and e_out >= min(30, min_e):
-            rank = (3, frames)
+            rank = (3, frames - bonus)
         else:
             rank = (4, frames)
         if rank < best_fast_rank:
             best_fast_rank = rank
             best_fast = cfg
 
-    # Rank strictly prefers higher s_out (5 > 4 > 3 > 2). Require s_out >= 3
-    # (tier <= 2) so R161 (-1S) + R162 (-1S) still enter R163 Draygon with S >= 1
-    # (avoiding the ~980f R163/R165/R172/R173 S=0 cascade).
+    # Require s_out >= 3 (tier == 0) so R161 (-1S) + R162 (-1S) still enter R163 Draygon
+    # with S >= 1 (avoiding the ~980f R163/R165/R172/R173 S=0 cascade).
     accept_tier = 2
     if best_fast is not None and best_fast_rank[0] <= accept_tier:
         res = play_botwoon_verified_fight(session, config=best_fast)

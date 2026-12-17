@@ -824,8 +824,9 @@ def _play_volley_segment(
 
 
 def _search_kraid_quick_volley(
-    env: Any, plan_weapons: tuple[int, ...], targets: tuple[int, ...], *, wide: bool = False
+    env: Any, plan_weapons: tuple[int, ...], targets: tuple[int, ...], *, wide: int = 0
 ) -> list[Any] | None:
+    """Volley search; ``wide`` 0/1/2 widens the per-shot wait window and the frontier."""
     snap_m = env.em.get_state()
     frontier: list[tuple[int, bytes, list[Any]]] = [(0, snap_m, [])]
     best_kill: tuple[int, list[Any]] | None = None
@@ -835,10 +836,10 @@ def _search_kraid_quick_volley(
         want_w = plan_weapons[si]
         tgt = targets[si]
         req_h = si == 0
-        max_w = (34 if wide else 24) if si == 0 else (24 if wide else 18)
+        max_w = (48, 36)[si > 0] if wide > 1 else ((34 if wide else 24) if si == 0 else (24 if wide else 18))
         for tot_f, blob, acts in frontier:
             cands = _search_kraid_volley_step(
-                env, blob, want_w, tgt, req_h, max_w, wide=wide, w_step=2
+                env, blob, want_w, tgt, req_h, max_w, wide=bool(wide), w_step=2
             )
             for land_f, fire_f, w, j, fire in cands:
                 steps = land_f if si == n_shots - 1 else fire_f
@@ -851,13 +852,15 @@ def _search_kraid_quick_volley(
                 else:
                     nxt.append((tot_f + steps, nb, acts + na))
         nxt.sort(key=lambda x: x[0])
-        frontier = nxt[: (3 if wide else 2)]
+        frontier = nxt[: (5 if wide > 1 else 3 if wide else 2)]
     env.em.set_state(snap_m)
     env.data.update_ram()
     return best_kill[1] if best_kill is not None else None
 
 
-def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd_kraid_qk") -> SuperMetroidState:
+def play_prkd_kraid_quick_kill(
+    session: ControllerSession, *, label: str = "prkd_kraid_qk", pit_eye: bool = True
+) -> SuperMetroidState:
     """Fast, offset-proof Phase-1 Kraid quick-kill (3 Supers + 1 Missile or 4 Supers) + Varia exit.
 
     Uses lag-reduced morph rise (~200f saved), ROM-locked uncharged beam eye hit,
@@ -870,7 +873,7 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
 
     env = session.env
     ensure_beam_ready(session, label=label)
-    in_pit = _kraid_lag_reduced_rise(session, label, pit_eye=True)
+    in_pit = _kraid_lag_reduced_rise(session, label, pit_eye=pit_eye)
 
     search_env = None
     try:
@@ -945,11 +948,16 @@ def play_prkd_kraid_quick_kill(session: ControllerSession, *, label: str = "prkd
             search_env.em.set_state(env.em.get_state())
             if not hasattr(search_env, "wram"):
                 search_env.data.update_ram()
-        volley_acts = _search_kraid_quick_volley(look_env, plan_weapons, targets, wide=False)
+        volley_acts = _search_kraid_quick_volley(look_env, plan_weapons, targets, wide=0)
         if volley_acts is None:
-            volley_acts = _search_kraid_quick_volley(look_env, plan_weapons, targets, wide=True)
+            volley_acts = _search_kraid_quick_volley(look_env, plan_weapons, targets, wide=1)
         if volley_acts is None and use_missile_last and session.state.super_missiles >= 4:
-            volley_acts = _search_kraid_quick_volley(look_env, (2, 2, 2, 2), targets, wide=True)
+            volley_acts = _search_kraid_quick_volley(look_env, (2, 2, 2, 2), targets, wide=1)
+        # Entry RNG can leave no volley inside those windows (v10b R142): widen once more.
+        if volley_acts is None:
+            volley_acts = _search_kraid_quick_volley(look_env, plan_weapons, targets, wide=2)
+        if volley_acts is None and use_missile_last and session.state.super_missiles >= 4:
+            volley_acts = _search_kraid_quick_volley(look_env, (2, 2, 2, 2), targets, wide=2)
         if volley_acts is None:
             raise RuntimeError(f"{label}: quick-kill volley search failed")
 

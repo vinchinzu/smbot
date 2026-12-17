@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import json
+
 import numpy as np
 import pytest
 import torch
@@ -27,7 +29,32 @@ from super_metroid.review.vod_trace import (
     _spatial_divergence,
     _trim_active_gameplay,
     find_focus_rooms,
+    load_vod_source,
 )
+
+
+def test_sparse_room_alignment_preserves_route_branches(tmp_path, monkeypatch) -> None:
+    monkeypatch.setattr("super_metroid.review.vod_trace.YT_REF_DIR", tmp_path)
+    root = tmp_path / "reference"
+    video = root / "video" / "ref.mp4"
+    video.parent.mkdir(parents=True)
+    video.touch()
+    rooms = [
+        {"prkd_row": 1, "vod_enter_frame": 10, "vod_exit_frame": 30},
+        {"prkd_row": None, "vod_enter_frame": 40, "vod_exit_frame": 60},
+        {"prkd_row": 3, "vod_enter_frame": 70, "vod_exit_frame": 90},
+    ]
+    (root / "room_splits.json").write_text(json.dumps({"rooms": rooms}))
+    (root / "vod_manifest.json").write_text(json.dumps({
+        "video_rel": "video/ref.mp4", "game_box": [0, 0, 256, 224],
+        "splits_rel": "room_splits.json", "room_alignment": "prkd_row",
+    }))
+    vod = load_vod_source("reference")
+    assert vod.video_id == "reference"
+    assert vod.room_window_frames(1) == (10, 30)
+    assert vod.room_window_frames(3) == (70, 90)
+    with pytest.raises(ValueError, match="row 2 has no aligned visit"):
+        vod.room_window_frames(2)
 
 
 def test_map_coarse_pose_covers_core_states() -> None:

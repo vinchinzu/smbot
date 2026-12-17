@@ -220,7 +220,7 @@ def _play_rising_tide_tunnel(
             e0 = session.state.health
             best_mb: tuple[int, tuple[int, int, int, int]] | None = None
             try:
-                for back_f in (0, 6):
+                for back_f in (0, 2, 4, 6):
                     env.em.set_state(snap)
                     for _ in range(back_f):
                         env.step(a_lb)
@@ -232,16 +232,16 @@ def _play_rising_tide_tunnel(
                         if u16(env.get_ram(), 0x0AF6) >= 78:
                             break
                     st_e = env.em.get_state()
-                    for jmp_f in (3, 4):
+                    for jmp_f in (2, 3, 4, 5):
                         env.em.set_state(st_e)
                         for _ in range(jmp_f):
                             env.step(a_rba)
-                        for _ in range(18):
+                        for _ in range(16):
                             env.step(a_rb)
                         cur_air = env.em.get_state()
-                        for air_f in range(18, 42):
+                        for air_f in range(16, 42):
                             env.em.set_state(cur_air)
-                            if air_f > 18:
+                            if air_f > 16:
                                 env.step(a_rb)
                                 cur_air = env.em.get_state()
                             r_pre = env.get_ram()
@@ -260,8 +260,12 @@ def _play_rising_tide_tunnel(
                                 if k == 10 and ((not is_morph(u16(r, 0x0A1C))) or u16(r, 0x0AFA) < 210):
                                     break
                                 if u16(r, 0x0AF6) >= 1110:
-                                    if u16(r, 0x09C2) >= max(_BUBBLE_ENERGY_FLOOR + 20, e0 - 30):
-                                        best_mb = (tot + k, (back_f, rf, jmp_f, air_f))
+                                    e_end = u16(r, 0x09C2)
+                                    if e_end >= max(_BUBBLE_ENERGY_FLOOR + 20, e0 - 30):
+                                        dmg = max(0, e0 - e_end)
+                                        score = tot + k + 3 * dmg
+                                        if best_mb is None or score < best_mb[0]:
+                                            best_mb = (score, (back_f, rf, jmp_f, air_f))
                                     break
             finally:
                 env.em.set_state(snap)
@@ -697,7 +701,7 @@ def play_cathedral_fast(session: ControllerSession) -> SuperMetroidState:
         guide=((st0.samus_x, st0.samus_y),) + _HIGH_CATHEDRAL_GUIDE[1:],
         chords=with_pumps((
             "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
-            "R+B+X", "R+X", "X", "D",
+            "R+B+X", "R+X", "X", "D", "D+A", "R+D",
         )),
         goal="region",
         goal_x=(682, 720),
@@ -706,10 +710,10 @@ def play_cathedral_fast(session: ControllerSession) -> SuperMetroidState:
         width=320,
         per_cell=34,
         tube=110.0,
-        speed_weight=8.0,
+        speed_weight=10.0,
         energy_weight=2.0,
-        max_damage=30,
-        max_frames=380,
+        max_damage=45,
+        max_frames=390,
         extra_frames=9,
         smooth=True,
     )

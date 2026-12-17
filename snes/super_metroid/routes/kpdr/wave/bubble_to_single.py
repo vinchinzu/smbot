@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from super_metroid.ram import SuperMetroidState
 from super_metroid.routes.controller_common import (
     hold,
@@ -27,7 +29,7 @@ from super_metroid.routes.kpdr.wave.geometry import (
 )
 from super_metroid.routes.skills.knockback import escape_kb, is_knockback
 from super_metroid.routes.kpdr.wave.searched import MOVE, SHOOT_RIGHT, block_addr, cap_open
-from super_metroid.routes.skills.beam import BeamSpec, play_beam
+from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 from super_metroid.routes.runtime import ControllerSession
 
 
@@ -235,13 +237,22 @@ def play_bubble_to_single_chamber(session: ControllerSession) -> SuperMetroidSta
 
 
 # V11 searched drop: down the right shaft and straight into the blue door.
+_CAP = block_addr(480, 352, 32)
+_DOOR_FAST = BeamSpec(
+    room=ROOM_BUBBLE,
+    guide=((472, 139), (440, 140), (402, 152), (390, 220), (390, 300), (402, 355), (440, 385), (496, 395)),
+    chords=with_pumps(MOVE + SHOOT_RIGHT), goal="door", goal_x=(476, 530), goal_y=(355, 420),
+    chunk=2, width=260, per_cell=26, tube=96.0, speed_weight=14.0, max_frames=200, extra_frames=16, smooth=True,
+    reward=cap_open(_CAP, 180.0)["reward"],
+    watch=cap_open(_CAP)["watch"] + ((_CAP, 4096), (0x0915, 4)),
+)
 _DOOR = BeamSpec(
     room=ROOM_BUBBLE,
     guide=((472, 139), (440, 140), (408, 150), (392, 190), (390, 240), (390, 300), (395, 340), (420, 365), (450, 385),
            (500, 392)),
-    chords=MOVE + SHOOT_RIGHT, goal="door", goal_x=(478, 530), goal_y=(355, 420),
-    chunk=3, width=300, per_cell=30, tube=72.0, speed_weight=5.0, max_frames=450, extra_frames=15, smooth=True,
-    **cap_open(block_addr(480, 352, 32)),
+    chords=with_pumps(MOVE + SHOOT_RIGHT), goal="door", goal_x=(478, 530), goal_y=(355, 420),
+    chunk=3, width=300, per_cell=30, tube=72.0, speed_weight=8.0, max_frames=450, extra_frames=15, smooth=True,
+    **cap_open(_CAP),
 )
 
 
@@ -251,8 +262,13 @@ def play_bubble_to_single_chamber_searched(session: ControllerSession) -> SuperM
     require_room(session, ROOM_BUBBLE, label)
     if session.state.selected_item:
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
-    play_beam(session, _DOOR, label=label)
-    return wait_ordinary_room(session, ROOM_SINGLE_CHAMBER, settle_frames=BSC_SINGLE_SETTLE, label=label)
+    st = session.state
+    fast = replace(_DOOR_FAST, guide=((st.samus_x, st.samus_y),) + _DOOR_FAST.guide[1:])
+    try:
+        return play_door_leg(session, (fast,), ROOM_SINGLE_CHAMBER, label=label, keep=14, settle_frames=BSC_SINGLE_SETTLE)
+    except (RuntimeError, TimeoutError):
+        fb = replace(_DOOR, guide=((st.samus_x, st.samus_y),) + _DOOR.guide[1:])
+        return play_door_leg(session, (fb,), ROOM_SINGLE_CHAMBER, label=f"{label}_fb", keep=6, settle_frames=BSC_SINGLE_SETTLE)
 
 
 __all__ = ["play_bubble_to_single_chamber", "play_bubble_to_single_chamber_searched"]

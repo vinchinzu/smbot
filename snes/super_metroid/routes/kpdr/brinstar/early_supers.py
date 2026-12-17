@@ -37,6 +37,7 @@ HUMAN_IDLE = 4  # the V6 build retimed this slice by four idle frames
 LEDGE_FRAME = 600  # human frame on the first ledge, above the left-wall Zeela
 
 _ZEELA = 0xDC7F
+_MSG_FLYER_HP = 0x0F78 + 5 * 0x40 + 0x14  # Early Supers enemy slot 5 (0xD63F flyer) health
 _ADDR_ENEMY0 = 0x0F78
 _ADDR_PROJ_ID, _ADDR_PROJ_X, _ADDR_PROJ_Y, _ADDR_PROJ_LIST = 0x1997, 0x1A4B, 0x1A93, 0x1B47
 _DROP_HEADER = 0xF345
@@ -337,7 +338,21 @@ def _farm_door_ammo(lab: _Lab) -> None:
 
 
 def _mockball(lab: _Lab) -> None:
-    """Jump out of the entrance pocket and roll under the three gates."""
+    """Reach the upper ledge runway and roll under the three gates.
+
+    A rising door entry (``y < 385``, the TAS and WR line) lands running on the
+    ledge; a floor entry first climbs out of the entrance pocket.
+    """
+    if lab.state().samus_y < 385:
+        _hold(lab, 8, "RIGHT", "B", "A")
+        _mockball_roll(lab, run_frames=tuple(range(62, 38, -2)), air_frames=(4, 5, 6, 7))
+        return
+    _pocket_to_runway(lab)
+    _mockball_roll(lab, run_frames=(44, 42, 41, 40, 38, 36, 34, 32), air_frames=(6, 7))
+
+
+def _pocket_to_runway(lab: _Lab) -> None:
+    """Jump out of the floor-level entrance pocket onto the ledge runway."""
     from super_metroid.ram import parse_env_state
 
     pocket_snap = lab.env.em.get_state()
@@ -365,6 +380,11 @@ def _mockball(lab: _Lab) -> None:
         _hold(lab, count, *keys)
     if not 78 <= lab.state().samus_x <= 95:
         raise RuntimeError(f"Early Supers: missed the entrance runway at x={lab.state().samus_x}")
+
+
+def _mockball_roll(lab: _Lab, *, run_frames: tuple[int, ...], air_frames: tuple[int, ...]) -> None:
+    """From the ledge runway: run (shoulder pump), hop, morph, and roll to the far ledge."""
+    from super_metroid.ram import parse_env_state
 
     def _ok(state: Any) -> bool:
         return state.room_id == ROOM_EARLY_SUPERS and (
@@ -418,9 +438,9 @@ def _mockball(lab: _Lab) -> None:
 
     snap = lab.env.em.get_state()
     best_pump: tuple[int, int, int, int, int] | None = None
-    for rf in (44, 42, 41, 40, 38, 36, 34, 32):
+    for rf in run_frames:
         for jf in (2, 3):
-            for af in (6, 7):
+            for af in air_frames:
                 lab.env.em.set_state(snap)
                 lab.env.data.update_ram()
                 roll_t = _step_probe(rf, jf, af, pump=True)
@@ -643,6 +663,52 @@ def _enter_dachora(lab: _Lab, *, use_super: bool = False) -> None:
     raise RuntimeError("Main Shaft: never settled in Dachora Room")
 
 
+def _jump_into_early_supers(lab: _Lab) -> bool:
+    """With the hatch's fifth Missile fired, run and jump through it as it opens.
+
+    A rising entry lands on the Early Supers ledge at once (the TAS and WR line),
+    so that room skips its floor pocket. The run-up before the jump is searched on
+    the ROM; it ends when the hatch opens, so the wait is the game's. Keeps the
+    earliest settle whose entry is still airborne.
+    """
+    base = lab.blob()
+    best: tuple[int, int] | None = None
+    for wait in range(0, 36):
+        lab.restore(base)
+        lab.env.data.update_ram()
+        frames = 0
+        for _ in range(wait):
+            lab.env.step(_act("RIGHT", "B"))
+            frames += 1
+        for _ in range(400):
+            st = lab.state()
+            if st.room_id == ROOM_EARLY_SUPERS and st.game_state == 8 and not st.door_transition:
+                break
+            in_shaft = st.room_id == ROOM_MAIN_SHAFT and st.game_state == 8
+            lab.env.step(_act("RIGHT", "B", "A") if in_shaft else _act("RIGHT", "A"))
+            frames += 1
+        else:
+            continue
+        if st.samus_y < 385 and (best is None or frames < best[0]):
+            best = (frames, wait)
+    lab.restore(base)
+    lab.env.data.update_ram()
+    if best is None:
+        return False
+    frames, wait = best
+    print(f"[early_supers_entry] jump-in: run {wait}f then jump, settles in {frames}f", flush=True)
+    _hold(lab, wait, "RIGHT", "B")
+    for _ in range(400):
+        st = lab.state()
+        if st.room_id == ROOM_EARLY_SUPERS and st.game_state == 8 and not st.door_transition:
+            return True
+        if st.room_id == ROOM_MAIN_SHAFT and st.game_state == 8:
+            _hold(lab, 1, "RIGHT", "B", "A")
+        else:
+            _hold(lab, 1, "RIGHT", "A")
+    raise RuntimeError(f"Early Supers: jump-in did not settle: {lab.state()}")
+
+
 def _fast_stocked_early_supers_entry(lab: _Lab) -> bool:
     """Straight drop from the Green Brinstar elevator to the Early Supers red door when M >= 5.
 
@@ -690,6 +756,7 @@ def _fast_stocked_early_supers_entry(lab: _Lab) -> bool:
 
     # 3. Fire 5 Missiles on the first ready rising edge (f % 2 == 0) and enter 0x9BC8.
     before_m = lab.state().missiles
+    jump_tried = False
     for f in range(360):
         st = lab.state()
         if st.room_id == ROOM_EARLY_SUPERS and st.game_state == 8 and not st.door_transition:
@@ -701,7 +768,11 @@ def _fast_stocked_early_supers_entry(lab: _Lab) -> bool:
             _hold(lab, 1, "RIGHT", "B", "SELECT")
             continue
         want_shot = st.samus_x >= 175 and st.samus_y >= 1135 and st.missiles > before_m - DOOR_MISSILES and (f % 2 == 0)
-        # Walk (without B) once all 5 missiles are fired so 0x9BC8 enters at the same speed as _open_door.
+        if st.missiles <= before_m - DOOR_MISSILES and not jump_tried:
+            jump_tried = True
+            if _jump_into_early_supers(lab):
+                return True
+        # Fallback: walk (without B) so 0x9BC8 enters at the same speed as _open_door.
         if st.missiles <= before_m - DOOR_MISSILES:
             _hold(lab, 1, "RIGHT")
         else:
@@ -728,32 +799,12 @@ def play_main_shaft_to_early_supers(session: ControllerSession) -> SimpleNamespa
     return SimpleNamespace(fight=SimpleNamespace(rollout_restores=lab.restores))
 
 
-def play_early_supers_to_dachora(session: ControllerSession) -> SimpleNamespace:
-    """Take the Early Supers route from the real Green Brinstar elevator leave."""
-    if session.state.room_id != ROOM_MAIN_SHAFT:
-        raise ValueError("Early Supers requires the Green Brinstar Main Shaft entry")
-    env = session.env
-    lab = _Lab(env)
-    entry = lab.blob()
-    try:
-        _farm_door_ammo(lab)
-        _select_missiles(lab)
-        _open_door(lab)
-        _mockball(lab)
-        _collect_supers(lab)
-        _return_with_bridge_missiles(lab)
-        _enter_dachora(lab)
-    finally:
-        env.em.set_state(entry)
-    for action in lab.actions:
-        session.step(action, "early_supers_to_dachora")
-    return SimpleNamespace(fight=SimpleNamespace(rollout_restores=lab.restores + 1))
-
-
 def play_supers_only_to_main_shaft(session: ControllerSession) -> SimpleNamespace:
     """Collect the Super pack via fast mockball + beam chute climb/drop, then exit west."""
+    from dataclasses import replace
+
     from super_metroid.routes.kpdr.wave.searched import wait_message
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_beam_best, play_door_leg
 
     if session.state.room_id != ROOM_EARLY_SUPERS:
         raise ValueError("Early Supers requires the west door entry")
@@ -788,23 +839,25 @@ def play_supers_only_to_main_shaft(session: ControllerSession) -> SimpleNamespac
             cap = _Cap(env)
             st = cap.state
             chute_blk = 0x10002 + 2 * (18 * 48 + 42)
-            west_cap = 0x10002 + 2 * (22 * 48 + 1)
-            play_beam(cap, BeamSpec(
+            # Both widths end standing on the corridor ledge, so the sprint leg starts
+            # from a run, never mid-kick (a mid-air seat stalls that leg).
+            climb = BeamSpec(
                 room=ROOM_EARLY_SUPERS,
                 guide=((st.samus_x, st.samus_y), (684, 340), (692, 290), (682, 240), (662, 176), (636, 123)),
                 chords=(
                     "U", "U+X", "U+L+X", "U+R+X", "U+Y", "R", "L", "A", "R+A", "L+A",
                     "L+B", "L+B/L+B+l", "L+B+A", "R+B", "R+B+A", "L+X", "L+A+X", "-",
                 ),
-                goal="region", goal_x=(580, 646), goal_y=(114, 126), goal_grounded=False,
+                goal="region", goal_x=(580, 646), goal_y=(114, 126), goal_grounded=True,
                 chunk=2, width=360, per_cell=30, tube=76.0, speed_weight=10.0,
-                max_frames=160, extra_frames=4, max_drop=48, miss_cost=16.0, footing_quota=0.3,
+                max_frames=170, extra_frames=4, max_drop=48, miss_cost=16.0, footing_quota=0.3,
                 no_damage=True,
                 watch=((chute_blk, 0x1000), (0x0CCE, 1)),
                 reward=((chute_blk, 0x1000, 0, 120.0), (0x0CCE, 1, 1, 15.0)),
-            ), label="early_supers_climb")
+            )
+            play_beam_best(cap, (climb, replace(climb, width=600)), label="early_supers_climb")
             st_top = cap.state
-            play_beam(cap, BeamSpec(
+            get = BeamSpec(
                 room=ROOM_EARLY_SUPERS,
                 guide=(
                     (st_top.samus_x, st_top.samus_y), (560, 123), (447, 123), (332, 123),
@@ -816,22 +869,40 @@ def play_supers_only_to_main_shaft(session: ControllerSession) -> SimpleNamespac
                 chunk=2, width=360, per_cell=30, tube=84.0, speed_weight=12.0,
                 max_frames=240, extra_frames=4, no_damage=True,
                 watch=((0x0CCE, 1),), reward=((0x0CCE, 1, 1, 10.0),),
-            ), label="early_supers_get")
-            wait_message(cap, label="early_supers_msg", held=("LEFT",))
-            st2 = cap.state
-            play_door_leg(cap, (BeamSpec(
-                room=ROOM_EARLY_SUPERS,
-                guide=((st2.samus_x, st2.samus_y), (70, 140), (71, 235), (66, 327), (49, 383), (20, 395)),
-                chords=(
-                    "D", "D+X", "L", "R", "L+B", "L+B/L+B+l", "L+B+l/L+B",
-                    "L+B+X", "L+B+A+X", "L+A+X", "L+X", "L+A", "L+B+A", "U", "A", "X", "-",
-                ),
-                goal="door", goal_x=(0, 42), goal_y=(370, 415),
-                chunk=2, width=360, per_cell=30, tube=76.0, speed_weight=10.0,
-                max_frames=160, extra_frames=6, max_damage=15, energy_weight=40.0,
-                watch=((west_cap, 0x1000), (0x0CCE, 1), (0x0A1C, 1)),
-                reward=((west_cap, 0x1000, 8, 80.0), (west_cap, 0x1000, 0, 140.0), (0x0CCE, 1, 1, 15.0)),
-            ),), ROOM_MAIN_SHAFT, label="early_supers_chute_exit", keep=8, settle_frames=260)
+            )
+            # The flyer that follows Samus to the pack (slot 5, 30 HP) waits beside it
+            # through the message and hits her the frame it closes (v10/p3: -10 HP).
+            # Two Power Beam hits on the run in kill it, so the chute exit starts clean.
+            hp = _MSG_FLYER_HP
+            kill = replace(
+                get, goal_words=get.goal_words + ((hp, 1, 0),),
+                watch=get.watch + ((hp, 1),), reward=get.reward + ((hp, 16, 0, 40.0), (hp, 1, 0, 60.0)),
+            )
+            # Where the flyer waits depends on the entry frame: from v10's leave the kill
+            # cost nothing (1,118f), from v11's it took 93f more than the pickup. Race both
+            # through the exit and keep the faster zero-damage line.
+            pick_snap = env.em.get_state()
+            pick_mark = len(cap.actions)
+            trials: list[tuple[bool, int, str, list[np.ndarray]]] = []
+            for name, spec in (("kill", kill), ("get", get)):
+                env.em.set_state(pick_snap)
+                env.data.update_ram()
+                del cap.actions[pick_mark:]
+                try:
+                    play_beam(cap, spec, label=f"early_supers_{name}")
+                    wait_message(cap, label="early_supers_msg", held=("LEFT",))
+                    clean = _early_supers_exit(cap, env, play_door_leg, replace, BeamSpec)
+                except TimeoutError as exc:
+                    print(f"[early_supers_only] {name} pickup line failed: {exc}", flush=True)
+                    continue
+                trials.append((clean, len(cap.actions) - pick_mark, name, list(cap.actions[pick_mark:])))
+                print(f"[early_supers_only] {name}: {len(cap.actions) - pick_mark}f from the top, clean={clean}", flush=True)
+            if not trials:
+                raise TimeoutError("early supers: no pickup line reached the Main Shaft")
+            clean, frames, name, chosen = min(trials, key=lambda t: (not t[0], t[1]))
+            print(f"[early_supers_only] chose {name} ({frames}f, clean={clean})", flush=True)
+            del cap.actions[pick_mark:]
+            cap.actions.extend(chosen)
             all_acts = mockball_acts + cap.actions
             env.em.set_state(snap)
             env.data.update_ram()
@@ -854,6 +925,39 @@ def play_supers_only_to_main_shaft(session: ControllerSession) -> SimpleNamespac
     for action in lab.actions:
         session.step(action, "early_supers_only")
     return SimpleNamespace(fight=SimpleNamespace(rollout_restores=lab.restores))
+
+
+def _early_supers_exit(cap: Any, env: Any, play_door_leg: Any, replace: Any, BeamSpec: Any) -> bool:
+    """Chute exit to the Main Shaft after the message: clean if one exists, else up to 15 damage."""
+    st2 = cap.state
+    west_cap = 0x10002 + 2 * (22 * 48 + 1)
+    exit_spec = BeamSpec(
+        room=ROOM_EARLY_SUPERS,
+        guide=((st2.samus_x, st2.samus_y), (70, 140), (71, 235), (66, 327), (49, 383), (20, 395)),
+        chords=(
+            "D", "D+X", "L", "R", "L+B", "L+B/L+B+l", "L+B+l/L+B",
+            "L+B+X", "L+B+A+X", "L+A+X", "L+X", "L+A", "L+B+A", "U", "A", "X", "-",
+        ),
+        goal="door", goal_x=(0, 42), goal_y=(370, 415),
+        chunk=2, width=360, per_cell=30, tube=76.0, speed_weight=10.0,
+        max_frames=160, extra_frames=6, max_damage=15, energy_weight=40.0,
+        watch=((west_cap, 0x1000), (0x0CCE, 1), (0x0A1C, 1)),
+        reward=((west_cap, 0x1000, 8, 80.0), (west_cap, 0x1000, 0, 140.0), (0x0CCE, 1, 1, 15.0)),
+    )
+    exit_snap = env.em.get_state()
+    exit_mark = len(cap.actions)
+    try:
+        play_door_leg(cap, (replace(exit_spec, no_damage=True, max_damage=0),), ROOM_MAIN_SHAFT,
+                      label="early_supers_chute_exit_clean", keep=8, settle_frames=260)
+        return True
+    except TimeoutError as exc:
+        print(f"[early_supers_only] no clean chute exit, allowing 15 damage: {exc}", flush=True)
+        env.em.set_state(exit_snap)
+        env.data.update_ram()
+        del cap.actions[exit_mark:]
+        play_door_leg(cap, (exit_spec,), ROOM_MAIN_SHAFT, label="early_supers_chute_exit",
+                      keep=8, settle_frames=260)
+        return False
 
 
 def play_reserve_tank_to_early_supers(session: ControllerSession) -> SuperMetroidState:

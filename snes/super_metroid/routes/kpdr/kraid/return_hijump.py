@@ -295,33 +295,66 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
         ),
         label=f"{label}_skip_missile",
     )
-    # Roll flush against bomb block c13 (x>=201), lay 1 bomb, step slightly left
-    # to avoid the detonation bounce, then roll grounded at full 3.28 px/f morph
-    # speed the exact frame c13 opens.
+    # Roll flush against bomb block c13 (x>=201). If the right gray door is still
+    # locked ($D8BA & 1 == 0) and PB>=1 (R80 skipped the Sova), lay 1 Power Bomb
+    # so the blast opens c13 AND kills the Sova simultaneously; otherwise lay 1
+    # regular bomb and roll grounded the exact frame c13 opens.
     c13_addr = _tile_addr(5, 13, 32)
     env = getattr(session, "env", None)
+    gray_unlocked = bool(env is None or (env.data.memory.blocks[0x7E0000][0xD8BA] & 1))
+    use_pb_unlock = (not gray_unlocked) and session.state.power_bombs >= 1
     if env is not None:
         if session.state.pose not in (29, 30, 31, 49, 50, 55, 56, 65, 121, 122):
             ensure_morph(session)
-        for _ in range(12):
-            if session.state.samus_x >= 201:
-                break
-            hold(session, 1, "RIGHT", reason=f"{label}_bomb_flush")
-        hold(session, 1, "RIGHT", "X", reason=f"{label}_bomb_lay")
-        for _ in range(7):
-            if session.state.samus_x <= 185:
-                break
-            hold(session, 1, "LEFT", reason=f"{label}_bomb_back")
-        for _ in range(44):
-            ram = env.data.memory.blocks[0x7E0000]
-            if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0:
-                break
-            hold(session, 1, reason=f"{label}_bomb_fuse")
-        for _ in range(55):
-            ram = env.data.memory.blocks[0x7E0000]
-            if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0 and session.state.samus_x >= 285:
-                break
-            hold(session, 1, "RIGHT", reason=f"{label}_bomb_roll")
+        if use_pb_unlock:
+            for f in range(14):
+                st = session.state
+                if st.samus_x >= 200 and st.selected_item == 3:
+                    break
+                btns = []
+                if st.samus_x < 201:
+                    btns.append("RIGHT")
+                if st.selected_item != 3 and f % 2 == 0:
+                    btns.append("SELECT")
+                hold(session, 1, *btns, reason=f"{label}_pb_prep")
+            if session.state.selected_item != 3:
+                select_weapon(session, 3)
+            pb0 = session.state.power_bombs
+            hold(session, 1, "RIGHT", "X", reason=f"{label}_pb_lay")
+            if session.state.power_bombs == pb0:
+                hold(session, 2, "X", reason=f"{label}_pb_lay2")
+            if session.state.selected_item != 0:
+                hold(session, 1, "Y", reason=f"{label}_pb_cancel")
+            for _ in range(120):
+                ram = env.data.memory.blocks[0x7E0000]
+                if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0:
+                    break
+                hold(session, 1, "RIGHT", reason=f"{label}_pb_fuse")
+            for _ in range(60):
+                ram = env.data.memory.blocks[0x7E0000]
+                if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0 and session.state.samus_x >= 285:
+                    break
+                hold(session, 1, "RIGHT", reason=f"{label}_pb_roll")
+        else:
+            for _ in range(12):
+                if session.state.samus_x >= 201:
+                    break
+                hold(session, 1, "RIGHT", reason=f"{label}_bomb_flush")
+            hold(session, 1, "RIGHT", "X", reason=f"{label}_bomb_lay")
+            for _ in range(7):
+                if session.state.samus_x <= 185:
+                    break
+                hold(session, 1, "LEFT", reason=f"{label}_bomb_back")
+            for _ in range(44):
+                ram = env.data.memory.blocks[0x7E0000]
+                if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0:
+                    break
+                hold(session, 1, reason=f"{label}_bomb_fuse")
+            for _ in range(55):
+                ram = env.data.memory.blocks[0x7E0000]
+                if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) == 0 and session.state.samus_x >= 285:
+                    break
+                hold(session, 1, "RIGHT", reason=f"{label}_bomb_roll")
         ram = env.data.memory.blocks[0x7E0000]
         if ((int(ram[c13_addr]) | (int(ram[c13_addr + 1]) << 8)) >> 12) != 0 or session.state.samus_x < 282:
             bomb_block_and_roll(
@@ -373,7 +406,7 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
         )
         dismiss_item_box(session, buttons=("RIGHT", "B", "UP"), label=f"{label}_etank")
 
-    # Leg 4d: Unmorph, shoot the already-unlocked right door on the run, enter Business Center.
+    # Leg 4d: Unmorph, shoot the unlocked right door on the run, enter Business Center.
     door_tile = _tile_addr(6, 30, 32)
     here = (session.state.samus_x, session.state.samus_y)
     play_beam(
@@ -388,14 +421,18 @@ def play_hj_shaft_to_business_fast(session: ControllerSession) -> SuperMetroidSt
             goal="door",
             goal_x=(440, 512),
             goal_y=(80, 175),
-            watch=((door_tile, 0x1000),),
-            reward=((door_tile, 0x1000, 0, 180.0),),
-            chunk=3,
-            width=180,
-            per_cell=24,
+            watch=((door_tile, 0x1000), (0x0E50, 1)) if use_pb_unlock else ((door_tile, 0x1000),),
+            reward=(
+                ((door_tile, 0x1000, 8, 120.0), (door_tile, 0x1000, 0, 220.0))
+                if use_pb_unlock
+                else ((door_tile, 0x1000, 0, 180.0),)
+            ),
+            chunk=2 if use_pb_unlock else 3,
+            width=220 if use_pb_unlock else 180,
+            per_cell=28 if use_pb_unlock else 24,
             tube=64.0,
-            max_frames=160,
-            smooth=True,
+            max_frames=240 if use_pb_unlock else 160,
+            smooth=not use_pb_unlock,
         ),
         label=f"{label}_exit",
     )
@@ -521,8 +558,15 @@ def _prkd_hj_room_sweep(session: ControllerSession, *, label: str) -> SuperMetro
             senv.em.set_state(start)
             senv.data.update_ram()
             acts = []
-            for _ in range(12):
-                if _u16(0x0AFA) >= 139 and _u16(0x0B36) == 0:
+            # Wait out landing and the crouch/unmorph-to-stand transition (movement
+            # type 0x0A1F not 0/1, e.g. pose 0x3E after a morph door entry) so the
+            # timed run below starts from a pose that can actually run.
+            for _ in range(24):
+                if (
+                    _u16(0x0AFA) >= 139
+                    and _u16(0x0B36) == 0
+                    and (_u16(0x0A1F) & 0xFF) in (0, 1)
+                ):
                     break
                 _step(C["L+B"])
                 acts.append(C["L+B"])

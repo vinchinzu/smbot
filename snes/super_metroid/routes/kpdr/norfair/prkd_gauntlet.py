@@ -48,31 +48,44 @@ def play_prkd_worst_room(session: ControllerSession) -> SuperMetroidState:
     if session.state.power_bombs < 1:
         raise RuntimeError(f"{label}: need PB>=1 for ceiling r58..59")
 
-    # 1. Climb to midair launch point below the bombable ceiling
+    # 1. Climb to midair launch point below the bombable ceiling. The left line meets the left-wall
+    # Ninja Pirate's leap near (67,1130) at ~115f (-50 HP); the right line reaches the launch box in
+    # ~100f with no hit from both the v9 and p3b entries, so try it first.
+    from dataclasses import replace
+
     st = session.state
-    play_beam(
-        session,
-        BeamSpec(
-            room=g.ROOM_WORST_ROOM,
-            guide=((st.samus_x, st.samus_y), (61, 1340), (133, 1300), (187, 1240), (192, 1160), (155, 1100), (125, 1050)),
-            chords=_BASE_MOTION,
-            goal_x=(62, 187),
-            goal_y=(997, 1114),
-            goal_words=((0x0B36, 1, 1),),
-            chunk=3,
-            width=180,
-            jobs=8,
-            tube=95,
-            watch=_WATCH_IFRAMES,
-            energy_weight=1.5,
-            max_damage=55,
-            max_frames=330,
-            max_drop=145,
-            miss_cost=18,
-            footing_quota=0.28,
-        ),
-        label=f"{label}_pb_launch",
+    env = session.env
+    launch = BeamSpec(
+        room=g.ROOM_WORST_ROOM,
+        guide=((st.samus_x, st.samus_y), (61, 1340), (133, 1300), (187, 1240), (192, 1160), (155, 1100), (125, 1050)),
+        chords=_BASE_MOTION,
+        goal_x=(62, 187),
+        goal_y=(997, 1114),
+        goal_words=((0x0B36, 1, 1),),
+        chunk=3,
+        width=180,
+        jobs=8,
+        tube=95,
+        watch=_WATCH_IFRAMES,
+        energy_weight=1.5,
+        max_damage=55,
+        max_frames=330,
+        max_drop=145,
+        miss_cost=18,
+        footing_quota=0.28,
     )
+    clean = replace(
+        launch,
+        guide=((st.samus_x, st.samus_y), (100, 1345), (160, 1300), (180, 1220), (170, 1140), (140, 1080)),
+        jobs=12, width=320, tube=80, max_frames=420, no_damage=True, max_damage=None,
+    )
+    snap_launch = env.em.get_state()
+    try:
+        play_beam(session, clean, label=f"{label}_pb_launch_right")
+    except TimeoutError:
+        env.em.set_state(snap_launch)
+        env.data.update_ram()
+        play_beam(session, launch, label=f"{label}_pb_launch")
 
     # 2. Morph + ammo-agnostic PB select, lay PB, search damageless retreat during fuse
     hold(session, 1, "DOWN", *(("SELECT",) if session.state.selected_item != 3 else ()), reason=f"{label}_m1")
@@ -96,21 +109,25 @@ def play_prkd_worst_room(session: ControllerSession) -> SuperMetroidState:
         raise RuntimeError(f"{label}: ceiling Power Bomb did not deploy")
     hold(session, 1, "Y", reason=f"{label}_beam")
 
-    env = session.env
     # Drop to floor steering east toward the climb wall (~35-42f) instead of waiting 155f on the floor:
     # the climb up the east wall overlaps the PB fuse so the ceiling opens right as Samus arrives below it.
+    # From the right-side launch the east wall is already beside Samus: steering right runs into the
+    # right-wall Ninja Pirate at (207,1155) (-50 HP). Falling left is clean (990f, E115->115 from the
+    # p3b entry); falling straight or not falling both take the hit.
+    fall = "LEFT" if session.state.samus_x >= 150 else "RIGHT"
     for _ in range(44):
         st = session.state
         if st.samus_y >= 1305 and st.vertical_direction == 0:
             break
-        hold(session, 1, "RIGHT", reason=f"{label}_fall_right")
+        hold(session, 1, fall, reason=f"{label}_fall_{fall.lower()}")
     stand_fully(session, label=f"{label}_unmorph")
 
     # 3. Climb through opening ceiling -> middle weave -> wide r39 left gap -> top east door
     st = session.state
+    via = ((197, 1270), (212, 1180)) if st.samus_y >= 1200 else ()
     open_spec = BeamSpec(
         room=g.ROOM_WORST_ROOM,
-        guide=((st.samus_x, st.samus_y), (197, 1270), (212, 1180), (205, 1080), (142, 1008), (129, 929)),
+        guide=((st.samus_x, st.samus_y), *via, (205, 1080), (142, 1008), (129, 929)),
         chords=_BASE_MOTION,
         goal_x=(85, 171),
         goal_y=(885, 928),
@@ -246,6 +263,18 @@ def play_prkd_worst_room(session: ControllerSession) -> SuperMetroidState:
         miss_cost=18,
         footing_quota=0.28,
     )
+    # Clean first along the top (y~330): from v11's entry (E115, RNG 0x8D5A) door_spec found no line
+    # and the fallback took 50 HP (965f, E65), which cost R118 its Kzan boost. This guide reaches the
+    # door clean in 350f (room 983f, E115).
+    clean_high = replace(
+        door_spec,
+        guide=((st.samus_x, st.samus_y), (60, 380), (110, 330), (170, 330), (228, 384)),
+        no_damage=True, max_damage=None, width=360, max_frames=360,
+    )
+    try:
+        return play_door_leg(session, (clean_high,), g.ROOM_AMPHITHEATRE, label=f"{label}_upper_clean", keep=4)
+    except TimeoutError:
+        pass
     try:
         return play_door_leg(session, (door_spec,), g.ROOM_AMPHITHEATRE, label=f"{label}_upper_b", keep=4)
     except TimeoutError:
@@ -479,15 +508,17 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
     except TimeoutError:
         first_turn = 1
 
-    for idx, (guide, gx, gy, mf) in enumerate((
+    from dataclasses import replace
+
+    zigs = (
         (((105, 390), (57, 418), (120, 455), (195, 475), (200, 520)), (165, 240), (505, 555), 240),
         (((124, 548), (112, 608), (94, 656), (48, 716)), (20, 105), (705, 760), 175),
         (((125, 745), (195, 770), (195, 825)), (150, 240), (805, 865), 160),
-    ), 1):
-        if idx < first_turn:
-            continue
-        st = session.state
-        spec = BeamSpec(
+    )
+
+    def _zig_spec(idx: int, st: SuperMetroidState) -> BeamSpec:
+        guide, gx, gy, mf = zigs[idx - 1]
+        return BeamSpec(
             room=g.ROOM_RED_KIHUNTER,
             guide=((st.samus_x, st.samus_y), *guide),
             chords=stand_chords if idx >= 2 else red_chords,
@@ -502,14 +533,56 @@ def play_prkd_red_kihunter(session: ControllerSession) -> SuperMetroidState:
             no_damage=True,
             max_frames=mf,
         )
+
+    def _zig_clean(sess: ControllerSession, idx: int) -> None:
+        spec = _zig_spec(idx, sess.state)
+        snap_z = env.em.get_state()
+        try:
+            play_beam(sess, spec, label=f"{label}_zig{idx}_look")
+        except TimeoutError:
+            env.em.set_state(snap_z)
+            env.data.update_ram()
+            fb = replace(spec, chords=red_chords, chunk=4, width=120, tube=85, speed_weight=6.0,
+                         watch=_WATCH_IFRAMES, max_frames=spec.max_frames + 40)
+            play_beam(sess, fb, label=f"{label}_zig{idx}_look_fb")
+
+    done_turn = 0
+    for idx, (guide, gx, gy, mf) in enumerate(zigs, 1):
+        if idx < first_turn or idx <= done_turn:
+            continue
+        st = session.state
+        spec = _zig_spec(idx, st)
         snap = env.em.get_state()
+        if idx == 2:
+            # v11 (E65, RNG 0x4DD4 at R117): zig2's fastest landing at (49,706) leaves no clean zig3 (every
+            # line is hit within 12f), so zig3 took 50 HP and Wasteland lost its Kzan boost. Look ahead on a
+            # rollout; when zig3 has no clean line, play zig2+zig3 as one clean leg (221f vs 194f at -50 HP).
+            look = RolloutSession(env)
+            try:
+                _zig_clean(look, 2)
+                _zig_clean(look, 3)
+                zig3_clean = True
+            except TimeoutError:
+                zig3_clean = False
+            env.em.set_state(snap)
+            env.data.update_ram()
+            if not zig3_clean:
+                both = replace(
+                    spec, guide=spec.guide + zigs[2][0], goal_x=zigs[2][1], goal_y=zigs[2][2],
+                    width=500, per_cell=40, tube=95, max_frames=400,
+                )
+                try:
+                    play_beam(session, both, label=f"{label}_zig23")
+                    done_turn = 3
+                    continue
+                except TimeoutError:
+                    env.em.set_state(snap)
+                    env.data.update_ram()
         try:
             play_beam(session, spec, label=f"{label}_zig{idx}")
         except TimeoutError:
             env.em.set_state(snap)
             env.data.update_ram()
-            from dataclasses import replace
-
             fb_spec = replace(spec, chords=red_chords, chunk=4, width=120, tube=85, speed_weight=6.0, watch=_WATCH_IFRAMES, max_frames=mf + 40)
             try:
                 play_beam(session, fb_spec, label=f"{label}_zig{idx}_fb")
@@ -914,7 +987,6 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
             hold(sess, 1, *keys, reason=f"{label}_shaft")
         return None
 
-    snap_shaft = env.em.get_state()
     hp_shaft0 = session.state.health
     fast_shaft_done = False
     if hp_shaft0 >= 45:
@@ -923,55 +995,94 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
         st_s = session.state
         rm_w = _ru16_wl(env, 0x07A5)
         t17_25 = 0x10002 + 2 * (17 * rm_w + 25)
-        try:
-            play_beam(
-                session,
-                BeamSpec(
-                    room=g.ROOM_WASTELAND,
-                    guide=(
-                        (st_s.samus_x, st_s.samus_y), (384, 210), (408, 272),
-                        (384, 340), (384, 460), (384, 598), (350, 620),
+        shaft_chords = ("-", "L", "R", "U", "D", "L+B", "L+U", "L+B+U", "L+A", "A", "SE", "L+SE")
+        # The record drops onto the upper Kzan's spikes and takes the hit (-50); the knockback carries
+        # Samus past both crushers to the bottom (~150f vs a ~510f ride). Only from a healthy entry.
+        healthy = hp_shaft0 >= 100
+        # Never roll back after a leg has played: the recorder keeps every frame stepped,
+        # so a rollback would leave dead frames in the tape. A failed boost rides from where it is.
+        committed = False
+        if healthy:
+            try:
+                play_beam(
+                    session,
+                    BeamSpec(
+                        room=g.ROOM_WASTELAND,
+                        guide=((st_s.samus_x, st_s.samus_y), (384, 210), (408, 272), (384, 328)),
+                        chords=shaft_chords, goal_x=(366, 404), goal_y=(318, 340),
+                        chunk=3, width=160, jobs=8, tube=60, speed_weight=18.0, no_damage=True,
+                        watch=_WATCH_IFRAMES + ((t17_25, 0x1000),),
+                        reward=((t17_25, 0x1000, 0, 80.0),), max_frames=200,
                     ),
-                    chords=("-", "L", "R", "U", "D", "L+B", "L+U", "L+B+U", "L+A", "A", "SE", "L+SE"),
-                    goal_x=(312, 392),
-                    goal_y=(606, 658),
-                    chunk=3,
-                    width=160,
-                    jobs=8,
-                    tube=75,
-                    speed_weight=18.0,
-                    energy_weight=0.4,
-                    no_damage=False,
-                    max_damage=min(35, hp_shaft0 - 20),
-                    watch=_WATCH_IFRAMES + ((t17_25, 0x1000),),
-                    reward=((t17_25, 0x1000, 0, 80.0),),
-                    max_frames=220,
-                ),
-                label=f"{label}_fast_shaft",
-            )
-            fast_shaft_done = session.state.samus_y >= 604 and session.state.health >= 20
-        except TimeoutError:
-            fast_shaft_done = False
-        if not fast_shaft_done:
-            env.em.set_state(snap_shaft)
-            env.data.update_ram()
+                    label=f"{label}_kzan_top",
+                )
+                committed = True
+                st_k = session.state
+                play_beam(
+                    session,
+                    BeamSpec(
+                        room=g.ROOM_WASTELAND,
+                        guide=((st_k.samus_x, st_k.samus_y), (384, 460), (384, 598), (350, 620)),
+                        # Clear of the lower Kzan's column (its spikes drain a stalled Samus).
+                        chords=shaft_chords, goal_x=(312, 370), goal_y=(612, 658),
+                        chunk=3, width=360, jobs=10, tube=95, speed_weight=18.0, energy_weight=0.4,
+                        no_damage=False, max_damage=55, watch=_WATCH_IFRAMES, max_frames=300,
+                    ),
+                    label=f"{label}_kzan_boost",
+                )
+                fast_shaft_done = session.state.samus_y >= 604 and session.state.health >= 20
+            except TimeoutError:
+                fast_shaft_done = False
+        if not fast_shaft_done and not committed:
+            try:
+                play_beam(
+                    session,
+                    BeamSpec(
+                        room=g.ROOM_WASTELAND,
+                        guide=(
+                            (st_s.samus_x, st_s.samus_y), (384, 210), (408, 272),
+                            (384, 340), (384, 460), (384, 598), (350, 620),
+                        ),
+                        chords=shaft_chords,
+                        goal_x=(312, 392),
+                        goal_y=(606, 658),
+                        chunk=3,
+                        width=360 if healthy else 160,
+                        jobs=10 if healthy else 8,
+                        tube=95 if healthy else 75,
+                        speed_weight=18.0,
+                        energy_weight=0.4,
+                        no_damage=False,
+                        max_damage=55 if healthy else min(35, hp_shaft0 - 20),
+                        watch=_WATCH_IFRAMES + ((t17_25, 0x1000),),
+                        reward=((t17_25, 0x1000, 0, 80.0),),
+                        max_frames=360 if healthy else 220,
+                    ),
+                    label=f"{label}_fast_shaft",
+                )
+                committed = True
+                fast_shaft_done = session.state.samus_y >= 604 and session.state.health >= 20
+            except TimeoutError:
+                fast_shaft_done = False
 
     if not fast_shaft_done:
+        snap_ride = env.em.get_state()  # the shaft start unless a boost leg already played
+        hp_ride0 = session.state.health
         best_shaft: tuple[int, tuple[int, int, int]] | None = None
         try:
             for cfg in ((200, 268, 452), (198, 268, 452), (200, 275, 452), (175, 275, 452), (204, 268, 452)):
-                env.em.set_state(snap_shaft)
+                env.em.set_state(snap_ride)
                 env.data.update_ram()
                 p = RolloutSession(env)
                 try:
                     rf = _run_shaft(p, *cfg)
                 except Exception:
                     rf = None
-                if rf is not None and p.state.health >= hp_shaft0:
+                if rf is not None and p.state.health >= hp_ride0:
                     if best_shaft is None or rf < best_shaft[0]:
                         best_shaft = (rf, cfg)
         finally:
-            env.em.set_state(snap_shaft)
+            env.em.set_state(snap_ride)
             env.data.update_ram()
         chosen_shaft = best_shaft[1] if best_shaft is not None else (200, 268, 452)
         _run_shaft(session, *chosen_shaft)
@@ -986,12 +1097,13 @@ def play_prkd_wasteland(session: ControllerSession) -> SuperMetroidState:
         if session.state.selected_item != 2:
             fast_select_weapon(session, 2, label=f"{label}_sel_s")
         s0 = session.state.super_missiles
-        for _ in range(35):
+        for f in range(35):
             st = session.state
             if st.super_missiles < s0:
                 break
             if st.facing_left and st.samus_y >= 612:
-                hold(session, 1, "LEFT", "B", "X", reason=f"{label}_dsuper")
+                # Tap, not hold: a press made in the landing pose fires nothing (fast-shaft arrival).
+                hold(session, 1, "LEFT", "B", *(("X",) if f % 2 == 0 else ()), reason=f"{label}_dsuper")
             else:
                 hold(session, 1, "LEFT", "B", reason=f"{label}_dland")
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_dbeam")

@@ -113,6 +113,92 @@ def play_prkd_green_pirates_tas(session: ControllerSession) -> SuperMetroidState
     )
 
 
+# Green Pirates Shaft ledge tops, top to bottom; Samus zigzags off alternate ends.
+_GP_LEDGES = (1163, 1243, 1323, 1403, 1483, 1563)
+_GP_FLOOR_Y = 1641  # below the last ledge band: the floor run to the west door
+
+
+def _gp_zigzag(session: ControllerSession, turn_dy: int, shot_phase: int, lim: int) -> bool:
+    """Run off each ledge's open end and turn back ``turn_dy`` px into the fall (the R181
+    zigzag, :func:`tourian.entry.play_green_pirates_fast`), then run west along the floor
+    shooting the blue door. True once the door transition starts."""
+    from super_metroid.routes.controller_common import hold
+
+    prev, stall = (session.state.samus_x, session.state.samus_y), 0
+    for frame in range(lim):
+        st = session.state
+        if st.room_id != ROOM_GREEN_PIRATES or st.game_state != 8 or st.door_transition:
+            return st.room_id in (ROOM_GREEN_PIRATES, ROOM_LOWER_MUSHROOMS)
+        if (st.samus_x, st.samus_y) == prev:
+            stall += 1
+            if stall >= 60:
+                return False
+        else:
+            prev, stall = (st.samus_x, st.samus_y), 0
+        y = st.samus_y
+        band = next((i for i, ly in enumerate(_GP_LEDGES) if y < ly + 78), len(_GP_LEDGES))
+        if band < len(_GP_LEDGES):
+            going_r = band % 2 == 1
+            want_r = (not going_r) if y >= _GP_LEDGES[band] + turn_dy else going_r
+        else:
+            want_r = False
+        d = "RIGHT" if want_r else "LEFT"
+        if st.vertical_direction == 0 and (st.facing_right != want_r):
+            btns: tuple[str, ...] = (d,)
+        else:
+            sh = frame % 6 == shot_phase and (y < 1565 or (y >= _GP_FLOOR_Y and st.samus_x <= 150))
+            pump = frame % 2 == 0 and st.vertical_direction == 0 and not sh
+            btns = (d, "B") + (("L",) if pump else ()) + (("X",) if sh else ())
+        if stall >= 16 and stall % 18 < 7:
+            btns = (*btns, "A")
+        hold(session, 1, *btns, reason="prkd_green_pirates_clean")
+    return False
+
+
+def play_prkd_green_pirates_clean(session: ControllerSession) -> SuperMetroidState:
+    """R31: Green Pirates Shaft (0x99BD -> 0x9969) at zero damage.
+
+    The TAS line damage-boosts through three pirates (-60 HP, 536f). The record
+    takes none, and the HP decides the Alpha PB contact line (R44) and Phantoon's
+    entry. Probes the R181 zigzag's turn depth and shot phase on a throwaway
+    session, plays the fastest clean descent, else falls back to the TAS line.
+    """
+    from super_metroid.routes.controller_common import wait_ordinary_room
+    from super_metroid.routes.skills.race import RolloutSession
+
+    label = "prkd_green_pirates_clean"
+    require_room(session, ROOM_GREEN_PIRATES, label)
+    env = session.env
+    snap = env.em.get_state()
+    e0 = session.state.health
+    best: tuple[int, int, int, int] | None = None
+    try:
+        for turn_dy in (2, 3, 4, 5, 6, 8):
+            for phase in range(6):
+                env.em.set_state(snap)
+                env.data.update_ram()
+                trial = RolloutSession(env)
+                lim = best[1] + 4 if best is not None else 700
+                if not _gp_zigzag(trial, turn_dy, phase, lim):
+                    continue
+                if trial.state.health < e0:
+                    continue
+                cand = (0, trial.frame, turn_dy, phase)
+                if best is None or cand < best:
+                    best = cand
+    finally:
+        env.em.set_state(snap)
+        env.data.update_ram()
+    if best is None:
+        print(f"[{label}] no clean zigzag; TAS line", flush=True)
+        return play_prkd_green_pirates_tas(session)
+    _, door_f, turn_dy, phase = best
+    print(f"[{label}] zigzag turn_dy={turn_dy} shot phase={phase}: door at {door_f}f, 0 damage", flush=True)
+    if not _gp_zigzag(session, turn_dy, phase, door_f + 4):
+        raise RuntimeError(f"{label}: replay of the probed zigzag missed the door at {session.state}")
+    return wait_ordinary_room(session, ROOM_LOWER_MUSHROOMS, settle_frames=320, label=label)
+
+
 def play_prkd_lower_mushrooms_tas(session: ControllerSession) -> SuperMetroidState:
     """R32: Lower Mushrooms (0x9969 -> 0x9938), movie door at 226f."""
     return _follow_room(
@@ -129,6 +215,7 @@ def play_prkd_green_elevator_tas(session: ControllerSession) -> SuperMetroidStat
 
 __all__ = [
     "play_prkd_green_elevator_tas",
+    "play_prkd_green_pirates_clean",
     "play_prkd_green_pirates_tas",
     "play_prkd_lower_mushrooms_tas",
     "play_prkd_terminator_tas",

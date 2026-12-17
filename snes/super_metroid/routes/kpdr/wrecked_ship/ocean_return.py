@@ -417,17 +417,56 @@ def _lay_power_bomb_fast(session: ControllerSession, label: str) -> None:
     _lay_power_bomb(session, label)
 
 
+_KIHUNTER_BLUE_HATCH_DESCENT = BeamSpec(
+    room=ROOM_KIHUNTER,
+    guide=((376, 240), (344, 340), (380, 440), (364, 560), (368, 660), (368, 745)),
+    chords=(
+        "-", "L", "R", "L+B", "R+B", "A", "L+A", "R+A",
+        "D", "D+X", "D+L+X", "D+R+X", "X", "L+X", "R+X", "l+X", "L+l+X", "R+l+X", "U",
+    ),
+    goal="door",
+    goal_x=(346, 398),
+    goal_y=(690, 780),
+    chunk=2,
+    width=340,
+    per_cell=40,
+    tube=105.0,
+    speed_weight=10.0,
+    lookahead_segs=2,
+    max_frames=190,
+    extra_frames=6,
+    moonfall=True,
+    no_damage=True,
+    watch=((_SHAFT_CAP, 0x1000), (0x0CCE, 1)),
+    reward=((_SHAFT_CAP, 0x1000, 8, 140.0), (_SHAFT_CAP, 0x1000, 0, 240.0)),
+    smooth=False,
+)
+
+
 def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidState:
     """KPDR's shaft, descent and hatch bomb, then the shaft crabs' Power Bomb drops if PB < 2."""
     label = "prkd_kihunter_return"
     _enter(session, ROOM_KIHUNTER, label)
-    _select_running(session, _ITEM_POWER_BOMB, "LEFT", label)
+    env = getattr(session, "env", None)
+    hatch_unlocked = bool(env is not None and (env.data.memory.blocks[0x7E0000][0xD8B1] & 0x40))
+    if not hatch_unlocked:
+        _select_running(session, _ITEM_POWER_BOMB, "LEFT", label)
     try:
         here = (session.state.samus_x, session.state.samus_y)
         play_beam(session, replace(_KIHUNTER_SHAFT_FAST, guide=(here, *_KIHUNTER_SHAFT_FAST.guide[1:])),
                   label=f"{label}_shaft_fast")
     except TimeoutError:
         play_beam(session, KIHUNTER_TO_SHAFT, label=f"{label}_shaft")
+    if hatch_unlocked and session.state.power_bombs >= 2 and session.state.health >= 45:
+        here = (session.state.samus_x, session.state.samus_y)
+        try:
+            spec_blue = replace(
+                _KIHUNTER_BLUE_HATCH_DESCENT,
+                guide=(here, *_KIHUNTER_BLUE_HATCH_DESCENT.guide[1:]),
+            )
+            return play_door_leg(session, (spec_blue,), ROOM_ELEVATOR, label=f"{label}_blue_hatch", keep=4, settle_frames=_DOOR_SETTLE)
+        except TimeoutError:
+            pass
     try:
         here = (session.state.samus_x, session.state.samus_y)
         desc_spec = _KIHUNTER_DESCENT_FAST_NOPB if session.state.power_bombs >= 3 else _KIHUNTER_DESCENT_FAST
@@ -532,6 +571,15 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
                 pass
     print(f"[{label}] After drops: E={session.state.health} PB={session.state.power_bombs}", flush=True)
     here = (session.state.samus_x, session.state.samus_y)
+    if hatch_unlocked:
+        try:
+            spec_blue = replace(
+                _KIHUNTER_BLUE_HATCH_DESCENT,
+                guide=(here, (364, max(here[1] + 40, 560)), (368, 660), (368, 745)),
+            )
+            return play_door_leg(session, (spec_blue,), ROOM_ELEVATOR, label=f"{label}_blue_hatch_after", keep=4, settle_frames=_DOOR_SETTLE)
+        except TimeoutError:
+            pass
     try:
         play_beam(session, replace(_KIHUNTER_HATCH_FAST, guide=(here, (358, 635), (364, 700), (364, 750))),
                   label=f"{label}_hatch_fast")

@@ -179,18 +179,6 @@ RED_KIHUNTER = TasLeg(
 )
 
 
-def play_worst_room_tas(session: ControllerSession) -> object:
-    return play_tas_leg(session, WORST_ROOM, "worst_room_tas")
-
-
-def play_amphitheatre_tas(session: ControllerSession) -> object:
-    return play_tas_leg(session, AMPHITHEATRE, "amphitheatre_tas")
-
-
-def play_red_kihunter_tas(session: ControllerSession) -> object:
-    return play_tas_leg(session, RED_KIHUNTER, "red_kihunter_tas")
-
-
 def play_un_farm_tas(session: ControllerSession) -> object:
     return play_tas_leg(session, UN_FARM, "un_farm_tas")
 
@@ -204,6 +192,46 @@ def play_frog_save_tas(session: ControllerSession) -> object:
 
 
 def play_eye_to_baby_tas(session: ControllerSession) -> object:
+    """Eye Door Room -> Baby Kraid Room (0xA56B -> 0xA521): fast spike-boost beam, TAS fallback."""
+    from super_metroid.routes.controller_common import hold
+    from super_metroid.routes.skills.beam import BeamSpec, play_door_leg, with_pumps
+
+    st0 = session.state
+    has_grav = bool(st0.collected_items & 0x0020)
+    has_hj = bool(st0.collected_items & 0x0100)
+    if has_grav and has_hj and st0.health >= 25:
+        if st0.selected_item:
+            hold(session, 1, "Y", reason="eye_to_baby_beam")
+            st0 = session.state
+        cap_west = 0x10002 + 2 * (22 * 32 + 1)
+        chords = with_pumps((
+            "-", "L", "R", "A", "L+A", "L+B", "L+A+B",
+            "L+X", "L+B+X", "L+A+X", "L+A+B+X", "R+A", "D", "L+D", "L+D+A",
+        ))
+        spec = BeamSpec(
+            room=0xA56B,
+            guide=((st0.samus_x, st0.samus_y), (400, 375), (300, 360), (200, 375), (100, 395), (16, 395)),
+            chords=chords,
+            goal="door",
+            goal_x=(-16, 36),
+            goal_y=(350, 430),
+            chunk=2,
+            width=280,
+            per_cell=35,
+            tube=140.0,
+            speed_weight=10.0,
+            max_frames=185,
+            extra_frames=8,
+            max_damage=4,
+            energy_weight=0.5,
+            watch=((0x18A8, 4), (0x0B46, 1), (cap_west, 0x1000)),
+            reward=((cap_west, 0x1000, 8, 120.0), (cap_west, 0x1000, 0, 240.0)),
+            smooth=False,
+        )
+        try:
+            return play_door_leg(session, (spec,), 0xA521, label="eye_to_baby_fast", settle_frames=320, keep=8)
+        except (RuntimeError, TimeoutError):
+            pass
     return play_tas_leg(session, EYE_TO_BABY, "eye_to_baby_tas")
 
 
@@ -211,19 +239,101 @@ SUPERS, MISSILES = 0x09CA, 0x09C6  # WRAM ammo counts
 BABY_RETURN_MISSILES = 6  # 2 for Mini-Kraid (400 HP, 200 a Missile) + 1 per pink pirate, 1 spare
 
 
-def play_baby_kraid_return_tas(session: ControllerSession) -> object:
-    """Baby Kraid Room westbound: the movie's Missiles clear the gray door; no Super is ever spent.
+def _play_baby_kraid_speed_reactive(session: ControllerSession, label: str) -> object | None:
+    """Fast reactive Speed-Booster westbound Baby Kraid clear (0xA521 -> 0xA4DA).
 
-    The movie's own Select presses can land on Supers once its frames shift. A
-    node that spends one is cut, and so is one past ``BABY_RETURN_MISSILES``
-    Missiles. The search then keeps a line that runs through Mini-Kraid's drops
-    (Supers here), so the leg leaves with more Supers than it entered with.
+    Kills Mini-Kraid with 2 Missiles (or 1 Super when M<2), cancels to Beam on
+    the run so all +4 Super drops are scooped and ZERO Supers are spent on the
+    three pink pirates (killed by Speed Booster blue-speed contact), hops onto
+    the left sill, opens the unlocked gray door, and exits with Beam selected.
+    """
+    from super_metroid.combat.enemies.scan import list_enemies
+    from super_metroid.ram import read_wram_u16
+    from super_metroid.routes.controller_common import hold, wait_ordinary_room
+
+    env = getattr(session, "env", None)
+    st0 = session.state
+    if env is None or not (st0.equipped_items & 0x2000):
+        return None
+    if st0.missiles < 2 and st0.super_missiles < 1:
+        return None
+    snap = env.em.get_state()
+    use_m = st0.missiles >= 2
+    want_w = 1 if use_m else 2
+
+    def run(sess: Any) -> bool:
+        sel_cd = 0
+        fired_m = 0
+        prev_m = st0.missiles
+        last_shot_f = -99
+        for f in range(340):
+            st = sess.state
+            if st.room_id == BABY_RETURN.dest or st.door_transition:
+                out = wait_ordinary_room(sess, BABY_RETURN.dest, settle_frames=260, label=label)
+                if out.selected_item != 0:
+                    hold(sess, 1, "LEFT", "B", "Y", reason=f"{label}_beam_out")
+                return True
+            if st.missiles < prev_m:
+                fired_m += prev_m - st.missiles
+                prev_m = st.missiles
+                last_shot_f = f
+            btns: list[str] = ["LEFT", "B"]
+            mk = any(e.enemy_id == 0xE0FF and e.hp > 0 for e in list_enemies(sess))
+            # After 2 Missiles fired (400 dmg == Mini-Kraid HP), wait up to 20f for shot #2 to connect
+            # instead of firing a wasted 3rd Missile; retry if still alive past +20f.
+            need_fire_mk = mk and (not use_m or fired_m < 2 or f - last_shot_f >= 20)
+            if need_fire_mk:
+                if st.selected_item != want_w:
+                    if sel_cd == 0:
+                        btns.append("SELECT")
+                        sel_cd = 2
+                elif read_wram_u16(env, 0x0CCC) == 0:
+                    btns.append("X")
+            else:
+                if st.selected_item != 0:
+                    btns.append("Y")
+                elif st.samus_x <= 92 and st.samus_y > 142 and st.vertical_direction == 0:
+                    btns.append("A")
+                elif st.samus_x <= 92 and st.samus_y > 145 and st.vertical_direction == 1:
+                    btns.append("A")
+                elif st.samus_x <= 185 and st.enemies_killed >= 4 and (f % 4 == 0):
+                    btns.append("X")
+                elif st.vertical_direction == 0 and (f % 2 == 1):
+                    btns.append("L")
+            if sel_cd > 0:
+                sel_cd -= 1
+            hold(sess, 1, *btns, reason=f"{label}_sb")
+        return False
+
+    # Try it on a throwaway rollout first: a rollback here would leave the failed attempt's
+    # frames in a recorded tape (v10b/v10c R146 banked 340 dead frames before the TAS follow).
+    from super_metroid.routes.skills.race import RolloutSession
+
+    ok = run(RolloutSession(env))
+    env.em.set_state(snap)
+    env.data.update_ram()
+    if not ok:
+        return None
+    run(session)
+    return session.state
+
+
+def play_baby_kraid_return_tas(session: ControllerSession) -> object:
+    """Clear the westbound gray door: reactive Speed-Booster run when equipped, else TAS follow.
+
+    With Speed Booster (PRKD), kills Mini-Kraid with 2 Missiles, scoops +4
+    Supers, clears the three pink pirates at blue speed with zero Super spend,
+    and leaves on Beam so R147 never wastes Supers. Falls back to the TAS
+    follower when Speed Booster is absent or ammo is empty.
     """
     from super_metroid.routes.skills.tas_follow import Follow, TasRoom, play_tas_room
 
     label = "baby_kraid_return_tas"
     if session.state.room_id != BABY_RETURN.room:
         raise RuntimeError(f"{label} requires room 0x{BABY_RETURN.room:04X}, in 0x{session.state.room_id:04X}")
+    reactive = _play_baby_kraid_speed_reactive(session, label)
+    if reactive is not None:
+        return reactive
     ref = TasRoom.load(BABY_RETURN.room, TAS_SLICE_DIR / BABY_RETURN.slices).sanitized()
     spend = min(BABY_RETURN_MISSILES, session.state.missiles)
     # With <5 Missiles (e.g. fast 1-cycle Kraid leave), allow spending 1 Super on Mini-Kraid;

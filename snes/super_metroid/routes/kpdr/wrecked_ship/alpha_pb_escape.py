@@ -329,20 +329,39 @@ _ELEVATOR_STATUS = 0x0E18
 
 
 _ALPHA_PB_IGT_FRAMES = 0x09DA
+_ALPHA_PB_INVULN = 0x18A8
+_ALPHA_PB_KNOCKBACK = 0x18AA
 _ALPHA_PB_INBOUND_GUIDE = (
     (728, 139), (685, 139), (635, 95), (580, 80),
     (540, 94), (478, 90), (430, 125), (341, 171),
+)
+_ALPHA_PB_INBOUND_FAST_GUIDE = (
+    (728, 139), (660, 120), (560, 115), (460, 120), (380, 155), (341, 171),
+)
+_ALPHA_PB_RETURN_FAST_GUIDE = (
+    (341, 171), (400, 150), (490, 125), (580, 120), (670, 125), (752, 139),
 )
 _ALPHA_PB_INBOUND_CHORDS = (
     "L+B", "L+B/L+B+l", "L+B+A", "L+B+A+X", "L+B+X",
     "L+A", "L+X", "L", "X", "A",
     "L+B+D", "L+B+A+D", "D", "U", "L+B+l", "L+B+l+X", "-",
 )
+_ALPHA_PB_INBOUND_FAST_CHORDS = (
+    "L+B", "L+B+A", "L+B+X", "L+B+A+X", "L+B+l+X", "L+l+X",
+    "L+A", "L+X", "L", "A", "X", "D", "R+B+A", "R+A", "-",
+)
+_ALPHA_PB_RETURN_FAST_CHORDS = (
+    "R+B", "R+B+A", "R+B+X", "R+B+A+X", "R+B+r+X", "R+A", "R+X", "R", "A", "L+B+A", "-",
+)
 
 
-def play_alpha_pb_return_fast(session: ControllerSession) -> SuperMetroidState:
-    """Alpha Power Bomb Room (0xA3AE -> 0xA322) damage-free crossing with pre-opened door."""
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
+def play_alpha_pb_return_fast(
+    session: ControllerSession,
+    *,
+    max_damage: int = 0,
+) -> SuperMetroidState:
+    """Alpha Power Bomb Room (0xA3AE -> 0xA322) fast crossing with pre-opened door."""
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 
     label = "alpha_pb_return_fast"
     require_room(session, ROOM_ALPHA_PB, label)
@@ -351,6 +370,36 @@ def play_alpha_pb_return_fast(session: ControllerSession) -> SuperMetroidState:
         unmorph(session)
     ensure_beam_ready(session, label=label)
     st = session.state
+    if max_damage > 0:
+        fast_spec = BeamSpec(
+            room=ROOM_ALPHA_PB,
+            guide=((st.samus_x, st.samus_y),) + _ALPHA_PB_RETURN_FAST_GUIDE[1:],
+            chords=with_pumps(_ALPHA_PB_RETURN_FAST_CHORDS),
+            goal="door",
+            goal_x=(730, 768),
+            goal_y=(90, 155),
+            goal_grounded=False,
+            chunk=2,
+            width=400,
+            per_cell=40,
+            tube=120.0,
+            speed_weight=10.0,
+            energy_weight=0.5,
+            no_damage=False,
+            max_damage=max_damage,
+            max_frames=220,
+            extra_frames=10,
+            watch=((_ALPHA_PB_RETURN_DOOR_WORD, 0x1000), (_ALPHA_PB_INVULN, 8), (_ALPHA_PB_KNOCKBACK, 1)),
+            reward=((_ALPHA_PB_RETURN_DOOR_WORD, 0x1000, 8, 20.0), (_ALPHA_PB_RETURN_DOOR_WORD, 0x1000, 0, 50.0)),
+            smooth=False,
+        )
+        try:
+            leave = play_door_leg(session, (fast_spec,), ROOM_CATERPILLAR, label=label, keep=4, settle_frames=280)
+            if leave.health < energy - max_damage:
+                raise RuntimeError(f"{label}: damage {energy - leave.health} exceeded budget {max_damage}")
+            return leave
+        except TimeoutError:
+            pass
     guide = ((st.samus_x, st.samus_y),) + _ALPHA_PB_RETURN_GUIDE[1:]
     play_beam(
         session,
@@ -382,9 +431,21 @@ def play_alpha_pb_return_fast(session: ControllerSession) -> SuperMetroidState:
     return leave
 
 
-def play_alpha_pb_collect_and_return(session: ControllerSession) -> SuperMetroidState:
-    """Collect Alpha Power Bombs with fast arm-pumped beam legs and return east."""
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+def play_alpha_pb_collect_and_return(
+    session: ControllerSession,
+    *,
+    min_exit_hp: int = 50,
+) -> SuperMetroidState:
+    """Collect Alpha Power Bombs with fast arm-pumped beam legs and return east.
+
+    When HP allows (leaving at least ``min_exit_hp`` after up to 20 Boyon
+    contact damage, matching the WR's straight line), takes the fast 1-hit
+    inbound + 1-hit outbound line (~816f). Falls back to 0-damage at low HP.
+    ``min_exit_hp`` is 50 because Phantoon (R053) fights in its low-entry mode
+    below that: from E67, leaving at E47 cost R053 +1,955f; one hit out
+    (904f, E57) kept the normal fight (2026-12-16).
+    """
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
 
     label = "alpha_pb_collect_and_return"
     require_room(session, ROOM_ALPHA_PB, label)
@@ -393,10 +454,32 @@ def play_alpha_pb_collect_and_return(session: ControllerSession) -> SuperMetroid
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_carry_entry")
     ensure_beam_ready(session, label=label)
     st0 = session.state
+    budget = max(0, energy - min_exit_hp)
+    in_dmg = 10 if budget >= 20 else 0
     try:
-        play_beam(
-            session,
-            BeamSpec(
+        if in_dmg > 0:
+            in_spec = BeamSpec(
+                room=ROOM_ALPHA_PB,
+                guide=((st0.samus_x, st0.samus_y),) + _ALPHA_PB_INBOUND_FAST_GUIDE[1:],
+                chords=with_pumps(_ALPHA_PB_INBOUND_FAST_CHORDS),
+                goal="power_bombs",
+                goal_x=(315, 370),
+                goal_y=(130, 188),
+                chunk=2,
+                width=400,
+                per_cell=40,
+                speed_weight=10.0,
+                energy_weight=0.5,
+                tube=125.0,
+                max_frames=220,
+                extra_frames=8,
+                no_damage=False,
+                max_damage=in_dmg,
+                watch=((_ALPHA_PB_INVULN, 8), (_ALPHA_PB_KNOCKBACK, 1)),
+                smooth=False,
+            )
+        else:
+            in_spec = BeamSpec(
                 room=ROOM_ALPHA_PB,
                 guide=((st0.samus_x, st0.samus_y),) + _ALPHA_PB_INBOUND_GUIDE[1:],
                 chords=_ALPHA_PB_INBOUND_CHORDS,
@@ -412,9 +495,8 @@ def play_alpha_pb_collect_and_return(session: ControllerSession) -> SuperMetroid
                 extra_frames=9,
                 no_damage=True,
                 smooth=True,
-            ),
-            label=f"{label}_in",
-        )
+            )
+        play_beam(session, in_spec, label=f"{label}_in")
         picked = session.frame
         igt = read_wram_u16(session.env, _ALPHA_PB_IGT_FRAMES)
         for _ in range(600):
@@ -424,11 +506,12 @@ def play_alpha_pb_collect_and_return(session: ControllerSession) -> SuperMetroid
         else:
             raise TimeoutError(f"{label}: Power Bomb message did not close")
         print(f"[{label}] forced wait: message box {session.frame - picked}f", flush=True)
-        if session.state.health < energy:
-            raise RuntimeError(f"{label}: took damage collecting Alpha Power Bombs")
+        if session.state.health < energy - in_dmg:
+            raise RuntimeError(f"{label}: took excessive damage collecting Alpha Power Bombs")
     except TimeoutError:
         play_alpha_pb_collect_search(session)
-    return play_alpha_pb_return_fast(session)
+    out_dmg = 10 if session.state.health - min_exit_hp >= 10 else 0
+    return play_alpha_pb_return_fast(session, max_damage=out_dmg)
 
 
 def _caterpillar_climb_legs() -> tuple[Any, Any]:
@@ -495,8 +578,17 @@ _CATERPILLAR_GUIDE_LOWER_FAST = (
 )
 
 
-def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMetroidState:
-    """Caterpillar Room (0xA322 -> 0x962A) fast wall-kick climb (+1 Super when E>=50) and elevator ride."""
+def play_caterpillar_to_elevator_searched(
+    session: ControllerSession, *, take_super: bool = False,
+) -> SuperMetroidState:
+    """Caterpillar Room (0xA322 -> 0x962A) fast wall-kick climb and elevator ride.
+
+    ``take_super`` shoots the ledge Cacatac for +1 Super (E>=50), which lets R052
+    Super the eye (the WR line, -177f there). Off by default: chained on
+    2026-12-15 it netted +702f by R101, because Phantoon's death drops then left
+    S2 PB4 and Bat Cave (R096) fell back to farming. Turn it on once the route
+    carries more ammo into Norfair.
+    """
     from dataclasses import replace
 
     from super_metroid.combat.enemies.scan import list_enemies
@@ -547,52 +639,61 @@ def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMe
                 watch=_CATERPILLAR_WATCH_LOWER,
                 reward=_CATERPILLAR_REWARD_LOWER,
             )
-            play_climb(cap, (lower,), label=f"{label}_low")
-            # Grab +1 Super from the row-80 ledge Cacatac (60 HP -> 1-shot by 1 Missile!) when
-            # E>=50 and Supers < max so R052 enters with S>=2 and one-shots Phantoon's Gadora!
+            snap_lo = env.em.get_state()
+            try:
+                play_climb(cap, (lower,), label=f"{label}_low")
+            except TimeoutError:
+                # The fast lower guide misses from some entries; the base leg still
+                # reaches the ledge, so the Super grab below runs either way.
+                print(f"[{label}] fast lower fallback: base lower leg", flush=True)
+                env.em.set_state(snap_lo)
+                env.data.update_ram()
+                del cap.actions[:]
+                base_lower, _ = _caterpillar_climb_legs()
+                play_climb(cap, (base_lower,), label=f"{label}_low_fb")
+            # Grab +1 Super from the row-80 ledge Cacatac when E>=50 and Supers < max,
+            # so R052 enters with S>=2 and Supers Phantoon's Gadora (the WR line).
             st1 = cap.state
             supers0 = int(st1.super_missiles)
-            want_super = (
-                st1.health + st1.reserve_health >= 50
-                and supers0 < int(st1.max_super_missiles)
-            )
-            if want_super:
+            low = st1.health + st1.reserve_health < 50
+            want_super = take_super and not low and supers0 < int(st1.max_super_missiles)
+            # Below 50 the Cacatac drops energy instead: take it when it lifts Samus to
+            # 50+, so Phantoon (R053) does not fight in its low-entry mode (+1,955f
+            # from E47 on 2026-12-16).
+            want_energy = take_super and low and st1.reserve_health == 0 and 45 <= st1.health < 50
+            if want_super or want_energy:
+                prize = ((_SUPERS, 1, supers0 + 1),) if want_super else ((_HEALTH, 50, 1),)
                 ledge = [e for e in list_enemies(cap) if e.enemy_id == _CACATAC and 1200 <= e.y <= 1320]
                 if ledge:
                     hp = 0x0F8C + 0x40 * ledge[0].slot
                     snap_s = env.em.get_state()
                     n_s = len(cap.actions)
-                    use_m = int(st1.missiles) >= 2
-                    m0 = int(st1.missiles)
-                    if use_m and int(cap.state.selected_item) != 1:
-                        hold(cap, 1, "SELECT", reason=f"{label}_sel_m")
+                    # Beam shots (three 20-damage hits) take it; a Missile kill line found
+                    # no Super within 320f from the base lower leg's end (2026-12-15).
                     take = BeamSpec(
                         room=ROOM_CATERPILLAR,
-                        guide=((cap.state.samus_x, cap.state.samus_y), (145, 1290), (185, 1283), (185, 1220)),
-                        chords=_CATERPILLAR_SHOOT_CHORDS + ("R+B+X", "R+A+B+X", "r+R+X", "r+R+A+X"),
+                        guide=((cap.state.samus_x, cap.state.samus_y), (108, 1380), (112, 1300), (168, 1270), (168, 1220), (186, 1152)),
+                        chords=_CATERPILLAR_SHOOT_CHORDS,
                         goal="region",
                         goal_x=(30, 225),
-                        goal_y=(1050, 1340),
-                        goal_words=((_SUPERS, 1, supers0 + 1),),
-                        chunk=2,
-                        width=320,
+                        goal_y=(1000, 1340),
+                        goal_words=prize,
+                        chunk=3,
+                        width=400,
                         per_cell=40,
-                        tube=100.0,
-                        speed_weight=4.0,
-                        max_frames=180,
-                        extra_frames=4,
+                        tube=92.0,
+                        speed_weight=6.0,
+                        max_frames=320,
+                        extra_frames=15,
                         no_damage=True,
-                        smooth=False,
-                        watch=((hp, 10), *_SHOTS, (_FRAME, 6)) + (((0x09C6, 1),) if use_m else ((_CHARGE, 8),)),
-                        need=((0x09C6, 1, m0), (0x09C6, 1, m0 - 1)) if use_m else (),
-                        reward=((hp, 20, 2, 30.0), (hp, 20, 1, 60.0), (hp, 1, 0, 140.0), (_SUPERS, 1, supers0 + 1, 300.0)),
+                        smooth=True,
+                        watch=((_CHARGE, 8), (hp, 10), *_SHOTS, (_FRAME, 6)),
+                        reward=((hp, 20, 2, 20.0), (hp, 20, 1, 40.0), (hp, 1, 0, 60.0), (*prize[0], 150.0)),
                     )
                     try:
                         play_climb(cap, (take,), label=f"{label}_super")
-                        if int(cap.state.selected_item) != 0:
-                            hold(cap, 1, "Y", reason=f"{label}_unsel_m")
                     except TimeoutError as exc:
-                        print(f"[{label}] super grab skipped ({exc})", flush=True)
+                        print(f"[{label}] {'super' if want_super else 'energy'} grab skipped ({str(exc)[:80]})", flush=True)
                         env.em.set_state(snap_s)
                         env.data.update_ram()
                         del cap.actions[n_s:]
@@ -650,7 +751,7 @@ def play_caterpillar_to_elevator_searched(session: ControllerSession) -> SuperMe
 # 255 once health plus reserve is 50 or more (``ghz_to_red`` has the drop rule).
 # The one on the platform above (row 71) is out of the climb's line of fire.
 _CACATAC = 0xCFFF
-_SUPERS, _CHARGE, _FRAME = 0x09CA, 0x0CD0, 0x05B6
+_SUPERS, _CHARGE, _FRAME, _HEALTH = 0x09CA, 0x0CD0, 0x05B6, 0x09C2
 _SHOTS = ((0x0B64, 8), (0x0B66, 8), (0x0B68, 8))
 _CATERPILLAR_SHOOT_CHORDS = _CATERPILLAR_CHORDS_UPPER + ("U+X", "U+A+X", "R+X", "L+X", "R+A+X", "L+A+X", "D+X", "X")
 
@@ -710,15 +811,58 @@ _ELEVATOR_CONTROL_Y = 174
 
 
 def play_elevator_to_kihunter_bombed(session: ControllerSession) -> SuperMetroidState:
-    """Red Brinstar Elevator (0x962A -> 0x948C): bomb the ceiling door on arrival.
+    """Red Brinstar Elevator (0x962A -> 0x948C): open the ceiling door and climb out.
 
-    Jumps as the elevator returns control, lays the Power Bomb in mid-air and
-    searches the climb, so Samus rises into the door as the blast opens it.
+    With Wave Beam and Hi-Jump (late-game return, R175), fires a single UP+X Wave
+    shot through the r07 platform as the elevator stops (zero PB spent, ~300f).
+    Otherwise (early game, R46), lays a mid-air Power Bomb and climbs as it opens.
     """
-    from super_metroid.routes.skills.beam import BeamSpec, play_beam
+    from super_metroid.ram import read_wram_u16
+    from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
 
     label = "elevator_to_kihunter_bombed"
     require_room(session, ROOM_RED_BRINSTAR_ELEVATOR, label)
+    st_in = session.state
+    if (st_in.equipped_beams & 0x0001) and (st_in.equipped_items & 0x0100):
+        for _ in range(200):
+            if read_wram_u16(session.env, _ELEVATOR_STATUS) == 0 and session.state.samus_y <= 176:
+                break
+            hold(session, 1, *(("Y",) if session.state.selected_item else ()), reason=f"{label}_ride")
+        hold(session, 1, "LEFT", *(("Y",) if session.state.selected_item else ()), reason=f"{label}_step")
+        for _ in range(8):
+            if session.state.pose in (3, 4):
+                break
+            hold(session, 1, "UP", reason=f"{label}_aim")
+        hold(session, 1, "UP", "X", reason=f"{label}_wave_door")
+        st0 = session.state
+        wave_guide = (
+            (st0.samus_x, st0.samus_y), (96, 170), (72, 140), (70, 96), (95, 80), (128, 65), (128, 32),
+        )
+        wave_chords = _ELEVATOR_EXIT_CHORDS + ("L+A+B", "R+A+B", "U+A+X")
+        wave_spec = BeamSpec(
+            room=ROOM_RED_BRINSTAR_ELEVATOR,
+            guide=wave_guide,
+            chords=wave_chords,
+            goal="door",
+            goal_x=(90, 166),
+            goal_y=(0, 60),
+            chunk=2,
+            width=360,
+            per_cell=45,
+            tube=65.0,
+            speed_weight=6.0,
+            no_damage=True,
+            max_frames=100,
+            extra_frames=8,
+            max_drop=80,
+            miss_cost=15.0,
+            footing_quota=0.2,
+            watch=((_ELEVATOR_DOOR_CAP, 0x1000),),
+            reward=((_ELEVATOR_DOOR_CAP, 0x1000, 8, 80.0), (_ELEVATOR_DOOR_CAP, 0x1000, 0, 160.0)),
+            smooth=False,
+        )
+        return play_door_leg(session, (wave_spec,), ROOM_CRATERIA_KIHUNTER, label=f"{label}_wave", settle_frames=300, keep=8)
+
     for _ in range(200):
         if session.state.samus_y <= _ELEVATOR_CONTROL_Y:
             break
@@ -768,11 +912,21 @@ def play_elevator_to_kihunter_bombed(session: ControllerSession) -> SuperMetroid
     return wait_ordinary_room(session, ROOM_CRATERIA_KIHUNTER, settle_frames=300, label=label)
 
 
+def play_caterpillar_to_elevator_cacatac(session: ControllerSession) -> SuperMetroidState:
+    """R45 with the ledge Cacatac taken on the climb (``take_super=True``).
+
+    Charge Beam is in hand from Big Pink, so one charged shot (60 damage) kills the
+    60-HP Cacatac; at E+reserve >= 50 its drop is a Super 254 times in 255.
+    """
+    return play_caterpillar_to_elevator_searched(session, take_super=True)
+
+
 __all__ = [
     "ROOM_ALPHA_PB",
     "ROOM_CATERPILLAR",
     "play_alpha_pb_collect_and_return",
     "play_alpha_pb_return_fast",
+    "play_caterpillar_to_elevator_cacatac",
     "play_alpha_pb_to_caterpillar",
     "play_alpha_pb_to_caterpillar_search",
     "play_caterpillar_to_elevator",
@@ -783,3 +937,4 @@ __all__ = [
     "play_prkd_caterpillar_super_to_elevator",
     "play_prkd_kihunter_to_moat",
 ]
+

@@ -104,13 +104,8 @@ Tower door-slot fire. Product ur3→ur4 **59f** ×2 is unchanged. Successor
 Ice-pin `play_red_to_hellway` is the checkpoint climb to ordinary
 Hellway left-door **5846f** ×2. Compose Ice → Alpha PB is dual **20016f** ×2.
 
-```bash
-uv run python snes/super_metroid/scripts/probe/red_ice_climb.py --edge 4 \
-  --source snes/super_metroid/scratch/red_ice_p165_ripper3.state
-uv run python snes/super_metroid/scripts/probe/red_ice_climb.py --edge chain \
-  --source snes/super_metroid/scratch/bat_zero_settle_eq216_leave.state \
-  --phase-offsets 0
-```
+The skill is `routes/kpdr/red_tower/red_ice_climb.py`; its probe CLI was
+deleted 2026-12-16 (run it through `scripts/probe/kpdr.py` or a bank chain).
 
 **Human-only for product autopilot.** Red Tower Ice/WJ is not wired into
 `RoomAutopilot` — no route-specific checkpoint hardcode. Climb with
@@ -119,7 +114,6 @@ room policy may re-enter AP later; until then AP falls back to human and
 may only show a repertoire recovery hint.
 
 ```bash
-uv run python snes/super_metroid/scripts/probe/red_ice_climb.py --save
 uv run python snes/super_metroid/scripts/export/red_ice_route_plan.py
 ```
 

@@ -1,0 +1,866 @@
+{
+ "meta": {
+  "date": "16 Dec 2026",
+  "title": "Where v10 still loses 1:40",
+  "label": "v10 pass 1",
+  "base_label": "v9 pass 1",
+  "short": "v10",
+  "base_short": "v9",
+  "intro": "<strong>v10 pass 1 runs 41:58.35 matched, 100.3s behind the record and 4.5s ahead of v9.</strong> We lead by 10.8s at R33 and give it back by Phantoon. Underneath the net: 143s lost in 96 visits, 43s won back in 39, and 67 visits at par. The largest single unlock is a zero-damage Worst Room (R115). It funds the Wasteland Kzan boost and speedball lines (R118, R126), about 11s together.",
+  "footer": "Matched interval: Ceres control to the first boarding pose at 60 fps. The published 40:22.010 timer starts before Ceres, and the internal 42:09.02 ledger runs 640 frames past boarding. Record room cuts come from video fades and its HUD values are estimates, so treat ±15f as a review band. v10 pass 1 is proved from power-on (0 loads, 0 RAM writes, 0 deaths, no detours) and passes the independent vanilla ROM audit (snapshot eb02fba8…). Each visit has one cause; several causes can share a room. The chart shows the whole route regardless of filters."
+ },
+ "families": [
+  {
+   "key": "trick",
+   "title": "Missing techniques",
+   "summary": "The record uses moves we have not built: the Kzan morph boost and early PB in Wasteland, speedball tunnels on the way back, a clean pirate climb in Worst Room, the Everest crab hspark, the Kronic boost and a tighter Baby skip. Seven of the ten are in Lower Norfair or Maridia.",
+   "next": "Built since this report: R115 at zero damage (990f) and the R118 Kzan boost (1165f from a healthy entry). Both work room by room, but the re-chains lost them again to economy swings downstream (see the economy card). Still to build: the R126 speedball, which needs a scripted blue run and mockball."
+  },
+  {
+   "key": "economy",
+   "title": "Ammo and energy economy",
+   "summary": "We arrive poorer and pay inside the room: farms (R66, R100), missile door shots and stops (R80, R93, R95), a safe line at low health (R44), the eye door without a Super (R52) and the Red Fish refill (R173). The record carries 12–20 missiles through Norfair; we carry 0–2.",
+   "next": "Take R39 without damage and keep the R38/R45 drops, then rebuild R44–R100 and price every change through Ridley. Re-chains from new Ridley exits lose about 700f to this: R130 damage, a Kraid kill with few Super drops, then Everest's low-HP branch and a slow Botwoon. Fix R130 at zero damage first."
+  },
+  {
+   "key": "fight",
+   "title": "Boss fights",
+   "summary": "Phantoon, Attic, Ridley, Botwoon and Draygon. Each is entered with less energy, fewer missiles or fewer Supers than the record, so the fight skills pick safer cycles. Draygon and Botwoon alone are 12.2s.",
+   "next": "Enter Phantoon at E≥77, time Botwoon's emergence windows, and feed Draygon with missiles so it leaves S≥3."
+  },
+  {
+   "key": "move",
+   "title": "Movement lines",
+   "summary": "Same route and stock, slower line: 60 rooms at 17–126f each. Pass 2 already found faster R57, R59, R99, R101, R106, R110, R145, R156 and R157 (about −400f), but none is chained.",
+   "next": "Chain the found rows, then guide searches with the record's path on the 20 largest."
+  },
+  {
+   "key": "door",
+   "title": "Doors and elevators",
+   "summary": "Hatch shots and elevator handoffs. Small.",
+   "next": "Fire the Flyway hatch on the drop."
+  },
+  {
+   "key": "lead",
+   "title": "Leads to protect",
+   "summary": "Rooms where the bot beats the record: wall-kick Climb and Alcatraz, Double Chamber, Spiky Platforms, the Metroid rooms, Mother Brain and the escape. Three leads (R31, R39, R121) are bought with energy or stock that later rooms pay back.",
+   "next": "Keep these exact on every re-chain. Trade R31 and R39 back for health only when the downstream chain proves it."
+  },
+  {
+   "key": "par",
+   "title": "At par (±15f)",
+   "summary": "Inside the review band of the video cuts. Nothing to chase.",
+   "next": "Watch for regressions only."
+  }
+ ],
+ "notes": {
+  "1": [
+   "par",
+   "Elevator run-off into the right door matches the record. Keep it."
+  ],
+  "2": [
+   "par",
+   "Falling tiles at full speed. Keep the carry into Magnet Stairs."
+  ],
+  "3": [
+   "par",
+   "Magnet stairs descent at par. No change needed."
+  ],
+  "4": [
+   "par",
+   "Sprint through the scientists at par."
+  ],
+  "5": [
+   "par",
+   "Long load into Ridley at par."
+  ],
+  "6": [
+   "par",
+   "Ceres Ridley: both leave E24 after the same fixed fight."
+  ],
+  "7": [
+   "par",
+   "Return sprint at par."
+  ],
+  "8": [
+   "par",
+   "Return sprint at par."
+  ],
+  "9": [
+   "lead",
+   "Return wall kicks beat the record by 25f without a hit. Protect them."
+  ],
+  "10": [
+   "par",
+   "Falling tiles return at par."
+  ],
+  "11": [
+   "par",
+   "Escape and cutscene into Landing Site at par."
+  ],
+  "12": [
+   "par",
+   "First control on Landing Site: 13f behind, inside the review band."
+  ],
+  "13": [
+   "lead",
+   "Parlor descent beats the record by 43f. Protect it with the Climb entry."
+  ],
+  "14": [
+   "par",
+   "Moonfall into Climb at par."
+  ],
+  "15": [
+   "par",
+   "Pit line into the elevator at par."
+  ],
+  "16": [
+   "par",
+   "Elevator ride at par."
+  ],
+  "17": [
+   "lead",
+   "Morph pickup and low-passage exit lead by 43f."
+  ],
+  "18": [
+   "lead",
+   "Southbound drop leads by 39f."
+  ],
+  "19": [
+   "lead",
+   "Five missiles collected 16f faster."
+  ],
+  "20": [
+   "lead",
+   "Construction Zone return at M5 leads by 25f."
+  ],
+  "21": [
+   "par",
+   "Westbound roll at par."
+  ],
+  "22": [
+   "par",
+   "Elevator press and Pit entry at par."
+  ],
+  "23": [
+   "move",
+   "Pit Room is 89f slower with the same stock and no stops. The record jumps the pirates on a different line. R23–R25 together still lead by 135f, so test the record's line only if it keeps the Climb entry."
+  ],
+  "24": [
+   "lead",
+   "Wall-kick Climb beats the record by 132f. Protect it; it pays for R23."
+  ],
+  "25": [
+   "lead",
+   "Climb to Flyway carry leads by 92f."
+  ],
+  "26": [
+   "door",
+   "Flyway red hatch: both spend five missiles. Our first shot is later. Fire on the drop and recheck the Bomb Torizo load."
+  ],
+  "27": [
+   "par",
+   "Bomb Torizo: same fight, both recover M5."
+  ],
+  "28": [
+   "par",
+   "Westbound sprint to Parlor at par."
+  ],
+  "29": [
+   "lead",
+   "Alcatraz wall jumps and bomb passage lead by 108f."
+  ],
+  "30": [
+   "lead",
+   "First tank pickup line leads by 64f. Both leave E199."
+  ],
+  "31": [
+   "lead",
+   "Leads by 60f but buys it with 60 HP (TAS damage boosts); the record takes none. A clean 753f descent exists. It pays only once R39–R53 run the healthy lines."
+  ],
+  "32": [
+   "lead",
+   "Lower Mushrooms leads by 31f."
+  ],
+  "33": [
+   "par",
+   "Elevator to Green Brinstar at par. The run's best lead (−10.8s) is here."
+  ],
+  "34": [
+   "par",
+   "Pink door with five missiles at par. The p3 run-up through the hatch is 27f faster (not in this tape)."
+  ],
+  "35": [
+   "trick",
+   "Early Supers 92f slower. The p3 airborne mockball and grounded climb ran 1,123f (−76f) with the same stock. It is banked but not chained here."
+  ],
+  "36": [
+   "move",
+   "Main Shaft return spends the Super at the gate 24f later than the record."
+  ],
+  "37": [
+   "par",
+   "Dachora at par. The record takes 10 damage here; we take none."
+  ],
+  "38": [
+   "par",
+   "Big Pink at par. The record keeps two more missiles (M7 vs M5)."
+  ],
+  "39": [
+   "lead",
+   "Leads by 105f by running through two Geemers and a Sidehopper: −40 HP and no drops (record leaves E189 M9). The 0-damage line (926f, E129) unlocks R44 and Phantoon: −105f net through R53 in a read-only chain."
+  ],
+  "40": [
+   "move",
+   "Noob Bridge 47f slower. Both gain one Super. Race the pickup line against the sprint through R45."
+  ],
+  "41": [
+   "par",
+   "Suitless wall kicks at par."
+  ],
+  "42": [
+   "move",
+   "Hellway: both lose 32 HP. 20f in knockback direction and the final run."
+  ],
+  "43": [
+   "par",
+   "Drop to Alpha at par."
+  ],
+  "44": [
+   "economy",
+   "Alpha PB 188f slower because we avoid the contact line at E57. The record spends 20 HP. Our contact line exists (814f, −197f) but needs E≥77 so Phantoon is not entered low. Enter healthier from R31/R39."
+  ],
+  "45": [
+   "lead",
+   "Caterpillar climb leads by 19f. The record also takes two Supers here (S3→5). Our ledge-Cacatac grab costs 67f and stays off until the Super eye is used."
+  ],
+  "46": [
+   "par",
+   "Elevator and ceiling PB at par."
+  ],
+  "47": [
+   "lead",
+   "Kihunter crossing leads by 25f. We keep one more PB."
+  ],
+  "48": [
+   "par",
+   "Moat CWJ and missile at par."
+  ],
+  "49": [
+   "par",
+   "West Ocean at par."
+  ],
+  "50": [
+   "par",
+   "Unpowered entrance at par."
+  ],
+  "51": [
+   "lead",
+   "Main Shaft descent leads by 39f but spends a Super and a PB the record saves for the eye door."
+  ],
+  "52": [
+   "economy",
+   "Basement eye door 213f slower: three missiles and a PB against the record's one Super. With S2 the Super eye is 594f vs 769f, but the Norfair doors then run short (p3s chain +702f by R101). Carry the record's missiles first."
+  ],
+  "53": [
+   "fight",
+   "Phantoon enters E57 M7 S1 vs E152 M13 S2. Low HP forces safe cycles. From E77 (R39 at 0 damage) it killed in 2,853f (−122f). Drop ranking sets the Norfair door budget (S≥4, PB≥3)."
+  ],
+  "54": [
+   "move",
+   "Basement return 65f slower through the hatch ascent. The pass-2 hatch guide found nothing; search R54+R55 together."
+  ],
+  "55": [
+   "move",
+   "Main Shaft west turn 57f slower. Test PB timing on the way to the Super room."
+  ],
+  "56": [
+   "economy",
+   "West Super pack: our safe pickup avoids the record's 30 damage. The contact line is worth 41f with the HP to spare."
+  ],
+  "57": [
+   "move",
+   "Main Shaft climb without Hi-Jump 78f slower. Pass 2 found 975–1,018f with arm pumps, but that exit cost Attic 458f. Search R57 and R58 together."
+  ],
+  "58": [
+   "fight",
+   "Attic 282f slower. The record lays a PB early and kills in a different order (exits S4). p3 cut 79f (1,074f). The rest is the Atomic kill order."
+  ],
+  "59": [
+   "move",
+   "West Ocean 126f slower. The p3 hill and one-bomb dip ran 860f (−167f) but costs R60 +18f and R61 +11f. Rank R59's door hits by carry speed."
+  ],
+  "60": [
+   "move",
+   "Pancakes and Wavers 38f slower. Part of R59's exit carry."
+  ],
+  "61": [
+   "par",
+   "Homing Geemer at par."
+  ],
+  "62": [
+   "move",
+   "Bowling Alley 37f slower. Both take 120 damage. Lead-in timing to the trigger."
+  ],
+  "63": [
+   "move",
+   "Gravity room 50f slower around a fixed pickup. Compare the exit jump."
+  ],
+  "64": [
+   "par",
+   "West Ocean return at par."
+  ],
+  "65": [
+   "move",
+   "Moat return 20f slower."
+  ],
+  "66": [
+   "economy",
+   "Crateria Kihunters 202f slower: we enter E20 and farm to E40. The record crosses directly at E50. Needs E≥45 out of Bowling, which needs a healthier Phantoon exit (E≥175)."
+  ],
+  "67": [
+   "par",
+   "Elevator at par."
+  ],
+  "68": [
+   "par",
+   "Caterpillar ascent at par."
+  ],
+  "69": [
+   "move",
+   "Hellway 41f slower. The agy airborne exit is −55f and also speeds R70."
+  ],
+  "70": [
+   "move",
+   "Red Tower 71f slower. The fixed moonfall shot ran 834–837f from the airborne Hellway entry; v9 lands from the ground entry."
+  ],
+  "71": [
+   "move",
+   "Skree Boost 59f slower with no stops. Test the boost and jump line."
+  ],
+  "72": [
+   "move",
+   "Below Spazer 38f slower with 73 still frames at the Super door."
+  ],
+  "73": [
+   "par",
+   "Spazer pickup at par."
+  ],
+  "74": [
+   "economy",
+   "Below Spazer return 86f slower: we pick up health (E34→53); the record crosses at E46 and grabs a Super. A healthier ocean return skips the stop."
+  ],
+  "75": [
+   "par",
+   "Tube tunnel at par."
+  ],
+  "76": [
+   "move",
+   "Maridia Tube PB 25f slower."
+  ],
+  "77": [
+   "par",
+   "Boyon gate at par."
+  ],
+  "78": [
+   "par",
+   "Warehouse entrance at par."
+  ],
+  "79": [
+   "economy",
+   "Business Center 63f slower. The long-Super door needs S≥4; we enter S5 M3 vs the record's M6 S6."
+  ],
+  "80": [
+   "economy",
+   "Hi-Jump tank room 283f slower with 525 still frames. Both take the tank outbound, but we spend three missiles on the Sova and wait. The record keeps M8. The PB Sova skip failed because the Sova respawns on R82's load. Track it from RAM."
+  ],
+  "81": [
+   "par",
+   "Hi-Jump Boots at par."
+  ],
+  "82": [
+   "economy",
+   "Tank room return 74f slower. The record uses a PB on the way through."
+  ],
+  "83": [
+   "par",
+   "Business Center at par."
+  ],
+  "84": [
+   "lead",
+   "Ice gate leads by 33f."
+  ],
+  "85": [
+   "move",
+   "Trippers 17f slower."
+  ],
+  "86": [
+   "lead",
+   "Ice Snake leads by 34f."
+  ],
+  "87": [
+   "par",
+   "Ice Beam pickup at par."
+  ],
+  "88": [
+   "par",
+   "Snake return at par."
+  ],
+  "89": [
+   "par",
+   "Trippers return at par."
+  ],
+  "90": [
+   "par",
+   "Ice gate return at par."
+  ],
+  "91": [
+   "move",
+   "Business Center to Cathedral Entrance 46f slower on a short run. Check the door approach."
+  ],
+  "92": [
+   "par",
+   "Cathedral Entrance at par. The record arrives with M14; we have M0."
+  ],
+  "93": [
+   "economy",
+   "Cathedral 110f slower: we arrive M0 S2 vs the record's M11, so the door costs a Super and time. Missiles from R38–R48 fix it."
+  ],
+  "94": [
+   "move",
+   "Rising Tide 67f slower and −24 HP (record −5). A clean climb saves both."
+  ],
+  "95": [
+   "economy",
+   "Bubble Mountain 188f slower: M0 S1 entry, PB pickup and 136 still frames. The record arrives M12. p3 ran 716f (−55f) and kept missiles."
+  ],
+  "96": [
+   "move",
+   "Bat Cave outbound 52f slower. No farm now."
+  ],
+  "97": [
+   "lead",
+   "Speed Booster Hall leads by 46f."
+  ],
+  "98": [
+   "move",
+   "Speed Booster pickup 19f slower."
+  ],
+  "99": [
+   "move",
+   "Hall return 42f slower. Pass 2 found 555–558f (−23f), not chained."
+  ],
+  "100": [
+   "economy",
+   "Bat Cave return 161f slower: we stock S8 PB3 from M0 (284 still frames). The record enters M8 and leaves M15. Arrive with missiles to skip the stop."
+  ],
+  "101": [
+   "move",
+   "Bubble Mountain 36f slower. Pass 2 found 330–347f."
+  ],
+  "102": [
+   "move",
+   "Single Chamber 57f slower with the same Super spend. Compare the line to Double Chamber."
+  ],
+  "103": [
+   "lead",
+   "Double Chamber 15-missile route leads by 239f. Protect it."
+  ],
+  "104": [
+   "move",
+   "Wave Beam room 40f slower around the pickup."
+  ],
+  "105": [
+   "move",
+   "Double Chamber return 92f slower. Pass 2 was neutral (535–592f). Copy the record's exit line."
+  ],
+  "106": [
+   "move",
+   "Single Chamber 37f slower. Pass 2 found 339f at offset 0."
+  ],
+  "107": [
+   "lead",
+   "Spiky Platforms Tunnel leads by 168f."
+  ],
+  "108": [
+   "move",
+   "Volcano Room 89f slower with equal stock. Not yet searched. Search the drop and lava run."
+  ],
+  "109": [
+   "trick",
+   "Kronic Boost 121f slower. The record also gets a PB drop (PB3→4). Search the boost line with drop lookahead."
+  ],
+  "110": [
+   "move",
+   "Lava Dive 46f slower. Pass 2 found 605f at offset 0, but offsets 3+ fall back (+615f). Make it robust first."
+  ],
+  "111": [
+   "door",
+   "Elevator 22f slower."
+  ],
+  "112": [
+   "move",
+   "Main Hall 39f slower."
+  ],
+  "113": [
+   "economy",
+   "Fast Pillars 71f slower. The 0-damage dash and fuse search (593–609f, PB+1) is in code; this tape keeps v9's 609f. The record leaves PB5."
+  ],
+  "114": [
+   "move",
+   "Pillar Room 23f slower. Both take about 70 damage."
+  ],
+  "115": [
+   "trick",
+   "Worst Room 112f slower and −50 HP. A Ninja Pirate hits the launch climb at (67,1130); from a richer entry the door leg also fails clean (−100 HP). The record spin-jumps the left pillars and drops the PB mid-climb with no hit. This gates R116–R118."
+  ],
+  "116": [
+   "move",
+   "Amphitheatre 74f slower at E64 vs E105."
+  ],
+  "117": [
+   "trick",
+   "Red Kihunter Shaft 359f slower although both lay two PBs. The record shoots the Kihunters on the way down (+20 HP and a Super from drops) and reaches the bottom passage in about 9s; our descent dodges them for about 15s, then waits longer in the bottom corridor (313 still frames). Search a shoot-on-the-move descent with drop lookahead."
+  ],
+  "118": [
+   "trick",
+   "Wasteland 332f slower, all of it in the Kzan shaft. The record drops onto the upper Kzan's spikes at E17 and takes the hit, and the reserve refill lands it at E67. The knockback carries it past both crushers to the bottom in about 150f. We ride both Kzans down and stand three times (90f, 150f, 60f), 510f in all. A wider search finds a 347f damage-boost line (−50 HP) from a healthy entry."
+  ],
+  "119": [
+   "lead",
+   "Metal Pirates echo clear leads by 55f (S10). Protect it."
+  ],
+  "120": [
+   "move",
+   "Plowerhouse 46f slower and −69 HP vs −30. Try the 357f sprint."
+  ],
+  "121": [
+   "lead",
+   "Farming room leads by 17f but leaves E161 S7 PB0 vs E211 S10 PB4. Ridley pays for it."
+  ],
+  "122": [
+   "fight",
+   "Ridley 189f slower. We enter E161 M2 S7 PB0 vs E211 M20 S10 PB4. Fewer Supers mean more cycles (lab best 5,062f echo). Arrive with missiles or farm R121 for Supers."
+  ],
+  "123": [
+   "lead",
+   "Farming return leads by 56f."
+  ],
+  "124": [
+   "move",
+   "Plowerhouse return 43f slower."
+  ],
+  "125": [
+   "move",
+   "Metal Pirates return 34f slower."
+  ],
+  "126": [
+   "trick",
+   "Wasteland return 325f slower. VOD: the record climbs and lays the PB about 2s sooner, then crosses both r09 tunnels as a blue speedball in about 2s. Speed Booster breaks the c61/c80 bomb blocks, so no bombs are laid. We bomb-crawl both (about 4.5s). A one-beam speedball leg (300f budget, goal: c80 broken) found no line. It needs a scripted blue run on the r11 floor and a mockball at the tunnel mouth."
+  ],
+  "127": [
+   "trick",
+   "Red Kihunter return 209f slower with 273 still frames. Shorten the bomb approach and the wall-kick setup."
+  ],
+  "128": [
+   "move",
+   "Fireflea 67f slower with no stops."
+  ],
+  "129": [
+   "move",
+   "Spring Ball room 23f slower."
+  ],
+  "130": [
+   "economy",
+   "Three Musketeers 144f slower. The record takes a damage boost from E164 (−106 HP). We enter E125 and take the slower line. Needs E≥155."
+  ],
+  "131": [
+   "move",
+   "Single Chamber return 115f slower with 91 still frames."
+  ],
+  "132": [
+   "move",
+   "Bubble Mountain return 76f slower with 100 still frames. The record picks up health and a Super."
+  ],
+  "133": [
+   "move",
+   "Farming room 17f slower."
+  ],
+  "134": [
+   "lead",
+   "Frog Speedway leads by 16f."
+  ],
+  "135": [
+   "par",
+   "Frog save room at par."
+  ],
+  "136": [
+   "par",
+   "Business Center at par."
+  ],
+  "137": [
+   "par",
+   "Warehouse Entrance at par."
+  ],
+  "138": [
+   "move",
+   "Warehouse Zeela 56f slower. The record also gains a Super."
+  ],
+  "139": [
+   "par",
+   "Warehouse Kihunters at par."
+  ],
+  "140": [
+   "par",
+   "Baby Kraid at par. The record ends S8 vs our S5."
+  ],
+  "141": [
+   "fight",
+   "Kraid eye door 52f slower. Both spend a Super."
+  ],
+  "142": [
+   "fight",
+   "Kraid 63f slower. We leave E103 M13 vs the record's E138 M7."
+  ],
+  "143": [
+   "move",
+   "Varia 27f slower around a fixed pickup."
+  ],
+  "144": [
+   "par",
+   "Kraid return at par."
+  ],
+  "145": [
+   "move",
+   "Eye door return 35f slower. A spike-boost door leg runs 315f (−19f), not chained."
+  ],
+  "146": [
+   "par",
+   "Baby Kraid return at par. Keeps S10."
+  ],
+  "147": [
+   "lead",
+   "Warehouse Kihunters return leads by 36f."
+  ],
+  "148": [
+   "par",
+   "Warehouse Zeela return at par."
+  ],
+  "149": [
+   "par",
+   "Warehouse Entrance return at par."
+  ],
+  "150": [
+   "par",
+   "Boyon gate return at par."
+  ],
+  "151": [
+   "door",
+   "Maridia Tube 28f slower."
+  ],
+  "152": [
+   "move",
+   "Main Street 67f slower."
+  ],
+  "153": [
+   "trick",
+   "Fish Tank 74f slower. We land on c12 before kicking; a direct midair kick from y≈175–190 could save 50–70f."
+  ],
+  "154": [
+   "move",
+   "Mt. Everest 27f slower. Arm pumps saved 7f in a probe."
+  ],
+  "155": [
+   "par",
+   "Crab Shaft at par."
+  ],
+  "156": [
+   "move",
+   "Aqueduct 82f slower. Pass 2 found 599f (−58f), not chained."
+  ],
+  "157": [
+   "move",
+   "Botwoon Hallway 46f slower. A fast-tail line runs 554f (−29f), not chained."
+  ],
+  "158": [
+   "fight",
+   "Botwoon 361f slower with 774 still frames. We enter E42 vs E75; the record front-loads Supers and leaves M19 E195. Time emergence and hit windows, then drop lookahead."
+  ],
+  "159": [
+   "lead",
+   "Botwoon tank room leads by 54f."
+  ],
+  "160": [
+   "par",
+   "Halfie Climb at par."
+  ],
+  "161": [
+   "par",
+   "Colosseum at par."
+  ],
+  "162": [
+   "par",
+   "Precious Room at par."
+  ],
+  "163": [
+   "fight",
+   "Draygon 369f slower. We spend two Supers (S3→1); the record spends 14 missiles and keeps S3. Missile-fed cycles that keep S≥3, E≥175 and Blue Suit also remove the R173 refill."
+  ],
+  "164": [
+   "lead",
+   "Precious Room return leads by 33f."
+  ],
+  "165": [
+   "move",
+   "Colosseum spark 23f slower. Both leave near E70."
+  ],
+  "166": [
+   "par",
+   "Halfie return at par."
+  ],
+  "167": [
+   "par",
+   "Tank room return at par (−12f vs v9)."
+  ],
+  "168": [
+   "par",
+   "Botwoon return at par."
+  ],
+  "169": [
+   "par",
+   "Hallway return at par."
+  ],
+  "170": [
+   "move",
+   "Aqueduct return 71f slower. The new line saved 35f vs v9."
+  ],
+  "171": [
+   "par",
+   "Crab Shaft return at par (−45f vs v9)."
+  ],
+  "172": [
+   "trick",
+   "Mt. Everest return 185f slower and −26 HP. Our diagonal spark is slower than the record's direct climb with no damage. Search the crab hspark from E66+."
+  ],
+  "173": [
+   "economy",
+   "Red Fish 179f slower: a pipe refill (E47→87, S1→3) so R178 can skip the ship (needs E≥65, S≥3). Keep S≥3 out of Draygon to drop it."
+  ],
+  "174": [
+   "move",
+   "Caterpillar 28f slower (−54f vs v9)."
+  ],
+  "175": [
+   "par",
+   "Elevator at par (−51f vs v9, saves a PB)."
+  ],
+  "176": [
+   "lead",
+   "Kihunter return leads by 20f (−98f vs v9)."
+  ],
+  "177": [
+   "par",
+   "Crateria Tube at par."
+  ],
+  "178": [
+   "move",
+   "Landing Site 42f slower and 34f slower than v9. The direct crossing came from a different R177 carry. Check the entry speed."
+  ],
+  "179": [
+   "move",
+   "Parlor return 64f slower with 51 still frames."
+  ],
+  "180": [
+   "move",
+   "Terminator 38f slower."
+  ],
+  "181": [
+   "move",
+   "Green Pirates 18f slower."
+  ],
+  "182": [
+   "move",
+   "Statues Hallway 17f slower (the door shot fix cut 14f)."
+  ],
+  "183": [
+   "lead",
+   "Statues leads by 137f."
+  ],
+  "184": [
+   "par",
+   "Tourian first room at par."
+  ],
+  "185": [
+   "lead",
+   "Metroid Room 1 leads by 238f. Protect it."
+  ],
+  "186": [
+   "fight",
+   "Metroid Room 2 23f slower."
+  ],
+  "187": [
+   "lead",
+   "Metroid Room 3 leads by 25f (35f slower than v9 on a different entry)."
+  ],
+  "188": [
+   "lead",
+   "Metroid Room 4 leads by 48f (56f slower than v9 on a different entry)."
+  ],
+  "189": [
+   "move",
+   "Hopper room 31f slower."
+  ],
+  "190": [
+   "par",
+   "Dust Torizo at par."
+  ],
+  "191": [
+   "trick",
+   "Baby skip 148f slower with 837 still frames. Separate the approach and wake from the camera waits."
+  ],
+  "192": [
+   "move",
+   "Seaweed 18f slower."
+  ],
+  "193": [
+   "fight",
+   "Eye door 28f slower."
+  ],
+  "194": [
+   "move",
+   "Rinka Shaft 39f slower."
+  ],
+  "195": [
+   "lead",
+   "Mother Brain leads by 109f (12-stance fight)."
+  ],
+  "196": [
+   "lead",
+   "Escape 1 leads by 27f."
+  ],
+  "197": [
+   "par",
+   "Escape 2 at par."
+  ],
+  "198": [
+   "lead",
+   "Escape 3 leads by 101f."
+  ],
+  "199": [
+   "lead",
+   "Escape 4 leads by 114f."
+  ],
+  "200": [
+   "lead",
+   "Climb escape leads by 16f."
+  ],
+  "201": [
+   "lead",
+   "Parlor escape leads by 69f."
+  ],
+  "202": [
+   "move",
+   "Boarding 51f slower. Check the approach to the ship pad."
+  ]
+ }
+}

@@ -303,16 +303,19 @@ def climb_to_ledge(session: ControllerSession) -> None:
     drift_to_bomb_wall(session)
 
 
-def bomb_gauntlet_wall(session: ControllerSession) -> None:
-    """Continuously roll and pulse bombs through Obstacle A."""
+def bomb_gauntlet_wall(session: ControllerSession, *, eastbound: bool = False) -> None:
+    """Roll and pulse bombs through Obstacle A in either direction."""
     ensure_morph(session)
-    for frame in range(BOMB_WALL_MAX_FRAMES):
+    direction = "RIGHT" if eastbound else "LEFT"
+    budget = 1400 if eastbound else BOMB_WALL_MAX_FRAMES
+    for frame in range(budget):
         st = session.state
         if not _in_landing(session):
             return
-        if int(st.samus_x) <= BOMB_WALL_EXIT_X and 580 <= int(st.samus_y) <= 740:
+        past_wall = int(st.samus_x) >= 657 if eastbound else int(st.samus_x) <= BOMB_WALL_EXIT_X
+        if past_wall and 580 <= int(st.samus_y) <= 740:
             return
-        buttons = ("LEFT", "X") if frame % BOMB_WALL_PULSE_PERIOD < 2 else ("LEFT",)
+        buttons = (direction, "X") if frame % BOMB_WALL_PULSE_PERIOD < 2 else (direction,)
         hold(session, 1, *buttons, reason="landing_bomb_wall_speed")
     raise TimeoutError(f"landing_to_gauntlet: bomb wall timed out {session.state}")
 

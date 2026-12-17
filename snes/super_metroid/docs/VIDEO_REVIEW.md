@@ -1,7 +1,7 @@
 # Video review pipeline
 
 Package `super_metroid.review`. It turns a Clean tape into segment timings, a
-ranked list of what looks bad, and video with a split sidebar and captions.
+ranked list of what looks bad, and video with a WR-paced info strip and captions.
 Everything is read-only against the ROM; none of it is a Clean proof (that
 stays `scripts/tools/audit_master_tape.py`).
 
@@ -52,7 +52,7 @@ open the sheet before changing a controller.
 
 ## Commentary
 
-The sidebar video draws captions from a JSON list anchored to ledger rows, so
+The video draws captions from a JSON list anchored to ledger rows, so
 notes survive upstream frame shifts:
 
 ```json
@@ -77,7 +77,7 @@ $R video $OLD --through-row 34 --commentary notes.json --out noted.mp4
 
 **Every `video` render starts at Ceres entry** (the first frame Ceres Station
 is on screen); excerpts come from `clips`, `compare` and `sheet`. Video time,
-in notes, `sheet --at` and the report, is seconds after that frame. The sidebar
+in notes, `sheet --at` and the report, is seconds after that frame. The strip
 clock is the speedrun clock from first Ceres control, about half a second
 later.
 
@@ -87,37 +87,35 @@ power-on and has no segment clock.
 `video` renders in `--workers N` processes (default 12; 1 = one emulator in
 order). The run is cut at the row-leave checkpoints `review trace` wrote, so
 trace first. Every frame is kept at 60 fps; the pieces are joined with the video
-copied and the audio encoded once. Composition, not emulation, was the cost
-(37 fps for one process with everything redrawn per frame; now about 150 fps):
-only the game, run clock, segment clock, room timer and pad are drawn per frame,
-and the rest is redrawn every `SLOW` (30) frames, so the bottom bar shows video
-time to the second and no frame number.
+copied and the audio encoded once (x264 CRF 22, AAC 128k). Only the game, run
+clock, room timer and input roll are drawn per frame; the rest of the strip is
+redrawn when a split, a room or a caption changes.
 
-## Sidebar
+## Strip
 
-Left: the game at 4x with captions below. Right, top to bottom:
+The frame is 1280x896: the game at 4x, then one 256 px strip, 20% of the frame
+(owner, 2026-12-16: info takes at most a quarter, no pad drawing, WR not 55:00).
+Top to bottom:
 
-- run clock (stops at the Ship) and segment clock since the last split;
-- all 23 splits: time, segment (gold when it beats the target), the 55:00
-  target segment, segment and total differences, and the total against the
-  baseline tape when one is given;
-- the last split: segment time, segment difference and total difference;
-- current room timer against the baseline's same visit (red once over) and the
-  last room;
-- the controller.
+- run clock (stops at the Ship, gold once there);
+- pace against the PRKD world record at this room's entry (`WR -10.7s`), and
+  against the `--base` tape's same row when one is given;
+- the room, its live timer (red once over the WR's time in it) and the WR's
+  time; the last room and its difference to the WR;
+- eight splits around the current one: our time and the difference to the WR
+  where that split's room is left; splits still ahead show the WR's time dimmed;
+- the input roll: one lane per button (d-pad, Y B X A in Super Famicom colours,
+  L R, Select Start). Rows scroll down: the next 16 frames' presses are dimmed
+  above the white now line and the last 2 s of held buttons run below it, so a
+  hold reads as a bar and a tap as a dot;
+- captions when given, and the `CLEAN 0L/0W/0D` badge when the tape's proof
+  shows no loads, RAM writes or deaths.
 
-Under the game, an info bar: the split in progress (n/23) with its segment time
-against the 55:00 target, the last split's lead over 55:00 and the baseline, a
-progress bar with all 23 split ticks, the ledger row and its name, a
-`CLEAN 0L/0W/0D` badge when the tape's proof shows no loads, RAM writes or
-deaths, position and room id. HP, ammo and items are not repeated: the game's own
-HUD shows them. Captions replace the top of the bar while they show.
-
-The 55:00 target is the 56:28.88 reference run's segments scaled by
-55:00 / 56:28.88 (`report.target_segments`): there is no 55:00 run with splits.
-† marks a split reached from another split than the reference's (early Ice:
-read Ice, First Power Bomb and Ridley together). The total difference adds up
-the targets of the splits reached so far, so it ends as our time less 55:00.
+HP, ammo and items are not repeated: the game's own HUD shows them. WR times
+come from `docs/routes/PRKD_WR_ROOMS.csv` (row windows in the ShinyZeni VOD at
+60 fps, frame 275 = Ceres control), matched on row number and room id; a tape
+on another route gets no WR figures. `report` still writes "Segments against
+55:00". `compare` puts two 3x games side by side with a roll on each outer edge.
 
 ---
 
@@ -203,7 +201,7 @@ $VT ab-test --vod dbDYK6db_uo --rows 139,162 --width 96 --chunk 6 --jobs 8
 Downloading more VODs is **not** needed for Samus localization (emulator ground truth already gives 2.5 px median across all 202 rooms), but **is** high-leverage for **two specific goals**:
 
 1. **Variance, RNG envelopes, and best-of-N reference selection (10–20 VODs — highest ROI)**:
-   - Run lightweight ticker OCR (`scripts/tools/zeni_ocr/`) across 10–20 VODs first (minutes, not hours) to build a 20-run per-room time distribution (`min`, `p25`, `median`, `std`) extending `docs/research/zeni_room_times.md`.
+   - Run lightweight ticker OCR (the deleted `scripts/tools/zeni_ocr/`, in git history) across 10–20 VODs first (minutes, not hours) to build a 20-run per-room time distribution (`min`, `p25`, `median`, `std`) extending `docs/research/zeni_room_times.md`.
    - Separate **low-variance deterministic movement rooms** (high-confidence bot targets) from **high-variance enemy/boss RNG rooms** (targets for cue-gated fallbacks).
    - Run `vod_trace` only on the **fastest 1–2 clips per focus room** plus **1–2 recovery/backup clips** where Zeni misses a trick (gives our bot both the optimal line and a proven backup line without tracing 20 full 45-minute videos).
 2. **Button-classifier (IDM) domain adaptation (3–5 diverse VODs)**:

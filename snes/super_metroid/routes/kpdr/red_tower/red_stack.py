@@ -1088,14 +1088,17 @@ def _r70_start_moonfall(session: ControllerSession, label: str) -> bool:
         st = session.state
         if st.samus_y > 152:
             return False
-        if st.samus_x <= 156 and read_room_tile_type(env, 10, 7) == 0:
-            break
-        if st.samus_x <= 152:
+        # Stop the run by x<=156 whether or not c7 is open yet: from full speed
+        # Samus slides ~8px, and the moonwalk below needs her braked at x>=145.
+        if st.samus_x <= 156:
             break
         btns = ["LEFT", "B"]
         if st.facing_left and st.samus_x <= 208:
             btns.append("L")
-            if f % 2 == 0:
+            # Spazer re-fires only every ~16f, and a down-left shot from the run
+            # lands ~60px ahead: fire from x<=182 so the first shot hits c7..8.
+            # Firing from x~205 hits the c9 lip, and the next shot (x~158) overshoots.
+            if st.samus_x <= 182 and f % 2 == 0:
                 btns.append("X")
         hold(session, 1, *btns, reason=f"{label}_r10_run")
     for f in range(22):

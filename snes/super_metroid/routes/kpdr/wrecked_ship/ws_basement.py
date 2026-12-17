@@ -451,7 +451,7 @@ def play_ws_basement_fast_entry(
 
     tunnel_watch, tunnel_open = _blocks(80, ((66, 12),), 160.0)
     pb0 = int(state.power_bombs)
-    if pb0 >= 2:
+    if pb0 >= 1:
         # Pre-select Power Bomb while moving right (0 extra frames), lay 1 early PB at x=815..875.
         for i in range(8):
             if int(session.state.selected_item) == _WEAPON_PB:
@@ -583,12 +583,11 @@ def play_ws_basement_fast_entry(
     else:
         raise TimeoutError(f"{label}: Gadora did not open within budget")
 
-    # Pick a legal blue-shell shot offset (0..23f) that lands Phantoon Fast-R1 (60f)
-    # and scores cleanly through a 2-round kill with S>=4, PB=5, E>=95, M>=7.
+    # Roll rule: take the earliest legal blue-shell exit; wait only when a later
+    # exit opens Phantoon's first eye window ($0FE8) sooner (minimising exit + wait).
     live_snap = env.em.get_state()
     if state_backend(live_snap) == "snes9x":
         from retro_harness.fastcore.pool import get_pool
-        from super_metroid.combat.phantoon import scout_phantoon_fast_entry
         from super_metroid.dev.common import SearchEnvFactory, rollout_jobs
 
         n_jobs = rollout_jobs("snes9x", 0)
@@ -596,74 +595,43 @@ def play_ws_basement_fast_entry(
         pool_key = ("snes9x", True, resolved_rom) if resolved_rom else ("snes9x", True)
         factory = SearchEnvFactory("snes9x", skip_dsp=True, **({"rom_path": resolved_rom} if resolved_rom else {}))
         pool, owned = get_pool(pool_key, n_jobs, factory)
-        best_choice: tuple[tuple[int, int], int, list[int]] | None = None
-        fast_cands: list[tuple[int, int, list[int], bytes, int]] = []
+        earliest: tuple[int, int, int, list[int]] | None = None
+        best_choice: tuple[tuple[int, int, int], int, int, int, list[int]] | None = None
         try:
             results = pool.map(
                 _blue_shell_worker,
                 [(live_snap, off, slot) for off in range(72)],
                 chunksize=2,
             )
-            seen_rng: set[int] = set()
-            for off, ok, seq, r1_wait, entry_snap, entry_rng in sorted(results, key=lambda r: (r[3], len(r[2]), r[0])):
+            for off, ok, seq, r1_wait, _entry_snap, _entry_rng in results:
                 if not ok:
                     continue
-                rank = (r1_wait, len(seq))
+                n_f = len(seq)
+                if earliest is None or (n_f, off) < (earliest[0], earliest[1]):
+                    earliest = (n_f, off, r1_wait, seq)
+                rank = (n_f + r1_wait, n_f, off)
                 if best_choice is None or rank < best_choice[0]:
-                    best_choice = (rank, off, seq)
-                if r1_wait == 60 and entry_rng not in seen_rng:
-                    seen_rng.add(entry_rng)
-                    fast_cands.append((len(seq), off, seq, entry_snap, entry_rng))
+                    best_choice = (rank, off, n_f, r1_wait, seq)
         finally:
             if owned:
                 pool.terminate()
                 pool.join()
-        chosen_msg = ""
-        if fast_cands:
-            best_scout: tuple[tuple, int, list[int], str] | None = None
-            def _eval_scout(cand_list: list, mf: int) -> bool:
-                nonlocal best_scout
-                for n_f, off, seq, entry_snap, _erng in cand_list:
-                    hit = scout_phantoon_fast_entry(entry_snap, max_frames=mf, width=160, rom_path=resolved_rom)
-                    if hit is None:
-                        continue
-                    kf, ds = hit
-                    core_ok = ds[0] >= 4 and ds[1] >= 3 and ds[3] >= 5
-                    meets = core_ok and ds[2] >= 140
-                    ideal = meets and kf <= 1_440
-                    s_rank = (
-                        int(meets),
-                        int(core_ok),
-                        int(ds[1] >= 4),
-                        int(ds[0] >= 4),
-                        int(ds[1] >= 3),
-                        int(ds[3] >= 5),
-                        int(ds[2] >= 140),
-                        -(n_f + kf),
-                        ds[2],
-                        ds[0],
-                    )
-                    msg = (
-                        f"[{label}] blue-shell off={off} ({n_f}f) -> Phantoon R1 wait=60f, "
-                        f"kill@{kf}f drops(S={ds[0]} PB={ds[1]} E~={ds[2]} M~={ds[3]})"
-                    )
-                    if best_scout is None or s_rank > best_scout[0]:
-                        best_scout = (s_rank, off, seq, msg)
-                    if ideal:
-                        return True
-                return best_scout is not None and bool(best_scout[0][0])
-
-            if not _eval_scout(fast_cands[:3], 1_460):
-                _eval_scout(fast_cands[:2], 1_760)
-            if best_scout is not None:
-                _, off, seq, chosen_msg = best_scout
-                best_choice = ((60, len(seq)), off, seq)
-        if best_choice is not None:
-            (r1_wait, n_f), off, seq = best_choice
-            print(
-                chosen_msg or f"[{label}] blue-shell off={off} ({n_f}f) -> Phantoon R1 wait={r1_wait}f",
-                flush=True,
-            )
+        if best_choice is not None and earliest is not None:
+            _, off, n_f, r1_wait, seq = best_choice
+            e_nf, e_off, e_wait, _ = earliest
+            wait_f = n_f - e_nf
+            save_f = (e_nf + e_wait) - (n_f + r1_wait)
+            if wait_f > 0 and save_f > 0:
+                print(
+                    f"[{label}] ROLL WAIT +{wait_f}f (off {e_off}->{off}, door {n_f}f): "
+                    f"Phantoon R1 wait {e_wait}f->{r1_wait}f (saves {save_f}f)",
+                    flush=True,
+                )
+            else:
+                print(
+                    f"[{label}] blue-shell earliest off={off} ({n_f}f) -> Phantoon R1 wait={r1_wait}f",
+                    flush=True,
+                )
             arr = ((np.asarray(seq)[:, None] >> np.arange(12)) & 1).astype(np.int8)
             for row in arr:
                 session.step(row, f"{label}_door")

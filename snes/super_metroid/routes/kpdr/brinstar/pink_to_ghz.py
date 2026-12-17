@@ -612,11 +612,6 @@ def play_dachora_entry_charge_fast(
     raise TimeoutError(f"{label}: green GHZ door did not open at ({session.state.samus_x},{session.state.samus_y})")
 
 
-def play_dachora_entry_missile_charge_to_ghz(session: ControllerSession) -> SuperMetroidState:
-    """Collect the lower Missile pack and Charge Beam on the way to Green Hill Zone."""
-    return play_dachora_entry_charge_to_ghz(session, take_missile=True)
-
-
 def play_dachora_entry_missile_charge_fast(session: ControllerSession) -> SuperMetroidState:
     """Fast Big Pink lower Missile + Charge Beam to Green Hill Zone (PRKD v2)."""
     return play_dachora_entry_charge_fast(session, take_missile=True)

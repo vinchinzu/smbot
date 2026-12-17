@@ -8,7 +8,10 @@ from pathlib import Path
 import sys
 from typing import Sequence
 
+from retro_harness.headed import add_headed_flag, attach_headed
+from super_metroid.dev.common import make_maprando_env
 from super_metroid.maprando.runner import run_blind_maprando
+from super_metroid.maprando.tape import RouteTape
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -17,6 +20,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run the blind Map Rando exploration solver on a live Super Metroid Map Rando ROM.",
     )
     parser.add_argument("--rom", required=True, type=Path, help="Path to the Map Rando .sfc ROM.")
+    tape_mode = parser.add_mutually_exclusive_group()
+    tape_mode.add_argument("--record", type=Path, help="Create a power-on route tape and bank each completed step.")
+    tape_mode.add_argument("--resume", type=Path, help="Replay a banked prefix and continue to the total --steps limit.")
+    tape_mode.add_argument("--replay", type=Path, help="Verify a banked tape from power-on using only its inputs.")
+    add_headed_flag(parser, help="Show --replay at 2x by default. Use [ and ] to change speed.")
     parser.add_argument(
         "--state",
         default=None,
@@ -60,6 +68,29 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    if args.state is not None and (args.record or args.resume or args.replay):
+        parser.error("Tape modes require power-on. Remove --state.")
+    if args.headed and args.replay is None:
+        parser.error("--headed requires --replay")
+    if args.replay is not None:
+        tape = RouteTape(args.replay, args.rom)
+        tape.load()
+        env = make_maprando_env(args.rom, skip_dsp=True, render=args.headed)
+        viewer = None
+        try:
+            if args.headed:
+                if hasattr(env, "enable_video"):
+                    env.enable_video()
+                viewer = attach_headed(env, title="Map Rando replay", scale=2, speed=2.0)
+            tape.replay(env)
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            if viewer is not None:
+                viewer.quit()
+            env.close()
+        print(f"[maprando] replay verified {len(tape.frames)} frames at {len(tape.boundaries)} boundaries")
+        return 0
     log_fn = None if args.json else (lambda line: print(line, flush=True))
 
     report = run_blind_maprando(
@@ -72,6 +103,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_seconds=args.max_seconds,
         save_graph_path=args.save_graph,
         progress_file=args.progress_file,
+        tape_path=args.resume or args.record,
+        resume=args.resume is not None,
         log=log_fn,
     )
 

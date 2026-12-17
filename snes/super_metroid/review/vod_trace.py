@@ -342,6 +342,7 @@ class VodSource:
     config: dict[str, Any]
     _buttons_cache: np.ndarray | None = None
     _splits_cache: list[dict[str, Any]] | None = None
+    _aligned_splits: dict[int, dict[str, Any]] | None = None
 
     def load_splits(self) -> list[dict[str, Any]]:
         if self._splits_cache is not None:
@@ -373,10 +374,26 @@ class VodSource:
             return out
         raise ValueError(f"Unsupported splits_mode: {mode}")
 
+    def aligned_splits(self) -> dict[int, dict[str, Any]]:
+        """Map project rows to VOD visits, allowing omissions and extra visits."""
+        if self._aligned_splits is None:
+            aligned = {}
+            explicit = self.config.get("room_alignment") == "prkd_row"
+            for sp in self.load_splits():
+                row = sp.get("prkd_row") if explicit else int(sp["leg_index"]) + 1
+                if row is None:
+                    continue
+                if row < 1 or row in aligned:
+                    raise ValueError(f"Invalid or duplicate PRKD row {row} in {self.video_id}")
+                aligned[row] = sp
+            self._aligned_splits = aligned
+        return self._aligned_splits
+
     def room_window_frames(self, row_num: int) -> tuple[int, int]:
-        """Return ``(enter_frame, exit_frame)`` for 1-indexed PRKD row ``row_num``."""
-        splits = self.load_splits()
-        sp = splits[row_num - 1]
+        """Return the video frame window aligned with a 1-indexed PRKD row."""
+        sp = self.aligned_splits().get(row_num)
+        if sp is None:
+            raise ValueError(f"PRKD row {row_num} has no aligned visit in {self.video_id}")
         return int(sp["vod_enter_frame"]), int(sp["vod_exit_frame"])
 
     def extract_game_clip(
@@ -474,11 +491,15 @@ class VodSource:
 def load_vod_source(vod_id: str) -> VodSource:
     """Load a downloaded VOD by ID (or path to a custom vod_manifest.json)."""
     p = Path(vod_id)
+    if p.name == vod_id and p.suffix != ".json":
+        p = YT_REF_DIR / vod_id / "vod_manifest.json"
     if p.is_file() and p.suffix == ".json":
         cfg = json.loads(p.read_text())
         vid_path = (p.parent / cfg["video_rel"]).resolve()
+        if not vid_path.is_file():
+            raise FileNotFoundError(f"VOD video not found: {vid_path}")
         return VodSource(
-            video_id=cfg.get("video_id", p.stem),
+            video_id=cfg.get("video_id", p.parent.name),
             label=cfg.get("label", p.stem),
             video_path=vid_path,
             fps=float(cfg.get("fps", 60.0)),
@@ -1238,11 +1259,12 @@ def trace_vod_room(
     save_plot: bool = True,
 ) -> dict[str, Any]:
     """Trace one PRKD room in a VOD and compare path, distance, pose & buttons vs our bot."""
-    ref = build_our_room_reference(row_num, stem=our_stem, state_dir=state_dir)
     ent_f, ex_f = vod.room_window_frames(row_num)
+    ref = build_our_room_reference(row_num, stem=our_stem, state_dir=state_dir)
 
     # Decode with small padding so active-gameplay trimmer catches exact room boundaries
-    pad = 90 if vod.config.get("splits_mode") == "prkd_route_json" else 20
+    default_pad = 90 if vod.config.get("splits_mode") == "prkd_route_json" else 20
+    pad = int(vod.config.get("clip_padding_frames", default_pad))
     frames_raw, f0_abs = vod.extract_game_clip(ent_f, ex_f, pad_before=pad, pad_after=pad)
     a0, a1 = _trim_active_gameplay(frames_raw)
     frames = frames_raw[a0:a1]
@@ -1375,8 +1397,11 @@ def calibrate_vod_button_offset(
     per_row: list[dict[str, Any]] = []
 
     for rn in sample_rows:
+        if rn not in vod.aligned_splits():
+            continue
         ent_f, ex_f = vod.room_window_frames(rn)
-        pad = 90 if vod.config.get("splits_mode") == "prkd_route_json" else 15
+        default_pad = 90 if vod.config.get("splits_mode") == "prkd_route_json" else 15
+        pad = int(vod.config.get("clip_padding_frames", default_pad))
         frames_raw, f0_abs = vod.extract_game_clip(ent_f, ex_f, pad_before=pad, pad_after=pad)
         a0, a1 = _trim_active_gameplay(frames_raw)
         frames = frames_raw[a0:a1]
@@ -1786,7 +1811,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--max-lag", type=int, default=15)
     p.add_argument("--out", type=Path, default=None)
 
-    p = sub.add_parser("trace", help="trace & compare focus rooms on a downloaded Zeni VOD")
+    p = sub.add_parser("trace", help="trace & compare focus rooms on a downloaded reference VOD")
     p.add_argument("--vod", default="dbDYK6db_uo", help="VOD id or manifest JSON")
     p.add_argument("--stem", type=Path, default=DEFAULT_PRKD_STEM)
     p.add_argument("--state-dir", type=Path, default=DEFAULT_STATE_DIR)
@@ -1875,9 +1900,12 @@ def main(argv: list[str] | None = None) -> int:
             pool = focus_rep["focus_rooms"]
             if args.category:
                 pool = [r for r in pool if r["category"] == args.category]
-            target_rows = [int(r["row"]) for r in pool[: args.top]]
+            aligned = vod.aligned_splits()
+            target_rows = [int(r["row"]) for r in pool if int(r["row"]) in aligned][: args.top]
 
-        if args.button_offset is None:
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+
+        if args.button_offset is None and vod.config.get("button_mode", "none") != "none":
             cal = calibrate_vod_button_offset(vod, clf)
             btn_offset = int(cal.get("best_lag", 0))
             print(
@@ -1890,7 +1918,7 @@ def main(argv: list[str] | None = None) -> int:
                 json.dumps(cal, indent=2) + "\n"
             )
         else:
-            btn_offset = int(args.button_offset)
+            btn_offset = int(args.button_offset or 0)
 
         summaries: list[dict[str, Any]] = []
         for rn in target_rows:
@@ -1908,7 +1936,7 @@ def main(argv: list[str] | None = None) -> int:
                 summaries.append(res)
                 print(
                     f"  R{rn:03d} {res['room_name']:28s} ours={res['ours_play_f']:4d}f "
-                    f"zeni={res['zeni_play_f']:4d}f diff={res['diff_play_f']:+5d}f "
+                    f"vod={res['zeni_play_f']:4d}f diff={res['diff_play_f']:+5d}f "
                     f"dist={res['ours_dist_px']:5.0f}/{res['zeni_dist_px']:5.0f}px "
                     f"div={res['spatial_divergence']['mean_px']:4.1f}px "
                     f"cam_hits={res['camera_tracking']['mosaic_hits']:2d} "
@@ -1938,7 +1966,7 @@ def main(argv: list[str] | None = None) -> int:
             "",
             f"- **Traced rooms:** {len(summaries)} (button offset `{btn_offset:+d}f`)",
             "",
-            "| Row | Room | Ours (f) | Zeni (f) | Diff (f) | Dist Ours/Zeni (px) | Spatial Div | Mosaic Hits | Diagnosis |",
+            "| Row | Room | Ours (f) | VOD (f) | Diff (f) | Distance Ours/VOD (px) | Spatial Div | Mosaic Hits | Diagnosis |",
             "|---:|---|---:|---:|---:|---|---:|---:|---|",
         ]
         for s in sorted(summaries, key=lambda r: -r["diff_play_f"]):
@@ -1952,7 +1980,7 @@ def main(argv: list[str] | None = None) -> int:
         md_path = args.out_dir / f"{vod.video_id}_bot_report.md"
         md_path.write_text("\n".join(md_lines) + "\n")
         print(f"[trace] done {len(summaries)} rooms in {time.time()-t0:.1f}s -> {summary_path} & {md_path}")
-        return 0
+        return 0 if summaries else 1
 
     if args.cmd == "ab-test":
         target_rows = [int(x.strip()) for x in args.rows.split(",") if x.strip()]

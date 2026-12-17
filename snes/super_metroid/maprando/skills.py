@@ -20,6 +20,7 @@ from retro_harness.actions import buttons, idle_action
 from super_metroid import plm, ram
 from super_metroid.combat.enemies.scan import enemies_from_ram
 from super_metroid.dev import common
+from super_metroid.rooms.pathfind import InventoryCaps
 from super_metroid.routes.controller_common import CROUCH_POSES, POSE_ELEVATOR, is_morph
 from super_metroid.routes.skills import beam
 
@@ -34,10 +35,16 @@ WEAPON_XRAY = 5
 ADDR_PROJECTILE_COUNT = 0x0CCE
 _ADDR_SAMUS_INPUT_HANDLER = 0x0A42
 _SAMUS_INPUT_NORMAL = 0xE695
+_SAMUS_INPUT_CARRIED = 0xE713
 _ADDR_MESSAGE_BOX_INDEX = 0x1C1F
 _ADDR_ROOM_KILL_TARGET = 0x0E52
+_ENEMY_ELEVATOR = 0xD73F
 
 _ROOM_LANDING_SITE = 0x91F8
+_ROOM_CRAB_HOLE = 0xD21C
+_ROOM_MAIN_STREET = 0xCFC9
+_ROOM_AQUEDUCT = 0xD5A7
+_ROOM_BOTWOON_ETANK = 0xD7E4
 _SHIP_POS_PX = (1152, 1088)
 _SHIP_DETECT_RADIUS_PX = 140.0
 
@@ -178,6 +185,7 @@ def _is_standing_pose(pose: int) -> bool:
 def _is_standing_at_rest(st: ram.SuperMetroidState) -> bool:
     return (
         int(st.vertical_direction) == 0
+        and int(st.movement_type) == 0
         and int(st.velocity_y) == 0
         and int(st.velocity_x) == 0
         and int(getattr(st, "momentum_x", 0)) == 0
@@ -613,13 +621,21 @@ def elevator_direction_for_node(room_model: Any, node_id: int) -> str | None:
     return "UP" if orient == "up" else ("DOWN" if orient == "down" else None)
 
 
-def _elevator_started(st: ram.SuperMetroidState, start_room_id: int, base_y: int) -> bool:
+def elevator_boarding_position(env: Any, door_px: tuple[int, int]) -> tuple[int, int]:
+    """Use the live platform when the door tile is below or above its boarding point."""
+    elevators = [enemy for enemy in enemies_from_ram(env.get_ram()) if enemy.enemy_id == _ENEMY_ELEVATOR]
+    if not elevators:
+        return door_px
+    platform = min(elevators, key=lambda enemy: math.hypot(enemy.x - door_px[0], enemy.y - door_px[1]))
+    return platform.x, platform.y - 16
+
+
+def _elevator_started(st: ram.SuperMetroidState, start_room_id: int) -> bool:
     return (
         int(st.room_id) != start_room_id
         or int(st.pose) == POSE_ELEVATOR
         or int(st.door_transition) != 0
         or int(st.game_state) != ram.GS_ORDINARY
-        or abs(int(st.samus_y) - base_y) >= 4
     )
 
 
@@ -635,7 +651,7 @@ def board_and_ride_elevator(
 ) -> tuple[bool, int, str]:
     """Align onto an elevator pad, press DOWN/UP from full rest, and ride to the destination room."""
     frames = align_used = 0
-    pad_x, tol, triggered = int(pad_px[0]), 6, False
+    pad_x, tol, triggered = int(pad_px[0]), 4, False
     try_order = ("UP", "DOWN") if (direction or "").strip().upper() == "UP" else ("DOWN", "UP")
 
     while align_used < max_align_frames and not triggered:
@@ -644,7 +660,7 @@ def board_and_ride_elevator(
         st = session.state
         if int(st.health) <= 0 or bool(getattr(st, "dead", False)):
             return False, frames, "dead"
-        if _elevator_started(st, start_room_id, int(st.samus_y)):
+        if _elevator_started(st, start_room_id):
             triggered = True
             break
         if not _is_standing_pose(int(st.pose)):
@@ -668,7 +684,6 @@ def board_and_ride_elevator(
             align_used += 1
             continue
 
-        base_y = int(st.samus_y)
         for trig in try_order:
             if align_used >= max_align_frames or _deadline_exceeded(deadline):
                 break
@@ -681,34 +696,38 @@ def board_and_ride_elevator(
                 )
                 frames += u2
                 align_used += u2
+            if align_used >= max_align_frames:
+                break
+            # The elevator sees the standing pose on the next frame.
+            _step(session, reason="skill_elev_register_rest")
+            frames += 1
+            align_used += 1
             u3 = _step_for(
                 session,
                 min(10, max_align_frames - align_used),
                 trig,
-                stop=lambda by=base_y: _elevator_started(session.state, start_room_id, by),
+                stop=lambda: _elevator_started(session.state, start_room_id),
                 reason=f"skill_elev_{trig.lower()}",
             )
             frames += u3
             align_used += u3
-            if _elevator_started(session.state, start_room_id, base_y):
+            if _elevator_started(session.state, start_room_id):
                 triggered = True
                 break
             u4 = _step_for(
                 session,
                 min(4, max_align_frames - align_used),
-                stop=lambda by=base_y: _elevator_started(session.state, start_room_id, by),
+                stop=lambda: _elevator_started(session.state, start_room_id),
                 reason="skill_elev_check",
             )
             frames += u4
             align_used += u4
-            if _elevator_started(session.state, start_room_id, base_y):
+            if _elevator_started(session.state, start_room_id):
                 triggered = True
                 break
 
-        if not triggered:
-            tol = 2
-            if abs(pad_x - int(session.state.samus_x)) <= tol:
-                break
+        if not triggered and abs(pad_x - int(session.state.samus_x)) <= tol:
+            break
 
     if _deadline_exceeded(deadline):
         return False, frames, "deadline_exceeded"
@@ -722,7 +741,13 @@ def board_and_ride_elevator(
         st = session.state
         if int(st.health) <= 0 or bool(getattr(st, "dead", False)):
             return False, frames, "dead"
-        if int(st.room_id) != start_room_id and int(st.game_state) == ram.GS_ORDINARY and int(st.door_transition) == 0:
+        # A descending arrival can have ordinary game state and pose 0 while
+        # the platform is still carrying Samus through the destination shaft.
+        if (
+            int(st.room_id) != start_room_id and int(st.game_state) == ram.GS_ORDINARY
+            and int(st.door_transition) == 0
+            and _read_u16(session, _ADDR_SAMUS_INPUT_HANDLER) != _SAMUS_INPUT_CARRIED
+        ):
             if int(st.pose) != POSE_ELEVATOR:
                 frames += _step_for(session, 4, reason="skill_elev_settle")
                 return True, frames, "ok"
@@ -1499,8 +1524,305 @@ def use_refill_station(
 
 
 # ---------------------------------------------------------------------------
-# 5. Gray-door room clear & drop farming wrappers
+# 5. Room obstacle and gray-door wrappers
 # ---------------------------------------------------------------------------
+
+
+def clear_landing_site_bomb_wall(
+    session: Any, target_px: tuple[int, int], *, deadline: float | None = None,
+) -> int:
+    """Cross the Gauntlet wall and hand off to navigation in the same room."""
+    from super_metroid.routes.controller_common import hold, unmorph, wait_until
+    from super_metroid.routes.kpdr.gauntlet.landing_to_gauntlet import (
+        bomb_gauntlet_wall, play_landing_to_gauntlet,
+    )
+    from super_metroid.routes.skills.geometry import PhaseStop
+
+    state = session.state
+    upper_east = state.samus_x >= 1900 and state.samus_y < 510
+    westbound = target_px[0] <= 32 and 624 <= target_px[1] <= 672 and (
+        upper_east or state.samus_y >= 1100
+    )
+    eastbound = state.samus_x <= 100 and 600 <= state.samus_y <= 700 and target_px[0] > 657
+    if state.room_id != _ROOM_LANDING_SITE or not (westbound or eastbound):
+        return 0
+    snapshot, frame = session.env.em.get_state(), session.frame
+    try:
+        if westbound:
+            if upper_east:
+                # Drop from the east runway to the open floor. The cliff face
+                # has no footing at bomb height, so arrive on a bomb-hop cycle.
+                _step_for(
+                    session, 600, "LEFT", "B", reason="landing_bomb_wall_runway",
+                    stop=lambda: session.state.samus_x <= 864
+                    or session.state.room_id != _ROOM_LANDING_SITE
+                    or session.state.health <= 0 or _deadline_exceeded(deadline),
+                )
+                st = session.state
+                if (
+                    st.room_id != _ROOM_LANDING_SITE or st.health <= 0
+                    or st.samus_x > 864 or st.samus_y < 1100 or _deadline_exceeded(deadline)
+                ):
+                    _restore_snapshot(session, snapshot, frame)
+                    return 0
+            try:
+                play_landing_to_gauntlet(session, stop_at="wall")
+            except PhaseStop as stop:
+                if stop.phase != "wall":
+                    raise
+        else:
+            bomb_gauntlet_wall(session, eastbound=True)
+            unmorph(session)
+            hold(session, 45, "RIGHT", reason="landing_clear_cliff_edge")
+            wait_until(session, lambda st: st.samus_y >= 1060, timeout=55, reason="landing_descend_to_ship")
+    except (RuntimeError, TimeoutError):
+        pass
+    else:
+        st = session.state
+        if st.room_id == _ROOM_LANDING_SITE and st.health > 0 and (
+            eastbound or (st.samus_x <= 450 and 580 <= st.samus_y <= 740)
+        ):
+            return session.frame - frame
+    _restore_snapshot(session, snapshot, frame)
+    return 0
+
+
+def _climb_crab_hole_chute(session: Any, *, deadline: float | None) -> int:
+    """Space Jump into the shaft and morph through its one-tile exit to the right."""
+    from super_metroid.routes.controller_common import fly_gates, stand_fully
+
+    snapshot, frame = session.env.em.get_state(), session.frame
+    try:
+        # Center the spin jump before rising. Start the morph while still
+        # ascending so the ball fits between the roof and the right ledge.
+        fly_gates(
+            session, [(127, 322)], label="crab_hole_chute", fall_speed=1, cut_vy=2,
+            timeout=190, x_tol=1, allowed_rooms=(_ROOM_CRAB_HOLE,),
+            stop_when=lambda st: _deadline_exceeded(deadline),
+        )
+        fly_gates(
+            session, [(127, 206)], label="crab_hole_chute", fall_speed=1, cut_vy=2,
+            timeout=190, x_tol=1, allowed_rooms=(_ROOM_CRAB_HOLE,),
+            stop_when=lambda st: st.samus_y <= 223 or _deadline_exceeded(deadline),
+        )
+        if not _deadline_exceeded(deadline):
+            _step(session, "DOWN", "A", reason="crab_hole_air_morph")
+            _step(session, "A", reason="crab_hole_air_morph_release")
+            _step(session, "DOWN", "A", reason="crab_hole_air_morph")
+            _step_for(
+                session, 24, "RIGHT", "A", reason="crab_hole_chute_turn",
+                stop=lambda: session.state.samus_x >= 156 or _deadline_exceeded(deadline),
+            )
+            if session.state.samus_x >= 156 and not _deadline_exceeded(deadline):
+                state = stand_fully(session, label="crab_hole_chute_stand", attempts=4)
+                if state.room_id == _ROOM_CRAB_HOLE and state.samus_y <= 208 and state.health > 0:
+                    return session.frame - frame
+    except (RuntimeError, TimeoutError):
+        pass
+    _restore_snapshot(session, snapshot, frame)
+    return 0
+
+
+def _enter_main_street_item_tunnel(session: Any, *, deadline: float | None) -> int:
+    """Bomb the tunnel crab from below, then Spring Ball onto the item passage."""
+    env = session.env
+    snapshot, frame = env.em.get_state(), session.frame
+
+    def stopped() -> bool:
+        st = session.state
+        return st.health <= 0 or st.room_id != _ROOM_MAIN_STREET or _deadline_exceeded(deadline)
+
+    for tick in range(25):
+        if stopped() or session.state.movement_type in (0x11, 0x12, 0x13):
+            break
+        _step(session, *(("DOWN",) if tick % 4 < 2 else ()), reason="main_street_spring_morph")
+    if session.state.movement_type not in (0x11, 0x12, 0x13):
+        _restore_snapshot(session, snapshot, frame)
+        return 0
+
+    _step_for(session, 250, "LEFT", stop=lambda: stopped() or session.state.samus_x <= 503,
+              reason="main_street_tunnel_approach")
+
+    for tick in range(520):
+        if stopped():
+            break
+        _step(session, *(("X",) if tick % 14 < 2 else ()), reason="main_street_tunnel_bombs")
+        if tick % 4 == 0 and not any(
+            enemy.enemy_id == 0xD77F and enemy.hp > 0
+            and 300 < enemy.x < 490 and 575 <= enemy.y <= 710
+            for enemy in enemies_from_ram(env.get_ram())
+        ):
+            _step_for(session, 100, "LEFT", stop=lambda: stopped() or (
+                session.state.samus_x <= 469 and session.state.vertical_direction == 0
+            ), reason="main_street_spring_lip")
+            _step_for(session, 25, "LEFT", "A", stop=stopped, reason="main_street_spring_jump")
+            _step_for(session, 160, "LEFT", stop=lambda: stopped() or session.state.samus_x <= 393,
+                      reason="main_street_tunnel_roll")
+            st = session.state
+            if not stopped() and 375 <= st.samus_x <= 393 and 620 <= st.samus_y <= 650:
+                return session.frame - frame
+            break
+    _restore_snapshot(session, snapshot, frame)
+    return 0
+
+
+def shoot_floor_hatch(session: Any, target_px: tuple[int, int], *, deadline: float | None) -> int:
+    """Open a blue floor cap from the air directly above it and drop through."""
+    st = session.state
+    door = _find_door_plm_near(_ram_bytes(session), target_px)
+    if (
+        door is None or door.color != "blue" or door.direction != "up"
+        or abs(st.samus_x - target_px[0]) > 24 or not 0 < door.py - st.samus_y <= 64
+    ):
+        return 0
+    snapshot, frame = session.env.em.get_state(), session.frame
+    if st.vertical_direction == 0:
+        _step_for(session, 5, "A", reason="floor_hatch_jump")
+    for tick in range(100):
+        if _deadline_exceeded(deadline) or session.state.health <= 0:
+            break
+        names = ("DOWN", "X", "Y") if tick % 8 < 3 else ("DOWN",)
+        state = _step(session, *names, reason="floor_hatch_shot")
+        if state.room_id != st.room_id or state.phase is ram.GameplayPhase.ROOM_TRANSITION:
+            ok, _ = _wait_door_transition(session, st.room_id, deadline=deadline)
+            if ok:
+                return session.frame - frame
+            break
+    _restore_snapshot(session, snapshot, frame)
+    return 0
+
+
+def search_ceiling_hatch(
+    session: Any, target_px: tuple[int, int], *, rom_path: str | None, jobs: int,
+    deadline: float | None, log: Callable[[str], None] | None,
+) -> int:
+    """Jump and shoot through a ceiling hatch from a settled approach leg."""
+    st = session.state
+    x, y = target_px
+    frame, start = session.frame, session.env.em.get_state()
+    spec = beam.BeamSpec(
+        room=st.room_id, guide=((st.samus_x, st.samus_y), (x - 1, y + 88), (x - 1, y + 56), (x - 1, y)),
+        chords=("-", "L", "R", "A", "R+A", "L+A", "U+A", "U+X", "U+A+X",
+                "U+L+A+X", "U+R+A+X", "U+L+X", "U+R+X"),
+        goal="door", goal_x=(x - 36, x + 34), goal_y=(max(0, y - 8), y + 72),
+        width=140, tube=54, max_frames=240, jobs=jobs, rom_path=rom_path,
+        max_damage=min(12, st.health - 1), watch=((ADDR_PROJECTILE_COUNT, 1),),
+        max_drop=64, miss_cost=24, footing_quota=0.2,
+    )
+    hits = beam.beam_search(start, spec, keep=1, log=log, **_deadline_kwargs(beam.beam_search, deadline))
+    if hits:
+        for action in hits[0].actions:
+            session.step(action, "ceiling_hatch")
+        ok, _ = _wait_door_transition(session, st.room_id, deadline=deadline)
+        if ok:
+            return session.frame - frame
+    _restore_snapshot(session, start, frame)
+    return 0
+
+
+def spark_up_runway(
+    session: Any, *, store_x: tuple[int, int], top_y: int, deadline: float | None,
+) -> int:
+    """Search crouch timing on a rightward runway and commit a vertical shinespark."""
+    from super_metroid.routes.skills.shinespark import activate_shinespark, crouch_store
+
+    env = session.env
+    entry, entry_frame, room_id = env.em.get_state(), session.frame, session.state.room_id
+    for _ in range(240):
+        st = session.state
+        if _deadline_exceeded(deadline) or st.room_id != room_id or st.health <= 0 or st.samus_x > store_x[1]:
+            break
+        if st.speed_boosting and st.vertical_direction == 0 and st.samus_x >= store_x[0]:
+            candidate, candidate_frame = env.em.get_state(), session.frame
+            if crouch_store(session, max_frames=4)["ok"]:
+                activate_shinespark(session, "UP", hold_frames=18, travel_budget=54)
+                leave = session.state
+                if leave.room_id == room_id and leave.health > 0 and leave.samus_y <= top_y:
+                    return session.frame - entry_frame
+            _restore_snapshot(session, candidate, candidate_frame)
+        _step(session, "RIGHT", "B", reason="spark_runway")
+    _restore_snapshot(session, entry, entry_frame)
+    return 0
+
+
+def boosted_run_to(
+    session: Any, target_x: int, *, short_charge: bool, cross_door: bool, deadline: float | None,
+) -> int:
+    """Search run-up lengths and bank the dash that reaches the far side."""
+    from super_metroid.routes.skills.shinespark_plans import short_charge_plan
+
+    env = session.env
+    snapshot, frame, room_id = env.em.get_state(), session.frame, session.state.room_id
+    direction = "RIGHT" if target_x > session.state.samus_x else "LEFT"
+    rightward = direction == "RIGHT"
+    plans = (
+        tuple(short_charge_plan(direction=direction, stutter=stutter) for stutter in (False, True))
+        if short_charge else ((),)
+    )
+    budget = 350 if cross_door else 155
+    for runup in range(0, 23, 2):
+        for plan in plans:
+            if _deadline_exceeded(deadline):
+                return 0
+            _step_for(session, runup, direction, reason="boosted_runup")
+            for names in plan:
+                _step(session, *names, reason="boosted_short_charge")
+            for tick in range(budget):
+                st = session.state
+                if st.health <= 0 or _deadline_exceeded(deadline):
+                    break
+                if st.room_id != room_id or st.phase is ram.GameplayPhase.ROOM_TRANSITION:
+                    if cross_door:
+                        ok, _ = _wait_door_transition(session, room_id, deadline=deadline)
+                        if ok:
+                            return session.frame - frame
+                    break
+                reached = st.samus_x >= target_x if rightward else st.samus_x <= target_x
+                if not cross_door and reached and st.speed_boosting:
+                    return session.frame - frame
+                keys = (direction, "B", "X") if cross_door and tick % 10 < 4 else (direction, "B")
+                _step(session, *keys, reason="boosted_dash")
+            _restore_snapshot(session, snapshot, frame)
+    return 0
+
+
+def prepare_room_approach(
+    session: Any, target_px: tuple[int, int], *, goal_kind: str,
+    caps: InventoryCaps, needs_bomb: bool, deadline: float | None,
+) -> tuple[str, int]:
+    """Apply proven obstacle approaches before planning from the resulting pose."""
+    st = session.state
+    if st.room_id == _ROOM_LANDING_SITE and caps.morph and caps.bombs and needs_bomb:
+        return "landing_site_bomb_wall", clear_landing_site_bomb_wall(session, target_px, deadline=deadline)
+    if (
+        st.room_id == _ROOM_MAIN_STREET and goal_kind == "item" and target_px == (360, 648)
+        and st.samus_x >= 700 and 630 <= st.samus_y <= 670 and caps.morph and caps.bombs
+        and st.equipped_items & ram.SPRING_BALL_MASK
+    ):
+        return "main_street_item_tunnel", _enter_main_street_item_tunnel(session, deadline=deadline)
+    if (
+        st.room_id == _ROOM_CRAB_HOLE and goal_kind == "door" and target_px == (248, 136)
+        and st.samus_y >= 325 and caps.gravity and caps.space_jump and caps.morph
+    ):
+        return "crab_hole_chute", _climb_crab_hole_chute(session, deadline=deadline)
+    if not (caps.gravity and caps.speed_booster):
+        return "", 0
+    if (
+        goal_kind == "item" and st.room_id == _ROOM_AQUEDUCT and st.samus_x < 300 and 600 <= st.samus_y <= 675
+        and target_px[0] >= 1150 and target_px[1] <= 175
+    ):
+        # Crouch braking carries Samus into the two-tile speed-block shaft.
+        return "vertical_shinespark", spark_up_runway(session, store_x=(1090, 1140), top_y=112, deadline=deadline)
+    if st.room_id == _ROOM_BOTWOON_ETANK:
+        if goal_kind == "item" and st.samus_x > 1450 and 780 <= target_px[0] <= 840:
+            return "short_charge_left", boosted_run_to(
+                session, 570, short_charge=True, cross_door=False, deadline=deadline,
+            )
+        if goal_kind == "door" and st.samus_x < 150 and target_px[0] > 1750:
+            return "boosted_run_right", boosted_run_to(
+                session, target_px[0], short_charge=False, cross_door=True, deadline=deadline,
+            )
+    return "", 0
 
 
 def clear_gray_door_room(
@@ -1623,8 +1945,9 @@ def farm_health_or_ammo(
 
 __all__ = [
     "WALL_JUMP_CHORDS", "WEAPON_BEAM", "WEAPON_GRAPPLE", "WEAPON_MISSILE", "WEAPON_POWER_BOMB",
-    "WEAPON_SUPER", "WEAPON_XRAY", "board_and_ride_elevator", "build_wall_jump_chords",
-    "clear_gray_door_room", "climb_wall_jump_leg", "elevator_direction_for_node",
+    "WEAPON_SUPER", "WEAPON_XRAY", "board_and_ride_elevator", "boosted_run_to", "build_wall_jump_chords",
+    "clear_gray_door_room", "clear_landing_site_bomb_wall", "climb_wall_jump_leg",
+    "elevator_boarding_position", "elevator_direction_for_node",
     "ensure_weapon_selected", "farm_health_or_ammo", "is_elevator_node", "is_refill_node",
-    "open_locked_door_at_cap", "use_refill_station",
+    "open_locked_door_at_cap", "shoot_floor_hatch", "spark_up_runway", "use_refill_station",
 ]

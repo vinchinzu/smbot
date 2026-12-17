@@ -94,26 +94,46 @@ def _try_morph_loop_tas(
 def play_prkd_morph_pickup(session: ControllerSession) -> SuperMetroidState:
     """R17: Morph Ball Room (0x9E9F -> 0x9F11): TAS-follow with beam-search fallback."""
     from super_metroid.ram import parse_env_state
-    from super_metroid.routes.skills.tas_follow import LEGAL_TRACK_CHORDS, Follow, Replay
+    from super_metroid.routes.skills.tas_follow import LEGAL_TRACK_CHORDS, Finish, Follow, Replay
 
     label = "prkd_morph"
     require_room(session, ROOM_MORPH, label)
-    if _try_morph_loop_tas(
-        session,
-        "prkd_auto/r017_9E9F_9F11.json",
-        ROOM_MORPH,
-        ROOM_CONSTRUCTION,
-        (
-            Follow(goal=25, max_frames=60, width=96, per_cell=12, retries=((28.0, 160, 16),)),
-            Replay(goal=816, near=30.0),
-            Follow(max_frames=90, width=140, per_cell=18, near=32.0, chords=LEGAL_TRACK_CHORDS),
-        ),
-        label=f"{label}_tas",
-        gap_weight=4.0,
-        door_limit=32,
-        accept=lambda e: bool(parse_env_state(e, mode="full").collected_items & MORPH_BALL_MASK),
-    ):
-        return session.state
+    # The movie hops at the east door and touches it rising at y=622, so Construction
+    # Zone starts at y=110 on the block row (R18 drops straight through). A low, falling
+    # touch (y~641) lands in the door pocket and R18 spends ~35f jumping back out.
+    # The movie wall-kicks off the door frame (trace 840-844); the high door leg must
+    # touch at y <= 628. The loose follow is the fallback.
+    high_door = BeamSpec(
+        room=ROOM_MORPH,
+        guide=((1992, 645), (2010, 635), (2030, 622)),
+        chords=("R", "R+A", "A", "D+A", "R+D+A", "R+B", "R+B+A", "L+A", "L", "-"),
+        goal="door", goal_x=(1990, 2048), goal_y=(596, 628),
+        chunk=1, width=240, per_cell=24, tube=48.0, speed_weight=8.0,
+        max_frames=40, extra_frames=4,
+        watch=((_MORPH_EAST_CAP, 0x1000),),
+    )
+    finishes = (
+        (Follow(goal=836, max_frames=40, width=140, per_cell=18, near=24.0, chords=LEGAL_TRACK_CHORDS),
+         Finish((high_door,), seeds=4, kept=4)),
+        (Follow(max_frames=90, width=140, per_cell=18, near=32.0, chords=LEGAL_TRACK_CHORDS),),
+    )
+    for n, tail in enumerate(finishes):
+        if _try_morph_loop_tas(
+            session,
+            "prkd_auto/r017_9E9F_9F11.json",
+            ROOM_MORPH,
+            ROOM_CONSTRUCTION,
+            (
+                Follow(goal=25, max_frames=60, width=96, per_cell=12, retries=((28.0, 160, 16),)),
+                Replay(goal=816, near=30.0),
+                *tail,
+            ),
+            label=f"{label}_tas" if n else f"{label}_tas_high_door",
+            gap_weight=4.0,
+            door_limit=32,
+            accept=lambda e: bool(parse_env_state(e, mode="full").collected_items & MORPH_BALL_MASK),
+        ):
+            return session.state
     # The elevator is still descending: pre-load the run once it nears the floor.
     for _ in range(600):
         st = session.state

@@ -87,10 +87,6 @@ SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
 # Named skill windows from snes12_rle (offline; no emulator)
 uv run python -m super_metroid.tas.skills_extract --slice hero_bubbleroom_full
 uv run python -m super_metroid.tas.skills_extract --slice hero_kraid_entry_full
-# Live pin, assist off, halt at first RAM miss (scratch JSON; not STATUS)
-uv run python snes/super_metroid/scripts/probe/tas_skill_window.py \
-  --slice hero_bubbleroom_full --skill arm_pump \
-  --state-path snes/super_metroid/custom_integrations/SuperMetroid-Snes/room_acb3_from_b07a.state
 
 # Hop inventory + skills/graph extraction board (offline; no emulator)
 uv run python -m super_metroid.tas.extract_hops \

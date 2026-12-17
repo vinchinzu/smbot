@@ -46,6 +46,7 @@ from super_metroid.routes.kpdr.wave.searched import (
     SHOOT_RIGHT,
     block_addr,
     five_missile_door,
+    one_super_door,
     select_moving,
     wait_message,
 )
@@ -475,13 +476,25 @@ def _enter_wave_on_missiles(session: ControllerSession, label: str) -> SuperMetr
     return wait_ordinary_room(session, ROOM_WAVE, settle_frames=DC_WAVE_SETTLE, label=label)
 
 
+def _enter_wave_on_super(session: ControllerSession, label: str) -> SuperMetroidState:
+    select_moving(session, 2, ("RIGHT", "B"), label=label)
+    st = session.state
+    door = BeamSpec(
+        **{**_DC_DOOR, "guide": ((st.samus_x, st.samus_y), (955, 139), (990, 139), (1012, 139))},
+        **one_super_door(_DC_RED_CAP, session.state.super_missiles),
+    )
+    play_beam(session, door, label=f"{label}_door_super")
+    return wait_ordinary_room(session, ROOM_WAVE, settle_frames=DC_WAVE_SETTLE, label=label)
+
+
 def play_double_chamber_to_wave_skip_pack(session: ControllerSession) -> SuperMetroidState:
-    """Cross Double Chamber without taking its pack and spend five Missiles on Wave."""
+    """Cross Double Chamber without taking its pack; open Wave with 5 Missiles (or 1 Super if M<5)."""
     label = "double_chamber_to_wave_skip_pack"
     require_room(session, ROOM_DOUBLE_CHAMBER, label)
     entry = session.state
-    if entry.missiles < 5:
-        raise RuntimeError(f"{label}: need five Missiles for the Wave hatch: {entry}")
+    use_super = entry.missiles < 5
+    if use_super and entry.super_missiles < 1:
+        raise RuntimeError(f"{label}: need five Missiles or one Super for the Wave hatch: {entry}")
 
     ensure_beam_ready(session, label=label)
     try:
@@ -524,9 +537,14 @@ def play_double_chamber_to_wave_skip_pack(session: ControllerSession) -> SuperMe
             replace(sill, width=520, per_cell=48, tube=150.0, speed_weight=2.0, max_damage=70, max_frames=420),
             label=f"{label}_sill_retry",
         )
-    state = _enter_wave_on_missiles(session, label)
-    if state.max_missiles != entry.max_missiles or state.missiles != entry.missiles - 5:
-        raise RuntimeError(f"{label}: expected unchanged capacity and five Missiles spent: {state}")
+    if use_super:
+        state = _enter_wave_on_super(session, label)
+        if state.max_missiles != entry.max_missiles or state.super_missiles != entry.super_missiles - 1:
+            raise RuntimeError(f"{label}: expected unchanged capacity and one Super spent: {state}")
+    else:
+        state = _enter_wave_on_missiles(session, label)
+        if state.max_missiles != entry.max_missiles or state.missiles != entry.missiles - 5:
+            raise RuntimeError(f"{label}: expected unchanged capacity and five Missiles spent: {state}")
     return state
 
 

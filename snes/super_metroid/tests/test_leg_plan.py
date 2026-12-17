@@ -12,8 +12,9 @@ from super_metroid.splice.assemble import _row_crossing_matches
 from super_metroid.splice.route_policy import load_policy
 
 
-def test_prkd_has_its_own_ordered_room_legs_and_pinned_opening() -> None:
-    policy = load_policy("prkd_v5")
+@pytest.mark.parametrize("profile, missiles", [("prkd_v5", 20), ("prkd_v8", 15)])
+def test_prkd_has_its_own_ordered_room_legs_and_pinned_opening(profile, missiles) -> None:
+    policy = load_policy(profile)
     assert policy.route_variant == "prkd"
     assert load_policy("v11_mainline").leg_plan is None
     plan = policy.leg_plan
@@ -48,10 +49,10 @@ def test_prkd_has_its_own_ordered_room_legs_and_pinned_opening() -> None:
     assert rows[80]["loadout_on_exit"]["max_energy"] == 199
     assert rows[81]["loadout_on_exit"]["max_energy"] == 199
     assert rows[82]["loadout_on_exit"]["max_energy"] == 299
-    assert rows[82]["loadout_on_exit"]["max_missiles"] == 20
+    assert rows[82]["loadout_on_exit"]["max_missiles"] == missiles
     assert rows[86]["loadout_on_exit"]["beams_mask"] == "0x1006"
     assert rows[90]["loadout_on_exit"] == rows[91]["loadout_on_entry"]
-    assert rows[103]["loadout_on_exit"]["max_missiles"] == 20
+    assert rows[103]["loadout_on_exit"]["max_missiles"] == missiles
     assert LegPlan.from_dict(plan.to_dict()) == plan
 
 
@@ -98,3 +99,123 @@ def test_sniq_route_keeps_all_pickups_and_the_same_room_door() -> None:
     crossing = {"source_room_id": shaft, "target_room_id": shaft}
     assert _row_crossing_matches(same_room, [], shaft, shaft) == (False, False)
     assert _row_crossing_matches(same_room, [crossing], shaft, shaft) == (True, False)
+
+
+def test_prkd_wr_visits_cover_profile_and_skill_catalog():
+    from collections import Counter
+
+    from super_metroid.scripts.tools.prkd_room_compare import wr_reference
+    from super_metroid.splice.route_policy import resolve_skill
+
+    policy = load_policy("prkd_v8")
+    data = json.loads((GAME_DIR / policy.leg_plan.plan).read_text())
+    refs = wr_reference()
+    rules = sorted(policy.active_rules(), key=lambda rule: rule.start_row)
+    assert len({r["from_room"] for r in refs}) == 128
+    cumulative = 0
+    for rule, ref, leg in zip(rules, refs, data["legs"], strict=True):
+        assert rule.start_row == rule.end_row == int(ref["row"])
+        assert rule.mode == "skill" and rule.target == ref["target"]
+        play, _ = resolve_skill(rule.target)
+        assert callable(play)
+        path = play.__module__.removeprefix("super_metroid.").replace(".", "/")
+        assert ref["owner"] == f"{path}.py:{play.__name__}"
+        assert ref["required_skills"].split() == leg["required_skills"]
+        assert ref["review"] and ref["focus"]
+        frames = int(ref["v8_f"])
+        assert frames == int(ref["v8_end"]) - int(ref["v8_start"])
+        assert frames == int(ref["v8_dwell_f"]) + int(ref["v8_transition_f"])
+        assert int(ref["v8_dwell_f"]) == 1 + int(ref["v8_still_f"]) + int(ref["v8_moving_f"])
+        assert frames - int(ref["wr_f"]) == int(ref["gap_f"])
+        assert frames - int(ref["v7p3_f"]) == int(ref["delta_v7p3_f"])
+        assert int(ref["delta_v7p3_f"]) == sum(
+            int(ref[f"delta_{part}_vs_v7p3_f"]) for part in ("moving", "still", "transition")
+        )
+        cumulative += int(ref["gap_f"])
+        assert cumulative == int(ref["cumulative_f"])
+    assert cumulative == 7794
+    assert sum(int(r["v8_ledger_f"]) for r in refs) == 153515
+    catalog = data["skill_catalog"]
+    assert {c["skill_id"] for c in catalog} == {k for l in data["legs"] for k in l["required_skills"]}
+    assert Counter(c["builder_status"] for c in catalog) == Counter(data["summary"]["skills_by_status"])
+    for c in catalog:
+        legs = [l for l in data["legs"] if c["skill_id"] in l["required_skills"]]
+        assert c["prkd_leg_count"] == len(legs)
+        assert c["prkd_unique_rooms"] == len({l["from_room"] for l in legs})
+        for indexed, leg in zip(c["prkd_legs"], legs, strict=True):
+            assert indexed == {key: leg[key] for key in indexed}
+
+
+@pytest.mark.parametrize("changes, flag", [
+    ((-100, 60, -5), True),  # One bad visit despite faster total and segment.
+    ((-100, 30, 30), True),  # Two smaller losses in the same segment.
+    ((-10, 5, 6), True),     # One frame slower overall.
+    ((-100, 30, 29), False),
+])
+def test_prkd_wr_regression_review(changes, flag, tmp_path, monkeypatch):
+    from super_metroid.scripts.tools import prkd_room_compare as compare
+
+    refs = compare.wr_reference()[26:29]  # R27 ends s01, R28 and R29 open s02.
+    candidate, base = tmp_path / "candidate", tmp_path / "base"
+
+    def visits(stem, refs):
+        return [
+            dict(row=int(r["row"]), name=r["name"], segment=r["segment"],
+                 frames=int(r["v8_f"]) + (delta if stem == candidate else 0),
+                 entry=r["v8_entry"], exit=r["v8_exit"], travel_px=0, still_f=0,
+                 moving_f=0, moving_px_per_f=0, transition_f=0)
+            for r, delta in zip(refs, changes, strict=True)
+        ]
+
+    monkeypatch.setattr(compare, "wr_reference", lambda: refs)
+    monkeypatch.setattr(compare, "timed_visits", visits)
+    report = tmp_path / "review.md"
+    args = (candidate, base, tmp_path / "visits.csv", report)
+    if flag:
+        with pytest.raises(SystemExit, match="Review slower"):
+            compare.compare_wr(*args, check=True)
+    else:
+        compare.compare_wr(*args, check=True)
+    assert "## All visits" in report.read_text()
+
+
+@pytest.mark.rom
+def test_rom_prkd_wr_visits_from_ceres():
+    """Replay the timed chain, including post-settle pickups and first boarding."""
+    from retro_harness.env import read_state_bytes
+    from super_metroid.dev.common import make_search_env
+    from super_metroid.paths import SCRATCH_STATE_DIR
+    from super_metroid.review import telemetry
+    from super_metroid.scripts.tools.prkd_room_compare import WR_STEM, timed_visits, wr_reference
+
+    pin = SCRATCH_STATE_DIR / "prkd_v8_p1_rows/v4_row_001_entry.state"
+    if not all(p.is_file() for p in (pin, WR_STEM.with_suffix(".json"), WR_STEM.with_suffix(".npz"),
+                                     telemetry.review_dir(WR_STEM) / "telemetry.npz")):
+        pytest.skip("needs the local PRKD v8 pass 1 tape, Ceres entry and review trace")
+    refs = wr_reference()
+    visits = timed_visits(WR_STEM, refs)
+    tape = telemetry.load(WR_STEM)
+    env = make_search_env(skip_dsp=False)
+    try:
+        env.reset()
+        env.em.set_state(read_state_bytes(pin))
+        env.data.update_ram()
+        for row, ref in zip(visits, refs, strict=True):
+            start, end = row["start"], row["end"]
+            assert (start, end, row["exit"]) == (int(ref["v8_start"]), int(ref["v8_end"]), ref["v8_exit"])
+            assert (row["entry"], row["rng"]) == (ref["v8_entry"], ref["v8_entry_rng"])
+            assert row["travel_px"] == int(ref["v8_path_px"])
+            assert row["still_f"] == int(ref["v8_still_f"])
+            assert row["moving_px_per_f"] == float(ref["v8_moving_px_per_f"])
+            assert row["transition_f"] == int(ref["v8_transition_f"])
+            for action in tape.actions[start:end]:
+                env.em.set_button_mask(action, 0)
+                env.em.step()
+            env.data.update_ram()
+            ram = env.data.memory.blocks[0x7E0000]
+            for key in ("room", "door", "gs", "pose", "rng", "energy", "missiles", "supers", "pbs"):
+                addr = telemetry._WORDS[key][0]
+                value = int(ram[addr]) | int(ram[addr + 1]) << 8
+                assert value == tape.cols[key][end - 1], (row["row"], key)
+    finally:
+        env.close()

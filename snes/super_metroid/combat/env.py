@@ -271,11 +271,3 @@ class BombTorizoFeatureEnv(gym.Env):
             self._env = None
 
 
-def resolve_state_spec(name: str) -> str | Path:
-    """Resolve CLI state name to BossTorizo / path / natural scratch."""
-    if name in ("natural", "natural-active", "natural_active"):
-        return NATURAL_ACTIVE_STATE
-    path = Path(name)
-    if path.suffix == ".state" or path.exists():
-        return path
-    return name

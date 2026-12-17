@@ -51,39 +51,6 @@ from super_metroid.routes.skills.kraid_return import (
 )
 
 
-def _play_return(
-    session: ControllerSession,
-    *,
-    source_room: int,
-    target_room: int,
-    direction: str,
-    label: str,
-    spin: bool = False,
-) -> SuperMetroidState:
-    require_state(
-        session,
-        StateRequirement(room_id=source_room, game_states=frozenset({8})),
-        label,
-    )
-    require_room(session, source_room, label)
-    select_weapon(session, 0)
-
-    buttons = (direction, "B", "A") if spin else (direction, "A")
-    for _ in range(900):
-        state = hold(session, 1, *buttons, reason=f"{label}_exit")
-        if state.room_id == target_room:
-            break
-    else:
-        raise TimeoutError(f"{label}: exit timed out: {session.state}")
-
-    return wait_ordinary_room(
-        session,
-        target_room,
-        settle_frames=320,
-        label=label,
-    )
-
-
 def play_eye_to_baby_return(session: ControllerSession) -> SuperMetroidState:
     """Left return from Kraid Eye Door Room to Baby Kraid (post pure K3.3).
 
@@ -583,6 +550,8 @@ def play_kihunter_return_clean(session: ControllerSession) -> SuperMetroidState:
     require_room(session, ROOM_WAREHOUSE_KIHUNTER, label)
     if session.state.selected_item:
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
+    if session.state.selected_item:
+        select_weapon(session, 0)
     # With Hi-Jump (PRKD / post-Norfair), a fast 2-leg beam climb + down-shot floor hatch clears in ~325f.
     if session.state.equipped_items & 0x0100:
         from super_metroid.ram import read_wram_u16

@@ -1,8 +1,8 @@
-"""Room-by-room comparison of a PRKD tape against ShinyZeni #2 WR (dbDYK6db_uo)
-and the best existing KPDR V11 / TAS rooms.
+"""Compare PRKD against ShinyZeni's 40:22.010 with --wr (requires review trace).
+Without --wr, retain the legacy second-run and KPDR V11 / TAS comparison.
 
 Usage:
-    uv run python snes/super_metroid/scripts/tools/prkd_room_compare.py
+    uv run python snes/super_metroid/scripts/tools/prkd_room_compare.py --wr --stem PATH --check
     uv run python snes/super_metroid/scripts/tools/prkd_room_compare.py \
         --stem snes/super_metroid/recordings/speed_benchmarks/prkd_v2/prkd_v2_credits_clean
 """
@@ -260,16 +260,249 @@ V11_EXPLICIT_ROW: dict[int, tuple[int | None, str]] = {
 }
 
 
+WR_TABLE = GAME_DIR / "docs/routes/PRKD_WR_ROOMS.csv"
+WR_STEM = GAME_DIR / "recordings/speed_benchmarks/prkd_v8/prkd_v8_pass1_clean"
+
+
+def wr_reference() -> list[dict[str, str]]:
+    """One observation per directed visit, including the last run to the ship."""
+    with WR_TABLE.open(newline="", encoding="utf-8") as handle:
+        refs = list(csv.DictReader(handle))
+    legs = json.loads((GAME_DIR / "docs/routes/prkd_route.json").read_text())["legs"]
+    previous = 275  # Ceres fade-in, NmMx9s-77Qo at 60 fps
+    for i, (leg, ref) in enumerate(zip(legs, refs, strict=True), 1):
+        got = (int(ref["row"]), ref["from_room"], ref["to_room"], ref["segment"])
+        if got != (leg["leg_index"] + 1, leg["from_room"], leg["to_room"] or "Ship", leg["split_id"]):
+            raise ValueError(f"WR R{i} disagrees with prkd_route.json")
+        end = int(ref["wr_end"])
+        if int(ref["wr_start"]) != previous or end <= previous or end - previous != int(ref["wr_f"]):
+            raise ValueError(f"WR R{i} has inconsistent frame boundaries")
+        previous = end
+    if len(refs) != 202 or previous != 145356:
+        raise ValueError("expected 202 visits ending at the WR boarding frame")
+    return refs
+
+
+def timed_visits(stem: Path, refs: list[dict[str, str]]) -> list[dict[str, Any]]:
+    """Re-cut at the first settled frame. A skill can run deep into the next room."""
+    import hashlib
+
+    import numpy as np
+
+    from super_metroid.review import telemetry
+
+    trace = telemetry.load(stem)
+    if (len(trace.rows) != len(refs) + 1 or trace.rows[0]["row"] != 0
+            or len(trace) != trace.splits["total_frames"]
+            or hashlib.sha256(trace.actions.tobytes()).hexdigest() != trace.splits["tape_sha256"]):
+        raise ValueError(f"{stem.name}: need a complete matching PRKD tape and trace")
+    settled = (trace.gs == 8) & (trace.door == 0)
+    start = trace.splits["ceres_control_frame"]
+    if not settled[start - 1] or trace.rows[0]["frames"] != start:
+        raise ValueError(f"{stem.name}: inconsistent Ceres start")
+
+    def stock(frame: int) -> str:
+        return "/".join(str(int(trace.cols[k][frame - 1])) for k in ("energy", "missiles", "supers", "pbs"))
+
+    out = []
+    for ref, (lo, hi, row) in zip(refs, trace.row_bounds()[1:], strict=True):
+        i = int(ref["row"])
+        source = int(ref["from_room"], 16)
+        if (row["row"], row["room"], row["to_room"] or "Ship", row["segment"]) != (
+            i, ref["from_room"], ref["to_room"], ref["segment"]
+        ) or trace.room[start - 1] != source or hi - lo != row["frames"]:
+            raise ValueError(f"{stem.name}: route mismatch at R{i}")
+        if row["to_room"]:
+            target = int(row["to_room"], 16)
+            hits = settled[lo:hi] & (trace.room[lo:hi] == target)
+        else:
+            # The ledger ends in gs=38. The human timer stops at the forward-facing pose.
+            hits = settled[lo:hi] & (trace.room[lo:hi] == source) & (trace.pose[lo:hi] == 0x9B)
+        found = np.flatnonzero(hits)
+        if not len(found):
+            raise ValueError(f"{stem.name}: missing settled exit or boarding at R{i}")
+        end = lo + int(found[0]) + 1
+        room = trace.room[start - 1:end - 1]
+        if np.any(room[settled[start - 1:end - 1]] != source):
+            raise ValueError(f"{stem.name}: extra settled room in R{i}")
+        # The first frame of the final uninterrupted transition ends room play.
+        last = start - 1 + int(np.flatnonzero(settled[start - 1:end - 1])[-1])
+        dwell = last + 2 - start
+        dx = np.diff(trace.x[start - 1:last + 1])
+        dy = np.diff(trace.y[start - 1:last + 1])
+        # Elevator shafts can cross y=0 (e.g. 65531 means -5).
+        for delta in (dx, dy):
+            delta -= np.rint(delta / 65536) * 65536
+        travel = round(float(np.hypot(dx, dy).sum()))
+        moving = int(np.count_nonzero((dx != 0) | (dy != 0)))
+        out.append({
+            "row": i, "name": row["name"], "segment": ref["segment"],
+            "start": start, "end": end, "frames": end - start, "ledger_f": row["frames"],
+            "dwell_f": dwell, "transition_f": end - start - dwell,
+            "still_f": len(dx) - moving, "moving_f": moving, "travel_px": travel,
+            "moving_px_per_f": round(travel / moving, 2) if moving else 0.0,
+            "entry": stock(start), "exit": stock(end), "rng": f"0x{trace.rng[start - 1]:04X}",
+        })
+        start = end
+    return out
+
+
+def compare_wr(stem: Path, baseline: Path, csv_path: Path, md_path: Path, check: bool) -> None:
+    """Report both gross regressions and net time. Keep interpretations tied to v8p1."""
+    refs = wr_reference()
+    current = timed_visits(stem, refs)
+    base = current if stem == baseline else timed_visits(baseline, refs)
+    segments: dict[str, int] = {}
+    for r, prev, ref in zip(current, base, refs, strict=True):
+        r.update(wr_f=int(ref["wr_f"]), delta_wr_f=r["frames"] - int(ref["wr_f"]),
+                 base_f=prev["frames"], delta_base_f=r["frames"] - prev["frames"],
+                 base_moving_px_per_f=prev["moving_px_per_f"],
+                 delta_moving_f=r["moving_f"] - prev["moving_f"],
+                 delta_transition_f=r["transition_f"] - prev["transition_f"],
+                 delta_still_f=r["still_f"] - prev["still_f"], delta_px=r["travel_px"] - prev["travel_px"],
+                 base_entry=prev["entry"], base_exit=prev["exit"], wr_entry=ref["wr_entry"],
+                 wr_exit=ref["wr_exit"], wr_start=ref["wr_start"],
+                 v8_review=ref["review"], required_skills=ref["required_skills"])
+        name = r["segment"]
+        segments[name] = segments.get(name, 0) + r["delta_base_f"]
+    total = sum(r["frames"] for r in current)
+    net = sum(r["delta_base_f"] for r in current)
+    cost = sum(max(0, r["delta_base_f"]) for r in current)
+    gap = sum(r["delta_wr_f"] for r in current)
+    losses = sorted((r for r in current if r["delta_base_f"] >= 60), key=lambda r: -r["delta_base_f"])
+    lines = [
+        f"# {stem.name} vs ShinyZeni and {baseline.name}", "",
+        "Ceres control to boarding, including doors, at 60 fps. Positive means slower. "
+        "Human splits are video estimates from [40:22.010](https://youtu.be/NmMx9s-77Qo).",
+        "", f"**{_fmt_time(total)}** ({total:,}f), WR gap {_fmt_delta(gap)}. "
+        f"Against baseline {_fmt_delta(net)} net, {cost:,}f lost and {cost - net:,}f gained.",
+        "", "## Changes by segment vs baseline", "",
+        *(f"- {name} {_fmt_delta(delta)}" for name, delta in segments.items()),
+        "", "## Visit regressions of at least one second", "",
+    ]
+    for r in losses:
+        lines.append(f"- R{r['row']} {r['name']} +{r['delta_base_f']}f, "
+                     f"leave E/M/S/PB {r['base_exit']} → {r['exit']}")
+    if not losses:
+        lines.append("None.")
+    lines.extend(["", "## All visits", "", "Review notes describe v8 pass 1. Verify each on the candidate.", "",
+                  "| Row | Visit | Tape | WR | Δ WR | Δ base | Exit E/M/S/PB | v8 review |",
+                  "|---:|---|---:|---:|---:|---:|---|---|"])
+    for r in current:
+        lines.append(f"| {r['row']} | {r['name']} | {r['frames']} | {r['wr_f']} | "
+                     f"{r['delta_wr_f']:+} | {r['delta_base_f']:+} | {r['exit']} | {r['v8_review']} |")
+    for path in (csv_path, md_path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+    with csv_path.open("w", newline="", encoding="utf-8") as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(current[0]), lineterminator="\n")
+        writer.writeheader()
+        writer.writerows(current)
+    md_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    print("\n".join(lines[:lines.index("## All visits")]))
+    print(f"Wrote {md_path} and {csv_path}")
+    if check and (net > 0 or losses or any(delta >= 60 for delta in segments.values())):
+        raise SystemExit("Review slower total or visit/segment losses of at least 60f")
+
+
+GAP_TEMPLATE = Path(__file__).with_name("prkd_gap_template.html")
+
+
+def write_gap_html(stem: Path, baseline: Path, profile: Path, gaps: Path, out: Path) -> None:
+    """Interactive 202-visit gap report: running gap, causes and one diagnosis per visit.
+
+    ``gaps`` is a JSON file with ``meta`` (title, intro, labels, footer), ``families``
+    (key, title, summary, next) and ``notes`` (row -> [family, note]).
+    """
+    import numpy as np
+
+    from super_metroid.review import telemetry
+    from super_metroid.splice.route_policy import resolve_skill
+
+    refs = wr_reference()
+    current, base = timed_visits(stem, refs), timed_visits(baseline, refs)
+    energy = telemetry.load(stem).cols["energy"].astype(int)
+    spec = json.loads(gaps.read_text())
+    notes = spec["notes"]
+    keys = {f["key"] for f in spec["families"]}
+    rules = {}
+    for rule in json.loads(profile.read_text())["rules"]:
+        for rn in range(int(rule["start_row"]), int(rule["end_row"]) + 1):
+            rules[rn] = rule
+    visits, cum, base_cum = [], 0, 0
+    for r, b, ref in zip(current, base, refs, strict=True):
+        i = r["row"]
+        family, note = notes[str(i)]
+        if family not in keys:
+            raise ValueError(f"R{i}: unknown cause {family!r}")
+        wr_f = int(ref["wr_f"])
+        cum += r["frames"] - wr_f
+        base_cum += b["frames"] - wr_f
+        fn, _ = resolve_skill(rules[i]["target"])
+        e = energy[r["start"] - 1:r["end"]]
+        wr_e = [int(ref["wr_entry"].split("/")[0]), int(ref["wr_exit"].split("/")[0])]
+        visits.append({
+            "row": i, "name": r["name"], "to": ref["to"], "segment": r["segment"],
+            "f": r["frames"], "wr_f": wr_f, "gap_f": r["frames"] - wr_f, "cum_f": cum,
+            "base_f": b["frames"], "delta_base_f": r["frames"] - b["frames"], "base_cum_f": base_cum,
+            "family": family, "note": note,
+            "entry": r["entry"], "exit": r["exit"], "base_entry": b["entry"], "base_exit": b["exit"],
+            "wr_entry": ref["wr_entry"], "wr_exit": ref["wr_exit"],
+            "dmg": int(-np.minimum(np.diff(e), 0).sum()), "wr_dmg": max(0, wr_e[0] - wr_e[1]),
+            "moving_f": r["moving_f"], "still_f": r["still_f"], "transition_f": r["transition_f"],
+            "travel_px": r["travel_px"], "moving_px_per_f": r["moving_px_per_f"],
+            "base_moving_px_per_f": b["moving_px_per_f"], "delta_moving_f": r["moving_f"] - b["moving_f"],
+            "delta_still_f": r["still_f"] - b["still_f"],
+            "delta_transition_f": r["transition_f"] - b["transition_f"],
+            "delta_px": r["travel_px"] - b["travel_px"], "rng": r["rng"],
+            "start": r["start"], "end": r["end"], "wr_start": int(ref["wr_start"]),
+            "wr_end": int(ref["wr_end"]), "wr_video_s": round(int(ref["wr_start"]) / 60, 2),
+            "owner": fn.__module__.removeprefix("super_metroid.").replace(".", "/") + ".py:" + fn.__name__,
+            "required_skills": ref["required_skills"],
+        })
+    total = sum(v["f"] for v in visits)
+    meta = dict(spec["meta"], families=spec["families"], gap_f=cum,
+                delta_base_f=total - sum(v["base_f"] for v in visits), time=_fmt_time(total))
+
+    def blob(value: Any) -> str:
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+
+    html = GAP_TEMPLATE.read_text(encoding="utf-8")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(html.replace("__DATA__", blob(visits)).replace("__META__", blob(meta)), encoding="utf-8")
+    print(f"Wrote {out} ({total:,}f, WR gap {cum:+,}f)")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--stem", type=Path, default=DEFAULT_STEM)
+    parser.add_argument("--stem", type=Path)
+    parser.add_argument("--html", type=Path, help="with --wr, cause and notes JSON for prkd_gap.html")
     parser.add_argument("--profile", type=Path, default=DEFAULT_PROFILE)
-    parser.add_argument("--baseline-stem", type=Path, default=V1_STEM)
+    parser.add_argument("--baseline-stem", type=Path)
     parser.add_argument("--label", default="v2", help="label for the main tape (default: v2)")
     parser.add_argument("--baseline-label", default="v1", help="label for the baseline tape (default: v1)")
-    parser.add_argument("--out-md", type=Path, default=OUT_MD)
-    parser.add_argument("--out-csv", type=Path, default=OUT_CSV)
+    parser.add_argument("--out-md", type=Path)
+    parser.add_argument("--out-csv", type=Path)
+    parser.add_argument("--wr", action="store_true", help="compare settled visits to the 40:22.010 VOD")
+    parser.add_argument("--check", action="store_true", help="with --wr, flag slower total or any +60f visit/segment")
     args = parser.parse_args()
+    if args.wr:
+        stem = (args.stem or WR_STEM).resolve()
+        baseline = (args.baseline_stem or WR_STEM).resolve()
+        if args.check and stem == baseline:
+            parser.error("--check needs distinct candidate and baseline stems")
+        folder = GAME_DIR / "recordings/review" / stem.name
+        if args.html:
+            write_gap_html(stem, baseline, args.profile.resolve(), args.html.resolve(), folder / "prkd_gap.html")
+            return
+        compare_wr(stem, baseline,
+                   args.out_csv or folder / "prkd_wr.csv", args.out_md or folder / "prkd_wr.md", args.check)
+        return
+    if args.check:
+        parser.error("--check requires --wr")
+    args.stem = args.stem or DEFAULT_STEM
+    args.baseline_stem = args.baseline_stem or V1_STEM
+    args.out_csv = args.out_csv or OUT_CSV
+    args.out_md = args.out_md or OUT_MD
     # Accept relative stems (as in the docstring example) as well as defaults.
     for _attr in ("stem", "profile", "baseline_stem", "out_md", "out_csv"):
         setattr(args, _attr, getattr(args, _attr).resolve())

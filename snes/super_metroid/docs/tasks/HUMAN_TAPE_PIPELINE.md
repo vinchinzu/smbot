@@ -176,7 +176,6 @@ phase) and pulse-searches onto the compiled trajectory. Door bands live in
 `door_kinematics`. `$05E5` roll timing / skip-boot poke: [RNG.md](../RNG.md).
 
 ```bash
-uv run python snes/super_metroid/scripts/tools/build_product_chain_board.py --summary
 # Template (GREEN): Climb s2 hop 9 from archived pin
 uv run python snes/super_metroid/scripts/tools/replay_human_hop.py \
   snes/super_metroid/tasks/full_start_v1_segments/s2/tape.json --hop 9 --dual

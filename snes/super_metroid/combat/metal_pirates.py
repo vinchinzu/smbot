@@ -562,7 +562,18 @@ def _grab_mid_energy_actions(env: object, target_e: int = 99) -> list:
             out.append(a)
             if tally.damage > 0:
                 return []
-        return out if (_w(env, _ADDR_ENERGY) >= 79 and tally.damage == 0) else []
+        if not _grounded(env):
+            px = _pirates(env)[0]["x"] if _pirates(env) else 256
+            for _ in range(45):
+                if _grounded(env) or tally.damage > 0:
+                    break
+                sx = _w(env, _ADDR_SAMUS_X)
+                a = _act("LEFT" if px >= sx else "RIGHT", "B")
+                tally(a)
+                out.append(a)
+        if not (_grounded(env) and _w(env, _ADDR_ENERGY) >= 79 and tally.damage == 0):
+            return []
+        return out if _last_kill(env, top=4) is not None else []
     finally:
         env.em.set_state(snap)  # type: ignore[attr-defined]
 
@@ -828,19 +839,6 @@ def _kill_candidates(env: object, *, slack: int = 8, margin: int = 0) -> list[tu
     return [c for c in found if c[0] < found[0][0] + max(margin, 1)] if found else []
 
 
-def _exit_frames(env: object) -> int:
-    """Frames from here to standing in 0xB482 by :func:`_exit_to_plowerhouse`. Restores ``env``."""
-    from super_metroid.routes.skills.race import RolloutSession
-
-    snap = env.em.get_state()  # type: ignore[attr-defined]
-    try:
-        session = RolloutSession(env)
-        _exit_to_plowerhouse(session, "metal_pirates_exit_probe")  # type: ignore[arg-type]
-        return session.frame
-    finally:
-        env.em.set_state(snap)  # type: ignore[attr-defined]
-
-
 def _sweep_and_exit(env: object) -> tuple[int, int, int]:
     """Frames, exit energy, and exit supers from here through drop sweep + 0xB482 exit. Restores ``env``."""
     from super_metroid.routes.skills.race import RolloutSession
@@ -855,11 +853,10 @@ def _sweep_and_exit(env: object) -> tuple[int, int, int]:
         env.em.set_state(snap)  # type: ignore[attr-defined]
 
 
-def _last_kill(env: object, top: int = 6) -> tuple[int, list] | None:
-    """Buttons for the last pirate that minimize effective room cost (frames - 110*dS),
-    among the ``top`` fastest clean kills within 60f of the best. Restores ``env``."""
+def _last_kill_scored(env: object, top: int = 6) -> tuple[tuple[int, int, int], int, int, int, list] | None:
+    """Best last-pirate kill: (score, total_frames, exit_e, exit_s, buttons). Restores ``env``."""
     s0 = _w(env, _ADDR_SUPERS)
-    best: tuple[tuple[int, int, int], int, list] | None = None
+    best: tuple[tuple[int, int, int], int, int, int, list] | None = None
     for _, buttons in _kill_candidates(env, margin=60)[:top]:
         snap = env.em.get_state()  # type: ignore[attr-defined]
         try:
@@ -877,8 +874,15 @@ def _last_kill(env: object, top: int = 6) -> tuple[int, list] | None:
         finally:
             env.em.set_state(snap)  # type: ignore[attr-defined]
         if best is None or score < best[0]:
-            best = (score, total, buttons)
-    return (best[1], best[2]) if best is not None else None
+            best = (score, total, ex_e, ex_s, buttons)
+    return best
+
+
+def _last_kill(env: object, top: int = 6) -> tuple[int, list] | None:
+    """Buttons for the last pirate that minimize effective room cost (frames - 110*dS),
+    among the ``top`` fastest clean kills within 60f of the best. Restores ``env``."""
+    res = _last_kill_scored(env, top=top)
+    return (res[1], res[4]) if res is not None else None
 
 
 def _first_kill_probe(env: object, job: tuple) -> tuple[int, int] | None:

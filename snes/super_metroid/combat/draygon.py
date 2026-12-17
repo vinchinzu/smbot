@@ -1612,13 +1612,14 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
     print(f"[draygon_fast] stage1: {len(s1_hits)}/{len(s1_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
     # Stage 2: refine Spark 2 (max_goop_bx, y2, d2) on top 2 scored + fastest dmg1>=2100 (immediate goop_r!).
+    # Keep s1_hp_seed in Stage 2 so high-damage Spark 2 lines reach Stage 3 Spark 3 HP/BS refinement.
     top_s1: list[DraygonCleanConfig] = []
     seen_s1: set[tuple[int, tuple[tuple[int, int], ...]]] = set()
     for _, _, _, _, _, _, cfg in (full_s1 or s1_hits):
         key = (cfg.intro_spark_frame, cfg.spark_plan)
         if key not in seen_s1:
             seen_s1.add(key)
-            top_s1.append(replace(cfg, min_exit_hp=base.min_exit_hp))
+            top_s1.append(replace(cfg, min_exit_hp=s1_hp_seed))
             if len(top_s1) >= 2:
                 break
     for _, _, dmg1, _, _, _, cfg in sorted(s1_hits, key=lambda x: (-x[2], x[1])):
@@ -1627,7 +1628,7 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
         key = (cfg.intro_spark_frame, cfg.spark_plan)
         if key not in seen_s1 and dmg1 >= 2100:
             seen_s1.add(key)
-            top_s1.append(replace(cfg, min_exit_hp=base.min_exit_hp))
+            top_s1.append(replace(cfg, min_exit_hp=s1_hp_seed))
     cap2 = min(best_f + 220, 2250)
     s2_jobs = [
         replace(cfg, max_fight_frames=cap2, max_goop_bx=bx, spark_plan=cfg.spark_plan + ((y2, d2),))
@@ -1637,8 +1638,13 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
         for d2 in (0, 4, 8, 12)
     ]
     s2_hits = _run_batch(s2_jobs)
-    if s2_hits and (best_e < base.min_exit_hp or s2_hits[0][0] < best_sc):
-        best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = s2_hits[0]
+    full_s2 = [h for h in s2_hits if h[3] >= base.min_exit_hp]
+    best_s2 = full_s2[0] if full_s2 else (s2_hits[0] if s2_hits else None)
+    if best_s2 is not None and (
+        (best_e < base.min_exit_hp and best_s2[3] >= base.min_exit_hp)
+        or (best_e >= base.min_exit_hp and best_s2[3] >= base.min_exit_hp and best_s2[0] < best_sc)
+    ):
+        best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = best_s2
         print(f"[draygon_fast] stage2: {len(s2_hits)}/{len(s2_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
     # Stage 3: refine Spark 3 (kill + Blue Suit + high E>=152/183/202!) on top diverse Stage 2 winners.
@@ -1646,7 +1652,7 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
     if s2_hits:
         seen_s2: set[tuple[int, int, tuple[tuple[int, int], ...]]] = set()
         for cand_list, cap_n in (
-            (s2_hits, 2),
+            (full_s2 or s2_hits, 2),
             (sorted(s2_hits, key=lambda x: (-x[5], -x[3], x[1])), 4),
         ):
             for *_, cfg in cand_list:
@@ -1655,7 +1661,7 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
                 key2 = (cfg.intro_spark_frame, cfg.max_goop_bx, cfg.spark_plan)
                 if key2 not in seen_s2:
                     seen_s2.add(key2)
-                    top_s2.append(cfg)
+                    top_s2.append(replace(cfg, min_exit_hp=base.min_exit_hp))
     else:
         top_s2 = [replace(best_cfg, min_exit_hp=base.min_exit_hp)]
     cap3 = best_f + 180

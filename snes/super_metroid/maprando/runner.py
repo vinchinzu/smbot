@@ -25,6 +25,7 @@ from super_metroid.combat.enemies.scan import list_enemies
 from super_metroid.dev import common
 from super_metroid.maprando import combat_adapter, reactive_nav, skills
 from super_metroid.maprando.logic import InventorySnapshot, RoomLogicIndex
+from super_metroid.maprando.tape import RouteTape
 from super_metroid.maprando.world import BlindWorldGraph, ExplorationPlan
 from super_metroid.rooms import pathfind
 from super_metroid.routes.skills import beam
@@ -66,10 +67,11 @@ _RECORDED_LOCK_COLORS: frozenset[str] = frozenset({
 class MapRandoSession:
     """Minimal :class:`ControllerSession` over a live Map Rando fastcore env."""
 
-    def __init__(self, env: Any) -> None:
+    def __init__(self, env: Any, tape: RouteTape | None = None) -> None:
         self.env = env
-        self.frame = 0
-        self.state = ram.parse_env_state(env, frame=0)
+        self.frames = tape.frames if tape is not None else None
+        self.frame = len(tape.frames) if tape is not None else 0
+        self.state = ram.parse_env_state(env, frame=self.frame)
 
     def sync_state(self) -> ram.SuperMetroidState:
         """Re-read WRAM into ``self.state`` (e.g. after restoring a snapshot)."""
@@ -82,6 +84,8 @@ class MapRandoSession:
     def step(self, action: np.ndarray, reason: str = "") -> ram.SuperMetroidState:
         _ = reason
         self.env.step(action)
+        if self.frames is not None:
+            self.frames.append(np.array(action, dtype=np.uint8, copy=True))
         self.frame += 1
         self.state = ram.parse_env_state(self.env, frame=self.frame)
         return self.state
@@ -294,6 +298,9 @@ def perceive_room(
     door_positions_px: dict[int, tuple[int, int]] = {
         nid: (bx * 16 + 8, by * 16 + 8) for nid, (bx, by) in door_targets_blk.items()
     }
+    for nid, door_px in door_positions_px.items():
+        if skills.is_elevator_node(room_model, nid):
+            door_positions_px[nid] = skills.elevator_boarding_position(env, door_px)
 
     door_locks: dict[int, str] = {}
     door_cap_blocks: dict[int, tuple[int, int]] = {}
@@ -650,10 +657,12 @@ def _build_leg_spec(
         caps, ascending=leg.ascending, needs_morph=needs_morph,
         needs_bomb=needs_bomb, needs_shoot=True, needs_select=needs_select,
     ))
+    if needs_morph and leg.ascending:
+        chords.extend(("L+D+A", "R+D+A"))
     if needs_down:
         chords.extend(("D+X", "R+l+X", "L+l+X"))
     if needs_up:
-        chords.append("U+X")
+        chords.extend(("U+X", "U+A+X"))
     if is_yellow_lock or leg.needs_power_bomb:
         chords.extend(("X/-/-", "D/-/-"))
     if is_final and goal_kind == "item" and _is_chozo_or_hidden_item(env, item_plm_slot):
@@ -1118,17 +1127,60 @@ def navigate_in_room(
         return _ret(False, pre_wait, "deadline_exceeded")
     start_state = ram.parse_env_state(env)
     start_room_id = int(start_state.room_id)
-    clipdata = ram.read_room_clipdata(env)
     caps = pathfind.inventory_caps_from_state(start_state)
-
+    if is_elevator:
+        target_px = skills.elevator_boarding_position(env, target_px)
+    if (
+        start_room_id == 0xD5A7 and goal_kind == "door" and target_px[1] <= 16
+        and start_state.samus_y >= 500 and caps.gravity and caps.space_jump
+    ):
+        snapshot, frame = env.em.get_state(), session.frame
+        ok, approach_frames, _ = navigate_in_room(
+            session, (target_px[0], target_px[1] + 60), goal_kind="region", rom_path=use_rom,
+            width=width, jobs=jobs, use_reactive=use_reactive, deadline=deadline, log=log,
+        )
+        if ok:
+            hatch_frames = skills.search_ceiling_hatch(
+                session, target_px, rom_path=use_rom, jobs=jobs, deadline=deadline, log=log,
+            )
+            if hatch_frames:
+                if nav_meta is not None:
+                    nav_meta["tier"] = "ceiling_hatch"
+                return _ret(True, pre_wait + approach_frames + hatch_frames, "ok")
+        _restore_snapshot(session, snapshot, frame)
+        if skills._deadline_exceeded(deadline):
+            return _ret(False, pre_wait, "deadline_exceeded")
+    clipdata = ram.read_room_clipdata(env)
     legs = _plan_guide_legs(
         clipdata.clip, clipdata.bts, (start_state.samus_x, start_state.samus_y), target_px, caps
     )
+    approach, used = skills.prepare_room_approach(
+        session, target_px, goal_kind=goal_kind, caps=caps,
+        needs_bomb=any(leg.needs_bomb for leg in legs), deadline=deadline,
+    )
+    if used:
+        pre_wait += used
+        if nav_meta is not None:
+            nav_meta["approach"] = approach
+        if session.state.room_id != start_room_id:
+            if nav_meta is not None:
+                nav_meta["tier"] = approach
+            return _ret(True, pre_wait, "ok")
+        clipdata = ram.read_room_clipdata(env)
+        legs = _plan_guide_legs(
+            clipdata.clip, clipdata.bts, (session.state.samus_x, session.state.samus_y), target_px, caps,
+        )
     if not legs:
-        return _ret(False, 0, "no_grid_path")
+        if goal_kind == "door" and not is_elevator and lock_color in (None, "blue"):
+            used = skills.shoot_floor_hatch(session, target_px, deadline=deadline)
+            if used:
+                if nav_meta is not None:
+                    nav_meta["tier"] = "floor_hatch"
+                return _ret(True, pre_wait + used, "ok")
+        return _ret(False, pre_wait, "no_grid_path")
 
     initial_snapshot, initial_frame = env.em.get_state(), int(getattr(session, "frame", 0))
-    best_handoff: tuple[bytes, int] | None = None
+    best_prefix: np.ndarray | None = None
 
     if use_reactive and lock_color != "gray":
         rres = reactive_nav.run_reactive_nav(
@@ -1149,7 +1201,7 @@ def navigate_in_room(
                 nav_meta["tier"] = f"reactive:{rres.reason}"
             return _ret(True, pre_wait + rres.frames, "ok")
         if rres.best_snapshot is not None and (rres.start_dist_tiles - rres.best_dist_tiles) >= 6.0:
-            best_handoff = (rres.best_snapshot, int(rres.best_actions_prefix_len))
+            best_prefix = rres.actions[:rres.best_actions_prefix_len]
 
     def _run_t1(use_legs: Sequence[pathfind.GuideLeg], use_clip: ram.RoomClipdata, use_caps: pathfind.InventoryCaps) -> tuple[bool, int, str, bool]:
         if nav_meta is not None:
@@ -1165,9 +1217,8 @@ def navigate_in_room(
 
     all_legs_ok, completed_directly, fail_reason, total_frames = False, False, "", pre_wait
 
-    if best_handoff is not None and not skills._deadline_exceeded(deadline):
-        handoff_snap, prefix_frames = best_handoff
-        _restore_snapshot(session, handoff_snap, initial_frame + prefix_frames)
+    if best_prefix is not None and not skills._deadline_exceeded(deadline):
+        prefix_frames = _replay_actions(session, best_prefix, "maprando_reactive_prefix")
         if nav_meta is not None:
             nav_meta["handoff"] = True
             nav_meta["handoff_prefix_frames"] = prefix_frames
@@ -1232,7 +1283,7 @@ def navigate_in_room(
 # ---------------------------------------------------------------------------
 
 
-def boot_maprando_to_landing_site(env: Any, *, max_frames: int = 1800) -> int:
+def boot_maprando_to_landing_site(env: Any, *, max_frames: int = 1800, tape: RouteTape | None = None) -> int:
     """Boot a fresh Map Rando ROM from power-on to Landing Site ordinary gameplay."""
     env.reset()
     start_act = buttons("START")
@@ -1246,6 +1297,8 @@ def boot_maprando_to_landing_site(env: Any, *, max_frames: int = 1800) -> int:
         else:
             act = idle
         env.step(act)
+        if tape is not None:
+            tape.append(act)
         st = ram.parse_env_state(env, frame=frame)
         if (
             st.game_state == ram.GS_ORDINARY
@@ -1256,6 +1309,8 @@ def boot_maprando_to_landing_site(env: Any, *, max_frames: int = 1800) -> int:
         ):
             for _ in range(5):
                 env.step(idle)
+                if tape is not None:
+                    tape.append(idle)
             return frame + 5
     raise TimeoutError(f"Map Rando ROM did not reach ordinary gameplay within {max_frames} frames")
 
@@ -1458,6 +1513,8 @@ def run_blind_maprando(
     max_seconds: float = 0.0,
     save_graph_path: str | Path | None = None,
     progress_file: str | Path | None = None,
+    tape_path: str | Path | None = None,
+    resume: bool = False,
     log: Callable[[str], None] | None = None,
 ) -> MapRandoRunReport:
     """Run the blind Map Rando exploration loop on a live ROM with zero spoiler knowledge."""
@@ -1466,25 +1523,47 @@ def run_blind_maprando(
     resolved_rom = str(Path(rom_path).resolve())
     resolved_start = str(Path(start_state_path).resolve()) if start_state_path is not None else None
     prog_path = Path(progress_file) if progress_file is not None else None
+    if (resume and tape_path is None) or (tape_path is not None and start_state_path is not None):
+        raise ValueError("Tape recording requires power-on and resume requires a tape path")
+    tape = RouteTape(Path(tape_path), Path(resolved_rom)) if tape_path is not None else None
+    if tape is not None:
+        if resume:
+            tape.load()
+        elif tape.path.exists():
+            raise FileExistsError(tape.path)
     env = common.make_maprando_env(resolved_rom, skip_dsp=True)
-    if start_state_path is not None:
+    if tape is not None and resume:
+        tape.replay(env)
+    elif start_state_path is not None:
         env.reset()
         env.em.set_state(read_state_bytes(Path(start_state_path)))
     else:
-        boot_maprando_to_landing_site(env)
+        boot_maprando_to_landing_site(env, tape=tape)
 
-    session = MapRandoSession(env)
-    total_frames = _wait_samus_controllable(session, deadline=hard_deadline)
+    session = MapRandoSession(env, tape)
+    saved = tape.checkpoint if tape is not None else {}
+    total_frames = saved["total_frames"] if saved else _wait_samus_controllable(session, deadline=hard_deadline)
     logic = RoomLogicIndex.load_default()
-    world = BlindWorldGraph(logic)
+    world = BlindWorldGraph.from_dict(saved["world"], logic) if saved else BlindWorldGraph(logic)
 
-    previous_room: int | None = None
-    previous_door_ptr: int | None = None
-    tracked_node: int | None = None
-    steps_log: list[StepRecord] = []
-    items_collected_log: list[dict[str, Any]] = []
-    bosses_defeated_log: list[str] = []
+    previous_room, previous_door_ptr, tracked_node = saved.get("location", (None, None, None))
+    steps_log = [StepRecord(**step) for step in saved.get("steps", ())]
+    items_collected_log = saved.get("items", [])
+    bosses_defeated_log = saved.get("bosses", [])
     stopped_reason = "max_steps_reached"
+    saved_steps = len(steps_log) if saved else -1
+
+    def _bank() -> None:
+        nonlocal saved_steps
+        if tape is not None and saved_steps != len(steps_log):
+            if len(tape.frames) != session.frame:
+                raise RuntimeError("Committed inputs do not match the session frame count")
+            tape.save(env, {
+                "world": world.to_dict(), "location": [previous_room, previous_door_ptr, tracked_node],
+                "steps": [asdict(step) for step in steps_log], "total_frames": total_frames,
+                "items": items_collected_log, "bosses": bosses_defeated_log,
+            })
+            saved_steps = len(steps_log)
 
     def _build_report(cur_perc: RoomPerception, cur_node: int | None, cur_inv: InventorySnapshot, stop_reason: str) -> MapRandoRunReport:
         return MapRandoRunReport(
@@ -1644,7 +1723,8 @@ def run_blind_maprando(
         previous_room = perc_obj.room_id
         tracked_node = cur_node if cur_node is not None else from_n
 
-    for step_idx in range(1, max_steps + 1):
+    for step_idx in range(len(steps_log) + 1, max_steps + 1):
+        _bank()
         if skills._deadline_exceeded(hard_deadline):
             stopped_reason = "time_budget_reached"
             break
@@ -1892,6 +1972,9 @@ def run_blind_maprando(
             retry_n = world.failed_attempts.get((room_id, step.from_node, target_node), 0)
             if room_id == ROOM_LANDING_SITE and target_node == _SHIP_NODE_ID:
                 target_px, station_kind = _SHIP_POS_PX, "ship"
+            elif room_id == 0xA641 and target_node == 2:
+                # The energy station takes Samus from the left side of its pod.
+                target_px, station_kind = (95, 171), "energy"
             else:
                 target_px, station_kind = _fallback_target_px(room_model, target_node), (step.node_sub_type or "auto")
             if target_px is None:
@@ -1946,6 +2029,7 @@ def run_blind_maprando(
                 in_progress=True,
             )
 
+    _bank()
     # Final perception & frontier summary.
     final_perc = perceive_room(env, logic, previous_room=previous_room, previous_door_ptr=previous_door_ptr)
     final_node = tracked_node if (tracked_node is not None and previous_room == final_perc.room_id) else final_perc.node_id

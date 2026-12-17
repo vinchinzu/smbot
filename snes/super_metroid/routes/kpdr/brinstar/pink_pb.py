@@ -24,10 +24,6 @@ from super_metroid.routes.kpdr.rooms import (
 )
 from super_metroid.routes.runtime import ControllerSession
 
-def _double_tap_morph(session: ControllerSession) -> SuperMetroidState:
-    """Deprecated alias for ``ensure_morph`` (pose-confirmed double-tap)."""
-    return ensure_morph(session)
-
 def play_pink_pb_break_maze_wall(
     session: ControllerSession,
     *,

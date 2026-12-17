@@ -325,9 +325,3 @@ def play_clean_spore_spawn_leave(session: ControllerSession) -> SimpleNamespace:
     )
 
 
-def play_post_torizo_to_spore_spawn(
-    session: ControllerSession,
-) -> SporeSpawnEvidence:
-    """Run the complete checked post-Torizo controller slice."""
-    play_parlor_to_main_shaft(session)
-    return play_main_shaft_to_spore_spawn(session)

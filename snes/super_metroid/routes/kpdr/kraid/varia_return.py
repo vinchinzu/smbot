@@ -711,7 +711,24 @@ def play_prkd_kraid_to_varia(session: ControllerSession) -> SuperMetroidState:
 
     st0 = session.state
     if st0.super_missiles >= 4 or (st0.super_missiles >= 3 and st0.missiles >= 1):
-        return play_prkd_kraid_quick_kill(session, label=label)
+        # Look ahead first: some entries (v10b R142) find no volley after a slow rise, and the
+        # quick kill raises mid-fight. Then fight the Charge line from the entry instead.
+        from super_metroid.routes.skills.race import RolloutSession
+
+        # A healthy entry (E>=56) waits in the spike pit for the eye hit; that position can leave
+        # no volley, while the ledge rise (what low-health entries do) still has one.
+        env = session.env
+        snap_qk = env.em.get_state()
+        for pit_eye in (True, False):
+            try:
+                play_prkd_kraid_quick_kill(RolloutSession(env), label=f"{label}_look", pit_eye=pit_eye)
+                qk_ok = True
+            except RuntimeError:
+                qk_ok = False
+            env.em.set_state(snap_qk)
+            env.data.update_ram()
+            if qk_ok:
+                return play_prkd_kraid_quick_kill(session, label=label, pit_eye=pit_eye)
 
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")

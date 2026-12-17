@@ -115,13 +115,14 @@ def test_notes_become_row_anchored_commentary(tmp_path) -> None:
     assert (caption["start"], caption["end"]) == (360, 600)
 
 
-def test_compose_draws_a_1080p_frame_with_sidebar() -> None:
+def test_compose_gives_the_info_strip_at_most_a_quarter_of_the_frame() -> None:
     t = make_tape()
     sidebar = video.Sidebar(t, None, "V10", "test")
     frame = video._compose(sidebar, np.zeros((224, 256, 3), dtype=np.uint8), 450, [
         {"start": 440, "end": 460, "text": "caption", "kind": "pause"},
     ], "")
-    assert frame.shape == (1080, 1920, 3)
+    assert frame.shape == (video.H, video.W, 3) == (896, 1280, 3)
+    assert video.SIDE_W * video.H <= frame.shape[0] * frame.shape[1] / 4
     assert frame[:, video.SIDE_X:].max() > 100
 
 
@@ -166,12 +167,36 @@ def test_video_starts_at_ceres_entry_and_notes_count_from_it() -> None:
     assert (entry["row"], entry["offset"]) == (8, 130 + 240 - 300)
 
 
-def test_sidebar_draws_every_split_and_the_last_one() -> None:
+def test_strip_splits_and_room_pace_are_against_the_wr(tmp_path, monkeypatch) -> None:
+    csv_path = tmp_path / "wr.csv"
+    csv_path.write_text(
+        "row,from_room,wr_start,wr_end\n"
+        f"7,0x92FD,{video.WR_ORIGIN},{video.WR_ORIGIN + 250}\n"
+        f"8,0x92FD,{video.WR_ORIGIN + 250},{video.WR_ORIGIN + 500}\n"
+    )
+    monkeypatch.setattr(video, "WR_CSV", csv_path)
     t = make_tape()
     sidebar = video.Sidebar(t, None, "V10", "test")
-    assert len(sidebar.splits) + len(sidebar.pending) == 23
-    assert 188 + 22 * 25 + 22 <= 770  # the list ends above the last-split panel
+    assert sidebar.wr == {7: (0, 250), 8: (250, 500)}
+    (bomb,) = sidebar.splits
+    assert (bomb["wr_frames"], bomb["delta_wr"]) == (500, 100)  # row 8 is left at 600, the WR at 500
     before, after = (video._compose(sidebar, np.zeros((224, 256, 3), dtype=np.uint8), i, [], "") for i in (100, 450))
-    panel = (slice(24 + 770, 24 + 850), slice(video.SIDE_X, video.SIDE_X + video.SIDE_W))
-    assert (before[panel] != after[panel]).any()  # Bomb is split at frame 400
+    lines = (slice(video._SPLIT_Y + 18, video._ROLL_HEAD_Y - 8), slice(video.SIDE_X, video.W))
+    assert (before[lines] != after[lines]).any()  # Bomb is split at frame 400
+    pace = (slice(video._PACE_Y, video._ROOM_Y - 10), slice(video.SIDE_X, video.W))
+    assert (before[pace] != after[pace]).any()  # row 8 starts 50 frames behind the WR
+
+
+def test_input_roll_scrolls_presses_down_past_the_now_line() -> None:
+    actions = np.zeros((300, 12), dtype=np.int8)
+    actions[100, 0] = 1  # B
+    lane = [i for i, (_g, index, _c) in enumerate(video._LANES) if index == 0][0]
+    col = lane * video._LANE_W + 2
+    now_row = video._FUTURE * video._CELL + 1
+    roll = video.input_roll(actions, 100)
+    assert roll.shape == ((video._FUTURE + 1 + video._PAST) * video._CELL, len(video._LANES) * video._LANE_W, 3)
+    assert roll[now_row, col].max() > 200
+    later = video.input_roll(actions, 110)
+    assert later[now_row, col].max() < 60
+    assert later[now_row + 10 * video._CELL, col].max() > 150
 

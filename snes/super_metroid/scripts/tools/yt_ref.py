@@ -104,6 +104,17 @@ def cmd_status(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_ticker(args: argparse.Namespace) -> int:
+    ws = lib.RefWorkspace.resolve(args.ref)
+    if args.start < 0 or (args.end is not None and args.end <= args.start):
+        raise SystemExit("ticker requires 0 <= start < end")
+    events = lib.scan_room_ticker(ws.video_path, ws.load_layout(), args.start, args.end)
+    out = Path(args.out) if args.out else ws.root / "room_ticker_raw.json"
+    lib.write_json(out, events)
+    print(f"[yt_ref] {len(events)} ticker changes → {out}")
+    return 0
+
+
 def cmd_fetch(args: argparse.Namespace) -> int:
     url = args.url
     if url:
@@ -356,6 +367,13 @@ def main() -> None:
     p = sub.add_parser("status", help="Show one workspace status + segments")
     _add_ref_arg(p)
     p.set_defaults(func=cmd_status)
+
+    p = sub.add_parser("ticker", help="OCR a three-line LiveSplit room ticker")
+    _add_ref_arg(p)
+    p.add_argument("--start", type=float, default=0, help="Start at this VOD time in seconds")
+    p.add_argument("--end", type=float, help="Stop at this VOD time in seconds")
+    p.add_argument("-o", "--out", help="Override raw ticker JSON path")
+    p.set_defaults(func=cmd_ticker)
 
     p = sub.add_parser("fetch", help="Download VOD + scaffold workspace")
     _add_ref_arg(p)

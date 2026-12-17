@@ -292,12 +292,74 @@ def write_json(path: Path, data: object) -> None:
 
 
 def button_centers(layout: dict) -> list[tuple[str, int, int]]:
+    buttons = layout["buttons"]
+    if buttons.get("sample_hotspots"):
+        return [(name, buttons["hotspots"][name]["cx"], buttons["hotspots"][name]["cy"])
+                for name in buttons["order"]]
     face = layout["buttons"]["face_row"]
     order = layout["buttons"]["order"]
     x0 = float(face["x0"])
     sp = float(face["spacing"])
     cy = int(face["cy"])
     return [(name, int(round(x0 + i * sp)), cy) for i, name in enumerate(order)]
+
+
+def scan_room_ticker(video: Path, layout: dict, start_s: float = 0,
+                     end_s: float | None = None) -> list[dict]:
+    """OCR each stable change on a three-line LiveSplit room ticker."""
+    from concurrent.futures import ThreadPoolExecutor
+    import os
+
+    import cv2
+    import numpy as np
+
+    x, y, w, h = layout["regions"]["room_ticker"]["box"]
+    fps = float(layout["fps"])
+    sample_fps = fps / 4
+    cmd = [which("ffmpeg"), "-v", "error", "-threads", "4", "-ss", str(start_s), "-i", str(video)]
+    if end_s is not None:
+        cmd += ["-t", str(end_s - start_s)]
+    cmd += ["-vf", f"fps={sample_fps}:start_time=0,crop={w}:{h}:{x}:{y},format=gray",
+            "-threads", "1", "-f", "rawvideo", "-"]
+
+    candidates = []
+    previous = baseline = np.zeros((h, w), dtype=bool)
+    sample = 0
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE) as proc:
+        while raw := proc.stdout.read(w * h):
+            mask = np.frombuffer(raw, np.uint8).reshape(h, w) > 100
+            if np.count_nonzero(mask != previous) < 24 and np.count_nonzero(mask != baseline) >= 24:
+                candidates.append((start_s + (sample - 1) / sample_fps, mask))
+                baseline = mask
+            previous = mask
+            sample += 1
+        if proc.wait():
+            raise subprocess.CalledProcessError(proc.returncode, cmd)
+
+    tesseract = which("tesseract")
+    env = {**os.environ, "OMP_THREAD_LIMIT": "1"}
+
+    def recognize(candidate: tuple[float, np.ndarray]) -> dict:
+        seconds, mask = candidate
+        crop = cv2.resize((~mask).astype(np.uint8) * 255, None, fx=4, fy=4,
+                          interpolation=cv2.INTER_NEAREST)
+        ok, png = cv2.imencode(".png", crop)
+        if not ok:
+            raise RuntimeError("cannot encode ticker crop")
+        raw = subprocess.check_output([tesseract, "stdin", "stdout", "--psm", "6"],
+                                      input=png.tobytes(), stderr=subprocess.DEVNULL, env=env).decode().strip()
+        return {"vod_update_s": round(seconds, 4), **parse_room_ticker(raw), "raw": raw}
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        return list(pool.map(recognize, candidates))
+
+
+def parse_room_ticker(raw: str) -> dict:
+    """Read room name and bracketed RTA seconds, retaining failed OCR as null."""
+    lines = raw.splitlines()
+    match = re.search(r"[\[(]\s*(\d{1,3})[.,](\d{2})\s*[\])]", lines[1]) if len(lines) >= 2 else None
+    return {"ticker_room_ocr": lines[0] if len(lines) >= 2 else None,
+            "rta_s": int(match[1]) + int(match[2]) / 100 if match else None}
 
 
 def is_button_lit(

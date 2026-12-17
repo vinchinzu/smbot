@@ -577,8 +577,13 @@ def play_big_boy_skip(session: ControllerSession) -> SuperMetroidState:
     by_frames: dict[int, list[np.ndarray]] = {}
     for hit in wake_hits:
         by_frames.setdefault(hit.frames, []).append(hit.actions)
+    # Rank the first three wake lengths by the frame the skip settles, not by wake alone:
+    # from v11's entry a 116f wake settles at 1733f, a 117-118f wake at 1730f.
     winner: tuple[int, int, int, _Recorder] | None = None
+    lengths_won = 0
     for f_len in sorted(by_frames):
+        if lengths_won >= 3:
+            break
         for actions in by_frames[f_len][:8]:
             try:
                 trial = _Recorder(env)
@@ -596,15 +601,15 @@ def play_big_boy_skip(session: ControllerSession) -> SuperMetroidState:
                     continue
                 woke = trial.frame
                 meal, rise = _skip_trial(trial)
-                winner = (woke, meal, rise, trial)
+                if winner is None or trial.frame < winner[3].frame:
+                    winner = (woke, meal, rise, trial)
+                lengths_won += 1
                 break
             except (RuntimeError, TimeoutError):
                 pass
             finally:
                 env.em.set_state(start)
                 env.data.update_ram()
-        if winner is not None:
-            break
     if winner is not None:
         woke, meal, rise, trial = winner
         print(

@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PRKD against the record</title>
+<meta name="claude:search" content="An interactive comparison of a Clean Super Metroid PRKD bot run against the speedrun world record, room by room. A running-gap chart, cause cards and a filterable table of all 202 room visits with a diagnosis and next test for each. A speedrun split analysis and gap report.">
+<style>
+
+*{box-sizing:border-box}body{font:15px/1.45 system-ui,sans-serif;color:#162f37;background:#f7f7f3;margin:0;font-variant-numeric:tabular-nums}main{max-width:1440px;margin:auto;padding:28px 4vw 60px}h1,h2,p{margin:0}h1{font-size:clamp(25px,3.1vw,44px);letter-spacing:-.04em;line-height:1.14;margin:.3em 0}h2{font-size:21px}small,.minor{font-size:13px;color:#50666a}.eyebrow{font:700 12px/1.4 monospace;color:#0a675a;letter-spacing:.12em;text-transform:uppercase}a{color:#006b60;text-underline-offset:3px}header,.top,nav,.rowhead{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}header{border-bottom:1px solid #cbd6d2;padding-bottom:20px}.score{color:#b13b1e;font-size:36px;font-weight:720;letter-spacing:-.04em}.kpi{text-align:right}.top{margin:20px auto 4px}svg{display:block;width:100%;height:auto;min-width:625px}figure{margin:0;overflow:auto}svg text{font:13px system-ui,sans-serif;fill:#38575a}svg text.pin{font-weight:650;fill:#152f37}.focus{color:#5f6869;font-size:12px;letter-spacing:.035em;text-transform:uppercase;font-weight:650}.intro{margin:10px 0 24px;border-left:3px solid #d05c35;padding:2px 0 2px 13px;color:#344f54}nav{gap:8px;justify-content:flex-start;margin:12px 0}button,input,select{color:#19373b;background:white;border:1px solid #b7c7c6;border-radius:6px;font:inherit;font-size:14px;padding:.55em .75em}button,select,summary{cursor:pointer}input{flex:1;min-width:195px}button:hover,select:hover,summary:hover{background-color:#edf5f0}.metric{font-size:13px;color:#435d60}.tbl{border-radius:9px;background:white;border:1px solid #ccd6d3}.head,summary{display:grid;grid-template-columns:51px minmax(145px,1.2fr) 74px 68px 76px 75px minmax(250px,2.1fr);gap:12px;padding:13px 16px;align-items:center;list-style:none}.head{position:sticky;top:0;z-index:2;color:#e2eeeb;background:#183c42;border-radius:8px 8px 0 0;font-size:13px}.num{text-align:right}.visit{display:flex;flex-direction:column}.note{font-size:14px}.pos{color:#ad391e}.neg{color:#006d5d}.muted{color:#57696c}details+details{border-top:1px solid #e1e8e4}details[open]{background:#f3f7f5}summary::-webkit-details-marker{display:none}summary span:first-child{font-weight:600;font-size:13px}summary span:first-child:before{content:"› ";color:#527877}details[open] summary span:first-child:before{content:"⌄ "}.more{display:grid;grid-template-columns:1fr 1fr 1.6fr;gap:18px;padding:12px 22px 20px 78px;font-size:14px;overflow-wrap:anywhere}.more strong{display:block;margin-bottom:5px}.more code{font-size:12px}.more p{margin-bottom:4px}footer{margin-top:18px;max-width:1020px}.empty{padding:18px}.top a{font-size:14px}@media(max-width:940px){.head,summary{grid-template-columns:43px minmax(130px,1fr) 58px 58px 64px 65px;gap:7px}.head span:last-child{display:none}.note{grid-column:2/-1}.more{padding:10px 20px;grid-template-columns:1fr 1fr}.more div:last-child{grid-column:1/-1}}@media(max-width:620px){svg{min-width:0}svg text{font-size:26px}svg .pin{display:none}svg .sparse{display:none}.eyebrow{font-size:10px;letter-spacing:.03em}.head,summary{grid-template-columns:44px 1fr 65px 57px;font-size:14px;padding:11px 9px}.num.time{display:none}.more{grid-template-columns:1fr}.kpi{text-align:left}.score{font-size:29px}.note{grid-column:1/-1}.minor{font-size:12px}.head{font-size:12px}}@media print{nav,button{display:none}details{break-inside:avoid}.head{position:static}}
+.legend{display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:#435d60;align-items:center}.legend>span{white-space:nowrap}.legend i{display:inline-block;width:22px;height:0;border-top:2.6px solid #b24923;margin-right:6px;vertical-align:middle}.legend i.base{border-top:2px dashed #7f9693}.fam{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:12px;margin:14px 0 28px}.card{background:white;border:1px solid #ccd6d3;border-radius:9px;padding:14px 16px;display:flex;flex-direction:column;gap:7px}.card h3{margin:0;font-size:16px;letter-spacing:-.01em}.card .lost{font-size:24px;font-weight:700;letter-spacing:-.03em;color:#b13b1e}.card .lost.neg{color:#006d5d}.card .lost.muted{color:#57696c}.card p{margin:0;font-size:14px;color:#344f54}.card .next{font-size:13px;color:#19373b;border-top:1px solid #e1e8e4;padding-top:7px}.card .next b{color:#0a675a}.card button{align-self:flex-start;font-size:13px;padding:.35em .7em}.tag{display:inline-block;font:650 11px/1.5 system-ui,sans-serif;letter-spacing:.04em;text-transform:uppercase;color:#5f6869}h2.sec{margin:30px 0 4px}
+</style>
+<main>
+<header><div><div class="eyebrow" id="eyebrow"></div>
+<h1 id="title"></h1>
+<p id="sub"></p></div>
+<div class="kpi"><div class="score" id="score"></div><div class="minor" id="kpimore"></div></div></header>
+<div class="top"><h2>Running gap <small>· seconds behind the record</small></h2><div class="legend"><span><i></i><span id="lg1"></span></span><span><i class="base"></i><span id="lg2"></span></span><a href="https://www.speedrun.com/supermetroid/runs/yvnre2om" target="_blank" rel="noopener">Official record 40:22.010 ↗</a></div></div>
+<figure><svg viewBox="-9 0 1148 212" id="chart" role="img"></svg></figure>
+<p class="intro" id="intro"></p>
+<h2 class="sec">Where the time goes <small class="minor">· every visit belongs to one cause</small></h2>
+<div class="minor">Lost counts only visits behind the record. Net includes the visits where we lead. Select a card to list its visits below.</div>
+<div class="fam" id="fams"></div>
+<div class="rowhead"><h2>Compare visits</h2><p class="metric" aria-live="polite" id="count"></p></div>
+<nav>
+<input type="search" aria-label="Search the visits" id="query" placeholder="Room, R96, trick, file or note">
+<select id="filter" aria-label="Result"><option value="all">All results</option><option value="slow">Behind by &gt;15f</option><option value="fast">Ahead by &gt;15f</option><option value="tie">Within 15f</option><option value="reg">Slower than base</option><option value="bad">Base losses ≥60f</option></select>
+<select id="scope" aria-label="Section"><option value="0">Whole run</option></select>
+<select id="lens" aria-label="Cause"><option value="">All causes</option></select>
+<select id="sort" aria-label="Sort order"><option value="gap_f">Largest loss</option><option value="row">Route order</option><option value="delta_base_f">Largest regression</option><option value="wins">Largest lead</option></select>
+<button id="reset">Reset</button>
+</nav>
+<div class="minor" style="margin-bottom:10px" id="legend2"></div>
+<div class="tbl"><div class="head"><span>Visit</span><span>Room</span><span class="num time" id="h1"></span><span class="num time">WR f</span><span class="num">Δ WR s</span><span class="num" id="h2"></span><span>Diagnosis and next test</span></div><div id="rows"></div></div>
+<footer class="minor" id="foot"></footer>
+</main>
+<script>
+const visits=__DATA__;
+const meta=__META__;
+const $=id=>document.getElementById(id);
+const L=meta.label,B=meta.base_label;
+const esc=s=>String(s??'').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;');
+const sign=(n,d=0)=>{const t=Math.abs(Number(n)).toFixed(d);return(+t===0?'':n>0?'+':'−')+t};
+const tone=n=>n>0?'pos':n<0?'neg':'muted';
+const clock=f=>{f=Math.abs(f);const s=f/60;return Math.floor(s/60)+':'+(s%60).toFixed(2).padStart(5,'0')};
+document.title='PRKD · '+meta.label+' against the record';
+$('eyebrow').innerHTML='Super Metroid &nbsp; / &nbsp; Any% PRKD &nbsp; / &nbsp; '+esc(meta.date);
+$('title').textContent=meta.title;
+$('sub').innerHTML=esc(L)+' <b>'+meta.time+'</b> &nbsp;·&nbsp; ShinyZeni <b>≈40:18.02</b> &nbsp;·&nbsp; Ceres to boarding';
+$('score').textContent=(meta.gap_f>0?'+':'−')+clock(meta.gap_f);
+$('kpimore').textContent=meta.gap_f.toLocaleString()+' frames behind at 60 fps · '+sign(meta.delta_base_f/60,2)+'s vs '+B;
+$('lg1').textContent=L;$('lg2').textContent=B;
+$('intro').innerHTML=meta.intro;
+$('h1').textContent=meta.short+' f';$('h2').textContent='Δ '+meta.base_short+' f';
+$('legend2').textContent='Positive means slower. Select a visit for inventory, movement, code and a video link. The cause label says what to test first. Base is '+B+'.';
+$('foot').innerHTML=meta.footer;
+const spans=[[1,44,"Opening"],[45,63,"Wrecked Ship"],[64,78,"Ocean return"],[79,104,"Upper Norfair"],[105,132,"Lower Norfair"],[133,158,"Kraid to Botwoon"],[159,178,"Draygon and return"],[179,202,"Tourian and escape"]];
+spans.forEach(([a,b,label],i)=>$('scope').add(new Option(a+'–'+b+' · '+label,i+1)));
+const fam={};meta.families.forEach(f=>{fam[f.key]=f;$('lens').add(new Option(f.title,f.key))});
+// chart
+const all=visits.flatMap(r=>[r.cum_f/60,r.base_cum_f/60]),hi=Math.max(30,Math.ceil(Math.max(...all)/30)*30),lo=Math.min(0,Math.floor(Math.min(...all)/15)*15);
+const sc=150/(hi-lo),x=i=>53+1024*i/202,y=v=>169-(v-lo)*sc;
+let chart='';
+for(let s=Math.ceil(lo/30)*30;s<=hi;s+=30)chart+='<path d="M53 '+y(s)+'H1080" stroke="'+(s?'#d8dfdc':'#819996')+'"/><text x="45" y="'+(y(s)+4)+'" text-anchor="end">'+s+'s</text>';
+for(let i of [1,25,50,75,100,125,150,175,202])chart+='<text x="'+x(i)+'" y="202" text-anchor="middle">R'+i+'</text>';
+const path=k=>'M53 '+y(0)+visits.map(r=>'L'+x(r.row).toFixed(1)+' '+y(r[k]/60).toFixed(1)).join('');
+chart+='<path d="'+path('base_cum_f')+'" fill="none" stroke="#7f9693" stroke-width="2" stroke-dasharray="5 4"/>';
+const line=path('cum_f');
+chart+='<path fill="#d56a36" fill-opacity=".09" d="'+line+'V'+y(0)+'Z"/><path d="'+line+'" fill="none" stroke="#b24923" stroke-width="2.6"/>';
+let best=visits.slice(0,60).reduce((a,r)=>r.cum_f<a.cum_f?r:a);
+for(let [i,label,dy,anchor] of [[best.row,'Best',-14,'middle'],[53,'Phantoon',-21,'middle'],[104,'Wave',-16,'middle'],[132,'Lower Norfair exit',-18,'middle'],[163,'Draygon',-15,'middle'],[202,'Boarding',28,'end']]){
+const r=visits[i-1],a=x(i),b=y(r.cum_f/60);
+chart+='<circle cx="'+a+'" cy="'+b+'" r="4.5" fill="#153d42"/><text class="pin" x="'+a+'" y="'+(b+dy)+'" text-anchor="'+anchor+'">'+label+' '+sign(r.cum_f/60,1)+'</text>'}
+$('chart').innerHTML=chart;
+$('chart').setAttribute('aria-label','Running gap by visit. '+L+' finishes '+(meta.gap_f/60).toFixed(1)+' seconds behind the record.');
+// families
+$('fams').innerHTML=meta.families.map(f=>{
+const rs=visits.filter(r=>r.family===f.key),lost=rs.reduce((n,r)=>n+Math.max(0,r.gap_f),0),net=rs.reduce((n,r)=>n+r.gap_f,0);
+return '<div class="card"><span class="tag">'+rs.length+' visits · net '+sign(net/60,1)+'s</span><h3>'+esc(f.title)+'</h3><div class="lost '+(f.key==='lead'?'neg':f.key==='par'?'muted':'')+'">'+(f.key==='lead'||f.key==='par'?sign(net/60,1)+'s net':'+'+(lost/60).toFixed(1)+'s lost')+'</div><p>'+f.summary+'</p><div class="next"><b>Next:</b> '+f.next+'</div><button data-k="'+f.key+'">Show these visits</button></div>'}).join('');
+document.querySelectorAll('#fams button').forEach(b=>b.onclick=()=>{reset(false);$('lens').value=b.dataset.k;render();$('count').scrollIntoView({behavior:'smooth'})});
+// table
+function render(){
+let f=$('filter').value,q=$('query').value.toLowerCase().trim(),key=$('sort').value,scope=spans[+$('scope').value-1],lens=$('lens').value;
+let rows=visits.filter(r=>{
+if(scope&&(r.row<scope[0]||r.row>scope[1])||lens&&lens!==r.family)return false;
+if(/^r[0-9]+$/.test(q)?r.row!==+q.slice(1):![r.name,r.to,r.note,r.owner,r.required_skills,fam[r.family]?.title].join(' ').toLowerCase().includes(q))return false;
+return {all:true,slow:r.gap_f>15,fast:r.gap_f<-15,tie:Math.abs(r.gap_f)<=15,reg:r.delta_base_f>0,bad:r.delta_base_f>=60}[f]});
+rows.sort((a,b)=>key==='row'?a.row-b.row:key==='wins'?a.gap_f-b.gap_f:b[key]-a[key]);
+$('count').textContent=rows.length+' / 202 visits   ·   '+sign(rows.reduce((n,r)=>n+r.gap_f,0)/60,2)+'s vs record   ·   '+sign(rows.reduce((n,r)=>n+r.delta_base_f,0)/60,2)+'s vs '+meta.base_short;
+$('rows').innerHTML=rows.map(r=>{
+const start=Math.floor(+r.wr_video_s),stamp=Math.floor(start/60)+':'+String(start%60).padStart(2,'0');
+const dmg=r.dmg||r.wr_dmg?'<p>Damage taken '+r.dmg+' vs WR ≈'+r.wr_dmg+'</p>':'';
+return '<details><summary><span>R'+r.row+'</span><div class="visit"><strong>'+esc(r.name)+'</strong><span class="focus">'+esc(fam[r.family]?.title||r.family)+'</span></div><span class="num time">'+r.f+'</span><span class="num time">'+r.wr_f+'</span><strong class="num '+tone(r.gap_f)+'">'+sign(r.gap_f/60,2)+'</strong><span class="num '+tone(r.delta_base_f)+'">'+sign(r.delta_base_f)+'</span><div class="note">'+esc(r.note)+'</div></summary>'+
+'<div class="more"><div><strong>To '+esc(r.to)+'</strong><p>'+meta.short+' '+r.f+'f · WR '+r.wr_f+'f · '+sign(r.gap_f)+'f</p><p>Running gap '+sign(r.cum_f/60,2)+'s ('+meta.base_short+' '+sign(r.base_cum_f/60,2)+'s)</p><a rel="noopener" target="_blank" href="https://youtu.be/NmMx9s-77Qo?t='+start+'">Watch WR at '+stamp+' ↗</a><p class="minor">'+meta.short+' f'+r.start+'–'+r.end+' · WR f'+r.wr_start+'–'+r.wr_end+'</p></div>'+
+'<div><strong>Energy / missiles / Supers / PB</strong><p>'+meta.short+' &nbsp; '+r.entry+' → '+r.exit+'</p><p>'+meta.base_short+' &nbsp; '+r.base_entry+' → '+r.base_exit+'</p><p>WR ≈ '+r.wr_entry+' → '+r.wr_exit+'</p>'+dmg+'<p class="minor">Entry RNG '+r.rng+'</p></div>'+
+'<div><strong>Movement (change vs '+meta.base_short+')</strong><p>'+r.moving_f+'f moving ('+sign(r.delta_moving_f)+') · '+r.still_f+'f still ('+sign(r.delta_still_f)+') · '+r.transition_f+'f transition ('+sign(r.delta_transition_f)+')</p><p>'+r.travel_px+' px ('+sign(r.delta_px)+') · Moving speed '+r.base_moving_px_per_f+' → '+r.moving_px_per_f+' px/f</p><p><code>'+esc(r.owner)+'</code></p><div class="minor">'+esc(r.required_skills)+'</div></div></div></details>'}).join('')||'<div class="empty">No visits found. Try clearing a filter.</div>'}
+function reset(go=true){for(let id of ['filter','scope','sort','lens'])$(id).selectedIndex=0;$('query').value='';if(go)render()}
+for(let id of ['filter','scope','sort','query','lens'])$(id).addEventListener('input',render);
+$('reset').onclick=()=>reset();render();
+</script></html>

@@ -515,9 +515,9 @@ def test_board_and_ride_elevator_waits_for_rest_and_auto_detects_up_vs_down() ->
                 down_while_moving = True
             return replace(st, velocity_x=0)
         if "DOWN" in btns:
-            return replace(st, pose=39)  # upward elevator ignores DOWN and crouches Samus
+            return replace(st, pose=39, samus_y=205)  # DOWN crouches without starting the upward ride.
         if "UP" in btns and st.pose in CROUCH_POSES:
-            return replace(st, pose=0)
+            return replace(st, pose=0, samus_y=200)
         if "UP" in btns and st.pose == 0 and abs(st.samus_x - pad_x) <= 6:
             return replace(st, pose=POSE_ELEVATOR)
         return st
@@ -544,10 +544,16 @@ def test_board_and_ride_elevator_respects_explicit_up_direction() -> None:
         if "DOWN" in btns:
             pressed_down = True
         st = s.state
+        if st.room_id == 0x962A:
+            if st.samus_y == 120:
+                s.env._write_u16(0x0A42, 0xE695)
+                return st
+            return replace(st, samus_y=st.samus_y + 10)
         if st.pose == POSE_ELEVATOR:
             ticks += 1
             if ticks >= 4:
-                return replace(st, room_id=0x962A, game_state=ram.GS_ORDINARY, door_transition=0, pose=0)
+                s.env._write_u16(0x0A42, 0xE713)
+                return replace(st, room_id=0x962A, game_state=ram.GS_ORDINARY, door_transition=0, pose=0, samus_y=20)
             return st
         if "UP" in btns:
             return replace(st, pose=POSE_ELEVATOR)
@@ -559,6 +565,7 @@ def test_board_and_ride_elevator_respects_explicit_up_direction() -> None:
     assert detail == "ok"
     assert pressed_down is False
     assert sess.state.room_id == 0x962A
+    assert sess.state.samus_y == 120
 
 
 # ---------------------------------------------------------------------------

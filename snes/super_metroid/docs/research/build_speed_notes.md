@@ -80,7 +80,7 @@
 
 ### 4.2 Where Time Goes Inside `beam.py` & `fastcore` (`retro_harness/fastcore/`)
 
-Verified fastcore v2 baseline on this machine (`docs/routes/PRKD_SUB_WR_PLAN.md:105-106`):
+Verified fastcore v2 baseline on this machine (`docs/routes/PRKD_SUB_WR_PLAN.md` at `7952fba`, lines 105–106):
 - **Full exact (`skip_dsp=0`):** `1,738 fps` (`575 µs/frame`).
 - **Search (`skip_dsp=1`):** `2,894 fps` (`345 µs/frame`), **`fs_restore` = `65 µs`**.
 - **Uncompressed snes9x savestate size:** **430,181 bytes (~420 KiB)** per snapshot (`dev_b1_bigpink_entry.state`):

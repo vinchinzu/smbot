@@ -7,6 +7,7 @@ A render never writes RAM and is not a proof: ``audit_master_tape.py`` is.
 
 from __future__ import annotations
 
+import csv
 import json
 import re
 from pathlib import Path
@@ -17,15 +18,17 @@ from PIL import Image, ImageDraw, ImageFont
 
 from retro_harness.env import read_state_bytes
 from retro_harness.video import FrameVideoWriter
-from super_metroid.review.findings import FPS, Finding, Visit, find_all, room_visits
-from super_metroid.review.report import clock, names, room_label, signed, split_table, target_segments
+from super_metroid.paths import GAME_DIR
+from super_metroid.review.findings import FPS, Finding, find_all
+from super_metroid.review.report import clock, names, room_label, signed, split_table
 from super_metroid.review.telemetry import Telemetry, review_dir
 from super_metroid.splice.benchmark import KPDR_REFERENCE_SPLITS, checkpoint_dir_for, format_rta
 
-W, H = 1920, 1080
-GAME_X, GAME_Y, SCALE = 24, 24, 4
-SLOW = 30  # frames between redraws of everything but the run clock, segment clock, room timer and pad
-SIDE_X, SIDE_W = 1072, 824
+SCALE = 4
+GAME_X, GAME_Y = 0, 0
+SIDE_X, SIDE_W = 256 * SCALE, 256  # the game at 4x, then the info strip
+W, H = SIDE_X + SIDE_W, 224 * SCALE  # 1280 x 896
+CRF = 22
 BG = (9, 11, 17)
 PANEL = (19, 23, 34)
 TEXT = (232, 238, 250)
@@ -239,15 +242,34 @@ def _wrap(draw: Any, text: str, face: Any, width: int, limit: int) -> list[str]:
     return lines[:limit]
 
 
-# ------------------------------------------------------------------- sidebar
-# Right edge of each split column; the label is left-aligned at 18.
-_COLUMNS = (("TIME", 322), ("SEG", 428), ("55 SEG", 528), ("SEG ±", 610), ("TOTAL ±", 708))
-_BASE_X, _EDGE = 806, 806
-_LIST_Y, _LINE = 188, 25  # every split stays on screen
-_LAST_Y, _ROOM_Y, _PAD_Y = 770, 858, 948
-_BAR_Y = GAME_Y + 224 * SCALE + 12
-_BAR_W = 256 * SCALE
-_BAR_H = H - 24 - _BAR_Y
+# --------------------------------------------------------------------- strip
+# The game fills the frame at 4x. One 256 px strip on its right holds the
+# info, 20% of the frame (owner, 2026-12-16: at most a quarter). Pace is
+# measured against the PRKD world record room by room
+# (docs/routes/PRKD_WR_ROOMS.csv). The pad is replaced by a scrolling input roll.
+WR_CSV = GAME_DIR / "docs" / "routes" / "PRKD_WR_ROOMS.csv"
+WR_ORIGIN = 275  # WR video frame of Ceres control, where its row 1 starts
+_PAD = 8
+_INNER = SIDE_W - 2 * _PAD
+_CLOCK_Y, _PACE_Y = 0, 50
+_ROOM_Y = 86
+_SPLIT_Y, _SPLIT_LINE, _SPLIT_ROWS = 170, 21, 8
+_TIME_X, _DELTA_X = 190, SIDE_W - _PAD
+_ROLL_HEAD_Y = 364
+_ROLL_Y = 386
+_CELL, _LANE_W = 3, 20
+_FUTURE, _PAST = 16, 120
+_NOTE_Y = _ROLL_Y + (_FUTURE + 1 + _PAST) * _CELL + 8
+# Lanes: d-pad, face buttons in Super Famicom colours, shoulders, select/start.
+_DPAD, _SHOULDER, _MENU = (205, 214, 232), (186, 152, 250), (150, 160, 182)
+_LANES = (
+    ("←", 6, _DPAD), ("→", 7, _DPAD), ("↑", 4, _DPAD), ("↓", 5, _DPAD),
+    ("Y", 1, (88, 204, 112)), ("B", 0, (240, 204, 64)), ("X", 9, (92, 156, 255)), ("A", 8, (236, 84, 84)),
+    ("L", 10, _SHOULDER), ("R", 11, _SHOULDER), ("s", 2, _MENU), ("S", 3, _MENU),
+)
+_LANE_IDX = np.array([index for _glyph, index, _rgb in _LANES])
+_LANE_RGB = np.array([rgb for _glyph, _index, rgb in _LANES], dtype=np.float32)
+_UNLIT = np.array((30, 36, 52), dtype=np.float32)
 
 
 def _fmt_delta(frames: float) -> str:
@@ -292,8 +314,50 @@ def _load_clean_badge(stem: str) -> str:
     return ""
 
 
+def wr_rows(path: Path | None = None) -> dict[int, tuple[str, int, int]]:
+    """Row -> (from room, WR start, WR end), in frames since the WR's Ceres control."""
+    path = path or WR_CSV
+    if not path.is_file():
+        return {}
+    with path.open(newline="", encoding="utf-8") as handle:
+        return {
+            int(r["row"]): (r["from_room"].lower(), int(r["wr_start"]) - WR_ORIGIN, int(r["wr_end"]) - WR_ORIGIN)
+            for r in csv.DictReader(handle)
+        }
+
+
+def input_roll(
+    actions: np.ndarray, frame: int, *, future: int = _FUTURE, past: int = _PAST,
+    cell: int = _CELL, lane_w: int = _LANE_W,
+) -> np.ndarray:
+    """One lane per button, scrolling down: the next presses above the now line, held ones below it."""
+    idx = np.arange(frame + future, frame - past - 1, -1)
+    ok = (idx >= 0) & (idx < len(actions))
+    lit = np.zeros((len(idx), len(_LANES)), dtype=bool)
+    lit[ok] = np.asarray(actions)[idx[ok]][:, _LANE_IDX] != 0
+    shade = np.where(idx > frame, 0.35, np.where(idx == frame, 1.0, 0.75)).astype(np.float32)
+    rgb = np.where(lit[:, :, None], _LANE_RGB[None] * shade[:, None, None], _UNLIT)
+    img = np.repeat(np.repeat(rgb.astype(np.uint8), cell, axis=0), lane_w, axis=1)
+    img[:, lane_w - 2::lane_w] = PANEL
+    img[:, lane_w - 1::lane_w] = PANEL
+    now = future * cell
+    img[now - 1] = img[now + cell] = (235, 240, 250)
+    return img
+
+
+def _pace(frames: float | None) -> str:
+    """Signed seconds, one decimal; minutes past 100 s."""
+    return "" if frames is None else _fmt_delta(frames)
+
+
+def _mmss(frames: float) -> str:
+    total = int(frames // FPS)
+    hours, rest = divmod(total, 3600)
+    return f"{hours}:{rest // 60:02d}:{rest % 60:02d}" if hours else f"{rest // 60}:{rest % 60:02d}"
+
+
 class Sidebar:
-    """Run and segment clocks, every split against 55:00, the last split, room, input and info bar."""
+    """The info strip: run clock, pace against the WR, room time, splits and the input roll."""
 
     def __init__(self, t: Telemetry, base: Telemetry | None, base_label: str, title: str) -> None:
         self.t, self.base, self.base_label, self.title = t, base, base_label, title
@@ -301,163 +365,142 @@ class Sidebar:
         self.splits = split_table(t, base)
         done = {s["id"] for s in self.splits}
         self.pending = [s for s in KPDR_REFERENCE_SPLITS if s.id not in done]
-        self.entries: list[Any] = [*self.splits, *self.pending]
-        self.targets = target_segments()
-        self.total_target = float(sum(self.targets.values()))
-        self.visits = room_visits(t)
-        self.visit_starts = np.array([v.start for v in self.visits])
-        self.base_visits: dict[tuple[int, int, int], Visit] = {v.key: v for v in room_visits(base)} if base else {}
-        self.names = names()
         ship = t.splits.get("splits", {}).get("ship")
         self.ship = None if ship is None else int(ship["rta_frames"])
-        base_ship = base.splits.get("splits", {}).get("ship") if base else None
-        self.base_ship = None if base_ship is None else int(base_ship["rta_frames"])
-        self.bar_total = float(self.ship) if self.ship else self.total_target
-        self.bar_ticks = self._compute_bar_ticks()
         self.row_bounds = t.row_bounds()
         self.row_starts = np.array([s for s, _e, _r in self.row_bounds], dtype=np.int64)
         self.last_row_end = self.row_bounds[-1][1] if self.row_bounds else 0
+        # WR frames for every traced row that follows the WR's route.
+        table = wr_rows()
+        self.wr: dict[int, tuple[int, int]] = {}
+        for _s, _e, row in self.row_bounds:
+            ref = table.get(int(row["row"]))
+            if ref and str(row.get("room", "")).lower() == ref[0]:
+                self.wr[int(row["row"])] = ref[1:]
+        row_end = {int(row["row"]): e - self.ctrl for _s, e, row in self.row_bounds}
+        for s in self.splits:  # a split is compared where its room is left
+            r = s.get("row")
+            ref = self.wr.get(r) if r is not None else None
+            s["wr_frames"] = None if ref is None else ref[1]
+            s["delta_wr"] = None if ref is None or r not in row_end else row_end[r] - ref[1]
+        self.base_start: dict[int, int] = {}
+        if base is not None:
+            base_ctrl = int(base.splits.get("ceres_control_frame", 0))
+            self.base_start = {int(row["row"]): s - base_ctrl for s, _e, row in base.row_bounds()}
+        self.names = names()
         self.clean_badge = _load_clean_badge(t.stem)
-        self._cache_key: tuple[int, int] | None = None
-        self._cache: Image.Image | None = None
         self._chrome_key: tuple[Any, ...] | None = None
         self._chrome: np.ndarray | None = None
         self._tiles: dict[tuple[Any, ...], np.ndarray] = {}
-        self._pads: dict[tuple[bool, ...], np.ndarray] = {}
 
-    def _compute_bar_ticks(self) -> list[float]:
-        ticks: list[float] = []
-        cum = 0.0
-        for s in self.entries:
-            if isinstance(s, dict):
-                cum = float(s["frames"])
-            else:
-                cum += self.targets[s.id]
-            ticks.append(min(1.0, max(0.0, cum / max(1.0, self.bar_total))))
-        return ticks
-
-    def _locate_row(self, frame: int) -> tuple[dict[str, Any] | None, int]:
-        if not self.row_bounds:
-            return None, 0
-        idx = int(np.searchsorted(self.row_starts, frame, side="right")) - 1
-        idx = max(0, min(idx, len(self.row_bounds) - 1))
-        start, _end, row = self.row_bounds[idx]
-        return row, frame - start
+    def _row_at(self, frame: int) -> int:
+        return max(0, int(np.searchsorted(self.row_starts, frame, side="right")) - 1)
 
     def _index(self, frame: int) -> tuple[int, int]:
         rta = frame - self.ctrl
         done = sum(1 for s in self.splits if s["frames"] <= rta)
-        visit = int(np.searchsorted(self.visit_starts, frame, side="right")) - 1
-        return done, visit
+        return done, self._row_at(frame) if self.row_bounds else -1
 
-    def _static(self, done: int, visit: int) -> Image.Image:
-        image = Image.new("RGB", (SIDE_W, H - 48), BG)
+    def _row_info(self, k: int) -> tuple[int, int, dict[str, Any]] | None:
+        return self.row_bounds[k] if 0 <= k < len(self.row_bounds) else None
+
+    def _static(self, done: int, k: int, active: Sequence[dict[str, Any]], banner: str) -> Image.Image:
+        image = Image.new("RGB", (SIDE_W, H), PANEL)
         d = ImageDraw.Draw(image)
-        d.rounded_rectangle((0, 0, SIDE_W - 1, 150), 10, fill=PANEL)
-        d.text((18, 10), self.title, fill=TEXT, font=font(24, True))
-        sub = (
-            f"Ceres control to Ship, 60 fps · ± vs 55:00 & {self.base_label}"
-            if self.base
-            else "Ceres control to Ship, 60 fps. ± against 55:00 pace"
-        )
-        d.text((18, 124), sub, fill=DIM, font=font(15))
+        info = self._row_info(k)
+        row = info[2] if info else None
+        number = int(row["row"]) if row else 0
+        # Pace at this room's entry: against the WR, and the base tape if given.
+        wr_right = _PAD
+        if info and number in self.wr:
+            ahead = (info[0] - self.ctrl) - self.wr[number][0]
+            wr_right = self._delta(d, _PAD, _PACE_Y, ahead, size=19, prefix="WR ", left=True)
+        if info and number in self.base_start:
+            ahead = (info[0] - self.ctrl) - self.base_start[number]
+            # Right-aligned against the left-aligned WR pace: shrink, then drop the label, so they never touch.
+            fits = [(size, f"{self.base_label} ") for size in (16, 14, 12)] + [(12, "")]
+            for size, prefix in fits:
+                text = prefix + _pace(ahead)
+                left = d.textbbox((_DELTA_X, _PACE_Y + 2), text, font=font(size, True), anchor="ra")[0]
+                if left >= wr_right + 8:
+                    break
+            self._delta(d, _DELTA_X, _PACE_Y + 2, ahead, size=size, prefix=prefix)
+        d.line((_PAD, _ROOM_Y - 8, SIDE_W - _PAD, _ROOM_Y - 8), fill=NOW)
+        # The room, the WR's time in it, and how the last room went.
+        if row is not None:
+            label = "Ceres intro" if number == 0 else str(row.get("name") or room_label(int(str(row["room"]), 16), self.names))
+            d.text((_PAD, _ROOM_Y), _truncate(d, label, font(15, True), _INNER), fill=TEXT, font=font(15, True))
+        if number in self.wr:
+            wr_f = self.wr[number][1] - self.wr[number][0]
+            d.text((_DELTA_X, _ROOM_Y + 28), f"WR {wr_f / FPS:.2f}", fill=MUTED, font=font(15), anchor="ra")
+        last = self._row_info(k - 1)
+        if last and int(last[2]["row"]) > 0:
+            spent = last[1] - last[0]
+            d.text((_PAD, _ROOM_Y + 56), f"last {spent / FPS:.2f}", fill=DIM, font=font(14))
+            ref = self.wr.get(int(last[2]["row"]))
+            if ref:
+                self._delta(d, _DELTA_X, _ROOM_Y + 56, spent - (ref[1] - ref[0]), size=14)
         self._split_list(d, done)
-        self._last_split(d, done)
-        d.rounded_rectangle((0, _ROOM_Y, SIDE_W - 1, _PAD_Y - 8), 10, fill=PANEL)
-        if 0 <= visit < len(self.visits):
-            v = self.visits[visit]
-            d.text((18, _ROOM_Y + 8), room_label(v.room, self.names), fill=TEXT, font=font(22, True))
-            other = self.base_visits.get(v.key)
-            if other:
-                d.text((150, _ROOM_Y + 50), f"{self.base_label} {other.frames / FPS:.2f}s", fill=MUTED, font=font(17))
-        previous = visit - 1
-        if previous >= 0 and self.visits[previous].room:
-            v = self.visits[previous]
-            other = self.base_visits.get(v.key)
-            d.text((470, _ROOM_Y + 50), "last room", fill=DIM, font=font(15))
-            d.text((570, _ROOM_Y + 45), f"{v.frames / FPS:.2f}s", fill=TEXT, font=font(22))
-            if other:
-                self._delta(d, _EDGE, _ROOM_Y + 45, v.frames - other.frames, size=22)
-        d.rounded_rectangle((0, _PAD_Y, SIDE_W - 1, H - 49), 10, fill=PANEL)
+        # Roll lane names.
+        d.line((_PAD, _ROLL_HEAD_Y - 4, SIDE_W - _PAD, _ROLL_HEAD_Y - 4), fill=NOW)
+        for n, (glyph, _index, rgb) in enumerate(_LANES):
+            cx = _PAD + n * _LANE_W + (_LANE_W - 2) // 2
+            d.text((cx, _ROLL_HEAD_Y), glyph, fill=rgb, font=font(15, True), anchor="ma")
+        # Captions, then the Clean badge.
+        y = _NOTE_Y
+        if banner:
+            d.text((_PAD, y), _truncate(d, banner, font(13, True), _INNER), fill=GOLD, font=font(13, True))
+            y += 18
+        for caption in active[-2:]:
+            d.rectangle((_PAD, y + 3, _PAD + 3, y + 15), fill=KIND_COLOR.get(caption["kind"], TEXT))
+            for line in _wrap(d, caption["text"], font(13), _INNER - 8, 2):
+                d.text((_PAD + 8, y), line, fill=TEXT, font=font(13))
+                y += 17
+        if self.clean_badge:
+            d.text((_PAD, H - 20), self.clean_badge, fill=GOOD, font=font(12, True))
         return image
 
     def _split_list(self, d: Any, done: int) -> None:
-        d.rounded_rectangle((0, 156, SIDE_W - 1, _LAST_Y - 6), 10, fill=PANEL)
-        d.text((18, 165), "SPLIT", fill=MUTED, font=font(14, True))
-        for label, x in (*_COLUMNS, *(((self.base_label, _BASE_X),) if self.base else ())):
-            d.text((x, 165), label, fill=MUTED, font=font(14, True), anchor="ra")
-        entries: list[tuple[str, Any]] = [("done", s) for s in self.splits[:done]]
-        entries += [("next", s) for s in self.splits[done:]]
-        entries += [("pending", s) for s in self.pending]
-        for k, (state, s) in enumerate(entries):
-            y = _LIST_Y + k * _LINE
+        d.line((_PAD, _SPLIT_Y - 6, SIDE_W - _PAD, _SPLIT_Y - 6), fill=NOW)
+        d.text((_PAD, _SPLIT_Y), "SPLIT", fill=MUTED, font=font(12, True))
+        d.text((_TIME_X, _SPLIT_Y), "TIME", fill=MUTED, font=font(12, True), anchor="ra")
+        d.text((_DELTA_X, _SPLIT_Y), "WR ±", fill=MUTED, font=font(12, True), anchor="ra")
+        first = max(0, min(done - (_SPLIT_ROWS - 3), len(self.splits) - _SPLIT_ROWS))
+        for n, s in enumerate(self.splits[first:first + _SPLIT_ROWS]):
+            k = first + n
+            y = _SPLIT_Y + 18 + n * _SPLIT_LINE
             if k == done:
-                d.rounded_rectangle((8, y - 2, SIDE_W - 9, y + _LINE - 3), 5, fill=NOW)
-            split_id = s["id"] if isinstance(s, dict) else s.id
-            label = s["label"] if isinstance(s, dict) else s.label
-            if isinstance(s, dict) and s["shifted"]:
-                label += " †"
-            d.text((18, y), label, fill=TEXT if state == "done" or k == done else MUTED, font=font(18, k == done))
-            target = self.targets[split_id]
-            time_x, seg_x, target_x, delta_x, total_x = (x for _label, x in _COLUMNS)
-            d.text((target_x, y), _short(target), fill=MUTED if state == "done" else DIM, font=font(18), anchor="ra")
-            if state != "done":
-                continue
-            d.text((time_x, y), _short(s["frames"]), fill=TEXT, font=font(18), anchor="ra")
-            faster = s["segment_frames"] < target
-            d.text((seg_x, y), _short(s["segment_frames"]), fill=GOLD if faster else TEXT, font=font(18), anchor="ra")
-            self._delta(d, delta_x, y, s["delta_target_segment"], size=18)
-            self._delta(d, total_x, y, s["delta_target"], size=18)
-            self._delta(d, _BASE_X, y, s["delta_base"], size=18)
-
-    def _last_split(self, d: Any, done: int) -> None:
-        d.rounded_rectangle((0, _LAST_Y, SIDE_W - 1, _ROOM_Y - 8), 10, fill=PANEL)
-        d.text((18, _LAST_Y + 8), "LAST SPLIT", fill=MUTED, font=font(14, True))
-        if not done:
-            return
-        s = self.splits[done - 1]
-        d.text((18, _LAST_Y + 36), s["label"], fill=TEXT, font=font(24, True))
-        for label, x in (("segment", 490), ("segment ±", 645), ("total ±", _EDGE)):
-            d.text((x, _LAST_Y + 8), label, fill=DIM, font=font(15), anchor="ra")
-        d.text((490, _LAST_Y + 32), _short(s["segment_frames"]), fill=TEXT, font=font(30, True), anchor="ra")
-        self._delta(d, 645, _LAST_Y + 34, s["delta_target_segment"], size=28)
-        self._delta(d, _EDGE, _LAST_Y + 34, s["delta_target"], size=28)
+                d.rectangle((_PAD - 4, y - 1, SIDE_W - _PAD + 4, y + _SPLIT_LINE - 3), fill=NOW)
+            face = font(14, k == done)
+            d.text((_PAD, y), _truncate(d, s["label"], face, _TIME_X - 64 - _PAD), fill=TEXT if k <= done else DIM, font=face)
+            if k < done:
+                d.text((_TIME_X, y), _mmss(s["frames"]), fill=TEXT, font=font(14), anchor="ra")
+                self._delta(d, _DELTA_X, y, s["delta_wr"], size=14)
+            elif s["wr_frames"] is not None:  # still ahead: the WR's time leaving that room
+                d.text((_TIME_X, y), _mmss(s["wr_frames"]), fill=DIM, font=font(14), anchor="ra")
 
     @staticmethod
-    def _delta(d: Any, x: int, y: int, frames: float | None, *, size: int = 19) -> None:
+    def _delta(d: Any, x: int, y: int, frames: float | None, *, size: int = 19, prefix: str = "", left: bool = False) -> int:
+        """Draw a pace delta; return the text's right edge (``x`` when nothing is drawn)."""
         if frames is None:
-            return
+            return x
         color = GOOD if frames < -0.5 else BAD if frames > 0.5 else MUTED
-        seconds = frames / FPS
-        text = f"{seconds:+.1f}" if abs(seconds) < 100 else f"{'+' if seconds > 0 else '-'}{int(abs(seconds)) // 60}:{int(abs(seconds)) % 60:02d}"
-        d.text((x, y), text, fill=color, font=font(size), anchor="ra")
-
-    def paint(self, canvas: Image.Image, frame: int) -> None:
-        """The sidebar panel as it stands at ``frame``; its clocks and pad are stamped per frame."""
-        key = self._index(frame)
-        if key != self._cache_key or self._cache is None:
-            self._cache_key, self._cache = key, self._static(*key)
-        canvas.paste(self._cache, (SIDE_X, 24))
-        ImageDraw.Draw(canvas).text((SIDE_X + 18, 24 + 66), "segment", fill=DIM, font=font(15))
+        text, anchor = prefix + _pace(frames), "la" if left else "ra"
+        d.text((x, y), text, fill=color, font=font(size, True), anchor=anchor)
+        return int(d.textbbox((x, y), text, font=font(size, True), anchor=anchor)[2])
 
     # ------------------------------------------------------------ per frame
     def chrome(self, frame: int, active: Sequence[dict[str, Any]], banner: str) -> np.ndarray:
-        """Everything but the game, the clocks and the pad, redrawn every ``SLOW`` frames.
-
-        Splits, loadout, row detail and captions need no frame accuracy, so
-        they are drawn once and reused until a split, a room, a caption or the
-        half second changes.
-        """
-        key = (frame // SLOW, *self._index(frame), tuple(c["start"] for c in active), banner)
+        """The frame without the game, the clocks and the roll: redrawn at a split, a room or a caption."""
+        key = (*self._index(frame), tuple(c["start"] for c in active), banner)
         if key != self._chrome_key or self._chrome is None:
             canvas = Image.new("RGB", (W, H), BG)
-            self.paint(canvas, frame)
-            self.paint_bottom(canvas, frame, active, banner)
+            canvas.paste(self._static(*self._index(frame), active, banner), (SIDE_X, 0))
             self._chrome_key, self._chrome = key, np.array(canvas)
         return self._chrome
 
     def frame_image(self, obs: np.ndarray, frame: int, active: Sequence[dict[str, Any]], banner: str) -> np.ndarray:
-        """One 1920x1080 RGB frame: cached chrome, the game, then the live clocks and pad."""
+        """One W x H frame: cached chrome, the game, then the live clocks and roll."""
         buf = self.chrome(frame, active, banner).copy()
         if obs.shape[:2] == (224, 256):
             game = np.repeat(np.repeat(obs, SCALE, axis=0), SCALE, axis=1)
@@ -484,182 +527,22 @@ class Sidebar:
             buf[y:y + h, first + k * w:first + (k + 1) * w] = tile
 
     def _stamp_live(self, buf: np.ndarray, frame: int) -> None:
-        done, visit = self._index(frame)
         rta = max(0, frame - self.ctrl)
+        finished = self.ship is not None and rta >= self.ship
         if self.ship is not None:
             rta = min(rta, self.ship)
-        self._stamp(buf, SIDE_X + SIDE_W - 22, 24 + 48, format_rta(rta / FPS), font(62, True), GOOD, right=True)
-        start = self.splits[done - 1]["frames"] if done else 0
-        self._stamp(buf, SIDE_X + 18, 24 + 86, format_rta(max(0, rta - start) / FPS), font(28), TEXT)
-        if 0 <= visit < len(self.visits):
-            v = self.visits[visit]
-            spent = frame - v.start
-            other = self.base_visits.get(v.key)
-            over = other is not None and spent > other.frames
-            self._stamp(buf, SIDE_X + 18, 24 + _ROOM_Y + 42, f"{spent / FPS:.2f}s", font(26, True), BAD if over else TEXT)
-        pad_key = tuple(bool(self.t.actions[frame][k]) for k in range(12))
-        pad = self._pads.get(pad_key)
-        if pad is None:
-            img = Image.new("RGB", (776, 68), PANEL)
-            _draw_buttons(ImageDraw.Draw(img), 0, 0, self.t.actions[frame])
-            pad = self._pads[pad_key] = np.array(img)
-        top = 24 + _PAD_Y + 8
-        buf[top:top + pad.shape[0], SIDE_X + 18:SIDE_X + 18 + pad.shape[1]] = pad
+        clock_text = format_rta(rta / FPS)
+        clock_text = clock_text[1:] if clock_text.startswith("0") and len(clock_text) > 5 else clock_text
+        self._stamp(buf, SIDE_X + SIDE_W - _PAD, _CLOCK_Y, clock_text, font(40, True), GOLD if finished else GOOD, right=True)
+        info = self._row_info(self._row_at(frame)) if self.row_bounds else None
+        if info and int(info[2]["row"]) > 0 and not (self.last_row_end and frame >= self.last_row_end):
+            spent = frame - info[0]
+            ref = self.wr.get(int(info[2]["row"]))
+            over = ref is not None and spent > ref[1] - ref[0]
+            self._stamp(buf, SIDE_X + _PAD, _ROOM_Y + 22, f"{spent / FPS:5.2f}", font(24, True), BAD if over else TEXT)
+        roll = input_roll(self.t.actions, frame)
+        buf[_ROLL_Y:_ROLL_Y + roll.shape[0], SIDE_X + _PAD:SIDE_X + _PAD + roll.shape[1]] = roll
 
-    def paint_bottom(
-        self,
-        canvas: Image.Image,
-        frame: int,
-        active: Sequence[dict[str, Any]],
-        banner: str,
-    ) -> None:
-        """Render the bottom info bar (live split progress, loadout, row detail) or captions."""
-        d = ImageDraw.Draw(canvas)
-        px, py, pw, ph = GAME_X, _BAR_Y, _BAR_W, _BAR_H
-        d.rounded_rectangle((px, py, px + pw, py + ph), 10, fill=PANEL)
-
-        done, _visit = self._index(frame)
-        rta = max(0, frame - self.ctrl)
-        if self.ship is not None:
-            rta = min(rta, self.ship)
-        row, offset = self._locate_row(frame)
-        shown = clock(max(0, frame - self.t.video_start))[:-3]  # whole seconds: it is redrawn twice a second
-
-        if active or banner:
-            y = py + 10
-            if banner:
-                d.text((px + 18, y), banner, fill=MUTED, font=font(18, True))
-                y += 26
-            for caption in active[-2:]:
-                d.rectangle((px + 8, y + 3, px + 13, y + 23), fill=KIND_COLOR.get(caption["kind"], TEXT))
-                for line in _wrap(d, caption["text"], font(19), pw - 50, 1 if len(active) > 1 or banner else 2):
-                    d.text((px + 24, y), line, fill=TEXT, font=font(19))
-                    y += 24
-            split_lbl = (
-                (self.entries[done]["label"] if isinstance(self.entries[done], dict) else self.entries[done].label)
-                if done < len(self.entries)
-                else "Ship"
-            )
-            rtag = f"r{row['row']}+{offset}" if row else ""
-            foot_l = f"{rtag}  ·  {split_lbl}"
-            d.text((px + 18, py + ph - 26), foot_l, fill=MUTED, font=font(15))
-            d.text((px + pw - 18, py + ph - 26), f"vid {shown}", fill=DIM, font=font(15), anchor="ra")
-            return
-
-        py += 14  # two rows and a bar fill the panel; centre them
-        # --- Row 1: active split badge, live segment vs target, cumulative deltas ---
-        total_n = len(self.entries)
-        complete = done >= total_n and self.ship is not None
-        pill_fill = (26, 74, 52) if complete else NOW
-        pill_fg = GOOD if complete else TEXT
-        pill_text = f"{total_n}/{total_n}" if complete else f"{min(done + 1, total_n)}/{total_n}"
-        d.rounded_rectangle((px + 14, py + 8, px + 80, py + 32), 6, fill=pill_fill)
-        d.text((px + 47, py + 20), pill_text, fill=pill_fg, font=font(14, True), anchor="mm")
-
-        if not complete and done < total_n:
-            cur = self.entries[done]
-            cur_id = cur["id"] if isinstance(cur, dict) else cur.id
-            cur_lbl = cur["label"] if isinstance(cur, dict) else cur.label
-            seg_tgt = self.targets[cur_id]
-            seg_start = self.splits[done - 1]["frames"] if done else 0
-            seg_elapsed = max(0, rta - seg_start)
-            d.text((px + 92, py + 9), cur_lbl, fill=TEXT, font=font(19, True))
-            d.text((px + 324, py + 13), "SEG", fill=DIM, font=font(13, True))
-            seg_text = _short(seg_elapsed)
-            seg_face = font(18, True)
-            d.text((px + 358, py + 9), seg_text, fill=BAD if seg_elapsed > seg_tgt else TEXT, font=seg_face)
-            after_seg = px + 362 + int(d.textlength(seg_text, font=seg_face))
-            d.text((after_seg, py + 11), f"/ {_short(seg_tgt)}", fill=MUTED, font=font(16))
-        else:
-            d.text((px + 92, py + 9), "Ship — Credits", fill=GOOD, font=font(19, True))
-            d.text((px + 324, py + 13), "FINAL", fill=DIM, font=font(13, True))
-            d.text((px + 374, py + 9), format_rta((self.ship or rta) / FPS), fill=GOLD, font=font(18, True))
-
-        rx = px + pw - 14
-        if done > 0:
-            last = self.splits[done - 1]
-            if self.base and last["delta_base"] is not None:
-                db = last["delta_base"]
-                b_txt = f"vs {self.base_label} {_fmt_delta(db)}"
-                b_col = GOOD if db < -0.5 else BAD if db > 0.5 else MUTED
-                b_face = font(17, True)
-                d.text((rx, py + 10), b_txt, fill=b_col, font=b_face, anchor="ra")
-                rx -= int(d.textlength(b_txt, font=b_face)) + 20
-            dt = last["delta_target"]
-            t_txt = f"55:00 {_fmt_delta(dt)}"
-            t_col = GOOD if dt < -0.5 else BAD if dt > 0.5 else MUTED
-            d.text((rx, py + 10), t_txt, fill=t_col, font=font(17, True), anchor="ra")
-        elif self.base_ship is not None:
-            d.text((rx, py + 11), f"{self.base_label} {format_rta(self.base_ship / FPS)}", fill=MUTED, font=font(16), anchor="ra")
-        else:
-            d.text((rx, py + 11), "target 55:00.00", fill=DIM, font=font(16), anchor="ra")
-
-        # --- Progress bar with 23 split ticks ---
-        bx, by, bw, bh = px + 14, py + 39, pw - 28, 8
-        d.rounded_rectangle((bx, by, bx + bw, by + bh), 3, fill=(28, 35, 52))
-        frac = min(1.0, max(0.0, rta / max(1.0, self.bar_total)))
-        fw = int(round(bw * frac))
-        if fw >= 4:
-            ahead = done > 0 and (
-                self.splits[done - 1]["delta_target"] <= 0
-                or (self.splits[done - 1]["delta_base"] is not None and self.splits[done - 1]["delta_base"] < 0)
-            )
-            d.rounded_rectangle((bx, by, bx + fw, by + bh), 3, fill=GOOD if (ahead or complete) else (96, 175, 245))
-        for tf in self.bar_ticks[:-1]:
-            tx = bx + int(round(bw * tf))
-            d.line((tx, by, tx, by + bh - 1), fill=BG if tx < bx + fw else (56, 66, 90), width=1)
-
-        # --- Row 2: current ledger row/skill detail + coordinates + clean badge + clock ---
-        d.line((px + 14, py + 66, px + pw - 14, py + 66), fill=(30, 36, 52), width=1)
-        ry3 = py + 76
-        rx3 = px + pw - 14
-        vid_txt = f"vid {shown}"
-        vid_face = font(15)
-        d.text((rx3, ry3), vid_txt, fill=DIM, font=vid_face, anchor="ra")
-        rx3 -= int(d.textlength(vid_txt, font=vid_face)) + 16
-
-        pos_txt = f"({int(self.t.x[frame])},{int(self.t.y[frame])}) 0x{int(self.t.room[frame]):04X}"
-        pos_face = font(15)
-        d.text((rx3, ry3), pos_txt, fill=MUTED, font=pos_face, anchor="ra")
-        rx3 -= int(d.textlength(pos_txt, font=pos_face)) + 16
-
-        if self.clean_badge:
-            c_face = font(14, True)
-            d.text((rx3, ry3 + 1), self.clean_badge, fill=GOOD, font=c_face, anchor="ra")
-            rx3 -= int(d.textlength(self.clean_badge, font=c_face)) + 16
-
-        left_limit = max(120, rx3 - (px + 14))
-        if self.last_row_end and frame >= self.last_row_end:
-            d.text((px + 14, ry3), "CREDITS", fill=GOOD, font=font(15, True))
-            d.text((px + 94, ry3), "Full Clean completion — credits roll", fill=TEXT, font=font(15))
-        elif row is not None:
-            rtag = f"r{row['row']}+{offset}"
-            rtag_face = font(15, True)
-            d.text((px + 14, ry3), rtag, fill=MUTED, font=rtag_face)
-            tag_w = int(d.textlength(rtag, font=rtag_face)) + 12
-            desc = str(row.get("name") or row.get("policy_rule_id") or row.get("method") or "")
-            if desc and left_limit > tag_w + 40:
-                desc_face = font(15)
-                d.text((px + 14 + tag_w, ry3), _truncate(d, desc, desc_face, left_limit - tag_w), fill=TEXT, font=desc_face)
-
-
-def _short(frames: float) -> str:
-    text = format_rta(frames / FPS)
-    return text[1:] if text.startswith("0") and len(text) > 7 else text
-
-
-def _draw_buttons(d: Any, x: int, y: int, action: Sequence[int]) -> None:
-    """A compact SNES pad: lit pills in controller order."""
-    layout = (
-        ("L", 10, 0, 0), ("UP", 4, 110, 0), ("LEFT", 6, 30, 38), ("DOWN", 5, 110, 38), ("RIGHT", 7, 190, 38),
-        ("SEL", 2, 300, 38), ("STA", 3, 376, 38), ("Y", 1, 490, 38), ("X", 9, 570, 0), ("B", 0, 570, 38),
-        ("A", 8, 650, 38), ("R", 11, 720, 0),
-    )
-    for label, index, dx, dy in layout:
-        lit = bool(action[index])
-        box = (x + dx, y + dy, x + dx + (70 if len(label) > 2 else 56), y + dy + 30)
-        d.rounded_rectangle(box, 7, fill=(103, 232, 164) if lit else (40, 48, 66))
-        d.text(((box[0] + box[2]) // 2, (box[1] + box[3]) // 2), label, fill=BG if lit else MUTED, font=font(15, True), anchor="mm")
 
 
 def _compose(sidebar: Sidebar, obs: np.ndarray, frame: int, captions: Sequence[dict[str, Any]], banner: str) -> np.ndarray:
@@ -668,7 +551,7 @@ def _compose(sidebar: Sidebar, obs: np.ndarray, frame: int, captions: Sequence[d
 
 
 def _writer(out: Path, rate: float) -> FrameVideoWriter:
-    return FrameVideoWriter(out, width=W, height=H, fps=60, scale=1, crf=19, preset="veryfast", audio_rate=rate)
+    return FrameVideoWriter(out, width=W, height=H, fps=60, scale=1, crf=CRF, preset="veryfast", audio_rate=rate, audio_bitrate="128k")
 
 
 def render(
@@ -794,7 +677,7 @@ def render_parallel(
             "-f", "concat", "-safe", "0", "-i", str(work / "videos.txt"),
             "-f", "s16le", "-ar", str(int(rate)), "-ac", "2", "-i", str(work / "audio.s16le"),
             "-map", "0:v:0", "-map", "1:a:0", "-c:v", "copy", "-c:a", "aac", "-af", "apad",
-            "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out),
+            "-b:a", "128k", "-shortest", "-movflags", "+faststart", str(out),
         ],
         capture_output=True, text=True, check=False,
     )
@@ -860,29 +743,39 @@ def side_by_side(
             rep.close()
     lengths = [len(leg) for leg in legs]
     table = names()
-    with _writer(out, rate) as writer:
+    # Two 3x games side by side, each with its input roll on its outer edge.
+    cw, ch, top, lane = 1664, 800, 92, 9
+    with FrameVideoWriter(out, width=cw, height=ch, fps=60, scale=1, crf=CRF, preset="veryfast",
+                          audio_rate=rate, audio_bitrate="128k") as writer:
         for k in range(max(lengths) + 120):
-            canvas = Image.new("RGB", (W, H), BG)
+            canvas = Image.new("RGB", (cw, ch), BG)
             d = ImageDraw.Draw(canvas)
+            rolls = []
             for side, (t, span, leg) in enumerate(zip((a, b), (span_a, span_b), legs)):
-                x = 128 if side == 0 else 1024
+                x = 120 if side == 0 else 776
                 j = min(k, len(leg) - 1)
-                canvas.paste(Image.fromarray(leg[j][0]).resize((768, 672), Image.NEAREST), (x, 200))
+                canvas.paste(Image.fromarray(leg[j][0]).resize((768, 672), Image.NEAREST), (x, top))
                 finished = k >= len(leg)
-                d.text((x, 60), labels[side], fill=TEXT, font=font(40, True))
-                d.text((x + 768, 56), f"{min(k, len(leg)) / FPS:6.2f}s", fill=GOOD if finished else TEXT, font=font(48, True), anchor="ra")
-                d.text((x, 130), room_label(int(t.room[span[0] + j]), table), fill=MUTED, font=font(24))
-                _draw_buttons(d, x, 900, t.actions[span[0] + j])
+                d.text((x, 14), labels[side], fill=TEXT, font=font(30, True))
+                d.text((x + 768, 10), f"{min(k, len(leg)) / FPS:6.2f}s", fill=GOOD if finished else TEXT, font=font(36, True), anchor="ra")
+                d.text((x, 56), room_label(int(t.room[span[0] + j]), table), fill=MUTED, font=font(18))
+                rx = 8 if side == 0 else cw - 8 - len(_LANES) * lane
+                for n, (glyph, _index, rgb) in enumerate(_LANES):
+                    d.text((rx + n * lane + 3, top - 18), glyph, fill=rgb, font=font(11, True), anchor="ma")
+                rolls.append((rx, input_roll(t.actions, span[0] + j, future=16, past=207, lane_w=lane)))
             if k >= min(lengths):
                 diff = lengths[1] - lengths[0]
-                d.text((W // 2, 1020), f"{labels[1]} {signed(diff)}", fill=GOOD if diff < 0 else BAD, font=font(40, True), anchor="mm")
+                d.text((cw // 2, ch - 30), f"{labels[1]} {signed(diff)}", fill=GOOD if diff < 0 else BAD, font=font(32, True), anchor="mm")
+            frame = np.array(canvas)
+            for rx, roll in rolls:
+                frame[top:top + roll.shape[0], rx:rx + roll.shape[1]] = roll
             # The audio follows the second (new) leg and goes quiet with it.
             audio = legs[1][k][1] if k < lengths[1] else np.zeros_like(legs[1][-1][1])
-            writer.write(np.asarray(canvas), audio=audio)
+            writer.write(frame, audio=audio)
     return out
 
 
 __all__ = [
-    "Replayer", "contact_sheet", "highlight_reel", "load_captions", "notes_to_commentary",
-    "parse_clock", "render", "render_parallel", "review_dir", "row_span", "side_by_side",
+    "Replayer", "contact_sheet", "highlight_reel", "input_roll", "load_captions", "notes_to_commentary",
+    "parse_clock", "render", "render_parallel", "review_dir", "row_span", "side_by_side", "wr_rows",
 ]

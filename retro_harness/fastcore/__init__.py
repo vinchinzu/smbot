@@ -6,8 +6,8 @@ wheel) with ``fastsnes.cpp`` for this CPU. A worker loads it with
 stable-retro ``RetroEnv`` that workers use: ``em.set_state``, ``em.get_state``,
 ``em.step``, ``em.set_button_mask``, ``step``, ``data.memory.blocks`` (``bytes``
 copies, as in stable-retro), ``data.update_ram``, ``get_ram`` and ``reset``.
-Anything else (the screen, audio, scenario variables) is missing on purpose, so
-code that needs it fails loudly. ``wram`` is a live view of bank $7E/$7F for hot
+Video is available through an explicit opt-in for tape playback.
+``wram`` is a live view of bank $7E/$7F for hot
 loops that read it at once.
 
 :class:`StateSlots` keeps a search's frontier states in shared memory, so a
@@ -37,6 +37,7 @@ SLOT_ALIGN = 64
 _BITS = 1 << np.arange(16, dtype=np.int64)
 _FAST_MASK_DTYPES = (np.dtype(np.int8), np.dtype(np.uint8), np.dtype(np.bool_))
 _STEP_RESULT = (None, 0.0, False, False, {})
+_VIDEO_REFRESH = ctypes.CFUNCTYPE(None, ctypes.c_void_p, ctypes.c_uint, ctypes.c_uint, ctypes.c_size_t)
 
 # Flags for FastEmulator.step_until_u16 / fs_step_until_u16.
 STEP_STOP_GS = 1
@@ -271,6 +272,32 @@ class FastEnv:
 
     def reset(self) -> None:
         """Loading already reset the core and ran one idle frame, as RetroEnv.reset does."""
+
+    def enable_video(self) -> None:
+        """Capture RGB for a viewer without changing the input or audio path."""
+        self._rgb = np.zeros((224, 256, 3), dtype=np.uint8)
+
+        def refresh(data: int | None, width: int, height: int, pitch: int) -> None:
+            if not data:
+                return  # libretro uses a null frame to repeat the previous image.
+            # fs_open accepts Snes9x's RGB565 output. Pitch includes row padding.
+            raw = (ctypes.c_uint16 * (pitch // 2 * height)).from_address(data)
+            pixels = np.ctypeslib.as_array(raw).reshape(height, pitch // 2)[:, :width]
+            rgb = np.empty((height, width, 3), dtype=np.uint8)
+            rgb[..., 0] = (pixels >> 11) * 255 // 31
+            rgb[..., 1] = ((pixels >> 5) & 63) * 255 // 63
+            rgb[..., 2] = (pixels & 31) * 255 // 31
+            self._rgb = rgb
+
+        self._video_refresh = _VIDEO_REFRESH(refresh)
+        set_refresh = self.em._lib.retro_set_video_refresh
+        set_refresh.argtypes = [_VIDEO_REFRESH]
+        set_refresh.restype = None
+        set_refresh(self._video_refresh)
+        self.em.set_render(True)
+
+    def render(self) -> np.ndarray:
+        return self._rgb
 
     def action_to_array(self, action: Any) -> list[np.ndarray]:
         """RetroEnv.action_to_array under ``Actions.ALL``, bit for bit."""

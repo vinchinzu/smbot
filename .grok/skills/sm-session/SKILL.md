@@ -15,9 +15,8 @@ Planner owns `docs/STATUS.md`. Language: `snes/super_metroid/CONTEXT.md`.
 Rules and commands: `snes/super_metroid/AGENTS.md`. Open work:
 `snes/super_metroid/docs/plan.md`.
 
-1. Run the census row for the room
-   (`scripts/tools/tape_census.py --rows N`). `as_recorded` or `retimed`
-   means there is nothing to tune.
+1. Run the census row for the room (`splice bank chain BANK N N`, dry).
+   A tape row that rejoins as recorded or retimed has nothing to tune.
 2. A red room gets a search or a rollout fight against the ROM: save,
    try candidates, restore. Do not edit one constant and re-run by hand.
 3. A room counts when it clears from the previous room's real leave and

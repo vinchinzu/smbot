@@ -1,5 +1,11 @@
 # Parallel spine plan — tape scaffold to reactive room Skills
 
+> **Superseded 2026-12-16.** The Scaffold splice this plan designed
+> (`prepare` / `grade` / `select` / `assemble`, task cards, leases, ranges,
+> credits) was deleted. Every route now runs as a row bank
+> (`splice/bank.py`, `AGENTS.md`); `splice chain --replay` and
+> `bank assemble` keep the power-on proof. Git history restores the rest.
+
 ## Outcome
 
 Build one no-human-input, no-state-load emulator session from power-on through

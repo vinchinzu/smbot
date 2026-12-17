@@ -118,7 +118,7 @@ CERES_FIRST_TAS_PAD_SPANS: tuple[tuple[tuple[str, ...], int], ...] = (
     ((), 7),
     (("RIGHT",), 1),
     ((), 4),
-    (("LEFT", "RIGHT"), 1),
+    (("RIGHT",), 1),  # the TAS pressed LEFT+RIGHT here; LEFT does nothing (same RAM) and is illegal
     ((), 14),
     (("RIGHT",), 3),
     (("L",), 1),

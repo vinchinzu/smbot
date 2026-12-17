@@ -30,13 +30,11 @@ from super_metroid.review.video import (
     DIM,
     GOLD,
     GOOD,
-    H,
     MUTED,
     NOW,
     PANEL,
     Replayer,
     TEXT,
-    W,
     _chunk_spans,
     _load_clean_badge,
     _truncate,
@@ -49,6 +47,7 @@ COLOR_B = (255, 184, 76)
 BORDER = (34, 42, 62)
 
 # 1920x1080 layout geometry
+W, H = 1920, 1080
 GAME_W, GAME_H = 768, 672  # exact 3x nearest-neighbor of 256x224
 LEFT_X = 16
 RIGHT_X = W - 16 - GAME_W  # 1136

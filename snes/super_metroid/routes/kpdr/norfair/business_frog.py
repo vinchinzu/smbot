@@ -9,6 +9,8 @@ Speed Booster). Farm → Bubble is scaffold-only until a pure card exists.
 
 from __future__ import annotations
 
+import dataclasses
+
 from super_metroid.ram import (
     BOMBS_MASK,
     MORPH_BALL_MASK,
@@ -692,7 +694,9 @@ def play_prkd_bubble_direct_to_farm(session: ControllerSession) -> SuperMetroidS
         watch=((cap, 0x1000), (0x0CCE, 1), (0x0A1C, 1), (0x0915, 4)),
         reward=((cap, 0x1000, 0, 260.0),),
     )
-    return play_door_leg(session, (door_spec,), ROOM_UPPER_NORFAIR_FARM, label=f"{label}_door", keep=20)
+    # Width 200 can prune every door line (v11 entry E72 RNG 0xF41E: 0 hits); 400 found it at 125f.
+    wide_spec = dataclasses.replace(door_spec, width=400, per_cell=30, max_frames=260)
+    return play_door_leg(session, (door_spec, wide_spec), ROOM_UPPER_NORFAIR_FARM, label=f"{label}_door", keep=20)
 
 
 def play_prkd_business_center_to_warehouse(session: ControllerSession) -> SuperMetroidState:

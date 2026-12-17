@@ -6,11 +6,21 @@ Map Rando, SMZ3, and talk-and-play. Verified facts:
 `docs/STATUS.md`. Future work and the red-room list: `docs/plan.md`.
 Words: `CONTEXT.md`. What counts as Clean: `docs/CLEAN_TRACK.md`.
 
-## One line, one checkout
+## One route, banks as versions
 
-- One branch (`main`), one checkout, one route: `policies/route_profiles/v10_mainline.json`
-  (ADR 0010). Do not add branches or worktrees for route work. Try an idea on a
-  copied profile and stem, then promote the winning leg into the mainline.
+- One branch (`main`), one checkout, one route profile:
+  `policies/route_profiles/prkd_v11.json` (the v9/v10/v11 profiles are the
+  same 202 rules). A **version is a row bank**: `scratch/prkd_vN_rows` holds
+  one `v4_row_NNN.npy` tape and entry state per row. Try an idea in a forked
+  bank, never a branch or worktree. The record is the bank with the lowest
+  proven total (`docs/STATUS.md`).
+- Other routes are banks too. A bank with its own `bank.json` and
+  `profile.json` (written by `bank import`) carries its rows and rules, so
+  every bank command runs it: the KPDR v11 run (1:05:46) is `kpdr_v11_rows`.
+  Its rows without a rule replay all their banked buttons, retimed by idle
+  frames. A rule's `target` may be a list: one skill per room of a row that
+  spans several. `kpdr_v12_rows` (KPDR on today's and PRKD's skills) is
+  unfinished: see `docs/plan.md` before using it.
 - Old experiments are git tags `archive/*` in the retro monorepo this repo was
   split from (`../retro`, code; history before the split also lives there) and
   `recordings/archive/` (local data, e.g. `v7_tas_worktrees/`). Check the tag
@@ -29,56 +39,67 @@ trying the candidates, and restoring. Do not answer it by editing a
 constant and re-running a room, and do not model enemy motion by hand.
 The ROM is the model.
 
-Use TAS and human tapes to find techniques and establish an A/B time.
-Implement the movement or fight as a skill driven by live pose, geometry,
-inventory, and enemies. Test from the predecessor's real leave and vary the
-entry when checking reuse. A faster skill is ready when the successor
-settles with the resources it needs and the chain shows a net gain.
+The run is finished and proven (about 42 minutes). The work now is taking
+frames off a 202-room chain whose rooms are coupled by energy, ammo, RNG and
+the exact exit state. The rules follow from that (owner, 2026-12-16):
 
-Splice faster skills at settled room boundaries and run the successors from
-the new leave. Treat a shifted successor as a candidate for a reactive
-skill. Record the generated buttons for the power-on proof with zero loads
-and zero RAM writes.
+1. **The chained total is the measure.** Judge a change by the frames from
+   the changed row to the credits, re-chained from real entries, not by its
+   own room. A room win that spends resources is paid for downstream (v11:
+   R044's second hit cost Phantoon 1,955f; the R115 and R117 hits cost R118
+   its Kzan boost, 233f).
+2. **Any Clean input is fair, delays included.** Waiting, a slower exit, a
+   shot timed to fish a drop or a boss phase, a refill detour: take it when
+   the chained total says so. The skill prints each chosen wait and its
+   reason, so a video review can tell intent from a stall.
+3. **Choose by rollout, not by order.** Where a skill has alternatives (clean
+   or damage line, two guides, refill or skip), play each on a rollout from
+   the live snapshot and keep the best by frames plus what it leaves for the
+   rooms after it. Do not hard-code "try A, else B". Restore only rollouts,
+   never the recording session.
+4. **Robust to entry.** Every upstream change re-rolls RNG and shifts
+   subpixels. Test a skill from several banks' entries for its row; one that
+   clears only its tuned entry stops the next chain.
+5. **Economy thresholds are route data.** E≥100 into R118 (Kzan boost),
+   E≥88 into R172 (crab spark), E≥65 and S≥2 at R178 (ship skip), E<30
+   turning drops to Energy: write them where the rooms that pay for them can
+   see them. Do not bury them as local constants.
 
-No entry delays: enter at once and adapt. A skill that only works on some
-entry frames needs a search from the live snapshot, not idle padding (the
-builder has no delay race). A wait is fine when the game forces it or a
-search shows it ends the room sooner; have the skill print it and say why.
-Check reuse across many entry offsets (offsets are a test input, never part
-of the route). After a boss, take the drops.
+Use TAS and human tapes to find techniques and an A/B time; implement the
+movement or fight as a skill driven by live pose, geometry, inventory and
+enemies. After a boss, take the drops.
 
 ## Commands
 
 ```bash
-# Which rooms the machine already clears from the human tapes (2 min)
-uv run python snes/super_metroid/scripts/tools/tape_census.py
-uv run python snes/super_metroid/scripts/tools/tape_census.py --rows 40-60
+H="QT_QPA_PLATFORM=offscreen SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy"
+B="uv run python -m super_metroid.splice bank"   # from the repo root
 
-# One room from a save state, headed, for looking at a red row
+# The work loop on a bank (splice/bank.py)
+$B fork prkd_v11b_rows prkd_v12_rows              # record bank (STATUS); never change it
+env $H $B chain prkd_v12_rows 115 118 --jobs 10   # dry run from the real R115 entry
+env $H $B chain prkd_v12_rows 115 118 --offsets 0,3,7,13   # reuse test
+env $H $B chain prkd_v12_rows 115 202 --write     # land it: re-chain to the end
+env $H $B diff prkd_v12_rows prkd_v11b_rows       # frames + exit E/M/S/PB per row
+env $H $B check prkd_v12_rows --rows 115-202      # each row replays to the next entry
+env $H $B status kpdr_v11_rows                    # total, skill rows vs stored buttons
+env $H $B import STEM kpdr_v12_rows --profile P   # cut a proven stem (+ row report) into a bank
+env $H uv run python -m super_metroid.splice chain --replay --stem STEM  # re-prove a stem
+env $H $B assemble prkd_v12_rows prkd_v12_pass1 --against prkd_v11b_rows  # tape + power-on proof
+Xvfb :97 & DISPLAY=:97 uv run python snes/super_metroid/scripts/tools/audit_master_tape.py \
+  --stem speed_benchmarks/prkd_v12/prkd_v12_pass1_clean           # independent audit
+
+# One room from a save state, headed, for looking at a slow row
 uv run python snes/super_metroid/scripts/probe/kpdr.py pure <hop> --source <pin> --headed
-./snes/super_metroid/play <pin> --headed
 
-# Assisted run to Phantoon (the verified tip in STATUS; not the Clean goal)
-uv run python snes/super_metroid/scripts/record/continuous.py --to phantoon --no-video
-
-# Speed benchmark vs standard 0:56:28.88 KPDR splits + swappable route policies
-uv run python -m super_metroid.splice benchmark
-uv run python -m super_metroid.splice policy list
-uv run python -m super_metroid.splice policy ab <policy> <rule_id>
-
-# Video review: telemetry, segment timings, findings, sidebar video (docs/VIDEO_REVIEW.md)
+# Video review: telemetry, segment timings, findings, WR-paced video (docs/VIDEO_REVIEW.md)
 uv run python -m super_metroid.review trace STEM
-uv run python -m super_metroid.review report STEM --base OLD_STEM
-
-# Mainline (V10): build from power-on, then audit; the video comes from `review video`
-uv run python -m super_metroid.splice policy build \
-  snes/super_metroid/policies/route_profiles/v10_mainline.json \
-  --source-stem snes/super_metroid/recordings/speed_benchmarks/v9_ridley_to_credits_sol/v9_ridley_credits_clean \
-  --stem snes/super_metroid/recordings/speed_benchmarks/v10_mainline/NEW_clean --no-checkpoint-seed
-uv run python snes/super_metroid/scripts/tools/audit_master_tape.py \
-  --stem speed_benchmarks/v10_mainline/NEW_clean
 uv run python -m super_metroid.review video STEM --out OUT.mp4   # after `review trace STEM`
 ```
+
+A chain prints every row's frames, its change against the bank, v8 pass 1
+and the WR room, then the exit economy. Long chains run unattended under
+`nohup ... > LOG`; read the log, do not hold a session open.
 
 The route is one file of legs and executors ([ADR 0010](docs/adr/0010-route-of-legs-compiled-to-a-tape.md)).
 A new movement leg starts as a beam leg (`routes/skills/beam.py`: guide line
@@ -94,30 +115,29 @@ to anything headless.
   probes, and lsnes checkpoints, use the [Sniq route workflow](docs/routes/ROUTE_SNIQ_100.md#native-lsnes).
   Keep checkpoints on their recording backend. Use SNES-12 tapes to test
   inputs across cores.
-- Run the census before replacing a row. Use `as_recorded` and `retimed`
-  as baselines for faster skills.
-- A red room gets a search or a rollout fight, in the existing owner
+- Baselines for a row: every older bank's time for it and the WR room table
+  (`docs/routes/PRKD_WR_ROOMS.csv`; its door transitions are not split like
+  ours, so treat a room gap under ~40f as noise).
+- A slow room gets a search or a rollout fight, in the existing owner
   module. Not a new runner, not a new board, not a new glossary word.
-- Count progress in rooms on the master tape from power-on. A room cleared
-  from a human start state is a candidate, not progress.
-- Start speed work from the latest Clean master. Carry each improvement
-  forward on its candidate stem and repair joins from the candidate's actual
-  leave. Promote after the full power-on replay and independent audit pass.
-  Preserve prior tape pairs for explicit replay with `--stem`.
+- Count progress in frames on a bank: the chain ledger while iterating, the
+  power-on proof and independent audit to claim it.
+- Start from the record bank. Fork it, re-chain with `--write` from the
+  earliest changed row to R202 (a version bump lands every fix), then prove
+  and audit. Promote only when the proven total beats the record. Keep old
+  banks; they are the cross-entry test set.
 - No energy, ammo, item, capacity, boss, door, pose, or timer writes on
   the Clean path — including Clean development probes (read-only RAM and
   save/restore lookahead only). The assisted Phantoon run keeps its own
   contract (`docs/ASSIST_CONTRACT.md`) and its artifacts are never overwritten.
-- While iterating, verify from saved row states (`review trace STEM` writes
-  them): no per-session power-on replay or audit (owner, 2026-11-30).
-- When proving the whole run: the power-on build proof, then the independent
-  ROM audit, plus the committed audit script if the working copy differs. Use
-  the candidate stem and report the audited rows.
-  [Replay and audit commands](docs/SPEED_SPLITS.md#v5-through-credits)
+- While iterating, chain from the bank's entry states: no power-on replay or
+  audit per session (owner, 2026-11-30). Prove (`bank assemble`) and audit
+  only a finished bank.
 - STATUS changes only from a power-on replay.
-- A video starts at Ceres entry and shows the run clock, segment clock, last
-  split and every segment against 55:00 (`review video`,
-  [docs](docs/VIDEO_REVIEW.md#sidebar)).
+- A video starts at Ceres entry: the game at 4x and one strip of at most a
+  quarter of the frame with the run clock, room and split pace against the PRKD
+  WR, and a scrolling input roll, never a drawn pad (`review video`,
+  [docs](docs/VIDEO_REVIEW.md#strip)).
 
 ## Traps
 
@@ -134,16 +154,9 @@ to anything headless.
   that clears with a full tank on tape may not on the Clean chain. The
   census prints the energy each room ends with.
 - Human slices assume the beam is selected. Clean often arrives with Super
-  or Grapple selected, so the slice's first X fires the wrong weapon (rows
-  299, 313). OR Item Cancel (Y, index 1) into one frame; timing stays
+  or Grapple selected, so the slice's first X fires the wrong weapon. OR Item Cancel (Y, index 1) into one frame; timing stays
   identical. It does nothing while input is ignored (door, elevator ride:
   row 313 needs frame 460, not 0).
-- Rows 307+ come from other recordings that start mid-room. Row 307 (Landing
-  Site) enters at the far door, not where the slice starts; bridge with a
-  short run-left prefix, then join the slice at the matching offset.
-- The board's `live` segment rows point at the wrong tape slice. Rebuild
-  the board before trusting those 28 rows.
-- `bd` (beads) is gone from this clone. Open work lives in `docs/plan.md`.
 - Beam searches use a `spawn` pool, which re-imports the main module in every
   worker. A probe script that runs a beam (directly or via a skill) without
   `if __name__ == "__main__":` respawns itself until the box hits load 100.

@@ -27,6 +27,7 @@ import numpy as np
 import torch
 
 from retro_harness.actions import buttons
+from retro_harness.controls import sanitize_action
 from super_metroid import plm, ram
 from super_metroid.combat.enemies.scan import Enemy, list_enemies
 from super_metroid.direct_weights.circuit_compiler import (
@@ -811,7 +812,9 @@ def _step_recorded(
     recorded: list[np.ndarray],
     reason: str,
 ) -> ram.SuperMetroidState:
-    act = np.asarray(action, dtype=np.int8)
+    pressed = action.tolist()
+    sanitize_action(pressed)
+    act = np.asarray(pressed, dtype=np.int8)
     recorded.append(act.copy())
     return session.step(act, reason)
 

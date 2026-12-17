@@ -17,7 +17,7 @@ Both are Any% (not Clean) and take the same 202-room route, so the rows line up 
   (the table below).
 - [`54_zeni_room_times.csv`](54_zeni_room_times.csv), [`92_zeni_room_times.csv`](92_zeni_room_times.csv):
   per-run rows with `video_ts` (position in the VOD) and notes.
-- Pipeline: `scripts/tools/zeni_ocr/` (`ocr1.sh`/`parse2.py`/`final.py` for #54, `ocr92.sh`/`dedupe92.py`/`parse92.py`/`final92.py` for #92 (its overlay has no `Room Times:` label, so a different crop), `combine.py` aligns them).
+- Pipeline (deleted 2026-12-16; restore `scripts/tools/zeni_ocr/` from git history): (`ocr1.sh`/`parse2.py`/`final.py` for #54, `ocr92.sh`/`dedupe92.py`/`parse92.py`/`final92.py` for #92 (its overlay has no `Room Times:` label, so a different crop), `combine.py` aligns them).
 
 ## What the numbers are
 

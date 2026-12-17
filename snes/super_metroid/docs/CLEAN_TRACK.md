@@ -48,8 +48,9 @@ vanilla ROM, every energy, ammo, item, capacity, and boss transition is
 produced natively by the game.
 
 That makes the master tape a valid **tape** claim. It is not a policy claim.
-`splice chain` prints `policy_coverage` so each milestone quotes the share,
-measured by diffing the committed buttons against each row's human source
+A milestone quotes the share. `bank status` prints skill rows against stored
+buttons (override or banked tape); the deleted board search printed
+`policy_coverage`, measured by diffing the committed buttons against each row's human source
 slice. Ledger labels are not evidence: an override replaces the slice and the
 row still reads `tape+idle:0`, so a label-based count overstated the human
 share (80.7% by labels at row 264 against 49.7% measured). CONTEXT.md reserves **Skill** for a
@@ -279,15 +280,12 @@ fresh loadless replays were also checked byte-exact against each other.
 
 ```bash
 QT_QPA_PLATFORM=offscreen SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-  uv run python -m super_metroid.splice chain --replay
-
-# Replay the accepted prefix, then search its next real room.
-QT_QPA_PLATFORM=offscreen SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy \
-  uv run python -m super_metroid.splice chain
+  uv run python -m super_metroid.splice chain --replay --stem STEM
 ```
 
-`splice.assemble.solve_tape_chain` runs candidates through `tips.play_hops`.
-Only accepted buttons advance the master ledger. The replay blocks state
+`chain` only proves a stem now. Rooms are searched and re-chained on a row
+bank (`splice bank`, `AGENTS.md`); the board search (`solve_tape_chain`) was
+deleted 2026-12-16. Only accepted buttons advance the master ledger. The replay blocks state
 load and RAM write APIs, including `memory.assign` and writable bank views.
 `--override ROW=PATH.npz` accepts a searched `actions` array; it must clear
 from the real predecessor, never from its development pin alone.

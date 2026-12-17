@@ -45,7 +45,7 @@ from super_metroid.routes.kpdr.wave.geometry import (
     DTS_SINGLE_SETTLE,
 )
 from super_metroid.routes.kpdr.wave.searched import MOVE, SHOOT_LEFT, block_addr, cap_open
-from super_metroid.routes.skills.beam import BeamSpec, play_beam, with_pumps
+from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.knockback import escape_kb, is_knockback
 
@@ -380,8 +380,35 @@ def play_double_to_single_chamber(session: ControllerSession) -> SuperMetroidSta
 
 
 # V11 searched line (TAS #4010M, down the nearer crumble column so no damage boost
-# is needed): off the Super ledge, through the crumbles, run the floor, ball
+# is needed): off the Super ledge, through the crumbles, run the floor, mockball
 # through the low passage, jump to the bottom-left door.
+_CAP_DTS = block_addr(16, 352, 64)
+_DROP_FAST = BeamSpec(
+    room=ROOM_DOUBLE_CHAMBER,
+    guide=((984, 126), (920, 139), (835, 175), (785, 290), (772, 368), (765, 452), (640, 451)),
+    chords=with_pumps(("-", "L", "R", "L+B", "A", "L+A", "L+B+A", "D", "L+D", "U", "L+U")),
+    goal="region", goal_x=(585, 675), goal_y=(435, 470),
+    chunk=2, width=260, per_cell=28, tube=110.0, speed_weight=14.0, energy_weight=16.0, max_damage=0,
+    max_frames=195, extra_frames=8, smooth=False,
+)
+_TUNNEL_FAST = BeamSpec(
+    room=ROOM_DOUBLE_CHAMBER,
+    guide=((635, 451), (565, 444), (540, 457), (480, 457), (435, 448), (380, 451)),
+    chords=with_pumps(("-", "L", "L+B", "A", "L+A", "L+B+A", "D", "L+D", "D+A", "L+B+D", "U", "L+U")),
+    goal="region", goal_x=(340, 440), goal_y=(425, 465),
+    chunk=2, width=240, per_cell=28, tube=90.0, speed_weight=16.0, no_damage=True,
+    max_frames=135, extra_frames=8, smooth=False,
+)
+_DOOR_FAST = BeamSpec(
+    room=ROOM_DOUBLE_CHAMBER,
+    guide=((420, 451), (310, 451), (200, 447), (124, 412), (65, 395), (14, 398)),
+    chords=with_pumps(("-", "L", "L+B", "A", "L+A", "L+B+A", "U", "L+U") + SHOOT_LEFT),
+    goal="door", goal_x=(0, 38), goal_y=(355, 420),
+    chunk=2, width=220, per_cell=26, tube=95.0, speed_weight=14.0, no_damage=True,
+    max_frames=150, extra_frames=12, smooth=False,
+    reward=cap_open(_CAP_DTS, 180.0)["reward"],
+    watch=cap_open(_CAP_DTS)["watch"] + ((_CAP_DTS, 4096), (0x0915, 4)),
+)
 _DROP = BeamSpec(
     room=ROOM_DOUBLE_CHAMBER,
     guide=((984, 139), (940, 139), (912, 139), (875, 150), (835, 180), (800, 220), (775, 275), (755, 330), (748, 370),
@@ -404,7 +431,7 @@ _DOOR = BeamSpec(
            (100, 390), (60, 394), (5, 398)),
     chords=with_pumps(MOVE + SHOOT_LEFT + ("L+B+D+A", "L+D+A+X", "U")), goal="door", goal_x=(0, 40), goal_y=(355, 420),
     chunk=3, width=300, per_cell=30, tube=78.0, speed_weight=8.0, max_frames=400, extra_frames=12, smooth=True,
-    energy_weight=16.0, **cap_open(block_addr(16, 352, 64)),
+    energy_weight=16.0, **cap_open(_CAP_DTS),
 )
 
 
@@ -414,11 +441,26 @@ def play_double_to_single_chamber_searched(session: ControllerSession) -> SuperM
     require_room(session, ROOM_DOUBLE_CHAMBER, label)
     if session.state.selected_item:
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_beam")
-    for leg, name in ((_DROP, "drop"), (_TUNNEL, "tunnel"), (_DOOR, "door")):
+    try:
+        for leg, name in ((_DROP_FAST, "drop"), (_TUNNEL_FAST, "tunnel")):
+            st = session.state
+            spec = replace(leg, guide=((st.samus_x, st.samus_y),) + leg.guide[1:])
+            play_beam(session, spec, label=f"{label}_{name}")
         st = session.state
-        spec = replace(leg, guide=((st.samus_x, st.samus_y),) + leg.guide[1:]) if name != "drop" else leg
-        play_beam(session, spec, label=f"{label}_{name}")
-    return wait_ordinary_room(session, ROOM_SINGLE_CHAMBER, settle_frames=DTS_SINGLE_SETTLE, label=label)
+        door_spec = replace(_DOOR_FAST, guide=((st.samus_x, st.samus_y),) + _DOOR_FAST.guide[1:])
+        return play_door_leg(session, (door_spec,), ROOM_SINGLE_CHAMBER, label=f"{label}_door", keep=8, settle_frames=DTS_SINGLE_SETTLE)
+    except (RuntimeError, TimeoutError):
+        for leg, name in ((_DROP, "drop_fb"), (_TUNNEL, "tunnel_fb"), (_DOOR, "door_fb")):
+            st = session.state
+            if st.room_id == ROOM_SINGLE_CHAMBER:
+                break
+            if name == "drop_fb" and st.samus_y >= 425:
+                continue
+            if name == "tunnel_fb" and st.samus_x <= 462:
+                continue
+            spec = replace(leg, guide=((st.samus_x, st.samus_y),) + leg.guide[1:])
+            play_beam(session, spec, label=f"{label}_{name}")
+        return wait_ordinary_room(session, ROOM_SINGLE_CHAMBER, settle_frames=DTS_SINGLE_SETTLE, label=label)
 
 
 __all__ = ["play_double_to_single_chamber", "play_double_to_single_chamber_searched"]

@@ -255,10 +255,10 @@ def play_main_to_attic(session: ControllerSession) -> SuperMetroidState:
 _SHAFT_MOVE_CHORDS = ("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+A+B", "R+A+B")
 _SHAFT_PROJ_WATCH = ((0x0CCE, 1),)
 _SHAFT_BIN_W, _SHAFT_BIN_R = _blocks(_SHAFT_WIDTH, ((76, 34), (75, 32), (75, 30)), 140.0)
-_SHAFT_BOUT_W1, _SHAFT_BOUT_R1 = _blocks(
-    _SHAFT_WIDTH, ((73, 32), (71, 32), (69, 32), (67, 32), (67, 30)), 45.0
-)
-_SHAFT_BOUT_W2, _SHAFT_BOUT_R2 = _blocks(_SHAFT_WIDTH, ((67, 29),), 220.0)
+# Barrier out along the upper row-30 layer: shoot only its blocks, then the (67, 29) hole.
+_SHAFT_BOUT_W1, _SHAFT_BOUT_R1 = _blocks(_SHAFT_WIDTH, ((73, 30), (71, 30), (69, 30), (67, 30)), 65.0)
+_SHAFT_BOUT_W2, _SHAFT_BOUT_R2 = _blocks(_SHAFT_WIDTH, ((67, 29),), 260.0)
+_SHAFT_PUMP_CHORDS = with_pumps(_SHAFT_MOVE_CHORDS)
 _SHAFT_HATCH_WORD = _LEVEL_DATA + 2 * (2 * _SHAFT_WIDTH + 70)
 _SHAFT_HATCH_W = ((_SHAFT_HATCH_WORD, 0x1000),)
 _SHAFT_HATCH_R = ((_SHAFT_HATCH_WORD, 0x1000, 8, 180.0), (_SHAFT_HATCH_WORD, 0x1000, 0, 260.0))
@@ -267,10 +267,10 @@ _SHAFT_LOWER_MID_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
     guide=(
         (1063, 1653), (1096, 1600), (1195, 1520), (1232, 1450),
-        (1140, 1380), (1060, 1300), (1062, 1230), (1185, 1140), (1062, 1040),
+        (1140, 1380), (1060, 1300), (1062, 1265), (1140, 1205), (1175, 1140), (1062, 1040),
         (1160, 945), (1222, 840), (1120, 745), (1070, 655), (1110, 635),
     ),
-    chords=_SHAFT_MOVE_CHORDS,
+    chords=_SHAFT_PUMP_CHORDS,
     goal_x=(1055, 1235),
     goal_y=(600, 668),
     goal_grounded=False,
@@ -278,10 +278,10 @@ _SHAFT_LOWER_MID_FAST = BeamSpec(
     width=400,
     per_cell=40,
     tube=108.0,
-    speed_weight=3.5,
+    speed_weight=5.0,
     lookahead_segs=2,
-    max_frames=560,
-    extra_frames=10,
+    max_frames=500,
+    extra_frames=8,
     smooth=False,
     no_damage=True,
     max_drop=56,
@@ -290,19 +290,19 @@ _SHAFT_LOWER_MID_FAST = BeamSpec(
 )
 _SHAFT_BIN_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
-    guide=((1086, 651), (1180, 595), (1224, 575), (1224, 515)),
-    chords=_SHAFT_MOVE_CHORDS + ("U+X", "U+A+X", "U+R+A+X", "r+R+A+X"),
+    guide=((1086, 651), (1180, 595), (1224, 575), (1224, 502)),
+    chords=_SHAFT_PUMP_CHORDS + ("U+X", "U+A+X", "U+R+A+X", "r+R+B+X", "r+R+A+X"),
     goal_x=(1180, 1236),
-    goal_y=(492, 522),
+    goal_y=(480, 514),
     goal_grounded=False,
     chunk=2,
     width=300,
-    per_cell=40,
+    per_cell=44,
     tube=96.0,
-    speed_weight=4.0,
+    speed_weight=6.0,
     lookahead_segs=2,
-    max_frames=160,
-    extra_frames=8,
+    max_frames=140,
+    extra_frames=6,
     smooth=False,
     no_damage=True,
     watch=_SHAFT_BIN_W + _SHAFT_PROJ_WATCH,
@@ -313,40 +313,40 @@ _SHAFT_BIN_FAST = BeamSpec(
 )
 _SHAFT_BOUT_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
-    guide=((1226, 519), (1150, 515), (1080, 515), (1080, 445)),
-    chords=("-", "L", "R", "A", "L+A", "R+A", "L+B", "L+B/L+B+l", "L+A+B",
-            "L+X", "L+B+X", "L+A+X", "L+A+B+X", "U+X", "U+A+X", "U+L+A+X", "U+L+A+B+X"),
+    guide=((1226, 505), (1150, 492), (1080, 492), (1080, 442)),
+    chords=with_pumps(("-", "L", "R", "A", "L+A", "R+A", "L+B", "L+A+B", "L+X", "L+B+X", "L+A+X",
+                       "L+A+B+X", "r+L+B+X", "U+X", "U+A+X", "U+L+A+X", "U+L+A+B+X")),
     goal_x=(1055, 1145),
-    goal_y=(405, 458),
+    goal_y=(405, 455),
     goal_grounded=False,
     chunk=2,
-    width=300,
-    per_cell=40,
-    tube=84.0,
-    speed_weight=4.0,
+    width=320,
+    per_cell=48,
+    tube=80.0,
+    speed_weight=9.0,
     lookahead_segs=2,
-    max_frames=180,
-    extra_frames=8,
+    max_frames=140,
+    extra_frames=6,
     smooth=False,
     no_damage=True,
     watch=_SHAFT_BOUT_W1 + _SHAFT_BOUT_W2 + _SHAFT_PROJ_WATCH,
     reward=_SHAFT_BOUT_R1 + _SHAFT_BOUT_R2,
-    max_drop=72,
+    max_drop=56,
     miss_cost=30.0,
     footing_quota=0.25,
 )
 _SHAFT_E1_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
-    guide=((1077, 455), (1075, 375), (1075, 285), (1160, 230), (1220, 175), (1216, 110)),
-    chords=_SHAFT_MOVE_CHORDS,
+    guide=((1077, 455), (1075, 375), (1075, 285), (1160, 230), (1220, 175), (1216, 102)),
+    chords=_SHAFT_PUMP_CHORDS,
     goal_x=(1188, 1240),
-    goal_y=(75, 128),
+    goal_y=(70, 114),
     goal_grounded=False,
     chunk=2,
     width=320,
-    per_cell=40,
-    tube=108.0,
-    speed_weight=3.0,
+    per_cell=44,
+    tube=112.0,
+    speed_weight=6.0,
     max_frames=180,
     extra_frames=6,
     smooth=False,
@@ -359,7 +359,7 @@ _SHAFT_E1_FAST = BeamSpec(
 _SHAFT_E2_FAST = BeamSpec(
     room=ROOM_WS_MAIN,
     guide=((1216, 110), (1180, 72), (1152, 48), (1152, 20)),
-    chords=_SHAFT_MOVE_CHORDS + ("U+X", "U+A+X", "U+L+A+X", "U+R+A+X", "r+L+A+X", "r+A+X"),
+    chords=_SHAFT_PUMP_CHORDS + ("U+X", "U+A+X", "U+L+A+X", "U+R+A+X", "r+L+A+X", "r+A+X"),
     goal="door",
     goal_x=(1100, 1215),
     goal_y=(0, 70),
@@ -368,8 +368,8 @@ _SHAFT_E2_FAST = BeamSpec(
     width=280,
     per_cell=40,
     tube=115.0,
-    speed_weight=2.5,
-    max_frames=130,
+    speed_weight=6.0,
+    max_frames=120,
     extra_frames=6,
     smooth=False,
     no_damage=True,
@@ -1276,7 +1276,11 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
             s_hi = max(4, s0 - 2)
             s_mid = max(4, s0 - 3)
             s_lo = max(4, s0 - 4)
-            tiers = ((s_hi, s_mid, s_lo, max(4, s_lo - 1)),)
+            tiers = (
+                ((max(3, s0 - 3), max(3, s0 - 4), max(2, s0 - 5), max(2, s0 - 6)), (s_hi, s_mid, s_lo, max(4, s_lo - 1)))
+                if m0 < 6
+                else ((s_hi, s_mid, s_lo, max(4, s_lo - 1)), (max(3, s0 - 3), max(3, s0 - 4), max(2, s0 - 5), max(2, s0 - 6)))
+            )
         for s_hi, s_mid, s_lo, s_keep in tiers:
             sweep_e177: list[tuple[Any, ...]] = [
                 ((10, 6, 4), False, s_hi,   s_hi,   0, mid_e, False, 104, 280),
@@ -1292,8 +1296,11 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
                 ((2,),       False, s_keep, s_keep, 0, mid_e, True,  104, 260),
                 ((9,),       True,  s_keep, s_keep, 0, alt_exit_e, True, 104, 260),
             ]
-            east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_e177))
-            east_plans.append((alt_exit_e, 4, 0, res_pb, 0, sweep_e140))
+            if e0 >= alt_exit_e and m0 < 6:
+                east_plans.append((alt_exit_e, 4, 0, res_pb, wpb, sweep_e140))
+            else:
+                east_plans.append((want_e, 4, 0, res_pb, wpb, sweep_e177))
+                east_plans.append((alt_exit_e, 4, 0, res_pb, 0, sweep_e140))
     last_err: Exception | None = None
     for leg_exit_e, ch, km, kpb, wpb, leg_defs in east_plans:
         try:
@@ -1301,6 +1308,7 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
             print(f"[{label}] fast east-first Attic planned in {len(seq)}f (exit_e={leg_exit_e}, keep_pb={kpb}, {time.monotonic()-t0:.1f}s)", flush=True)
             return seq
         except TimeoutError as exc:
+            print(f"[{label}] east plan failed (exit_e={leg_exit_e}): {exc}", flush=True)
             last_err = exc
             env.em.set_state(start)
     plans = [
@@ -1334,6 +1342,7 @@ def _plan_prkd_attic_fast(env: Any, label: str) -> list[tuple[str, ...]]:
             print(f"[{label}] fast Attic planned in {len(seq)}f ({time.monotonic()-t0:.1f}s)", flush=True)
             return seq
         except TimeoutError as exc:
+            print(f"[{label}] east plan failed (exit_e={leg_exit_e}): {exc}", flush=True)
             last_err = exc
             env.em.set_state(start)
     raise last_err or TimeoutError(f"{label}: fast Attic planner failed")
@@ -1401,71 +1410,79 @@ OCEAN_TUNNEL = BeamSpec(
 )
 
 
-_OCEAN_DIP = BeamSpec(
+_OCEAN_BLOCK_OPEN = _open_words(_OCEAN_WIDTH, ((21, 38),))
+_OCEAN_BLOCK_W, _OCEAN_BLOCK_R = _blocks(_OCEAN_WIDTH, ((21, 38),), 180.0)
+_OCEAN_DOOR_WORD = _LEVEL_DATA + 2 * (39 * _OCEAN_WIDTH + 46)
+_OCEAN_DOOR_W = ((_OCEAN_DOOR_WORD, 0x1000),)
+_OCEAN_DOOR_R = ((_OCEAN_DOOR_WORD, 0x1000, 8, 180.0), (_OCEAN_DOOR_WORD, 0x1000, 0, 260.0))
+
+_OCEAN_HILL_FAST = BeamSpec(
     room=ROOM_WEST_OCEAN,
-    guide=((344, 590), (344, 645), (368, 660), (452, 662)),
-    chords=("-", "L", "R", "R+B", "A", "R+A", "L+A", "D", "D+A", "U", "X", "L+X", "R+X", "l+X", "D+X"),
-    goal="region",
-    goal_x=(446, 464),
-    goal_y=(654, 670),
-    chunk=2,
-    width=260,
-    per_cell=60,
-    tube=48.0,
-    lookahead_segs=2,
-    max_frames=260,
-    watch=_BOMB_WATCH + _OCEAN_WATCH,
-    reward=_blocks(_OCEAN_WIDTH, ((21, 38),), 140.0)[1],
-    max_drop=400,
+    guide=(
+        (2008, 139), (1920, 155), (1820, 210), (1700, 310), (1560, 420),
+        (1440, 440), (1320, 440), (1200, 435), (1080, 445), (960, 462),
+        (840, 450), (720, 455), (600, 490), (490, 550), (390, 565), (344, 590),
+        (344, 625), (360, 662),
+    ),
+    chords=with_pumps((
+        "-", "L", "L+B", "L+B+A", "L+A", "A", "R",
+        "D", "D+L", "D+L+A", "l+L+X", "l+L+B+X",
+    )),
+    goal="region", goal_x=(336, 390), goal_y=(620, 672),
+    goal_words=_OCEAN_BLOCK_OPEN,
+    chunk=2, width=300, per_cell=40, tube=140.0, speed_weight=8.0,
+    lookahead_segs=3, max_frames=520, extra_frames=6, no_damage=True,
+    watch=_OCEAN_BLOCK_W, reward=_OCEAN_BLOCK_R,
+)
+_OCEAN_ROLL_FAST = BeamSpec(
+    room=ROOM_WEST_OCEAN,
+    guide=((344, 625), (365, 666), (454, 666)),
+    chords=("R", "R+B", "D", "D/-", "D+R", "D+A", "D+R+A", "-", "L"),
+    goal="region", goal_x=(448, 462), goal_y=(658, 670), goal_grounded=True,
+    chunk=2, width=180, per_cell=40, tube=48.0, speed_weight=10.0,
+    max_frames=120, extra_frames=4, no_damage=True,
+)
+_OCEAN_BJ_FAST = BeamSpec(
+    room=ROOM_WEST_OCEAN,
+    guide=((452, 665), (454, 662), (454, 645), (478, 648)),
+    chords=("-", "R", "L"),
+    goal="region", goal_x=(468, 492), goal_y=(636, 654),
+    chunk=2, width=120, per_cell=40, tube=48.0, speed_weight=8.0,
+    max_frames=100, extra_frames=4, no_damage=True,
+    watch=_BOMB_WATCH, max_drop=64,
+)
+_OCEAN_EXIT_FAST = BeamSpec(
+    room=ROOM_WEST_OCEAN,
+    guide=((470, 648), (505, 644), (565, 636), (645, 638), (710, 640), (768, 640)),
+    chords=with_pumps((
+        "-", "R", "R+B", "R+A", "R+B+A", "A", "U", "U/-", "U+R/R", "U+R+B/R+B",
+        "R+X", "R+B+X", "R+A+X", "R+B+A+X", "L",
+    )),
+    goal="door", goal_x=(720, 800), goal_y=(590, 690),
+    chunk=2, width=320, per_cell=48, tube=84.0, speed_weight=10.0,
+    lookahead_segs=3, max_frames=200, extra_frames=6, no_damage=True,
+    watch=_OCEAN_DOOR_W + ((0x0CCE, 1),), reward=_OCEAN_DOOR_R,
 )
 
 
 def play_ocean_to_pancakes(session: ControllerSession) -> SuperMetroidState:
     """West Ocean from the Attic door, under the hill, to Pancakes and Wavers."""
-    from super_metroid.routes.skills.beam import play_door_leg, with_pumps
-
     label = "gravity_ocean"
     _enter(session, ROOM_WEST_OCEAN, label)
     try:
-        play_beam(
-            session,
-            replace(
-                OCEAN_HILL,
-                chords=with_pumps(OCEAN_HILL.chords),
-                chunk=2,
-                width=300,
-                per_cell=34,
-                tube=110.0,
-                speed_weight=6.0,
-                smooth=False,
-                max_frames=660,
-            ),
-            label=f"{label}_hill",
-        )
+        here = (session.state.samus_x, session.state.samus_y)
+        play_beam(session, replace(_OCEAN_HILL_FAST, guide=(here, *_OCEAN_HILL_FAST.guide[1:])), label=f"{label}_hill")
+        here = (session.state.samus_x, session.state.samus_y)
+        play_beam(session, replace(_OCEAN_ROLL_FAST, guide=(here, *_OCEAN_ROLL_FAST.guide[1:])), label=f"{label}_roll")
+        hold(session, 1, "X", reason=f"{label}_dip_bomb")
+        here = (session.state.samus_x, session.state.samus_y)
+        play_beam(session, replace(_OCEAN_BJ_FAST, guide=(here, *_OCEAN_BJ_FAST.guide[1:])), label=f"{label}_bj")
+        here = (session.state.samus_x, session.state.samus_y)
+        exit_spec = replace(_OCEAN_EXIT_FAST, guide=(here, *_OCEAN_EXIT_FAST.guide[1:]))
+        return play_door_leg(session, (exit_spec,), dest=ROOM_PANCAKES, label=f"{label}_exit")
     except TimeoutError:
-        play_beam(session, OCEAN_HILL, label=f"{label}_hill_fb")
-    try:
-        play_beam(session, _OCEAN_DIP, label=f"{label}_dip")
-        hold(session, 2, "X", reason=f"{label}_dip_bomb")
-        out_and_door = BeamSpec(
-            room=ROOM_WEST_OCEAN,
-            guide=((454, 662), (456, 646), (480, 646), (560, 646), (660, 662), (725, 650), (772, 648)),
-            chords=with_pumps(("-", "R", "R+B", "R+A", "R+B+A", "L", "U", "A", "X", "R+X", "R+B+X")),
-            goal="door",
-            goal_x=(720, 800),
-            goal_y=(590, 690),
-            chunk=2,
-            width=320,
-            per_cell=48,
-            tube=72.0,
-            speed_weight=4.0,
-            max_frames=320,
-            extra_frames=8,
-            watch=_BOMB_WATCH + ((0x05B6, 6),),
-            max_drop=120,
-        )
-        return play_door_leg(session, (out_and_door,), dest=ROOM_PANCAKES, label=f"{label}_exit")
-    except TimeoutError:
+        if session.state.samus_y < 608:
+            play_beam(session, OCEAN_HILL, label=f"{label}_hill_fb")
         try:
             return _through_door(session, OCEAN_TUNNEL, ROOM_PANCAKES, f"{label}_tunnel")
         except TimeoutError:
@@ -1495,28 +1512,39 @@ GEEMER_DOOR = BeamSpec(
 )
 
 
+_PANCAKES_DOOR_WORD = _LEVEL_DATA + 2 * (6 * 32 + 30)
 PANCAKES_DOOR_FAST = replace(
     PANCAKES_DOOR,
-    guide=((40, 139), (95, 122), (155, 142), (220, 122), (288, 139), (355, 122), (425, 139), (500, 139)),
+    guide=((40, 130), (110, 115), (190, 118), (275, 118), (360, 118), (435, 128), (500, 135)),
     chords=with_pumps(_RIGHT_CHORDS + ("R+A+X", "R+B+A+X", "r+R+A+X")),
-    chunk=3,
-    width=320,
+    chunk=2,
+    width=360,
     per_cell=40,
-    tube=44.0,
+    tube=50.0,
     speed_weight=12.0,
-    max_frames=220,
-    watch=((0x0B46, 1),),
+    energy_weight=1.0,
+    max_damage=12,
+    max_frames=190,
+    watch=((_PANCAKES_DOOR_WORD, 0x1000), (0x0B46, 1), (0x18A8, 8)),
+    reward=((_PANCAKES_DOOR_WORD, 0x1000, 8, 80.0), (_PANCAKES_DOOR_WORD, 0x1000, 0, 160.0)),
     smooth=False,
-    extra_frames=6,
+    extra_frames=8,
 )
 
 
 def play_pancakes_to_geemer(session: ControllerSession) -> SuperMetroidState:
     label = "gravity_pancakes"
     _enter(session, ROOM_PANCAKES, label)
+    st0 = session.state
+    spec = replace(
+        PANCAKES_DOOR_FAST,
+        guide=((st0.samus_x, st0.samus_y),) + PANCAKES_DOOR_FAST.guide[1:],
+        max_damage=12 if st0.health >= 160 else 0,
+        no_damage=(st0.health < 160),
+    )
     try:
-        return play_door_leg(session, (PANCAKES_DOOR_FAST,), ROOM_HOMING_GEEMER,
-                             label=f"{label}_fast", settle_frames=_DOOR_SETTLE)
+        return play_door_leg(session, (spec,), ROOM_HOMING_GEEMER,
+                             label=f"{label}_fast", keep=6, settle_frames=_DOOR_SETTLE)
     except TimeoutError:
         return _through_door(session, PANCAKES_DOOR, ROOM_HOMING_GEEMER, label)
 
@@ -1695,6 +1723,8 @@ def _bowling(
 
 
 # ------------------------------------------------------- Gravity Suit
+_GRAVITY_ORB_WORD = _LEVEL_DATA + 2 * (9 * 16 + 7)
+_GRAVITY_DOOR_WORD = _LEVEL_DATA + 2 * (6 * 16 + 1)
 GRAVITY_PICKUP = BeamSpec(
     room=ROOM_GRAVITY, guide=((216, 132), (170, 139), (140, 120), (127, 135)), goal="item",
     goal_items=GRAVITY_MASK, goal_x=(0, 255), goal_y=(0, 255),
@@ -1703,11 +1733,13 @@ GRAVITY_PICKUP = BeamSpec(
 )
 GRAVITY_PICKUP_FAST = replace(
     GRAVITY_PICKUP,
-    chords=with_pumps(GRAVITY_PICKUP.chords),
+    chords=with_pumps(GRAVITY_PICKUP.chords + ("L+B+X", "L+A+X", "L+B+A+X", "l+L+X", "l+L+B+X")),
     chunk=2,
-    width=240,
-    per_cell=32,
-    speed_weight=5.0,
+    width=280,
+    per_cell=36,
+    speed_weight=10.0,
+    watch=((_GRAVITY_ORB_WORD, 0x1000), (0x0CCE, 1)),
+    reward=((_GRAVITY_ORB_WORD, 0x1000, 0, 180.0),),
     smooth=False,
     extra_frames=6,
 )
@@ -1717,10 +1749,52 @@ def play_gravity_collect(session: ControllerSession) -> SuperMetroidState:
     """Take the Gravity Suit and return once Samus is hers to move again."""
     label = "gravity_suit"
     _enter(session, ROOM_GRAVITY, label)
-    try:
-        play_beam(session, GRAVITY_PICKUP_FAST, label=f"{label}_fast")
-    except TimeoutError:
-        play_beam(session, GRAVITY_PICKUP, label=label)
+    # Direct shoot-orb-on-entry + dash into Gravity Suit (~38-42f); falls back to beam.
+    env = getattr(session, "env", None)
+    got_fast = False
+    if env is not None:
+        snap = env.em.get_state()
+        best_f: int | None = None
+        best_shot: int | None = None
+        try:
+            for shot_f in (0, 2, 4, 6, 8, 10, 12):
+                env.em.set_state(snap)
+                env.data.update_ram()
+                r = RolloutSession(env)
+                for f in range(60):
+                    if best_f is not None and f >= best_f:
+                        break
+                    if r.state.collected_items & GRAVITY_MASK:
+                        best_f = f
+                        best_shot = shot_f
+                        break
+                    btns = ["LEFT", "B"]
+                    if f in (shot_f, shot_f + 1, shot_f + 14):
+                        btns.append("X")
+                    elif f % 2 == 1 and r.state.vertical_direction == 0:
+                        btns.append("L")
+                    hold(r, 1, *btns, reason=f"{label}_probe")
+        finally:
+            env.em.set_state(snap)
+            env.data.update_ram()
+        if best_shot is not None:
+            for f in range(64):
+                if session.state.collected_items & GRAVITY_MASK:
+                    got_fast = True
+                    break
+                btns = ["LEFT", "B"]
+                if f in (best_shot, best_shot + 1, best_shot + 14):
+                    btns.append("X")
+                elif f % 2 == 1 and session.state.vertical_direction == 0:
+                    btns.append("L")
+                hold(session, 1, *btns, reason=f"{label}_direct")
+    if not got_fast:
+        st0 = session.state
+        spec = replace(GRAVITY_PICKUP_FAST, guide=((st0.samus_x, st0.samus_y),) + GRAVITY_PICKUP_FAST.guide[1:])
+        try:
+            play_beam(session, spec, label=f"{label}_fast")
+        except TimeoutError:
+            play_beam(session, GRAVITY_PICKUP, label=label)
     picked = session.frame
     closed = wait_item_box(session, label=label)
     print(f"[{label}] forced waits: message box {closed - picked}f, "
@@ -1736,11 +1810,13 @@ GRAVITY_DOOR = BeamSpec(
 )
 GRAVITY_DOOR_FAST = replace(
     GRAVITY_DOOR,
-    chords=with_pumps(GRAVITY_DOOR.chords + ("L+B+X", "L+A+X")),
+    chords=with_pumps(GRAVITY_DOOR.chords + ("L+B+X", "L+A+X", "L+B+A+X")),
     chunk=2,
-    width=200,
-    per_cell=32,
-    speed_weight=5.0,
+    width=260,
+    per_cell=36,
+    speed_weight=10.0,
+    watch=((_GRAVITY_DOOR_WORD, 0x1000), (0x0CCE, 1)),
+    reward=((_GRAVITY_DOOR_WORD, 0x1000, 8, 80.0), (_GRAVITY_DOOR_WORD, 0x1000, 0, 160.0)),
     smooth=False,
     extra_frames=6,
 )
@@ -1750,8 +1826,47 @@ def play_gravity_to_ocean(session: ControllerSession) -> SuperMetroidState:
     """Leave the suit room west into West Ocean."""
     label = "gravity_exit"
     _enter(session, ROOM_GRAVITY, label)
+    # Shoot the west blue door on frame 1..4 while sprinting left (~32f vs 52f beam).
+    env = getattr(session, "env", None)
+    if env is not None:
+        snap = env.em.get_state()
+        best_f: int | None = None
+        best_sf: int | None = None
+        try:
+            for sf in (0, 1, 2, 3, 4, 5):
+                env.em.set_state(snap)
+                env.data.update_ram()
+                r = RolloutSession(env)
+                for f in range(52):
+                    if best_f is not None and f >= best_f:
+                        break
+                    if r.state.room_id != ROOM_GRAVITY or r.state.game_state != 8:
+                        best_f = f
+                        best_sf = sf
+                        break
+                    btns = ["LEFT", "B"]
+                    if f in (sf, sf + 1, sf + 16):
+                        btns.append("X")
+                    elif f % 2 == 1 and r.state.vertical_direction == 0:
+                        btns.append("L")
+                    hold(r, 1, *btns, reason=f"{label}_probe")
+        finally:
+            env.em.set_state(snap)
+            env.data.update_ram()
+        if best_sf is not None:
+            for f in range(56):
+                if session.state.room_id != ROOM_GRAVITY or session.state.game_state != 8:
+                    return wait_ordinary_room(session, ROOM_WEST_OCEAN, settle_frames=_DOOR_SETTLE, label=label)
+                btns = ["LEFT", "B"]
+                if f in (best_sf, best_sf + 1, best_sf + 16):
+                    btns.append("X")
+                elif f % 2 == 1 and session.state.vertical_direction == 0:
+                    btns.append("L")
+                hold(session, 1, *btns, reason=f"{label}_direct")
+    st0 = session.state
+    spec = replace(GRAVITY_DOOR_FAST, guide=((st0.samus_x, st0.samus_y),) + GRAVITY_DOOR_FAST.guide[1:])
     try:
-        return _through_door(session, GRAVITY_DOOR_FAST, ROOM_WEST_OCEAN, f"{label}_fast")
+        return play_door_leg(session, (spec,), ROOM_WEST_OCEAN, label=f"{label}_fast", keep=4, settle_frames=_DOOR_SETTLE)
     except TimeoutError:
         return _through_door(session, GRAVITY_DOOR, ROOM_WEST_OCEAN, label)
 

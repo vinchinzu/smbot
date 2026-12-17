@@ -753,10 +753,28 @@ def play_prkd_business_to_ice_gate(session: ControllerSession) -> SuperMetroidSt
     """PRKD row 83: Business Center floor to Ice Gate, first farming the door's Super if short."""
     label = "prkd_business_to_ice_gate"
     require_room(session, ROOM_BUSINESS, label)
-    if session.state.super_missiles < 1:
+    # Supers still needed before the R100 Bat Cave restock: green doors here, at
+    # R93 Cathedral and R97 Speed Booster Hall, plus the R92 Cathedral Entrance
+    # red door unless M>=5 carries it (R96 farms Gamets if it enters S0 M<5).
+    # Farm the shortfall here, where a Zeela drop is close.
+    need = 3 + (1 if session.state.missiles < 5 else 0)
+    if session.state.super_missiles < need:
+        print(
+            f"[{label}] S={session.state.super_missiles} M={session.state.missiles}: "
+            f"farming Zeela Supers up to {need} for the R83/R92/R93/R97 doors",
+            flush=True,
+        )
         unmorph(session)
         select_weapon(session, 0)
-        _take_zeela_super(session, label)
+        for _ in range(need - session.state.super_missiles):
+            try:
+                _take_zeela_super(session, label)
+            except TimeoutError as exc:
+                # The door here needs one; past that, R96 farms Gamets if still short.
+                if session.state.super_missiles < 1:
+                    raise
+                print(f"[{label}] stopping at S={session.state.super_missiles}: {exc}", flush=True)
+                break
     return play_business_floor_to_ice_gate_v11(session)
 
 

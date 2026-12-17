@@ -789,13 +789,18 @@ def _step_actions_until_goal(
     goal_phase: str | None = None,
     max_settle: int = 400,
     allow_zero_energy: bool = False,
+    whole: bool = False,
 ) -> Any | None:
-    """Play binary SNES-12 actions; return full executed array on settled reach."""
+    """Play binary SNES-12 actions; return full executed array on settled reach.
+
+    Stops at the first settled arrival unless ``whole``: then the body plays to
+    its end first (a row that passes its exit room on the way, Ceres out and back).
+    """
     import numpy as np
     from super_metroid.ram import GameplayPhase, parse_env_state
 
     start_room = parse_env_state(env, mode="nav").room_id
-    early_stop = (not continuation) and (goal_phase is None) and (start_room != target_room)
+    early_stop = (not whole) and (not continuation) and (goal_phase is None) and (start_room != target_room)
 
     def reached(s: Any) -> bool:
         if goal_phase == "ending_or_credits":
@@ -838,8 +843,9 @@ def _retime_saved_row(
     row_meta: Mapping[str, Any],
     *,
     max_delay: int = 24,
+    whole: bool = False,
 ) -> tuple[Any | None, str, int]:
-    """Try saved buttons verbatim, then small entry idle delays or trims."""
+    """Try saved buttons verbatim, then small entry idle delays or trims (``whole``: see above)."""
     import numpy as np
 
     target = int(row_meta.get("to_room") or row_meta["room"], 16)
@@ -857,6 +863,7 @@ def _retime_saved_row(
             cand = saved_body if delay == 0 else np.concatenate((np.repeat(idle, delay, axis=0), saved_body))
             found = _step_actions_until_goal(
                 env, cand, target, continuation=cont, goal_phase=gphase, allow_zero_energy=zero_energy,
+                whole=whole,
             )
             if found is not None:
                 return found, f"saved+idle:{delay}", restores
@@ -865,7 +872,7 @@ def _retime_saved_row(
             restores += 1
             found = _step_actions_until_goal(
                 env, saved_body[trim:], target, continuation=cont, goal_phase=gphase,
-                allow_zero_energy=zero_energy,
+                allow_zero_energy=zero_energy, whole=whole,
             )
             if found is not None:
                 return found, f"saved-trim:{trim}", restores

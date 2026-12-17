@@ -197,12 +197,19 @@ def play_business_ice_lip_to_cathedral(
 
     label = "business_ice_lip_to_cathedral"
     require_room(session, ROOM_BUSINESS, label)
-    select_weapon(session, 0)
+    if session.state.selected_item != 0:
+        hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_beam")
     cap = cap_open(block_addr(232, 872, 16))
     supers = session.state.super_missiles
     farm = _lip_zeela_super(supers) if supers < 1 else {"watch": (), "reward": ()}
+    st0 = session.state
     door_guide = (
-        (39, 907), (78, 865), (111, 837), (134, 845), (152, 843), (180, 873), (225, 907), (245, 907),
+        (
+            (st0.samus_x, st0.samus_y), (78, 865), (111, 837), (134, 845),
+            (152, 843), (180, 873), (225, 907), (245, 907),
+        )
+        if supers < 1
+        else ((st0.samus_x, st0.samus_y), (115, 842), (185, 882), (245, 907))
     )
     door_chords = with_pumps((
         "-", "R", "L", "R+B", "R+A", "R+B+A", "X",
@@ -218,13 +225,14 @@ def play_business_ice_lip_to_cathedral(
         goal_y=(875, 924),
         goal_words=farm.get("goal_words", ()),
         chunk=2,
-        width=280 if supers < 1 else 220,
-        per_cell=24,
-        tube=72.0 if supers < 1 else 58.0,
-        speed_weight=6.0 if supers < 1 else 8.0,
-        max_frames=260 if supers < 1 else 160,
+        width=280,
+        per_cell=28,
+        tube=72.0 if supers < 1 else 84.0,
+        speed_weight=6.0 if supers < 1 else 12.0,
+        max_frames=260 if supers < 1 else 170,
+        extra_frames=6,
         no_damage=True,
-        smooth=True,
+        smooth=(supers < 1),
         watch=cap["watch"] + farm["watch"],
         reward=cap["reward"] + farm["reward"],
     )

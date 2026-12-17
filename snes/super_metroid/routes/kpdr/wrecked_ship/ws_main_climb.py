@@ -353,16 +353,6 @@ def _observe_shot_blocks(
     return lip_hit, cur, spawned
 
 
-def _update_lip_hit(
-    session: ControllerSession,
-    prev_plms: tuple[dict[str, int], ...],
-    lip_hit: bool,
-) -> tuple[bool, tuple[dict[str, int], ...]]:
-    """Latch True on a new 0xD080-family PLM. Empty prev is a seed, not a hit."""
-    hit, cur, _spawned = _observe_shot_blocks(session, prev_plms, lip_hit)
-    return hit, cur
-
-
 def note_upper_wall(
     cleared: set[tuple[int, int]],
     spawned: tuple[dict[str, int], ...],

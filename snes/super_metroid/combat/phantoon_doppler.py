@@ -417,18 +417,6 @@ def _require_room(session: ControllerSession) -> None:
         )
 
 
-def play_phantoon_doppler_window(
-    session: ControllerSession, *, strategy: DopplerStrategy | None = None, wait: int = 2400,
-) -> DopplerWindow:
-    """Seat + one barrage. Halt at first miss (spend without HP chip)."""
-    strategy = strategy or DopplerStrategy()
-    _require_room(session)
-    if not wait_doppler_window(session, strategy, timeout=wait):
-        hp = int(session.state.enemy0_hp)
-        return DopplerWindow(halt_miss=True, pre_hp=hp, post_hp=hp)
-    return _fire_doppler_window(session, strategy)
-
-
 def play_phantoon_doppler_fight(
     session: ControllerSession, *, strategy: DopplerStrategy | None = None, require_boss_bit: bool = True,
 ) -> DopplerEvidence:

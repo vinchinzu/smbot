@@ -9,7 +9,7 @@ from __future__ import annotations
 import multiprocessing
 import os
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -740,7 +740,11 @@ _SEARCH_DOUBLE_TAPS = ("", "UP", "R")
 class PhantoonSearchConfig:
     """Beam size and scoring weights for :func:`search_phantoon_fight`."""
 
-    width: int = 160
+    # The fight swings with entry RNG and the beam is not monotone in width: from
+    # v11's R053 entry (E57) width 160 killed at f=2,605 (room 4,036f), 320 at
+    # f=1,346 (2,720f), 640 at f=1,311 (2,788f). The live fight races every width.
+    width: int = 320
+    race_widths: tuple[int, ...] = (160,)
     intro_width: int = 48
     macro_frames: int = 8
     max_frames: int = 12_000
@@ -766,6 +770,9 @@ class PhantoonSearchConfig:
     min_exit_energy: int = 150
     min_exit_missiles: int = 5
     boss_bit_grace_frames: int = 1_500
+    # After the first clean kill, keep searching this many frames for a kill whose
+    # death drops (read from the spawned pickups) meet S>=4 PB>=3 E>=165.
+    drop_wait: int = 60
 
 
 class PhantoonNode(NamedTuple):
@@ -1035,9 +1042,22 @@ def play_phantoon_search_fight(
         raise ValueError(f"phantoon search needs a live fight in 0xCD13: {session.state}")
     cfg = config or PhantoonSearchConfig()
     resolved_rom = rom_path or (str(getattr(session.env, "rom_path", "") or "") or None)
-    plan = search_phantoon_fight(
-        session.env.em.get_state(), cfg, keep=1, rom_path=resolved_rom,
-        log=lambda line: print(line, flush=True))[0]
+    start = session.env.em.get_state()
+    plans = []
+    for width in dict.fromkeys((cfg.width, *cfg.race_widths)):
+        try:
+            found = search_phantoon_fight(
+                start, replace(cfg, width=width), keep=1, rom_path=resolved_rom,
+                log=lambda line: print(line, flush=True))[0]
+        except (RuntimeError, TimeoutError) as exc:
+            print(f"[phantoon] width {width}: no kill ({exc})", flush=True)
+            continue
+        print(f"[phantoon] width {width}: kill plan {len(found.actions)}f", flush=True)
+        plans.append(found)
+    if not plans:
+        raise RuntimeError("phantoon search: no width found a kill")
+    plan = min(plans, key=lambda p: len(p.actions))
+    restores = sum(p.rollout_restores for p in plans)
     for buttons in plan.actions:
         session.step(buttons, "phantoon_search")
     if int(session.state.enemy0_hp) != 0:
@@ -1045,7 +1065,7 @@ def play_phantoon_search_fight(
     result = _wait_death_and_position(session, cfg)
     if result.outcome != "phantoon_defeated":
         raise RuntimeError(f"phantoon search: death sequence ended {result.outcome}")
-    return result, plan.rollout_restores
+    return result, restores
 
 
 __all__ = [
@@ -1391,7 +1411,7 @@ def _rank_window(w: _Window, target: tuple[int, int] | None) -> float:
     return score
 
 
-def _pick_windows(candidates: list, width: int) -> list:
+def _pick_windows(candidates: list, width: int, *, low_entry_hp: bool = False) -> list:
     ranked = sorted(candidates, key=lambda c: -_rank_window(c[2], c[3]))
     chosen = []
     cells: Counter = Counter()
@@ -1444,21 +1464,24 @@ def _pick_windows(candidates: list, width: int) -> list:
             break
         take(c, max(5, width // 5))
 
-    # Protect unbiased (E>=30, b=0) branches after the first burst (hp<=1900) so
-    # Round-2 flame drops stay unbiased and the killing blow yields full death drops.
-    unb_fin = [c for c in non_stalled if c[2].node.boss_hp <= 1900 and _unbiased_death_ok(c[2])]
+    # Protect unbiased (E>=30, b=0) branches after the first burst (hp<=1900; hp<=2400
+    # for low-HP entries E<50) so Round-2 flame drops stay unbiased and the killing blow
+    # yields full death drops.
+    unb_cap = 2400 if low_entry_hp else 1900
+    unb_fin = [c for c in non_stalled if c[2].node.boss_hp <= unb_cap and _unbiased_death_ok(c[2])]
     if unb_fin:
         unb_fin.sort(key=lambda c: (c[2].wait > 260, c[2].node.boss_hp // 100, -_rank_window(c[2], c[3])))
-        qu_end = len(chosen) + width // 8
+        qu_end = len(chosen) + (width // 4 if low_entry_hp else width // 8)
         for c in unb_fin:
             if len(chosen) >= qu_end:
                 break
-            take(c, max(5, width // 5))
+            take(c, max(5, width // 4 if low_entry_hp else width // 5))
 
     # Quota 3: Closed-phase Fast-wait branches (wait<=260 -> Fast 60f Round 2!)
     closed = [c for c in ranked if c[2].node.func in _CLOSED]
     closed.sort(
         key=lambda c: (
+            (not _unbiased_death_ok(c[2])) if low_entry_hp else False,
             c[2].wait > 260,
             c[2].node.boss_hp - 600 * c[2].node.supers > 1500,
             c[2].wait // 20,
@@ -1585,6 +1608,7 @@ def _search_doppler(
     try:
         slots.put(0, start)
         seq, w = pool.apply(_round_start, ((slots.path, cfg.max_frames),))
+        low_entry_hp = w.node.health < 50
         beam: list[tuple] = [(0, seq, seq, w, None)]
         if log:
             log(f"phantoon doppler start f={len(seq)} fn=0x{w.node.func:04x} w={w.wait} "
@@ -1656,7 +1680,7 @@ def _search_doppler(
                     picked = [c for _, c in ranked_kills[:keep]]
                     ds, bw = ranked_kills[0][0], picked[0][2]
                     plans = [PhantoonPlan(_buttons(beam[i][2] + masks), cw.node, restores) for i, masks, cw, _ in picked]
-                    msg = (f"phantoon doppler KILL f={frame} E={bw.node.health} bias={bw.bias} M={bw.node.missiles} "
+                    msg = (f"phantoon doppler KILL f={frame} (first clean kill f={unbiased_frame or frame}) E={bw.node.health} bias={bw.bias} M={bw.node.missiles} "
                            f"S={bw.node.supers} px={bw.tx} drops(S={ds[0]} PB={ds[1]} E~={ds[2]} M~={ds[3]} df={-ds[4]}) ({len(unbiased)} unbiased)")
                     unbiased_frame = frame if unbiased_frame is None else unbiased_frame
                     if best_unbiased is None or _dkey(ds) > _dkey(best_unbiased[0]):
@@ -1666,7 +1690,7 @@ def _search_doppler(
                         and best_unbiased[0][1] >= 3
                         and best_unbiased[0][2] >= 165
                     )
-                    if best_ok or frame - unbiased_frame >= 60:
+                    if best_ok or frame - unbiased_frame >= cfg.drop_wait:
                         if out_drops is not None:
                             out_drops.append(best_unbiased[0])
                         if log:
@@ -1677,7 +1701,7 @@ def _search_doppler(
                     biased_fallback = [PhantoonPlan(_buttons(beam[i][2] + masks), cw.node, restores) for i, masks, cw, _ in kills[:keep]]
                     if log:
                         log(f"phantoon doppler biased kill f={frame} E={kills[0][2].node.health}, continuing for unbiased kill")
-                if best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 60:
+                if best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= cfg.drop_wait:
                     if out_drops is not None:
                         out_drops.append(best_unbiased[0])
                     if log:
@@ -1692,13 +1716,13 @@ def _search_doppler(
                             log(best_unbiased[2])
                         return best_unbiased[1]
                     return biased_fallback
-            elif best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= 60:
+            elif best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= cfg.drop_wait:
                 if out_drops is not None:
                     out_drops.append(best_unbiased[0])
                 if log:
                     log(best_unbiased[2])
                 return best_unbiased[1]
-            picked = _pick_windows(candidates, width)
+            picked = _pick_windows(candidates, width, low_entry_hp=low_entry_hp)
             beam = [
                 (slots.slot(bank, i), masks, beam[i][2] + masks, cw, tgt)
                 for i, masks, cw, tgt in picked
@@ -1723,20 +1747,6 @@ def _search_doppler(
         if owned:
             pool.terminate()
             pool.join()
-
-
-def scout_phantoon_fast_entry(
-    start: bytes, *, max_frames: int = 1_460, width: int = 112, rom_path: str | None = None,
-) -> tuple[int, tuple[int, int, int, int, int]] | None:
-    """Check whether a candidate Phantoon entry achieves an unbiased 2-round kill within ``max_frames``."""
-    drops: list[tuple[int, int, int, int, int]] = []
-    plans = _search_doppler(
-        start, PhantoonSearchConfig(width=width, max_frames=max_frames), 1, None,
-        rom_path=rom_path, out_drops=drops,
-    )
-    if not plans or not drops:
-        return None
-    return len(plans[0].actions), drops[0]
 
 
 def _wait_death_and_position(

@@ -1550,7 +1550,8 @@ _MB2_KILL_WAITS = (0, 3, 6, 9, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160)
 # Parallel fighting stances (target_x, drop_x) raced during MB2's forced standup
 # so any arrival RNG / entry offset lands a fast cadence and Thinking-aligned kill.
 _MB2_STANCES: tuple[tuple[int, int], ...] = (
-    (206, 206), (209, 210), (212, 214), (215, 216), (218, 220), (221, 222),
+    (198, 200), (202, 204), (206, 206), (209, 210), (212, 214), (215, 216),
+    (218, 220), (221, 222), (224, 224), (227, 226), (212, 208), (218, 214),
 )
 
 
@@ -1652,7 +1653,7 @@ def play_mb2_adaptive(
     f0 = session.frame
     mb2_entry_snap = live_env.em.get_state()
     if wide_shots and race_stances and not mp.current_process().daemon:
-        n_jobs = int(os.environ.get("SUPER_METROID_ROLLOUT_JOBS", os.environ.get("RETRO_SM_MAX_JOBS", "6")))
+        n_jobs = int(os.environ.get("SUPER_METROID_ROLLOUT_JOBS", os.environ.get("RETRO_SM_MAX_JOBS", "12")))
         if n_jobs >= 2:
             with mp.get_context("spawn").Pool(min(n_jobs, len(_MB2_STANCES))) as pool:
                 candidates = [

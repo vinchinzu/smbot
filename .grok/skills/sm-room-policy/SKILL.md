@@ -48,12 +48,12 @@ Print a three-row table: **before** / **after** / **Δ**. Negative Δ is faster.
 
 ## Probe shape
 
-Mirror a surviving room probe such as
-`snes/super_metroid/scripts/probe/ws_main.py` (`bench` / `dump` / `pure`
-subcommands):
+Use the spine probe (`bench` / `dump` / `pure` subcommands); per-room
+probe CLIs were folded into it or deleted (CODING_STANDARDS: no probe CLIs
+beside the Composer):
 
 ```bash
-uv run python snes/super_metroid/scripts/probe/<room>.py bench
+uv run python snes/super_metroid/scripts/probe/kpdr.py pure <hop> --source <pin>
 ```
 
 `bench` must reload the enter pin before each policy. A boss hop that runs

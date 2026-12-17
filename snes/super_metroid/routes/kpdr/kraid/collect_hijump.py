@@ -22,6 +22,13 @@ from super_metroid.routes.runtime import ControllerSession
 
 from super_metroid.routes.kpdr.kraid.warehouse_stack import play_warehouse_to_business
 
+# R80 Sova skip: with PB>=1, drop straight into the chute and leave the Sova for
+# R82 to blast with 1 Power Bomb (-255f in R80). Off: on the 2026-12-15 chain the
+# Sova had respawned and crawled to y~350 before R82's PB went off, so the gray
+# door stayed locked and R82 had no exit. Re-enable only with an R82 kill that
+# tracks the Sova from RAM.
+R80_PB_SOVA_SKIP = False
+
 def play_business_to_hj_shaft(session: ControllerSession) -> SuperMetroidState:
     """Descend Business Center and enter the lower-left red Hi-Jump door."""
     require_room(session, ROOM_BUSINESS, "business_to_hj_shaft")
@@ -266,7 +273,12 @@ def play_business_to_hj_shaft_fast(session: ControllerSession) -> SuperMetroidSt
     else:
         raise TimeoutError(f"{label}: incoming elevator did not settle: {session.state}")
 
-    use_long_super = session.state.missiles < 5 and session.state.super_missiles >= 1
+    # Spend a Super here only with S>=4 when Missiles could open the door: R83 and
+    # R93 green doors and the R92 red door still need up to 3 Supers.
+    use_long_super = (
+        session.state.super_missiles >= 4
+        or (session.state.missiles < 5 and session.state.super_missiles >= 1)
+    )
     if use_long_super:
         # Straight drop down c11 (x=176..185) to floor y=1419, then fire 1 Super LEFT
         # from x~140..205 and sprint straight into the opening red door (r86, c1).
@@ -285,13 +297,15 @@ def play_business_to_hj_shaft_fast(session: ControllerSession) -> SuperMetroidSt
                 goal_y=(1410, 1426),
                 goal_grounded=True,
                 chunk=2,
-                width=240,
-                per_cell=28,
-                tube=80.0,
+                width=280,
+                per_cell=32,
+                tube=88.0,
                 speed_weight=12.0,
                 energy_weight=12.0,
-                max_frames=260,
-                smooth=True,
+                max_frames=240,
+                extra_frames=6,
+                moonfall=True,
+                smooth=False,
             ),
             label=f"{label}_drop",
         )
@@ -388,13 +402,16 @@ def play_business_to_hj_shaft_fast(session: ControllerSession) -> SuperMetroidSt
             goal_x=(40, 74),
             goal_y=(1414, 1424),
             goal_grounded=True,
-            chunk=3,
-            width=180,
-            per_cell=20,
-            tube=72.0,
+            chunk=2,
+            width=260,
+            per_cell=28,
+            tube=84.0,
+            speed_weight=12.0,
             energy_weight=12.0,
-            max_frames=380,
-            smooth=True,
+            max_frames=320,
+            extra_frames=6,
+            moonfall=True,
+            smooth=False,
         ),
         label=f"{label}_drop",
     )
@@ -468,16 +485,19 @@ def play_business_to_hj_shaft_fast(session: ControllerSession) -> SuperMetroidSt
     )
 
 
-def play_hj_shaft_to_hj_room_fast(session: ControllerSession) -> SuperMetroidState:
-    """Hi-Jump E-Tank room pass 1: skip E-Tank, kill Sova (unlocks gray door permanently), enter Boots room.
+def _play_hj_shaft_to_hj_room_fast(
+    session: ControllerSession,
+    *,
+    collect_etank_outbound: bool = False,
+) -> SuperMetroidState:
+    """Hi-Jump E-Tank room pass 1: kill Sova (unlocks gray door permanently), enter Boots room.
 
-    Breaking down ``hijump_4010M/AA41`` shows two key reasons the TAS is >900f
-    faster than the old script:
-      1. Skipping the E-Tank until return avoids backtracking to jump the plinth.
-      2. Killing the Sova while dropping past ``(311, 184)`` sets permanent door
-         bit ``0x50`` (``$7E:D8BA & 1``), so the right gray door is already blue
-         on return without needing Power Bombs or waiting for the Sova's orbit.
+    When ``collect_etank_outbound`` is True, grabs the E-Tank immediately on the
+    run in (~22f + 400f fanfare) before hopping over the plinth to kill the Sova,
+    saving ~450f on R082 return (net ~220-250f faster across R080+R082 with zero
+    Power Bombs spent).
     """
+    from super_metroid.routes.skills.basic_moves import dismiss_item_box
     from super_metroid.routes.skills.beam import BeamSpec, play_beam
     from super_metroid.tas.breakdown import guide_from_slice
 
@@ -490,13 +510,86 @@ def play_hj_shaft_to_hj_room_fast(session: ControllerSession) -> SuperMetroidSta
     if session.state.missiles >= 1 and session.state.selected_item != 1:
         hold(session, 1, "LEFT", "B", "SELECT", reason=f"{label}_sel_m")
 
-    # Leg 2a: Jump clean over the E-Tank plinth (need keeps max_health unchanged) and kill
-    # the Sova while staying above r10 (y<=154) so we never have to climb back up or bomb c25
-    # to unlock the right gray door. Fall back to the full-height box if needed.
+    if collect_etank_outbound:
+        # Run straight LEFT+B into the E-Tank (~22f), dismiss box.
+        for _ in range(45):
+            st = hold(session, 1, "LEFT", "B", reason=f"{label}_etank_run")
+            if st.max_health > entry_max_e:
+                break
+        if session.state.max_health > entry_max_e:
+            dismiss_item_box(session, buttons=("LEFT", "B"), label=f"{label}_etank")
+        entry_max_e = session.state.max_health
+        # Opt-in (R80_PB_SOVA_SKIP): with PB>=1, skip the Sova kill + 90f gray-door
+        # unlock wait and drop straight into the chute; R82 must then kill the Sova.
+        if R80_PB_SOVA_SKIP and session.state.power_bombs >= 1:
+            if session.state.selected_item != 0:
+                hold(session, 1, "Y", reason=f"{label}_beam_cancel")
+            here = (session.state.samus_x, session.state.samus_y)
+            play_beam(
+                session,
+                BeamSpec(
+                    room=ROOM_HJ_SHAFT,
+                    guide=(here, (385, 95), (345, 95), (312, 130), (310, 198)),
+                    chords=("-", "A", "L", "R", "L+B", "R+B", "L+A", "L+B+A", "R+A", "D", "D+L", "D+A"),
+                    goal="region",
+                    goal_x=(295, 330),
+                    goal_y=(170, 215),
+                    chunk=2,
+                    width=240,
+                    per_cell=30,
+                    tube=72.0,
+                    lookahead_segs=2,
+                    speed_weight=10.0,
+                    max_frames=100,
+                    extra_frames=4,
+                    smooth=False,
+                ),
+                label=f"{label}_over_plinth",
+            )
+            door_tile = _tile_addr(22, 1, 32)
+            chute_guide = guide_from_slice("hijump_4010M/AA41", start=54, step_px=36.0)
+            from super_metroid.routes.skills.beam import with_pumps as _with_pumps
+            here = (session.state.samus_x, session.state.samus_y)
+            play_beam(
+                session,
+                BeamSpec(
+                    room=ROOM_HJ_SHAFT,
+                    guide=(here,) + chute_guide,
+                    chords=_with_pumps((
+                        "-", "L", "R", "L+B", "L+A", "L+B+A", "D", "D+L", "D+L+B", "D+A",
+                        "U", "U+L", "X", "L+X", "L+B+X", "L+A+X", "A",
+                    )),
+                    goal="door",
+                    goal_x=(0, 60),
+                    goal_y=(340, 405),
+                    watch=((door_tile, 0x1000),),
+                    reward=((door_tile, 0x1000, 8, 120.0), (door_tile, 0x1000, 0, 180.0)),
+                    chunk=2,
+                    width=260,
+                    per_cell=30,
+                    tube=72.0,
+                    speed_weight=10.0,
+                    energy_weight=8.0,
+                    max_frames=280,
+                    extra_frames=4,
+                    moonfall=True,
+                    smooth=False,
+                ),
+                label=f"{label}_chute_pb",
+            )
+            return wait_ordinary_room(session, ROOM_HJ, settle_frames=260, label=label)
+
+    # Leg 2a: Kill the Sova while staying above r10 (y<=154) so we never have to climb back up
+    # or bomb c25 to unlock the right gray door. Fall back to the full-height box if needed.
     here = (session.state.samus_x, session.state.samus_y)
+    sova_guide = (
+        (here, (366, 115), (330, 118), (312, 145))
+        if collect_etank_outbound
+        else (here, (415, 139), (380, 84), (330, 115), (312, 145))
+    )
     sova_spec = BeamSpec(
         room=ROOM_HJ_SHAFT,
-        guide=(here, (415, 139), (380, 84), (330, 115), (312, 145)),
+        guide=sova_guide,
         chords=(
             "-", "L", "R", "A", "L+B", "R+B", "L+A", "R+A", "L+B+A", "R+B+A",
             "X", "R+X", "L+X", "D+X", "D+L+X", "D+R+X", "L+l+X", "R+l+X", "D",
@@ -686,6 +779,16 @@ def play_hj_shaft_to_hj_room_fast(session: ControllerSession) -> SuperMetroidSta
         label=f"{label}_chute",
     )
     return wait_ordinary_room(session, ROOM_HJ, settle_frames=260, label=label)
+
+
+def play_hj_shaft_to_hj_room_fast(session: ControllerSession) -> SuperMetroidState:
+    """Hi-Jump E-Tank room pass 1: skip E-Tank, kill Sova (unlocks gray door permanently), enter Boots room."""
+    return _play_hj_shaft_to_hj_room_fast(session, collect_etank_outbound=False)
+
+
+def play_hj_shaft_to_hj_room_outbound_etank(session: ControllerSession) -> SuperMetroidState:
+    """Hi-Jump E-Tank room pass 1: collect E-Tank outbound, kill Sova (permanent unlock), enter Boots room."""
+    return _play_hj_shaft_to_hj_room_fast(session, collect_etank_outbound=True)
 
 
 def play_hj_room_collect_fast(session: ControllerSession) -> SuperMetroidState:

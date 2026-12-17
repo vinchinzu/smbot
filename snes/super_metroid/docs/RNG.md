@@ -86,3 +86,34 @@ uv run python snes/super_metroid/scripts/tools/probe_rng.py
 uv run python snes/super_metroid/scripts/tools/probe_rng.py \
   --json snes/super_metroid/scratch/rng_boot.json
 ```
+
+## Choosing the luck: R52 probe (2026-12-15)
+
+
+Read-only development probe, 2026-12-15. From each saved R52 entry, replay
+the banked prefix until the eye door is defeated, then run
+[`_blue_shell_exit_masks`](../routes/kpdr/wrecked_ship/ws_basement.py)
+for shot offsets 0–71 from that snapshot (slot 35). These vary the shot
+while moving. All 216 trials settled. The first figure-eight timer is a
+screening signal. The table compares R52 frames plus that timer.
+
+| R52 bank and entry RNG | Fast rolls | Earliest door + timer | Best door + timer | Difference |
+|---|---:|---:|---:|---:|
+| v9 pass 1 `924F` | 21/72 | 769 + 720 | 771 + 60 | 658f |
+| v9 p3 `22DC` | 17/72 | 768 + 360 | 781 + 60 | 287f |
+| v9 p3s `F0F5` | 17/72 | 589 + 720 | 594 + 60 | 655f |
+
+**All three banks already picked the best timing by this measure.** Count
+zero new savings. On pass 1, apply the same 2,975 R53 buttons to each fast
+entry in fastcore. Only the original cleared (1/21 timings, 19 distinct
+entry RNG words). This tests frozen inputs. The reactive fight gets a fresh
+search on each entry in the next experiment.
+
+Stable-retro reproduced offsets 2, 4 and 5 from `prkd_v9_rows` after the first
+450 R52 inputs. At 2 the eye opened on fight frame 1,517. At 4 and 5 it
+opened on 857. Both reached the door in 771f at (39,139), pose 11, E57 M7
+S1 PB1. At 4 (`F0F4`) the tape hit on 885 and exited E102 M4 S5 PB5. At 5
+(`B5D5`) it died on 1,273 without a hit. The snapshots can differ in more
+than RNG. Boot is deterministic (above) and later events can change or
+overwrite the seed. Search reachable decisions near each event. Never write
+the seed, pad entry, or splice an outcome from a different state.

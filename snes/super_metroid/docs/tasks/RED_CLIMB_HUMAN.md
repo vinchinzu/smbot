@@ -108,7 +108,7 @@ repeatable launch band, steps off the ice column, standing-hops onto it, and pro
 landing on still-frozen support before handing control back.
 
 ```bash
-uv run python snes/super_metroid/scripts/probe/red_ice_climb.py --save
+# (probe CLI deleted 2026-12-16; skill: routes/kpdr/red_tower/red_ice_climb.py)
 # GREEN dual exact 228f freeze+standing hop (no WJ)
 # ur3 → ordinary Hellway 283f (39,139) p11; play_red_to_hellway Ice climb 5846f ×2
 ```

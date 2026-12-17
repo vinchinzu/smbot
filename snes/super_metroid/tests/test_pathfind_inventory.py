@@ -202,8 +202,9 @@ def test_extensions_5_and_d_inherit_anchor_traversability() -> None:
         (0xC, 0x0E, InventoryCaps(screw_attack=True), InventoryCaps()),
         (0xC, 0x0F, InventoryCaps(speed_booster=True), InventoryCaps()),
         (0xE, 0x00, InventoryCaps(grapple=True), InventoryCaps()),
-        (0xF, 0x00, InventoryCaps(bombs=True), InventoryCaps()),
+        (0xF, 0x00, InventoryCaps(bombs=True), InventoryCaps(screw_attack=True)),
         (0xF, 0x00, InventoryCaps(power_bombs=True), InventoryCaps()),
+        (0xF, 0x07, InventoryCaps(screw_attack=True), InventoryCaps()),
     ],
 )
 def test_breakable_block_bts_gating(
@@ -220,6 +221,8 @@ def test_breakable_block_bts_gating(
     clip[4, 5] = clip_val
     bts[4, 5] = bts_val
 
+    assert not is_grounded_tile(clip, bts, 5, 4, caps=other_cap)
+    assert is_grounded_tile(clip, bts, 5, 4, caps=need_cap)
     assert grid_path_inventory(clip, (2, 4), (7, 4), bts=bts, caps=other_cap) is None
     path = grid_path_inventory(clip, (2, 4), (7, 4), bts=bts, caps=need_cap)
     assert path is not None and any(x == 5 for x, _y in path)

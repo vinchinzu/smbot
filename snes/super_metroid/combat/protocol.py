@@ -268,24 +268,6 @@ def wrap_bomb_torizo_as_boss_strategy() -> CallableBossStrategy:
     )
 
 
-def wrap_spore_spawn_as_boss_strategy() -> CallableBossStrategy:
-    """Spore Spawn left-ledge missile policy (Clean / no-assist)."""
-    from super_metroid.combat.features import spore_spawn_catalog
-    from super_metroid.combat.spore_spawn import (
-        ROOM_SPORE_SPAWN,
-        play_spore_spawn_fight,
-    )
-
-    return _wrap_simple_fight(
-        boss_id="spore_spawn",
-        room_id=ROOM_SPORE_SPAWN,
-        catalog_fn=spore_spawn_catalog,
-        play_fn=play_spore_spawn_fight,
-        success=lambda r: r.outcome == "spore_spawn_defeated",
-        boss_defeated=lambda r: r.defeat_frame is not None,
-    )
-
-
 def wrap_phantoon_as_boss_strategy() -> CallableBossStrategy:
     """Phantoon doppler fight as a BossStrategy; continuous is deferred."""
     from super_metroid.combat.features import phantoon_catalog

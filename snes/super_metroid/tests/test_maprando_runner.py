@@ -1101,33 +1101,23 @@ if __name__ == "__main__":
 
 @pytest.mark.rom
 def test_rom_blind_seed1_multi_room(tmp_path: Path) -> None:
-    """Live ROM verification: blind multi-room discovery & Space Jump pickup on Seed 1."""
+    """Bank Seed 1's opening wall jump, resume through Space Jump, and replay."""
     if not fastcore.available():
         pytest.skip("fast core not built: retro_harness/fastcore/build.sh")
     root = _repo_root()
     seed1_rom = root / "roms" / "maprando" / "seed_1" / "maprando_basic_seed1.sfc"
-    boot_state = root / "roms" / "maprando" / "seed_1" / "boot_landing.state"
-    if not (seed1_rom.is_file() and boot_state.is_file()):
-        pytest.skip("roms/maprando/seed_1 ROM or state not present")
+    if not seed1_rom.is_file():
+        pytest.skip("roms/maprando/seed_1 ROM not present")
 
     graph_out = tmp_path / "seed1_graph.json"
+    tape = tmp_path / "seed1_route.npz"
+    command = [sys.executable, "-m", "super_metroid.maprando", "--rom", str(seed1_rom)]
+    subprocess.run(
+        [*command, "--record", str(tape), "--steps", "3", "--jobs", "8"],
+        check=True, capture_output=True, text=True,
+    )
     proc = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "super_metroid.maprando",
-            "--rom",
-            str(seed1_rom),
-            "--state",
-            str(boot_state),
-            "--steps",
-            "4",
-            "--width",
-            "160",
-            "--save-graph",
-            str(graph_out),
-            "--json",
-        ],
+        [*command, "--resume", str(tape), "--steps", "4", "--save-graph", str(graph_out), "--json"],
         check=True,
         capture_output=True,
         text=True,
@@ -1139,6 +1129,8 @@ def test_rom_blind_seed1_multi_room(tmp_path: Path) -> None:
     assert any(it["item"] == "space_jump" for it in payload["items_collected"])
     assert "SpaceJump" in payload["final_inventory"]["items"]
     assert graph_out.is_file()
+    replay = subprocess.run([*command, "--replay", str(tape)], check=True, capture_output=True, text=True)
+    assert "at 5 boundaries" in replay.stdout
 
 
 @pytest.mark.rom

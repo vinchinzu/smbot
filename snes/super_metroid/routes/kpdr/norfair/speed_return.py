@@ -128,12 +128,128 @@ def _leave_speed_room(session: ControllerSession, label: str) -> SuperMetroidSta
 def _dash_speed_hall_return(
     session: ControllerSession, label: str
 ) -> SuperMetroidState:
-    """Right lip → arm-pump LEFT+B across incline + early door shot → ordinary Bat Cave top-right."""
+    """Right lip → arm-pump LEFT+B across incline + raced door shot/hop → ordinary Bat Cave top-right."""
+    from super_metroid.routes.skills.race import RolloutSession
+
     require_room(session, ROOM_SPEED_HALL, label)
 
     if session.state.selected_item != 0:
         select_weapon(session, 0)
     min_x = session.state.samus_x
+    for frame in range(_HALL_DASH_FRAMES):
+        st = session.state
+        if st.room_id == ROOM_BAT_CAVE or st.door_transition:
+            break
+        if st.room_id != ROOM_SPEED_HALL:
+            break
+        min_x = min(min_x, st.samus_x)
+        if st.samus_x <= 440 and st.samus_y <= 145:
+            break
+        btns: list[str] = ["LEFT", "B"]
+        if st.pose in (10, 12):
+            btns.append("L")
+        state = hold(session, 1, *btns, reason=f"{label}_hall_dash")
+        if state.room_id == ROOM_BAT_CAVE or state.door_transition:
+            break
+
+    # Live save/restore search for the exact earliest blue-door shot + short blue-speed hop
+    # that enters without slamming into the opening cap and pulls cam_y down for a shorter scroll.
+    env = getattr(session, "env", None)
+    if (
+        env is not None
+        and hasattr(env, "em")
+        and session.state.room_id == ROOM_SPEED_HALL
+        and not session.state.door_transition
+    ):
+        from super_metroid.routes.skills.beam import chord
+
+        a_lb = chord("L+B")
+        a_lbl = chord("L+B+l")
+        a_lba = chord("L+B+A")
+        a_lbx = chord("L+B+X")
+        a_lbax = chord("L+B+A+X")
+        snap = env.em.get_state()
+        best: tuple[int, int, int, int] | None = None
+
+        def _finish_run(sess: ControllerSession, sf: int, j0: int, jlen: int) -> bool:
+            for k in range(75):
+                st = sess.state
+                if st.room_id == ROOM_BAT_CAVE or st.door_transition:
+                    return True
+                if st.room_id != ROOM_SPEED_HALL or st.samus_y > 160:
+                    return False
+                btns: list[str] = ["LEFT", "B"]
+                if jlen > 0 and j0 <= k < j0 + jlen:
+                    btns.append("A")
+                if k == sf or (st.samus_x <= 75 and k > sf + 12 and k % 6 == 0):
+                    btns.append("X")
+                elif "A" not in btns and k != sf - 1 and st.pose in (10, 12):
+                    btns.append("L")
+                hold(sess, 1, *btns, reason=f"{label}_hall_fin")
+            return sess.state.room_id == ROOM_BAT_CAVE or bool(sess.state.door_transition)
+
+        try:
+            cands: list[tuple[int, int, int, int, int]] = []
+            for sf in range(4, 13):
+                for j0 in (0, 14, 15, 16, 17, 18, 19, 20, 22, 24):
+                    for jlen in ((0,) if j0 == 0 else (4, 6, 8)):
+                        env.em.set_state(snap)
+                        hit_f = -1
+                        for k in range(72):
+                            ram = env.get_ram()
+                            room = int(ram[0x079B]) | (int(ram[0x079C]) << 8)
+                            gs = int(ram[0x0998]) | (int(ram[0x0999]) << 8)
+                            if room == ROOM_BAT_CAVE or gs != 8:
+                                hit_f = k
+                                break
+                            if room != ROOM_SPEED_HALL or (int(ram[0x0AFA]) | (int(ram[0x0AFB]) << 8)) > 160:
+                                break
+                            sx = int(ram[0x0AF6]) | (int(ram[0x0AF7]) << 8)
+                            pose = int(ram[0x0A1C]) | (int(ram[0x0A1D]) << 8)
+                            jmp = jlen > 0 and j0 <= k < j0 + jlen
+                            sht = k == sf or (sx <= 75 and k > sf + 12 and k % 6 == 0)
+                            if jmp and sht:
+                                act = a_lbax
+                            elif jmp:
+                                act = a_lba
+                            elif sht:
+                                act = a_lbx
+                            elif k != sf - 1 and pose in (10, 12):
+                                act = a_lbl
+                            else:
+                                act = a_lb
+                            env.step(act)
+                        if hit_f >= 0:
+                            ram = env.get_ram()
+                            cam_y = int(ram[0x0915]) | (int(ram[0x0916]) << 8)
+                            cands.append((hit_f + cam_y, hit_f, sf, j0, jlen))
+            cands.sort(key=lambda t: (t[0], t[1]))
+            seen_df: set[tuple[int, int]] = set()
+            for est, df, sf, j0, jlen in cands[:8]:
+                if best is not None and df + 210 >= best[0]:
+                    continue
+                if (df, est) in seen_df:
+                    continue
+                seen_df.add((df, est))
+                env.em.set_state(snap)
+                env.data.update_ram()
+                p = RolloutSession(env)
+                _finish_run(p, sf, j0, jlen)
+                try:
+                    wait_ordinary_room(p, ROOM_BAT_CAVE, settle_frames=_BAT_SETTLE, label=label)
+                except (RuntimeError, TimeoutError):
+                    continue
+                if best is None or p.frame < best[0]:
+                    best = (p.frame, sf, j0, jlen)
+        finally:
+            env.em.set_state(snap)
+            env.data.update_ram()
+        if best is not None:
+            _finish_run(session, best[1], best[2], best[3])
+            return wait_ordinary_room(
+                session, ROOM_BAT_CAVE, settle_frames=_BAT_SETTLE, label=label
+            )
+
     fired = False
     for frame in range(_HALL_DASH_FRAMES):
         st = session.state
@@ -143,10 +259,10 @@ def _dash_speed_hall_return(
             break
         min_x = min(min_x, st.samus_x)
         want_shot = (
-            (not fired and st.samus_x <= 340 and st.samus_y <= 145 and st.pose != 18)
+            (not fired and st.samus_x <= 360 and st.samus_y <= 145 and st.pose != 18)
             or (st.samus_x <= _HALL_LEFT_DOOR_X and st.pose != 18 and frame % 8 == 0)
         )
-        btns: list[str] = ["LEFT", "B"]
+        btns = ["LEFT", "B"]
         if want_shot:
             btns.append("X")
             fired = True
@@ -165,10 +281,6 @@ def _dash_speed_hall_return(
     return wait_ordinary_room(
         session, ROOM_BAT_CAVE, settle_frames=_BAT_SETTLE, label=label
     )
-
-
-def _in_hole_band(state: SuperMetroidState) -> bool:
-    return _HOLE_X[0] <= state.samus_x <= _HOLE_X[1]
 
 
 def _in_cavity(state: SuperMetroidState) -> bool:
@@ -976,9 +1088,19 @@ def play_prkd_bat_cave_return(session: ControllerSession) -> SuperMetroidState:
 
 
 def play_prkd_bat_cave_return_ridley_stock(session: ControllerSession) -> SuperMetroidState:
-    """Stock M>=5 + S>=7 + PB>=3 + E>=295 (skip farm when already stocked), then fast-descend."""
+    """Stock Supers + PB>=3 in 2 Gamet waves for LN + Ridley.
+
+    When entering with M>=5 (v8 path), targets S>=7 + M>=5 + PB>=3 + E>=285.
+    When entering with M<5 (stocked R96/R97 path), skips Missiles and stocks
+    S>=8 + PB>=3 so R103 opens Wave with 1 Super and Metal Pirates refills
+    Supers to 10 for Ridley.
+    """
+    if session.state.missiles >= 5:
+        return _play_prkd_bat_cave_return(
+            session, min_supers=7, min_missiles=5, min_pbs=3, min_health=285, farm_frames=2400
+        )
     return _play_prkd_bat_cave_return(
-        session, min_supers=7, min_missiles=5, min_pbs=3, min_health=295, farm_frames=2400
+        session, min_supers=8, min_missiles=0, min_pbs=3, min_health=265, farm_frames=2400
     )
 
 

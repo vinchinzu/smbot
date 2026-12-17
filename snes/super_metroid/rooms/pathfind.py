@@ -345,6 +345,8 @@ def _classify_resolved_tile(
             return caps.grapple, 3.0, _REQ_GRAPPLE
         return False, 0.0, 0
     if clip_val == 0xF:
+        if bts_val == 0x07 and caps.screw_attack:
+            return True, 2.5, 0
         if bts_val is None or 0x00 <= bts_val <= 0x07:
             if caps.bombs:
                 return True, 3.0, _REQ_BOMB
@@ -464,6 +466,13 @@ def _build_physics_grid(
                 else:
                     extra[m_bomb] = 3.5
                     req[m_bomb] = _REQ_PB
+
+    if caps.screw_attack and res_bts is not None:
+        # Pillar Room's BTS 07 blocks and their extensions break on spin contact.
+        m_screw = (res_clip == 0xF) & (res_bts == 0x07)
+        base_open |= m_screw
+        extra[m_screw] = 2.5
+        req[m_screw] = 0
 
     above_blocked = np.ones((height, width), dtype=bool)
     if height > 1:

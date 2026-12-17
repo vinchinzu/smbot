@@ -387,13 +387,14 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
                 e_m0 = int(session.state.health)
                 best_m: tuple[int, list[np.ndarray]] | None = None
                 try:
-                    for back_f in (10, 8, 12, 14, 6):
-                        for j_x in (165, 170, 175, 180):
+                    for back_f in (0, 2, 4, 6, 8, 10, 12, 14):
+                        for j_x in (155, 165, 175, 185, 195):
                             for j_h in (26, 24):
                                 env_m.em.set_state(snap_k1)
                                 env_m.data.update_ram()
                                 mc = _FastCap(env_m)
-                                hold(mc, back_f, "LEFT", "B", reason=f"{label}_m_bk")
+                                if back_f > 0:
+                                    hold(mc, back_f, "LEFT", "B", reason=f"{label}_m_bk")
                                 got_s, jumped = False, 0
                                 for t in range(72):
                                     if best_m is not None and len(mc.actions) >= best_m[0]:
@@ -475,30 +476,40 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
                         stb = bcap.state
                         if stb.samus_y > 95 and stb.samus_x < 1120:
                             break
-                        if stb.samus_x >= 1230 and read_wram_u16(env, _CHARGE) >= 60:
+                        if stb.samus_x >= 1170 and read_wram_u16(env, _CHARGE) >= 60:
                             break
-                        if stb.samus_x >= 1000:
-                            hold(bcap, 1, "RIGHT", "B", "X", reason=f"{label}_br_chg")
+                        if stb.samus_x >= 840:
+                            hold(
+                                bcap, 1, "RIGHT", "B", "X",
+                                *(("L",) if (stb.vertical_direction == 0 and bf % 2 == 0) else ()),
+                                reason=f"{label}_br_chg",
+                            )
                         elif stb.vertical_direction == 0 and bf % 2 == 0:
                             hold(bcap, 1, "RIGHT", "B", "L", reason=f"{label}_br_pump")
                         else:
                             hold(bcap, 1, "RIGHT", "B", reason=f"{label}_br_run")
-                    if bcap.state.samus_x >= 1220 and bcap.state.health >= e_br0 and read_wram_u16(env, _CHARGE) >= 60:
+                    if bcap.state.samus_x >= 1165 and bcap.state.health >= e_br0 and read_wram_u16(env, _CHARGE) >= 60:
                         prefix_acts = list(bcap.actions)
                         snap_drop = env.em.get_state()
-                        for rel_delay in range(0, 26, 2):
-                            for mode in ("L", "DOWN"):
+                        for rel_delay in range(0, 44, 2):
+                            for mode in ("L", "FLAT", "DOWN"):
                                 env.em.set_state(snap_drop)
                                 env.data.update_ram()
                                 rc = _BrCap(env)
-                                for _ in range(rel_delay):
-                                    hold(rc, 1, "RIGHT", "B", "X", reason=f"{label}_br_hold")
                                 if mode == "L":
-                                    hold(rc, 1, "RIGHT", "B", "L", reason=f"{label}_br_rel")
+                                    for _ in range(max(2, rel_delay)):
+                                        hold(rc, 1, "RIGHT", "B", "X", "L", reason=f"{label}_br_hold")
+                                    hold(rc, 2, "RIGHT", "B", "L", reason=f"{label}_br_rel")
+                                elif mode == "FLAT":
+                                    for _ in range(rel_delay):
+                                        hold(rc, 1, "RIGHT", "B", "X", reason=f"{label}_br_hold")
+                                    hold(rc, 1, "RIGHT", "B", reason=f"{label}_br_rel")
                                 else:
+                                    for _ in range(rel_delay):
+                                        hold(rc, 1, "RIGHT", "B", "X", reason=f"{label}_br_hold")
                                     hold(rc, 2, "DOWN", "X", reason=f"{label}_br_cr")
                                     hold(rc, 1, "DOWN", reason=f"{label}_br_rel")
-                                for _ in range(30):
+                                for tf in range(36):
                                     if best_br is not None and len(prefix_acts) + len(rc.actions) >= best_br[0]:
                                         break
                                     if rc.state.health < e_br0:
@@ -506,7 +517,8 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
                                     if read_wram_u16(env, 0x0F78 + 0x40 * last) == 0:
                                         best_br = (len(prefix_acts) + len(rc.actions), prefix_acts + rc.actions)
                                         break
-                                    hold(rc, 1, "RIGHT", "B", reason=f"{label}_br_fly")
+                                    sel_b = ("SELECT",) if (tf >= 2 and tf % 2 == 0 and rc.state.selected_item != 2) else ()
+                                    hold(rc, 1, "RIGHT", "B", *sel_b, reason=f"{label}_br_fly")
                 finally:
                     env.em.set_state(snap_br)
                     env.data.update_ram()
@@ -545,30 +557,35 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
                     cap = _Cap(env)
                     kill_x = int(cap.state.samus_x)
                     s_want = int(cap.state.super_missiles)
-                    for _ in range(18):
+                    for _ in range(24):
                         st_a = cap.state
-                        if st_a.selected_item == 2 and st_a.samus_x >= 1375:
+                        if st_a.selected_item == 2 and (
+                            (st_a.samus_x >= 1290 and 112 <= st_a.samus_y <= 148)
+                            or st_a.samus_x >= 1350
+                        ):
                             break
                         if st_a.selected_item != 2:
                             hold(cap, 1, "RIGHT", "B", "SELECT", reason=f"{label}_pre_sel")
-                            if cap.state.selected_item != 2 or cap.state.samus_x < 1375:
+                            if cap.state.selected_item != 2:
                                 hold(cap, 1, "RIGHT", "B", reason=f"{label}_pre_sel_g")
                         else:
                             hold(cap, 1, "RIGHT", "B", reason=f"{label}_pre_app")
-                    for f in range(28):
+                    for f in range(36):
                         st_p = cap.state
                         if st_p.super_missiles < s_want:
                             break
-                        if st_p.samus_y <= 146:
-                            hold(cap, 1, "RIGHT", "A", "X" if f % 2 == 0 else "B", reason=f"{label}_pre_super")
+                        if st_p.selected_item != 2:
+                            hold(cap, 1, "RIGHT", "B", *(("SELECT",) if f % 2 == 0 else ()), reason=f"{label}_pre_sel2")
+                        elif 112 <= st_p.samus_y <= 148:
+                            hold(cap, 1, "RIGHT", "B", *(("X",) if f % 2 == 0 else ()), reason=f"{label}_pre_super")
                         else:
-                            hold(cap, 1, "A", reason=f"{label}_pre_hop")
+                            hold(cap, 1, "RIGHT", "A", reason=f"{label}_pre_hop")
                     if cap.state.super_missiles < s_want:
                         hold(cap, 1, "RIGHT", "B", "Y", reason=f"{label}_pre_cancel")
                         st2 = cap.state
                         leg_door = BeamSpec(
                             room=ROOM_NOOB,
-                            guide=((st2.samus_x, st2.samus_y), (1395, 171), (1440, 128), (1475, 139), (1522, 139)),
+                            guide=((st2.samus_x, st2.samus_y), (1395, 171), (1465, 139), (1522, 139)),
                             chords=("R+B", "R+B/R+B+l", "R+B+l/R+B", "R+B+A", "R+A", "R", "L+B", "L", "L+A", "A", "-"),
                             goal="door",
                             goal_x=(1495, 1536),
@@ -577,13 +594,13 @@ def play_noob_drops_search(session: ControllerSession) -> SuperMetroidState:
                             chunk=2,
                             width=320,
                             per_cell=30,
-                            tube=115.0,
-                            speed_weight=8.0,
+                            tube=125.0,
+                            speed_weight=10.0,
                             energy_weight=40.0,
-                            max_frames=100,
+                            max_frames=110,
                             extra_frames=6,
-                            watch=((_FRAME, 4), (_SUPERS, 1)),
-                            reward=((_SUPERS, 1, s_want, 1200.0),),
+                            watch=((_FRAME, 4), (_SUPERS, 1), (_NOOB_GREEN_CAP, 0x1000)),
+                            reward=((_SUPERS, 1, s_want, 1200.0), (_NOOB_GREEN_CAP, 0x1000, 0, 200.0)),
                         )
                         leave = play_door_leg(cap, (leg_door,), ROOM_RED_TOWER, label=f"{label}_pre_door", keep=6, settle_frames=260)
                         if leave.super_missiles >= s_want:

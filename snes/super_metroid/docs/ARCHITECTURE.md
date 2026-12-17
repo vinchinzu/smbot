@@ -36,7 +36,6 @@ ram.py + door_kinematics.py + takeoff.py + assist.py
         │
 rooms/*                                   isolated practice (EntryContract, queue)
 dev/*                                     door-warp topology (developmentOnly)
-legacy/*                                  frozen vision/RL remnants
 ```
 
 ### Where a new file goes
@@ -193,16 +192,10 @@ strategies adapt via `combat.protocol.BossSegment`.
 `RoomProgressionGraph` stay separate. Practice greens never promote continuous
 verification; continuous tips never import sm-json path planning.
 
-### Legacy vs active
+### Vision models
 
-| Active | Frozen (`legacy/`) |
-|--------|---------------------|
-| `routes/`, `rooms/`, `combat/`, `ram`, `assist`, `policy`, `progression` | `legacy/models.py`, `legacy/visual_models.py` |
-| Feature-vector boss scaffolding in `combat/` | Imported vision BC/PPO under `models/imported/` |
-| Continuous JSON policies in `policies/early_game/` | Vision BC parked until gold |
-
-Import frozen vision adapters from `legacy/` only.
-Do not add new imports of legacy vision policies into continuous routes.
+The frozen vision BC/PPO adapters (`legacy/`) were deleted 2026-12-16; git
+history restores them. Continuous routes use RAM-driven skills only.
 
 ### Tooling / editor
 
@@ -402,7 +395,7 @@ shapes for cards/tests. **Open:** typed path-summary model; further split
 
 ### 6. Hygiene
 
-- Fence `legacy/` and `dev/` (door-warps) — never continuous evidence.
+- Fence `dev/` (door-warps) — never continuous evidence.
 - Semantic state names (route anchor meaning), not opaque labels.
 - Promote shared adventure patterns to `retro_harness.adventure` only after
   **SM + ALTTP** both prove the abstraction.
@@ -460,7 +453,6 @@ super_metroid/
   policies/        JSON segments
   custom_integrations/  emulator integration + anchors
   dev/             developmentOnly probes
-  legacy/          frozen vision/RL
   tests/
 ```
 

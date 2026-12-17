@@ -1,5 +1,8 @@
 # Route plan: Any% PRKD (ShinyZeni 40:22.01 reference)
 
+For v8 pass 1 use the [matched record comparison and plan](PRKD_SUB_WR_PLAN.md)
+and [all 202 timed visits](PRKD_WR_ROOMS.csv). The leg estimates and older second-run comparisons below serve as historical references.
+
 Machine-readable route data object: [`prkd_route.json`](prkd_route.json).
 Local VOD reference (gitignored): `refs/yt_reference/NmMx9s-77Qo/` (`segments/prkd_paths.json`).
 The second run, `refs/yt_reference/dbDYK6db_uo/`, follows the same 202 legs
@@ -922,17 +925,19 @@ Extracted and 100% graph-verified (`full_room_graph.json`, **0** adjacency misma
 
 ## Skill isolation & KPDR reuse matrix
 
-Every leg in [`prkd_route.json`](prkd_route.json) tags its required atomic skills (`skill_catalog`: **34** total, **19 green**, **12 partial**, **3 missing**).
+Every leg in [`prkd_route.json`](prkd_route.json) tags its required atomic skills (`skill_catalog`: **34** total, **19 green**, **15 partial**, **0 missing**).
+The tables use zero-based leg indexes. R numbers in the comparison are one-based.
+Partial includes route-specific implementations and damage-based substitutes. A profile binding alone cannot establish that a technique fired or works on shifted entries.
 
 ### Priority 1 — High KPDR backport value (build once, upgrades both PRKD and KPDR `v10_mainline`)
 
 | Skill / Tech | Status | PRKD legs | Direct KPDR `v10_mainline` payoff |
 |---|---|---:|---|
-| `canZebSkip` | **missing** | 1 (leg 194 MB) | Cuts 20–40s and Zebetite ammo cost on KPDR `r331` |
+| `canZebSkip` | **partial** | 1 (leg 194 MB) | Ice clip in `combat/mother_brain.py`. Verify actual entry and ammo before KPDR reuse. |
 | `boss.draygon_shinespark_bluesuit` | **partial** | 1 (leg 162) | Directly fixes V10's #1 loss (`draygon_r210`, −8,322f / −2:18.7) |
-| `boss.ridley_no_plasma` | **partial** | 1 (leg 120) | Faster Ridley lookahead fixes V10's #2 loss (`v10_ridley_r271`, −2,135f) |
+| `boss.ridley_no_plasma` | **partial** | 1 (leg 121) | Faster Ridley lookahead fixes V10's #2 loss (`v10_ridley_r271`, −2,135f) |
 | `boss.phantoon_prkd_fast` | **partial** | 1 (leg 52) | Faster 1–2 round Phantoon cuts KPDR `r140` |
-| `combat.kihunter_dodge` | **partial** | 2 (legs 46, 127) | Replaces the **last static override** (`waver_climb_r134`) in `v10_mainline.json` |
+| `combat.kihunter_dodge` | **partial** | 2 (legs 46, 129) | Replaces the **last static override** (`waver_climb_r134`) in `v10_mainline.json` |
 | `canMockball` | **partial** | 2 (legs 34, 83) | Reusable builder for Early Supers & Ice Gate on KPDR |
 | `canBombHorizontally` / `canCarefulJump` | **partial** | 9 / 119 | Replaces KPDR bomb-jump / climb losses (plan items `r79`, `r85`, `r88`, `r127`) |
 | `boss.mother_brain_no_plasma` | **partial** | 1 (leg 194) | Tighter MB1/MB2 search speeds up KPDR `r331` |
@@ -942,9 +947,11 @@ Every leg in [`prkd_route.json`](prkd_route.json) tags its required atomic skill
 | Skill / Tech | Status | PRKD legs | Rooms / Notes |
 |---|---|---:|---|
 | `canCWJ` | **partial** | 1 (leg 47) | Verified for the PRKD Moat Missile setup in `play_prkd_moat_to_west_ocean` |
-| `canBlueSuit` | **missing** | 1 (leg 162) | `Draygon's Room` exit without Space Jump (also faster than SJ climb on KPDR) |
-| `combat.ninja_pirate_dodge` | **missing** | 1 (leg 114) | `Worst Room in the Game` (`0xB4AD → 0xB4E5`) without Screw Attack / Space Jump |
+| `canBlueSuit` | **partial** | 1 (leg 162) | v8 exits with Blue Suit at E150 and sparks through Colosseum. Check health and carry through R165. |
+| `combat.ninja_pirate_dodge` | **partial** | 1 (leg 114) | Worst Room clears with 50 damage on v8. Test a clean dodge through the PB descent. |
 | `combat.metal_pirates_no_plasma` | **partial** | 1 (leg 118) | `Metal Pirates Room` (`0xB62B → 0xB482`) on Charge+Wave+Ice+Spazer / Supers |
+| `canMoonfall` | **partial** | 3 (legs 2, 12, 13) | Check approach pose and the next landing. |
+| `canSpecialBeamAttack` | **partial** | 5 (legs 52, 118, 121, 141, 157) | Verify beam selection, PB cost and kill time against the room-specific clear. |
 
 ### Already `green` and directly reusable across PRKD (19 skills)
 - **Movement (`routes/skills/`):** `canDash`, `canDoorCarry`, `canMidAirMorph`, `canWallJump`, `canPreciseWallJump`, `canConsecutiveWallJump`, `canShinespark`, `canHorizontalShinespark`, `canShinechargeMovement`, `canMidairShinespark`, `canShortCharge`.

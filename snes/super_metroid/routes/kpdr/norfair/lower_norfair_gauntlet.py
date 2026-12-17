@@ -121,31 +121,28 @@ def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidStat
     require_room(session, ROOM_FAST_PILLARS, label)
     ensure_beam_ready(session, label=label)
     env = session.env
-    # Break spin on frame 0 and arm-pump RIGHT+B while pre-selecting PB, morphing right over the shaft.
-    for f in range(90):
-        st = check_alive_and_room(session, (ROOM_FAST_PILLARS,), label=label)
-        if is_morph(st.pose) and st.selected_item == 3 and 118 <= st.samus_x <= 125:
-            break
-        btns = ["RIGHT"]
-        if not is_morph(st.pose):
-            if st.samus_x < 68:
-                btns.append("B")
-                if f == 0 or (f % 2 == 1 and st.vertical_direction == 0):
-                    btns.append("L")
-            elif f % 2 == 0:
-                btns.append("DOWN")
-        if st.selected_item != 3 and f % 2 == 1:
-            btns.append("SELECT")
-        hold(session, 1, *btns, reason=f"{label}_prep")
-    if is_morph(session.state.pose) and session.state.selected_item == 3:
-        hold(session, 1, "X", reason=f"{label}_pb")
-        hold(session, 1, "Y", reason=f"{label}_beam")
-    else:
-        place_power_bomb(session, label=label)
 
-    # Unmorphing right before the PB blast lets Samus sink standing through BOTH quicksand layers
-    # (~43f faster than morphed) while preserving 0 damage and both Viola +2 PB drops!
-    def _sink_shaft(sess: ControllerSession, y_cut: int, unm_after: int) -> bool:
+    def _prep_and_sink(sess: ControllerSession, dash_x: int, fuse_x: int, y_cut: int, unm_after: int) -> bool:
+        for f in range(90):
+            st = check_alive_and_room(sess, (ROOM_FAST_PILLARS,), label=label)
+            if is_morph(st.pose) and st.selected_item == 3 and 118 <= st.samus_x <= 125:
+                break
+            btns = ["RIGHT"]
+            if not is_morph(st.pose):
+                if st.samus_x < dash_x:
+                    btns.append("B")
+                    if f == 0 or (f % 2 == 1 and st.vertical_direction == 0):
+                        btns.append("L")
+                elif f % 2 == 0 and st.samus_x >= min(68, dash_x + 12):
+                    btns.append("DOWN")
+            if st.selected_item != 3 and f % 2 == 1:
+                btns.append("SELECT")
+            hold(sess, 1, *btns, reason=f"{label}_prep")
+        if is_morph(sess.state.pose) and sess.state.selected_item == 3:
+            hold(sess, 1, "X", reason=f"{label}_pb")
+            hold(sess, 1, "Y", reason=f"{label}_beam")
+        else:
+            place_power_bomb(sess, label=label)
         for f in range(360):
             st = check_alive_and_room(sess, (ROOM_FAST_PILLARS,), label=label)
             y = st.samus_y
@@ -154,7 +151,10 @@ def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidStat
             if y >= y_cut:
                 hold(sess, 1, "LEFT", "B", *(("UP",) if is_morph(st.pose) else ()), reason=f"{label}_fall_unm")
                 continue
-            target_x = 122 if y < 414 else (120 if y < 488 else 135)
+            if fuse_x and f < 62 and y < 414:
+                target_x = fuse_x
+            else:
+                target_x = 122 if y < 414 else (120 if y < 488 else 135)
             keys: list[str] = []
             if st.samus_x < target_x - 2:
                 keys.append("RIGHT")
@@ -167,18 +167,22 @@ def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidStat
 
     snap_s = env.em.get_state()
     e_s, pb_s = session.state.health, session.state.power_bombs
-    best_plan, best_skey = (575, 0), (-1, -1, -99999)
+    best_plan, best_skey = (68, 0, 575, 0), (-1, -1, -99999)
     try:
-        for y_cut, unm_after in ((545, 76), (545, 80), (575, 76), (575, 80), (575, 0)):
-            env.em.set_state(snap_s)
-            p = RolloutSession(env)
-            if _sink_shaft(p, y_cut, unm_after):
-                skey = (int(p.state.health >= e_s), int(p.state.power_bombs >= pb_s + 2), -p.frame)
-                if skey > best_skey:
-                    best_skey, best_plan = skey, (y_cut, unm_after)
+        for dash_x, fuse_x in ((68, 0), (68, 96), (68, 146), (52, 0), (36, 0), (0, 0)):
+            for y_cut, unm_after in ((545, 76), (545, 80), (575, 76), (575, 80), (575, 0)):
+                env.em.set_state(snap_s)
+                p = RolloutSession(env)
+                if _prep_and_sink(p, dash_x, fuse_x, y_cut, unm_after):
+                    # Note: pb_s is pre-PB count, so spending 1 and collecting 2 Viola drops -> pb_s + 1.
+                    skey = (int(p.state.health >= e_s), int(p.state.power_bombs >= pb_s + 1), -p.frame)
+                    if skey > best_skey:
+                        best_skey, best_plan = skey, (dash_x, fuse_x, y_cut, unm_after)
+            if best_skey[0] == 1 and best_skey[1] == 1:
+                break
     finally:
         env.em.set_state(snap_s)
-    if not _sink_shaft(session, *best_plan):
+    if not _prep_and_sink(session, *best_plan):
         raise TimeoutError(f"{label}: did not reach the bottom corridor")
     if is_morph(session.state.pose):
         unmorph(session)
@@ -187,8 +191,8 @@ def play_prkd_fast_pillars_setup(session: ControllerSession) -> SuperMetroidStat
         snap, best, best_key = env.em.get_state(), None, (-1, -999999)
         e_bot = session.state.health
         try:
-            for run_l in (0, 6, 12, 18, 26):
-                for bk in (2, 4, 5):
+            for run_l in (0, 6, 12, 18, 26, 34):
+                for bk in (0, 2, 4, 5, 8, 12):
                     for turn_f in (1, 2, 4):
                         for plant_f in (0, 2, 4, 6):
                             env.em.set_state(snap)

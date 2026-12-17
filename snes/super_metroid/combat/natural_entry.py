@@ -234,11 +234,6 @@ def describe_capture_target(boss_id: str) -> dict[str, object]:
     }
 
 
-def list_capture_targets() -> list[dict[str, object]]:
-    """All catalog bosses as capture targets (KPDR priority order)."""
-    return [describe_capture_target(e.boss_id) for e in list_boss_catalog()]
-
-
 def resolve_source_state(boss_id: str, name_or_path: str | Path) -> Path:
     """Resolve ``--from-state`` to an existing path (aliases + search roots)."""
     bid = normalize_boss_id(boss_id)
@@ -330,11 +325,6 @@ def is_capture_frame(
             return feat.enemy_active
         return feat.enemy_active
     raise ValueError(f"unknown capture mode: {mode!r}")
-
-
-# Back-compat private name used by older imports.
-def _is_capture_frame(state, catalog, *, mode: str) -> bool:
-    return is_capture_frame(state, catalog, mode=mode)
 
 
 def _write_provenance(
@@ -672,33 +662,6 @@ def default_scratch_paths(boss_id: str) -> tuple[Path, Path]:
     state = SCRATCH_STATE_DIR / f"natural_{bid}_active.state"
     prov = SCRATCH_STATE_DIR / f"natural_{bid}_active.provenance.json"
     return state, prov
-
-
-def capture_config_for_boss(
-    boss_id: str,
-    play_prefix: PlayPrefixFn,
-    *,
-    mode: str = "active",
-    max_prefix_frames: int = 120_000,
-    graph: Any = None,
-    source_note: str = "",
-) -> NaturalCaptureConfig:
-    """Build a :class:`NaturalCaptureConfig` for any registered catalog boss."""
-    bid = normalize_boss_id(boss_id)
-    catalog = get_boss_catalog(bid)
-    state_path, prov_path = default_scratch_paths(bid)
-    return NaturalCaptureConfig(
-        boss_id=bid,
-        catalog=catalog,
-        play_prefix=play_prefix,
-        output=state_path,
-        provenance_path=prov_path,
-        max_prefix_frames=max_prefix_frames,
-        mode=mode,
-        graph=graph,
-        kind=f"natural_{bid}_activation",
-        source_note=source_note or f"natural capture prefix for {bid}",
-    )
 
 
 def run_capture_natural(

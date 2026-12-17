@@ -1883,6 +1883,8 @@ class BlindWorldGraph:
                 node_key(r, n): color for (r, n), color in sorted(self.door_locks.items())
             },
             "opened_doors": [node_key(r, n) for r, n in sorted(self.opened_doors)],
+            "opened_from_this_side": [node_key(r, n) for r, n in sorted(self._opened_from_this_side)],
+            "refill_used_since_move": [node_key(r, n) for r, n in sorted(self._refill_used_since_move)],
             "collected_items": [node_key(r, n) for r, n in sorted(self.collected_items)],
             "seen_items": {
                 node_key(r, n): name for (r, n), name in sorted(self.seen_items.items())
@@ -1924,7 +1926,10 @@ class BlindWorldGraph:
         for k, color in data.get("door_locks", {}).items():
             graph.door_locks[parse_node_key(k)] = normalize_door_lock(color)
         graph.opened_doors = {parse_node_key(k) for k in data.get("opened_doors", ())}
-        graph._opened_from_this_side = set(graph.opened_doors)
+        graph._opened_from_this_side = {
+            parse_node_key(k) for k in data.get("opened_from_this_side", data.get("opened_doors", ()))
+        }
+        graph._refill_used_since_move = {parse_node_key(k) for k in data.get("refill_used_since_move", ())}
         graph.collected_items = {parse_node_key(k) for k in data.get("collected_items", ())}
         for k, name in data.get("seen_items", {}).items():
             graph.seen_items[parse_node_key(k)] = str(name)

@@ -83,8 +83,9 @@ it with no loads and no writes is the proof.
 _Avoid_: appending a room cleared from a human save state, TAS movie concat
 
 **Census**:
-`scripts/tools/tape_census.py`: which human-tape rooms the machine clears
-as recorded, retimed, or not at all. Run it before tuning a room.
+A dry `splice bank chain BANK N N` on a bank row without a skill: its banked
+buttons rejoin from the real entry as recorded (`saved+idle:0`), retimed, or
+not at all. Run it before tuning a room.
 _Avoid_: a hand-kept board of proven rooms
 
 **Tip**:

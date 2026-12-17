@@ -1121,13 +1121,24 @@ def play_escape_climb_any(session: ControllerSession) -> object:
     if session.state.room_id != ROOM_CLIMB or session.state.timer_type not in ACTIVE_ESCAPE_TIMER_STATES:
         raise RuntimeError("escape_climb_any requires Climb with the timer running")
     ref = _load_clean_any_room(ROOM_CLIMB)
-    plan = (
+    fast_plan = (
+        Follow(
+            max_frames=340, width=160, per_cell=18, shifts=_ANY_SHIFTS,
+            door_y=5, chords=_ANY_FOLLOW_CHORDS, retries=((18.0, 220, 22),),
+        ),
+    )
+    wide_plan = (
         Follow(
             max_frames=500, width=90, per_cell=12, shifts=_ANY_SHIFTS,
             door_y=5, chords=_ANY_FOLLOW_CHORDS, retries=((18.0, 180, 18),),
         ),
     )
-    for accept in (_has_parlor_left_momentum, None):
+    for plan, accept in (
+        (fast_plan, _has_parlor_left_momentum),
+        (fast_plan, None),
+        (wide_plan, _has_parlor_left_momentum),
+        (wide_plan, None),
+    ):
         try:
             return play_tas_room(
                 session, ref, plan, dest=ROOM_PARLOR, label="escape_climb_any",
@@ -1135,9 +1146,9 @@ def play_escape_climb_any(session: ControllerSession) -> object:
             )
         except TimeoutError as error:
             if accept is not None:
-                print(f"[escape_climb_any] {error}; retrying without momentum gate", flush=True)
+                print(f"[escape_climb_any] {error}; retrying", flush=True)
                 continue
-            print(f"[escape_climb_any] {error}; falling back", flush=True)
+            print(f"[escape_climb_any] {error}; trying fallback", flush=True)
     _play_escape_climb_spark_reactive(session)
     return None
 
@@ -1161,7 +1172,9 @@ def _escape_parlor_any_steps(*, split_entry: bool) -> tuple:
                    shifts=_ANY_SHIFTS, chords=_ANY_FOLLOW_CHORDS, retries=((24.0, 160, 18),)),
             Follow(goal=300, near=24.0, chunk=2, max_frames=340, width=96, per_cell=14,
                    shifts=_ANY_SHIFTS, chords=_ANY_FOLLOW_CHORDS, retries=((34.0, 180, 18),)),
-            Finish((corr_leg,), seeds=2, kept=2),
+            # Six finish seeds: from v11's R201 entry two seeds gave 714+823f (R201+R202), six give
+            # 676+836f (-25f); from v9's entry both give 639+845f.
+            Finish((corr_leg,), seeds=6, kept=4),
         )
     return (
         Follow(goal=245, near=26.0, chunk=2, max_frames=340, width=100, per_cell=14,
@@ -1383,15 +1396,6 @@ def play_ship_launch_searched(session: ControllerSession) -> SuperMetroidState:
 _SHIP_SLICE = "escape_any_3653M/91F8_ship.json"
 # Hand the movie's run to the boarding search here: airborne, past the last ledge.
 _SHIP_HANDOFF = 110
-
-
-def _movie_ship_run() -> list[dict[str, int]]:
-    import json
-
-    from super_metroid.paths import TAS_SLICE_DIR
-
-    data = json.loads((TAS_SLICE_DIR / _SHIP_SLICE).read_text(encoding="utf-8"))
-    return [dict(zip(data["fields"], row)) for row in data["frames"]]
 
 
 def play_ship_launch_any(session: ControllerSession) -> SuperMetroidState:
