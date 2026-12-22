@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from super_metroid.routes import controller_common
-from super_metroid.routes.kpdr.maridia import space_jump_run
+from super_metroid.routes.rooms.maridia import space_jump_run
 from super_metroid.routes.skills import beam
 from super_metroid.routes.skills.beam import BeamHit, BeamSpec
 
@@ -66,7 +66,7 @@ def test_door_leg_plays_the_hit_that_settles_first(monkeypatch) -> None:
 
 
 def test_metroid_default_plan_keeps_the_old_weapon_rule() -> None:
-    from super_metroid.routes.kpdr.tourian.metroid_rooms import DEFAULT_PLAN, MetroidPlan, use_super_on
+    from super_metroid.routes.rooms.tourian.metroid_rooms import DEFAULT_PLAN, MetroidPlan, use_super_on
 
     for s_cur in range(0, 11):
         for m_cur in range(0, 26):

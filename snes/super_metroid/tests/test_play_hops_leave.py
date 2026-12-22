@@ -7,7 +7,7 @@ import pytest
 from super_metroid.hop_glance import LeaveMiss, final_from_state
 from super_metroid.leave_specs import WS_BASEMENT_TO_PHANTOON, WS_ENTRANCE_TO_MAIN
 from super_metroid.routes.kpdr.post_ice_spine import POST_ICE_SPINE
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_PHANTOON,
     ROOM_WS_BASEMENT,
     ROOM_WS_ENTRANCE,

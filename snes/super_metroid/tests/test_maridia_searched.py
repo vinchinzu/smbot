@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from super_metroid.routes.kpdr.maridia import halls_searched, main_street
+from super_metroid.routes.rooms.maridia import halls_searched, main_street
 
 
 def test_main_street_legs_join_end_to_start_and_finish_at_the_hatch() -> None:

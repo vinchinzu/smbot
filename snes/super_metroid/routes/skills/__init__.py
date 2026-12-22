@@ -4,7 +4,7 @@ Skills take :class:`~super_metroid.routes.runtime.ControllerSession` plus a
 **policy** object (or explicit kwargs). Room geometry lives in
 :mod:`super_metroid.routes.skills.policies`, not in skill bodies.
 
-Product hops compose skills — e.g. :mod:`super_metroid.routes.kpdr.norfair.to_bat_cave`.
+Product hops compose skills — e.g. :mod:`super_metroid.routes.rooms.norfair.to_bat_cave`.
 
 Map Rando tech builders (Basic/Medium room-opt primitives) live in
 :mod:`super_metroid.routes.skills.basic_moves` and the registry

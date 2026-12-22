@@ -14,14 +14,14 @@ from super_metroid.ram import (
     GameplayPhase,
     parse_state,
 )
-from super_metroid.routes.kpdr.crateria.climb_descent import (
+from super_metroid.routes.rooms.crateria.climb_descent import (
     CLIMB_MOONFALL_ON_CLEAN,
     ClimbMoonfallTrack,
     LIP_X,
     climb_moonfall_action,
     climb_moonfall_enabled,
 )
-from super_metroid.routes.kpdr.crateria.parlor_descent import (
+from super_metroid.routes.rooms.crateria.parlor_descent import (
     LEDGE_X,
     LIP_X as PARLOR_LIP_X,
     SHAFT_LIP_X,
@@ -30,7 +30,7 @@ from super_metroid.routes.kpdr.crateria.parlor_descent import (
     parlor_moonfall_action,
     parlor_moonfall_enabled,
 )
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_CLIMB,
     ROOM_PARLOR,
     ROOM_PIT,

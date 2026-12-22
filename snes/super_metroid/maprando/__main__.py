@@ -46,6 +46,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="Graceful wall-clock budget in seconds (0 = unlimited; exits cleanly with full report).",
     )
     parser.add_argument(
+        "--low-energy-threshold",
+        type=int,
+        default=40,
+        help="Energy threshold below which the planner detours to refill stations (default: 40).",
+    )
+    parser.add_argument(
+        "--max-retries",
+        type=int,
+        default=2,
+        help="Maximum failed attempts per edge before backing off (default: 2).",
+    )
+    parser.add_argument(
+        "--spoiler",
+        default=None,
+        type=Path,
+        help="Optional Map Rando spoiler.json for lookahead/routed goal planning (clean power-on execution).",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Strict real-time live mode (forbids live state restores, RAM writes, and offline beam search).",
+    )
+    parser.add_argument(
         "--save-graph",
         default=None,
         type=Path,
@@ -105,12 +128,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         progress_file=args.progress_file,
         tape_path=args.resume or args.record,
         resume=args.resume is not None,
+        low_energy_threshold=args.low_energy_threshold,
+        max_retries=args.max_retries,
+        spoiler_path=args.spoiler,
+        live_mode=args.live,
         log=log_fn,
     )
 
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))
     else:
+        summary = report.execution_summary
         print(
             f"[maprando] done ({report.stopped_reason}): "
             f"steps={report.steps_executed}/{report.steps_requested} "
@@ -121,6 +149,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             f"final=0x{report.final_room_id:04X} ({report.final_room_name}) n{report.final_node_id}",
             flush=True,
         )
+        if summary:
+            print(
+                f"[maprando] exec: live={report.live_mode} "
+                f"compliant={summary.get('live_compliant', False)} "
+                f"realtime={summary.get('realtime_ratio', 0.0):.2f}x "
+                f"ctrl={summary.get('controller_wall_s', 0.0):.2f}s "
+                f"search={summary.get('search_wall_s', 0.0):.2f}s "
+                f"restores={summary.get('state_restores', 0)} "
+                f"max_stall={summary.get('max_frame_stall_ms', 0.0):.2f}ms",
+                flush=True,
+            )
         if report.items_collected:
             items_str = ", ".join(
                 f"{it['item']}@{it['room_name']}({it['frames']}f)" for it in report.items_collected

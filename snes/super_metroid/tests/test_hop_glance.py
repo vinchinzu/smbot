@@ -22,7 +22,7 @@ from super_metroid.leave_specs import (
     WS_ENTRANCE_TO_MAIN,
     WS_MAIN_TO_ATTIC,
 )
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_HELLWAY,
     ROOM_PHANTOON,
     ROOM_RED_TOWER,
@@ -325,7 +325,7 @@ def test_ws_basement_to_main_spec_is_main_shaft_stand() -> None:
 
 
 def test_ws_main_to_attic_spec_is_attic_door() -> None:
-    from super_metroid.routes.kpdr.room_ids import ROOM_WS_ATTIC
+    from super_metroid.routes.rooms.room_ids import ROOM_WS_ATTIC
 
     assert WS_MAIN_TO_ATTIC.room == ROOM_WS_ATTIC
     assert WS_MAIN_TO_ATTIC.pose_class == "door"

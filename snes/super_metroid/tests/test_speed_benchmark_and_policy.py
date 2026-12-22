@@ -301,12 +301,12 @@ def test_post_ridley_shared_helpers_and_entry_guards() -> None:
         moonwalk_steer,
         space_jump_want_a,
     )
-    from super_metroid.routes.kpdr.norfair.ridley_return import (
+    from super_metroid.routes.rooms.norfair.ridley_return import (
         ROOM_RIDLEY_TANK,
         _require_post_ridley_gear,
         play_ridley_tank_roundtrip,
     )
-    from super_metroid.routes.kpdr.tourian.entry import (
+    from super_metroid.routes.rooms.tourian.entry import (
         _PLM_RED_DOOR_LEFT_FACING,
         play_green_pirates_fast,
         play_statues_room_to_tourian,
@@ -485,7 +485,7 @@ def test_early_brinstar_skills_profile_and_entry_guards() -> None:
     import numpy as np
 
     from super_metroid.ram import GameplayPhase, parse_state
-    from super_metroid.routes.kpdr.brinstar.early_brinstar import (
+    from super_metroid.routes.rooms.brinstar.early_brinstar import (
         _require_early_gear,
         play_dachora_to_big_pink,
         play_green_pirates_to_main_shaft,
@@ -548,8 +548,8 @@ def test_red_tower_maridia_and_tube_skills_registered_and_guarded() -> None:
     import numpy as np
 
     from super_metroid.ram import GameplayPhase, parse_state
-    from super_metroid.routes.kpdr.maridia.entry import ROOM_TUBE, play_tube_direct
-    from super_metroid.routes.kpdr.red_tower.red_stack import play_red_tower_hellway_to_skree_maridia
+    from super_metroid.routes.rooms.maridia.entry import ROOM_TUBE, play_tube_direct
+    from super_metroid.routes.rooms.red_tower.red_stack import play_red_tower_hellway_to_skree_maridia
 
     for sid in (
         "red_tower.hellway_to_skree_maridia",
@@ -583,9 +583,9 @@ def test_below_spazer_skip_never_enters_the_spazer_detour(monkeypatch: pytest.Mo
     import numpy as np
 
     from super_metroid.ram import GameplayPhase, parse_state
-    from super_metroid.routes.kpdr.brinstar import early_brinstar
-    from super_metroid.routes.kpdr.red_tower import below_spazer_west
-    from super_metroid.routes.kpdr.spazer import detour
+    from super_metroid.routes.rooms.brinstar import early_brinstar
+    from super_metroid.routes.rooms.red_tower import below_spazer_west
+    from super_metroid.routes.rooms.spazer import detour
 
     called: list[str] = []
     monkeypatch.setattr(detour, "play_spazer_detour", lambda s: called.append("detour"))
@@ -613,9 +613,9 @@ def test_kraid_and_norfair_skills_and_entry_guards() -> None:
     import numpy as np
 
     from super_metroid.ram import GameplayPhase, parse_state
-    from super_metroid.routes.kpdr.kraid.from_kraid import play_baby_kraid_clean
-    from super_metroid.routes.kpdr.kraid.to_kraid import play_eye_to_kraid_reactive
-    from super_metroid.routes.kpdr.norfair.rising_tide import play_cathedral_hijump_clean
+    from super_metroid.routes.rooms.kraid.from_kraid import play_baby_kraid_clean
+    from super_metroid.routes.rooms.kraid.to_kraid import play_eye_to_kraid_reactive
+    from super_metroid.routes.rooms.norfair.rising_tide import play_cathedral_hijump_clean
 
     for sid in (
         "kraid.zeela_to_kihunter_clean",

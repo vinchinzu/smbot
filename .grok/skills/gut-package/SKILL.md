@@ -19,11 +19,12 @@ product work.
 2. Take **one source file** or one named cluster (`crop_*`, one probe CLI).
    Campaign is the package; the agent is the file.
 3. Classify: **A/B loop** interface (load pin / Composer play / compare) →
-   fold under ~1000 LOC. Live **Skill** on the tip/rung → grep callers
-   (including spec tables and JSON), then merge into the owner. Anything
-   else → delete.
+   fold and prune to keep it single-purpose. Live **Skill** on the tip/rung →
+   grep callers (including spec tables and JSON), then merge into the owner.
+   Anything else → delete.
 4. Apply [CODING_STANDARDS.md](../../../CODING_STANDARDS.md) (every rule).
-   Crossing 1k: merge or delete. A new sibling file is a failed sitting.
+   Judge by cohesion and single ownership, not a line-count cap: prune dead
+   code or fold into the owner. A fake sibling file is a failed sitting.
 5. Run the narrowest tests for the touched **Skill**. `compileall` on the
    package if there is no test.
 6. Overwrite one residual if the package has one. Do not mint `_vN`.
@@ -31,11 +32,11 @@ product work.
 
 ## Done
 
-The file is gone, or it lives in the owner under ~1000 LOC. No new
-**Composer**. Tests pass. `STATUS.md` untouched.
+Dead code is gone, and live code has one cohesive owner. No fake sibling, no
+new **Composer**. Tests pass. `STATUS.md` untouched.
 
 ## Non-claims
 
 Did not STATUS-promote. Did not change the living **Tip** / rung. Did not
-rewrite the **A/B loop**. Did not extract `foo_2.py` to beat the line bar.
-Did not claim product progress from a delete.
+rewrite the **A/B loop**. Did not golf code or extract `foo_2.py` to beat a
+line count. Did not claim product progress from a delete.

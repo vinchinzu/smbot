@@ -94,6 +94,21 @@ _MAPRANDO_HELPER_OVERRIDES: dict[str, list[Any]] = {
     "h_allItemsSpawned": [],
 }
 
+# Vanilla sm-json-data boss-gated gray locks removed by Map Rando on non-boss rooms.
+_MAPRANDO_UNLOCKED_DOOR_NODES: frozenset[tuple[int, int]] = frozenset(
+    {
+        (0xA471, 2),  # Warehouse Zeela Room Bottom Left (vanilla Kraid gray lock)
+        (0xCA52, 1),  # Attic Left (vanilla Phantoon lock)
+        (0xCA52, 2),  # Attic Bottom (vanilla Phantoon lock)
+        (0xCA52, 3),  # Attic Right (vanilla Phantoon lock)
+        (0xCAF6, 3),  # Wrecked Ship Main Shaft Bottom Left (vanilla Phantoon lock)
+        (0xCAF6, 5),  # Wrecked Ship Main Shaft Middle Right (vanilla Phantoon lock)
+        (0xD340, 4),  # Plasma Spark Room Top Right (vanilla Draygon lock)
+        (0xD5EC, 2),  # Butterfly Room Right (vanilla Draygon lock)
+        (0xD913, 1),  # Halfie Climb Room Top Left (vanilla Draygon lock)
+    }
+)
+
 _ADVANCED_REQ_KEYS: frozenset[str] = frozenset(
     {
         "haveBlueSuit", "useFlashSuit", "gainBlueSuit", "gainFlashSuit",
@@ -841,7 +856,7 @@ class RoomLogicIndex:
 
     def _eval_or(self, reqs: Iterable[Any], ctx: _EvalCtx) -> _EvalResult:
         best_ok: _EvalResult | None = None
-        best_ok_key: tuple[int, int, int] = (0, 0, 0)
+        best_ok_key: tuple[int, int, int, int, int] = (0, 0, 0, 0, 0)
         best_fail: _EvalResult | None = None
         best_fail_rank: tuple[int, int, int] = (0, 0, 0)
         has_varia = "Varia" in ctx.inv.items
@@ -850,7 +865,13 @@ class RoomLogicIndex:
             res = self._eval_req(req, ctx)
             if res.ok:
                 eff_heat = 0 if has_varia else math.ceil(res.heat_frames * 0.25)
-                key = (eff_heat + res.energy_damage, res.total_ammo, res.heat_frames)
+                key = (
+                    eff_heat + res.energy_damage,
+                    res.power_bombs,
+                    res.supers,
+                    res.missiles,
+                    res.heat_frames,
+                )
                 if best_ok is None or key < best_ok_key:
                     best_ok, best_ok_key = res, key
             else:
@@ -1108,10 +1129,11 @@ class RoomLogicIndex:
             allowed -= self._expand_weapon_set(excluded)
 
         usable = [
-            w for wname in allowed
+            w for wname in sorted(allowed)
             if (w := self._weapons.get(wname)) is not None and w.damage > 0 and self._eval_and(w.use_requires, ctx).ok
         ]
 
+        _AMMO_TIER = {"Missile": 0, "Super": 1, "PowerBomb": 2}
         total_m = total_s = total_pb = 0
         for group in groups:
             enemies = [self._enemies.get(str(en), _EnemyInfo(str(en), 100, frozenset(), {}, {})) for en in group]
@@ -1123,6 +1145,7 @@ class RoomLogicIndex:
 
             best_type: str | None = None
             best_shots: int | None = None
+            best_key: tuple[int, int, int] | None = None
             for w in usable:
                 if w.ammo_type is None:
                     continue
@@ -1136,8 +1159,11 @@ class RoomLogicIndex:
                 )
                 used = total_m if w.ammo_type == "Missile" else (total_s if w.ammo_type == "Super" else total_pb)
                 if used + shots <= ctx.inv.available_ammo(w.ammo_type):
-                    if best_shots is None or shots < best_shots:
-                        best_shots, best_type = shots, w.ammo_type
+                    tier = _AMMO_TIER.get(w.ammo_type, 2)
+                    # Preserve Power Bombs over Supers/Missiles; otherwise prefer fewer shots then cheaper ammo.
+                    cand_key = (1 if w.ammo_type == "PowerBomb" else 0, shots, tier)
+                    if best_key is None or cand_key < best_key:
+                        best_key, best_shots, best_type = cand_key, shots, w.ammo_type
 
             if best_type is None or best_shots is None:
                 return _EvalResult(ok=False, missing=self._best_missing_weapon(explicit, allowed))
@@ -1173,6 +1199,7 @@ class RoomLogicIndex:
         *,
         door_locks: Mapping[int, str] | None,
         is_entry: bool = False,
+        room_id: int | None = None,
     ) -> _EvalResult:
         """Evaluate external door_locks and internal sm-json-data node locks."""
         tot_h = tot_d = tot_m = tot_s = tot_pb = 0
@@ -1198,8 +1225,11 @@ class RoomLogicIndex:
                     tot_s += res.supers
                     tot_pb += res.power_bombs
 
+        if room_id is not None and (room_id, node.node_id) in _MAPRANDO_UNLOCKED_DOOR_NODES:
+            return _EvalResult(True, tot_h, tot_d, tot_m, tot_s, tot_pb)
+
         for lk in node.locks:
-            if str(lk.get("lockType", "")) in {"coloredDoor", "permanent"}:
+            if str(lk.get("lockType", "")) in {"coloredDoor", "permanent", "escapeFunnel"}:
                 continue
             lock_cond = lk.get("lock")
             if lock_cond and not self._eval_and(lock_cond, ctx).ok:
@@ -1314,7 +1344,7 @@ class RoomLogicIndex:
             if u in target_node_ids and u != start_node_id:
                 cand = best_missing[u]
                 if check_target_lock:
-                    lk = self._eval_node_locks(room.nodes[u], ctx, door_locks=door_locks, is_entry=(u == entry_node_id))
+                    lk = self._eval_node_locks(room.nodes[u], ctx, door_locks=door_locks, is_entry=(u == entry_node_id), room_id=room.snes_room_id)
                     if not lk.ok:
                         cand = _dedup_missing(cand + lk.missing)
                 goal_cost = (*_missing_rank(cand), hops)
@@ -1361,7 +1391,7 @@ class RoomLogicIndex:
             | {
                 nid for nid, n in room.nodes.items()
                 if n.node_type in _DOOR_NODE_TYPES and nid != entry_node_id
-                and self._eval_node_locks(n, init_ctx, door_locks=door_locks).ok
+                and self._eval_node_locks(n, init_ctx, door_locks=door_locks, room_id=room.snes_room_id).ok
             }
         )
 
@@ -1393,7 +1423,7 @@ class RoomLogicIndex:
                 last_fail: tuple[str, ...] = ()
                 for obs, (e_dmg, h_f, m_c, s_c, pb_c, _) in states_by_node[nid]:
                     rem_inv = inv.spend(heat_frames=h_f, energy_damage=e_dmg, ammo={"Missile": m_c, "Super": s_c, "PowerBomb": pb_c})
-                    lk = self._eval_node_locks(node, _EvalCtx(rem_inv, obs, initial_unlocked, entry_node_id), door_locks=door_locks)
+                    lk = self._eval_node_locks(node, _EvalCtx(rem_inv, obs, initial_unlocked, entry_node_id), door_locks=door_locks, room_id=room.snes_room_id)
                     if lk.ok:
                         best_lk = lk
                         break
@@ -1404,7 +1434,7 @@ class RoomLogicIndex:
                     door_lock_failures[nid] = last_fail or ("locked_door",)
             elif node.node_type == "item":
                 obs = states_by_node[nid][0][0]
-                lk = self._eval_node_locks(node, _EvalCtx(inv, obs, initial_unlocked, entry_node_id), door_locks=None)
+                lk = self._eval_node_locks(node, _EvalCtx(inv, obs, initial_unlocked, entry_node_id), door_locks=None, room_id=room.snes_room_id)
                 if not lk.ok:
                     item_lock_failures[nid] = lk.missing
 
@@ -1548,6 +1578,7 @@ class RoomLogicIndex:
                     dest_node,
                     _EvalCtx(post_inv, dest_obs, initial_unlocked, entry_node_id),
                     door_locks=door_locks,
+                    room_id=room.snes_room_id,
                     is_entry=is_entry,
                 )
                 if lk.ok:

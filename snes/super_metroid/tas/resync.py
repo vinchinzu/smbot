@@ -56,7 +56,7 @@ from super_metroid.routes.kpdr.early_spine import (
     play_ceres_escape_to_landing,
     play_ceres_outbound_to_ridley,
 )
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BLUE_BRINSTAR_ELEVATOR,
     ROOM_CLIMB,
     ROOM_LANDING_SITE,

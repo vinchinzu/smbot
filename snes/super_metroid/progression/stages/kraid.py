@@ -13,7 +13,7 @@ from super_metroid.progression.stages.brinstar import (
 )
 from super_metroid.progression.types import ProgressCondition, ProgressionMilestone, RoomNode
 from super_metroid.ram import BOMBS_MASK, HI_JUMP_MASK, MORPH_BALL_MASK, VARIA_MASK
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BABY_KRAID,
     ROOM_BUSINESS,
     ROOM_HJ,

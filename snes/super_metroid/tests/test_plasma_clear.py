@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from super_metroid.routes.kpdr.maridia import plasma_return as pr
+from super_metroid.routes.rooms.maridia import plasma_return as pr
 from super_metroid.routes.skills import beam
 
 # 12 x 8 blocks: a floor splits the room, open only at its right end; a hatch in the left wall.

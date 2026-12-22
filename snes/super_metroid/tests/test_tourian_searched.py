@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from super_metroid.paths import GAME_DIR
-from super_metroid.routes.kpdr.tourian import searched
+from super_metroid.routes.rooms.tourian import searched
 from super_metroid.splice.route_policy import resolve_skill
 
 _A_BUTTON, _SELECT, _X = 8, 2, 9

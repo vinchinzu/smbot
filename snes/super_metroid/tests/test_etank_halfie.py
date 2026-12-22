@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from super_metroid.routes.kpdr.maridia import halfie_climb
+from super_metroid.routes.rooms.maridia import halfie_climb
 from super_metroid.routes.skills.beam import BeamHit
 
 _PROFILE = Path(__file__).parents[1] / "policies" / "route_profiles" / "v11_mainline.json"

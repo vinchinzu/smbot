@@ -8,17 +8,17 @@ from unittest.mock import Mock
 import numpy as np
 
 from super_metroid.ram import FACING_LEFT, FACING_RIGHT, GS_ORDINARY, parse_state
-from super_metroid.routes.kpdr.ceres.geometry import (
+from super_metroid.routes.rooms.ceres.geometry import (
     _CERES_FALLING_DOOR_JUMP_X,
     _CERES_FALLING_DOOR_SHUTTER_FRAMES,
     _CERES_FIRST_DOOR_FADE,
     _CERES_SCI_DOOR_Y,
 )
-from super_metroid.routes.kpdr.ceres.scientist import (
+from super_metroid.routes.rooms.ceres.scientist import (
     CeresScientistCross,
     scientist_on_entry_ledge,
 )
-from super_metroid.routes.kpdr.ceres.spine import (
+from super_metroid.routes.rooms.ceres.spine import (
     CERES_DOOR_EDGES,
     CERES_MILESTONES,
     CERES_SCIENTIST_MAX_FRAMES,
@@ -31,20 +31,20 @@ from super_metroid.routes.kpdr.ceres.spine import (
     tas_hop_clock,
 )
 from super_metroid.routes.kpdr.early_spine import MORPH_DOOR_EDGES, MORPH_MILESTONES
-from super_metroid.routes.kpdr.ceres.magnet import (
+from super_metroid.routes.rooms.ceres.magnet import (
     CeresFallingEscapeTrack,
     CeresMagnetEscapeTrack,
     ceres_falling_escape_action,
     ceres_magnet_escape_action,
 )
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_CERES_ELEVATOR,
     ROOM_CERES_FALLING,
     ROOM_CERES_FLAT,
     ROOM_CERES_MAGNET,
     ROOM_CERES_SCIENTIST,
 )
-from super_metroid.routes.kpdr.ceres.outbound import (
+from super_metroid.routes.rooms.ceres.outbound import (
     CERES_FIRST_TAS_PAD,
     CeresFirstMoonfallTrack,
     CeresFlatEscape,
@@ -259,7 +259,7 @@ def test_flat_escape_is_noop_when_already_in_magnet() -> None:
 
 
 def test_flat_door_transition_is_not_done() -> None:
-    from super_metroid.routes.kpdr.ceres.outbound import _flat_escape_past
+    from super_metroid.routes.rooms.ceres.outbound import _flat_escape_past
 
     st = _flat_state(room_id=ROOM_CERES_SCIENTIST, game_state=11, samus_x=20)
     assert not _flat_escape_past(st)

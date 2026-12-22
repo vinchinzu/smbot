@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from super_metroid.ram import GameplayPhase, parse_state
-from super_metroid.routes.kpdr.wrecked_ship.phantoon_leave import (
+from super_metroid.routes.rooms.wrecked_ship.phantoon_leave import (
     DOOR_X_MAX,
     SWEEP_X,
     door_jump_action,
@@ -16,7 +16,7 @@ from super_metroid.routes.kpdr.wrecked_ship.phantoon_leave import (
     play_phantoon_loot_exit,
     require_phantoon_left,
 )
-from super_metroid.routes.kpdr.room_ids import ROOM_PHANTOON, ROOM_WS_BASEMENT
+from super_metroid.routes.rooms.room_ids import ROOM_PHANTOON, ROOM_WS_BASEMENT
 
 
 def _state(**overrides):

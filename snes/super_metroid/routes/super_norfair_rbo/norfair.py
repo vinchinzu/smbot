@@ -19,13 +19,13 @@ from super_metroid.routes.controller_common import (
     unmorph,
     wait_ordinary_room,
 )
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BUSINESS,
     ROOM_HJ,
     ROOM_HJ_SHAFT,
     ROOM_WAREHOUSE,
 )
-from super_metroid.routes.kpdr.rooms import ITEM_HI_JUMP
+from super_metroid.routes.rooms.rooms import ITEM_HI_JUMP
 from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.beam import BeamSpec, play_beam
 from super_metroid.routes.skills.morph_bomb import bomb_block_and_roll

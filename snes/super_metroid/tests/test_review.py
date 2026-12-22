@@ -167,6 +167,17 @@ def test_video_starts_at_ceres_entry_and_notes_count_from_it() -> None:
     assert (entry["row"], entry["offset"]) == (8, 130 + 240 - 300)
 
 
+def test_run_clock_stops_at_boarding_not_the_launch() -> None:
+    assert make_tape().boarding is None  # no ship split
+    t = make_tape()
+    t.splits["ship_abs_frame"] = 560
+    t.cols["room"][:] = 0x91F8
+    t.cols["pose"][50:80] = 0x9B  # leaving the ship at R12 faces forward too
+    t.cols["pose"][500:] = 0x9B
+    t.cols["gs"][540:] = 38
+    assert t.boarding == 501
+
+
 def test_strip_splits_and_room_pace_are_against_the_wr(tmp_path, monkeypatch) -> None:
     csv_path = tmp_path / "wr.csv"
     csv_path.write_text(

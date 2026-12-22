@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from super_metroid.routes.kpdr.brinstar import big_pink
+from super_metroid.routes.rooms.brinstar import big_pink
 
 
 def test_drop_kind_follows_the_pickup_loop() -> None:

@@ -40,7 +40,7 @@ from super_metroid.routes.controller_common import (
     signed_vertical_velocity,
     stand_fully,
 )
-from super_metroid.routes.kpdr.norfair.to_bat_cave import (
+from super_metroid.routes.rooms.norfair.to_bat_cave import (
     ROOM_BUBBLE,
     bubble_floor_entry_phase,
     bubble_floor_space_jump_buttons,
@@ -49,7 +49,7 @@ from super_metroid.routes.kpdr.norfair.to_bat_cave import (
     check_bubble_floor_exit_entry,
     play_bubble_floor_exit,
 )
-from super_metroid.routes.kpdr.tourian.entry import (
+from super_metroid.routes.rooms.tourian.entry import (
     ROOM_GREEN_PIRATES,
     check_green_pirates_entry,
     green_pirates_run_buttons,

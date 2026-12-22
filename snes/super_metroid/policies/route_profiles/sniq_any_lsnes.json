@@ -16,7 +16,7 @@
       "from_room": "0x9C07",
       "to_room": "0x9BC8",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.early_supers:play_reserve_tank_to_early_supers",
+      "target": "super_metroid.routes.rooms.brinstar.early_supers:play_reserve_tank_to_early_supers",
       "enabled": false,
       "follow_rows": 1
     }

@@ -1,6 +1,6 @@
 """Named climb phases for Kraid return reverse hops (Kihunter / Zeela).
 
-Product hops in :mod:`super_metroid.routes.kpdr.kraid.from_kraid` compose these
+Product hops in :mod:`super_metroid.routes.rooms.kraid.from_kraid` compose these
 phases. Geometry and frame budgets are frozen for pure-probe green; edit one
 named phase at a time — do not invent mid-loop lineage branches.
 """
@@ -18,7 +18,7 @@ from super_metroid.routes.controller_common import (
     unmorph,
     wait_ordinary_room,
 )
-from super_metroid.routes.kpdr.rooms import (
+from super_metroid.routes.rooms.rooms import (
     ITEM_HI_JUMP,
     ROOM_BABY_KRAID,
     ROOM_WAREHOUSE,

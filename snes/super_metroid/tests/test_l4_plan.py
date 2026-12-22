@@ -10,7 +10,7 @@ from super_metroid.progression.l4_plan import (
     plan_morph,
     plan_morph_summary,
 )
-from super_metroid.routes.kpdr.room_ids import ROOM_PARLOR
+from super_metroid.routes.rooms.room_ids import ROOM_PARLOR
 
 
 def test_plan_morph_ceres_to_morph() -> None:

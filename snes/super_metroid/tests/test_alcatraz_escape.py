@@ -11,7 +11,7 @@ import pytest
 from super_metroid.paths import SCRATCH_STATE_DIR, SHARED_ROM
 from super_metroid.ram import FACING_LEFT, GameplayPhase, parse_state
 from super_metroid.routes.controller_common import POSE_WALL_LATCH
-from super_metroid.routes.kpdr.crateria.alcatraz_escape import (
+from super_metroid.routes.rooms.crateria.alcatraz_escape import (
     ROLLOUT_MAX_X,
     ROLLOUT_MAX_Y,
     SHAFT_LIP_Y,
@@ -23,7 +23,7 @@ from super_metroid.routes.kpdr.crateria.alcatraz_escape import (
     play_alcatraz_escape,
     play_parlor_mid_ledge_grab,
 )
-from super_metroid.routes.kpdr.room_ids import ROOM_PARLOR
+from super_metroid.routes.rooms.room_ids import ROOM_PARLOR
 
 _PIN = SCRATCH_STATE_DIR / "post_torizo_parlor_continuous.state"
 
@@ -98,7 +98,7 @@ def test_rollout_is_morph_left_of_chimney() -> None:
 def test_base_approach_is_one_dash_jump_not_a_retry_ladder(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from super_metroid.routes.kpdr.crateria import alcatraz_escape as alcatraz
+    from super_metroid.routes.rooms.crateria import alcatraz_escape as alcatraz
 
     calls: list[tuple[int, tuple[str, ...], str]] = []
     session = _Session(_state())
@@ -124,7 +124,7 @@ def test_base_approach_is_one_dash_jump_not_a_retry_ladder(
 def test_mid_ledge_unsins_with_l_not_a(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from super_metroid.routes.kpdr.crateria import alcatraz_escape as alcatraz
+    from super_metroid.routes.rooms.crateria import alcatraz_escape as alcatraz
 
     calls: list[tuple[int, tuple[str, ...], str]] = []
     session = _Session(_state(samus_x=805, samus_y=545, pose=2))
@@ -166,7 +166,7 @@ def test_play_rejects_wrong_entry_seat() -> None:
 
 
 def test_terminator_walljump_requires_bombs_and_parlor() -> None:
-    from super_metroid.routes.kpdr.crateria.alcatraz_escape import (
+    from super_metroid.routes.rooms.crateria.alcatraz_escape import (
         play_parlor_walljump_to_terminator,
     )
 
@@ -178,7 +178,7 @@ def test_terminator_walljump_requires_bombs_and_parlor() -> None:
 
 
 def test_seat_walk_returns_from_either_side(monkeypatch: pytest.MonkeyPatch) -> None:
-    from super_metroid.routes.kpdr.crateria import alcatraz_escape as alcatraz
+    from super_metroid.routes.rooms.crateria import alcatraz_escape as alcatraz
 
     for start_x in (975, 966):
         session = _Session(_state(samus_x=start_x))
@@ -198,7 +198,7 @@ def test_seat_walk_returns_from_either_side(monkeypatch: pytest.MonkeyPatch) -> 
 def test_instant_morph_is_single_down_while_holding_jump(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from super_metroid.routes.kpdr.crateria import alcatraz_escape as alcatraz
+    from super_metroid.routes.rooms.crateria import alcatraz_escape as alcatraz
 
     calls: list[tuple[int, tuple[str, ...], str]] = []
     session = _Session(
@@ -231,7 +231,7 @@ def test_instant_morph_is_single_down_while_holding_jump(
 def test_parlor_mid_ledge_grab_unsins_from_base() -> None:
     from super_metroid.assist import UnlimitedResourcesAssist
     from super_metroid.combat.probe import ProbeSession, open_state_env
-    from super_metroid.routes.kpdr.crateria import alcatraz_escape as alcatraz
+    from super_metroid.routes.rooms.crateria import alcatraz_escape as alcatraz
     from super_metroid.routes.runtime import hold as real_hold
 
     env, _resolved = open_state_env(_PIN, settle=5)

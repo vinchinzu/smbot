@@ -507,7 +507,7 @@
   "chained": true,
   "frames": 409,
   "hp_out": 19,
-  "executor": "super_metroid.routes.kpdr.wrecked_ship.ws_entrance:play_ws_entrance_to_main",
+  "executor": "super_metroid.routes.rooms.wrecked_ship.ws_entrance:play_ws_entrance_to_main",
   "result": "gravity_coverage/leg_049_ws_ocean.json",
   "vod_frames": 393
  },
@@ -653,7 +653,7 @@
   "chained": false,
   "frames": 309,
   "hp_out": 199,
-  "executor": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_attic_to_ocean",
+  "executor": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_attic_to_ocean",
   "result": "gravity_coverage/leg_057_attic.json",
   "vod_frames": 784,
   "handoff_delta": [
@@ -697,7 +697,7 @@
   "chained": true,
   "frames": 338,
   "hp_out": 199,
-  "executor": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_pancakes_to_geemer",
+  "executor": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_pancakes_to_geemer",
   "result": "gravity_coverage/leg_059_shore_tail.json",
   "vod_frames": 319
  },
@@ -713,7 +713,7 @@
   "chained": true,
   "frames": 280,
   "hp_out": 199,
-  "executor": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_geemer_to_bowling",
+  "executor": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_geemer_to_bowling",
   "result": "gravity_coverage/leg_060_shore_tail.json",
   "vod_frames": 202
  },
@@ -821,7 +821,7 @@
   "chained": false,
   "frames": 315,
   "hp_out": 87,
-  "executor": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_elevator_to_caterpillar",
+  "executor": "super_metroid.routes.rooms.wrecked_ship.ocean_return:play_elevator_to_caterpillar",
   "result": "gravity_coverage/leg_066_brinstar.json",
   "vod_frames": 284,
   "handoff_delta": [
@@ -843,7 +843,7 @@
   "chained": true,
   "frames": 898,
   "hp_out": 87,
-  "executor": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_caterpillar_to_hellway",
+  "executor": "super_metroid.routes.rooms.wrecked_ship.ocean_return:play_caterpillar_to_hellway",
   "result": "gravity_coverage/leg_067_brinstar.json",
   "vod_frames": 898
  },
@@ -881,7 +881,7 @@
   "chained": false,
   "frames": 474,
   "hp_out": 79,
-  "executor": "super_metroid.routes.kpdr.red_tower.red_stack:play_red_tower_to_bat",
+  "executor": "super_metroid.routes.rooms.red_tower.red_stack:play_red_tower_to_bat",
   "result": "gravity_coverage/leg_069_red_tail.json",
   "vod_frames": 779,
   "handoff_delta": [
@@ -941,7 +941,7 @@
   "chained": false,
   "frames": 307,
   "hp_out": 78,
-  "executor": "super_metroid.routes.kpdr.spazer:play_spazer_return_to_below",
+  "executor": "super_metroid.routes.rooms.spazer:play_spazer_return_to_below",
   "result": "gravity_coverage/leg_072_spazer_tail.json",
   "vod_frames": 671,
   "handoff_delta": [
@@ -963,7 +963,7 @@
   "chained": true,
   "frames": 1410,
   "hp_out": 62,
-  "executor": "super_metroid.routes.kpdr.spazer:play_spazer_top_to_west",
+  "executor": "super_metroid.routes.rooms.spazer:play_spazer_top_to_west",
   "result": "gravity_coverage/leg_073_spazer_tail.json",
   "vod_frames": 586
  },
@@ -979,7 +979,7 @@
   "chained": true,
   "frames": 213,
   "hp_out": 62,
-  "executor": "super_metroid.routes.kpdr.red_tower.red_stack:play_west_to_glass",
+  "executor": "super_metroid.routes.rooms.red_tower.red_stack:play_west_to_glass",
   "result": "gravity_coverage/leg_074_spazer_tail.json",
   "vod_frames": 207
  },
@@ -995,7 +995,7 @@
   "chained": true,
   "frames": 216,
   "hp_out": 62,
-  "executor": "super_metroid.routes.kpdr.red_tower.red_stack:play_glass_to_east",
+  "executor": "super_metroid.routes.rooms.red_tower.red_stack:play_glass_to_east",
   "result": "gravity_coverage/leg_075_spazer_tail.json",
   "vod_frames": 409
  },
@@ -1011,7 +1011,7 @@
   "chained": true,
   "frames": 221,
   "hp_out": 62,
-  "executor": "super_metroid.routes.kpdr.red_tower.red_stack:play_east_to_warehouse",
+  "executor": "super_metroid.routes.rooms.red_tower.red_stack:play_east_to_warehouse",
   "result": "gravity_coverage/leg_076_spazer_tail.json",
   "vod_frames": 212
  },
@@ -1059,7 +1059,7 @@
   "chained": true,
   "frames": 1313,
   "hp_out": 299,
-  "executor": "super_metroid.routes.kpdr.kraid.collect_hijump:play_hj_shaft_to_hj_room",
+  "executor": "super_metroid.routes.rooms.kraid.collect_hijump:play_hj_shaft_to_hj_room",
   "result": "norfair_coverage/leg_079.json",
   "vod_frames": 901
  },
@@ -1199,7 +1199,7 @@
   "chained": true,
   "frames": 411,
   "hp_out": 289,
-  "executor": "super_metroid.routes.kpdr.ice.fast_route:play_ice_snake_to_acid_fast",
+  "executor": "super_metroid.routes.rooms.ice.fast_route:play_ice_snake_to_acid_fast",
   "result": "gravity_coverage/leg_087_un_ice.json",
   "vod_frames": 399
  },
@@ -2027,7 +2027,7 @@
   "chained": true,
   "frames": 312,
   "hp_out": 85,
-  "executor": "super_metroid.routes.kpdr.norfair.business_frog:play_un_farm_to_frog_speedway",
+  "executor": "super_metroid.routes.rooms.norfair.business_frog:play_un_farm_to_frog_speedway",
   "result": "gravity_coverage/leg_132_nor_exit_b.json",
   "vod_frames": 266
  },
@@ -2043,7 +2043,7 @@
   "chained": true,
   "frames": 420,
   "hp_out": 85,
-  "executor": "super_metroid.routes.kpdr.norfair.business_frog:play_frog_speedway_return",
+  "executor": "super_metroid.routes.rooms.norfair.business_frog:play_frog_speedway_return",
   "result": "gravity_coverage/leg_133_nor_exit_b.json",
   "vod_frames": 387
  },
@@ -2059,7 +2059,7 @@
   "chained": true,
   "frames": 280,
   "hp_out": 85,
-  "executor": "super_metroid.routes.kpdr.norfair.business_frog:play_frog_save_return",
+  "executor": "super_metroid.routes.rooms.norfair.business_frog:play_frog_save_return",
   "result": "gravity_coverage/leg_134_nor_exit_b.json",
   "vod_frames": 200
  },

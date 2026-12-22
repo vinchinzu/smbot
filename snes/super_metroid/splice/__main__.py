@@ -47,10 +47,48 @@ def _build_parser() -> argparse.ArgumentParser:
     b_chain.add_argument("start", type=int)
     b_chain.add_argument("end", type=int)
     b_chain.add_argument("--write", action="store_true", help="Store each row and its exit back to the bank")
+    reuse = b_chain.add_mutually_exclusive_group()
+    reuse.add_argument("--reuse-from", action="append", default=[], metavar="BANK",
+                       help="Try banked buttons on rollouts before solving each skill row (repeatable, shortest first)")
+    reuse.add_argument("--replay-from", help="Replay a solved span from BANK and verify every boundary before writing")
+    b_chain.add_argument("--sync-lag", action="store_true",
+                         help="Also race donor inputs adjusted for gameplay lag and late door settles")
+    b_chain.add_argument("--reuse-through", type=int, metavar="ROW",
+                         help="Stop trying --reuse-from after ROW and solve the remaining rows live")
+    b_chain.add_argument("--window-check", action="store_true",
+                         help="Dry run with continuous baseline and candidate tape checks and exit deltas")
+    b_chain.add_argument("--export-bank", metavar="BANK",
+                         help="With --window-check, export verified candidate buttons and metadata to a fresh bank")
     b_chain.add_argument("--offsets", default="0", help="Idle frames before START, comma-separated (a reuse test)")
     b_chain.add_argument("--profile", type=Path, help="Route profile (default: the bank's own, else prkd_v11.json)")
     b_chain.add_argument("--max-delay", type=int, default=12, help="Idle frames a tape row may wait to rejoin")
     b_chain.add_argument("--jobs", type=int, default=12)
+    b_race = bank_sub.add_parser("race", help="Race multiple competitive exits across START..END and keep the chained winner")
+    b_race.add_argument("bank")
+    b_race.add_argument("start", type=int)
+    b_race.add_argument("end", type=int)
+    b_race.add_argument("--width", type=int, default=4, help="Max diverse branches kept per row")
+    b_race.add_argument("--split-rows", default="", help="Comma-separated rows to branch (default: built-in boss rows in span)")
+    b_race.add_argument("--reuse-from", action="append", default=[], metavar="BANK",
+                        help="Donor banks for non-split rows and split-row comparison")
+    b_race.add_argument("--reuse-through", type=int, metavar="ROW",
+                        help="Stop trying --reuse-from after ROW")
+    b_race.add_argument("--sync-lag", action="store_true")
+    b_race.add_argument("--max-slack", type=int, default=550, help="Max frame lag vs leader to retain a diverse branch")
+    b_race.add_argument("--write", action="store_true", help="Write verified winning span back to BANK")
+    b_race.add_argument("--export-bank", metavar="BANK", help="Export verified winning span and finalist manifest to a fresh bank")
+    b_race.add_argument("--profile", type=Path)
+    b_race.add_argument("--jobs", type=int, default=12)
+    b_sq = bank_sub.add_parser("squeeze", help="Re-chain START..END, hill climbing every row's buttons frame by frame")
+    b_sq.add_argument("bank", help="Written row by row; fork it from the record bank first")
+    b_sq.add_argument("start", type=int)
+    b_sq.add_argument("end", type=int)
+    b_sq.add_argument("--reuse-from", action="append", required=True, metavar="BANK",
+                      help="Starting tapes; the first is the baseline the frames are compared with")
+    b_sq.add_argument("--round-secs", type=float, default=5.0)
+    b_sq.add_argument("--max-rounds", type=int, default=10)
+    b_sq.add_argument("--max-frames", type=int, default=2600, help="Chain longer rows (bosses) without squeezing")
+    b_sq.add_argument("--jobs", type=int, default=28)
     b_imp = bank_sub.add_parser("import", help="Cut a proven stem (NPZ + row report) into a new bank of its route")
     b_imp.add_argument("stem", type=Path, help="Stem path without suffix, e.g. .../v11_tas_f_clean")
     b_imp.add_argument("bank")
@@ -63,6 +101,25 @@ def _build_parser() -> argparse.ArgumentParser:
     b_diff.add_argument("--no-economy", action="store_true", help="Frames only (no emulator)")
     b_status = bank_sub.add_parser("status", help="Ceres-to-ship total (PRKD: against v8 pass 1 and the WR rooms)")
     b_status.add_argument("bank")
+    b_zeni = bank_sub.add_parser("zeni", help="Rank PRKD bank rows vs WR + 14-VOD ShinyZeni spread, stock and VOD clips")
+    b_zeni.add_argument("bank")
+    b_zeni.add_argument("--rows", help="LO-HI (default: every row)")
+    b_zeni.add_argument("--top", type=int, default=25)
+    b_zeni.add_argument("--economy", action="store_true", help="Also read exit E/M/S/PB and flag economy gates")
+    b_hist = bank_sub.add_parser("history", help="Scan historical PRKD banks for faster compatible row tapes")
+    b_hist.add_argument("bank")
+    b_hist.add_argument("--rows", help="LO-HI (default: every row)")
+    b_hist.add_argument("--donors", action="append", default=[], metavar="BANK",
+                        help="Donor banks (repeatable or comma-separated; default: all complete 202-row PRKD banks)")
+    b_hist.add_argument("--exclude-prefix", action="append", default=[], metavar="PREFIX",
+                        help="Skip auto-discovered donor banks whose name starts with PREFIX (repeatable)")
+    b_hist.add_argument("--sync-lag", action="store_true",
+                        help="Also test lag-synced / door-trimmed donor tapes")
+    b_hist.add_argument("--min-gain", type=int, default=1,
+                        help="Minimum frames saved to report as recoverable (default: 1)")
+    b_hist.add_argument("--top", type=int, default=40, help="Max compatible rows to print")
+    b_hist.add_argument("--json-out", type=Path, help="Optional path to write full JSON scan results")
+    b_hist.add_argument("--jobs", type=int, default=4)
     b_check = bank_sub.add_parser("check", help="Replay each row from its entry and compare with the next entry")
     b_check.add_argument("bank")
     b_check.add_argument("--rows", help="LO-HI (default: every row)")
@@ -235,13 +292,49 @@ def _run_bank(args: argparse.Namespace) -> int:
         os.environ.setdefault("RETRO_SM_MAX_JOBS", str(args.jobs))
         offsets = tuple(int(x) for x in args.offsets.split(",") if x.strip())
         banks.chain(banks.bank_dir(args.bank), args.start, args.end, write=args.write, offsets=offsets,
-                    profile=args.profile, max_delay=args.max_delay)
+                    profile=args.profile, max_delay=args.max_delay, window_check=args.window_check,
+                    export_bank=banks.bank_dir(args.export_bank) if args.export_bank else None,
+                    replay_from=banks.bank_dir(args.replay_from) if args.replay_from else None,
+                    reuse_through=args.reuse_through, sync_lag=args.sync_lag,
+                    reuse_from=tuple(banks.bank_dir(src) for src in args.reuse_from))
+    elif args.bank_cmd == "race":
+        os.environ.setdefault("SUPER_METROID_ROLLOUT_JOBS", str(args.jobs))
+        os.environ.setdefault("RETRO_SM_MAX_JOBS", str(args.jobs))
+        splits = tuple(int(x) for x in args.split_rows.split(",") if x.strip())
+        banks.race_window(
+            banks.bank_dir(args.bank), args.start, args.end, profile=args.profile, width=args.width,
+            split_rows=splits, reuse_from=tuple(banks.bank_dir(src) for src in args.reuse_from),
+            reuse_through=args.reuse_through, sync_lag=args.sync_lag, max_slack=args.max_slack,
+            write=args.write, export_bank=banks.bank_dir(args.export_bank) if args.export_bank else None,
+        )
+    elif args.bank_cmd == "squeeze":
+        os.environ.setdefault("SUPER_METROID_ROLLOUT_JOBS", str(args.jobs))
+        os.environ.setdefault("RETRO_SM_MAX_JOBS", str(args.jobs))
+        banks.squeeze_rows(banks.bank_dir(args.bank), args.start, args.end,
+                           reuse_from=tuple(banks.bank_dir(src) for src in args.reuse_from),
+                           round_secs=args.round_secs, max_rounds=args.max_rounds, max_frames=args.max_frames, jobs=args.jobs)
     elif args.bank_cmd == "diff":
         lo, hi = _rows(args.rows)
         banks.diff(banks.bank_dir(args.new), banks.bank_dir(args.old), lo or 1, hi,
                    economy=not args.no_economy, all_rows=args.all)
     elif args.bank_cmd == "status":
         banks.status(banks.bank_dir(args.bank))
+    elif args.bank_cmd == "zeni":
+        lo, hi = _rows(args.rows)
+        banks.zeni_gaps(banks.bank_dir(args.bank), lo or 1, hi, top=args.top, economy=args.economy)
+    elif args.bank_cmd == "history":
+        os.environ.setdefault("SUPER_METROID_ROLLOUT_JOBS", str(args.jobs))
+        os.environ.setdefault("RETRO_SM_MAX_JOBS", str(args.jobs))
+        lo, hi = _rows(args.rows)
+        donor_names = [tok.strip() for item in args.donors for tok in item.split(",") if tok.strip()]
+        donors = tuple(banks.bank_dir(name) for name in donor_names)
+        banks.scan_historical_best(
+            banks.bank_dir(args.bank), lo or 1, hi, donors=donors,
+            sync_lag=args.sync_lag, min_gain=args.min_gain, top=args.top,
+            exclude_prefixes=tuple(args.exclude_prefix),
+            jobs=args.jobs,
+            json_out=args.json_out,
+        )
     elif args.bank_cmd == "check":
         lo, hi = _rows(args.rows)
         return 1 if banks.check(banks.bank_dir(args.bank), lo, hi) else 0

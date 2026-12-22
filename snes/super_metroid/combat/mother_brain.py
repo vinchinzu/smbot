@@ -483,17 +483,6 @@ def play_mother_brain_phase12(session: ControllerSession, *, dodge_lookahead: bo
     )
 
 
-def play_mother_brain_phase12_v8_entry(session: ControllerSession) -> SuperMetroidState:
-    """:func:`play_mother_brain_phase12` after the searched V8 post-G4 entry delay.
-
-    The fight depends on the arrival RNG: from the V8 r328 leave a save/restore
-    sweep of 0..47 idle frames cleared only at 10 and 12 (10 is faster). A
-    changed predecessor needs a new sweep.
-    """
-    hold(session, MB_V8_ENTRY_DELAY, reason="mother_brain_phase12_entry_delay")
-    return play_mother_brain_phase12(session)
-
-
 def play_mother_brain_phase12_v8_fast_entry(session: ControllerSession) -> SuperMetroidState:
     """Same fight, delay searched for the faster V8 Metroid-room line.
 
@@ -1212,11 +1201,11 @@ def play_zeb1_skip(session: ControllerSession) -> SuperMetroidState:
     fast_select_weapon(session, 0, label="mb_z_init")
     if is_morph(session.state.pose) or session.state.pose in CROUCH_POSES:
         stand_fully(session, label="mb_z_stand", attempts=12)
-    # Fast 3-candidate jump-x search handles every entry phase (including offset 13) in one clean pass.
+    # Fast candidate jump-x search handles every entry phase and suit/speed loadout in one pass.
     if session.state.samus_x > 870:
         snap = env.em.get_state()
         best: tuple[int, int, int] | None = None
-        for jx in (952, 942, 936):
+        for jx in (952, 942, 936, 920, 900):
             env.em.set_state(snap)
             probe = race.RolloutSession(env)
             e0 = probe.state.health
@@ -1328,25 +1317,30 @@ def _verify_standing_r_shot(env: object, *, expect_glass: bool, is_super: bool =
     return (hp_no - hp_yes) >= need
 
 
-def play_mb1_standing_r(session: ControllerSession) -> SuperMetroidState:
+def play_mb1_standing_r(session: ControllerSession, *, live_mode: bool = False) -> SuperMetroidState:
     """High-cadence standing-R Glass + MB1 kill (Missiles first, then Supers) -> MB2 drop."""
     env = session.env
     s0 = session.state
     if not (192 <= s0.samus_x <= 204 and s0.samus_y <= 159 and s0.vertical_direction == 0 and s0.facing_left):
         _mb_align_dry_ledge(session, "mb1_start")
-    for _ in range(1800):
+    for _ in range(2400):
         s = _mb_check_alive(session, "mb1")
         hp = _mb_head_hp(env)
-        if hp == 0:
+        gh = _mb_glass_hits(env)
+        glass_broken = bool(_mb_wram7e(env)[0xD820] & 4)
+        if hp == 0 and glass_broken:
             break
         if s.samus_y > 162 or s.samus_x < 189 or s.samus_x > 204:
             _mb_align_dry_ledge(session, "mb1_realign")
             continue
-        gh = _mb_glass_hits(env)
-        glass_up = gh < 6 and hp == 3000
+        if hp == 0 and gh >= 18:
+            # Glass shatter PLM ($84:D2C1) takes ~48 frames after hit 18 to set event 0x0002.
+            hold(session, 1, "R", reason="mb_mb1_wait_glass")
+            continue
+        glass_up = (gh < 6 and hp == 3000) or (hp == 0 and not glass_broken)
         if glass_up and s.missiles > 0:
             want_sel = WEAPON_MISSILES
-        elif s.super_missiles > 0 and hp <= 300 * s.super_missiles:
+        elif s.super_missiles > 0 and (hp <= 300 * s.super_missiles or hp == 0):
             want_sel = WEAPON_SUPERS
         elif s.missiles > 0:
             want_sel = WEAPON_MISSILES
@@ -1376,11 +1370,31 @@ def play_mb1_standing_r(session: ControllerSession) -> SuperMetroidState:
             hold(session, 1, "LEFT", "R", reason="mb_mb1_fl")
             continue
         cd_wram = _mb_u16(_mb_wram7e(env), 0x0CCC)
-        if (
-            cd_wram == 0
-            and (want_sel != WEAPON_SUPERS or not _mb_missile_in_flight(env))
-            and _verify_standing_r_shot(env, expect_glass=glass_up, is_super=(want_sel == WEAPON_SUPERS))
-        ):
+        if live_mode:
+            wram7e = _mb_wram7e(env)
+            path_blocked = False
+            for slot in range(16):
+                base = 0x0F78 + slot * 0x40
+                if _mb_u16(wram7e, base) == 0xD23F:
+                    rx = _mb_u16(wram7e, base + 2)
+                    ry = _mb_u16(wram7e, base + 6)
+                    if 132 <= rx <= int(s.samus_x) + 4 and 80 <= ry <= int(s.samus_y) + 4:
+                        path_blocked = True
+                        break
+            can_shoot = (
+                cd_wram == 0
+                and s.vertical_direction == 0
+                and not _mb_missile_in_flight(env)
+                and not path_blocked
+                and s.invincibility_timer == 0
+            )
+        else:
+            can_shoot = (
+                cd_wram == 0
+                and (want_sel != WEAPON_SUPERS or not _mb_missile_in_flight(env))
+                and _verify_standing_r_shot(env, expect_glass=glass_up, is_super=(want_sel == WEAPON_SUPERS))
+            )
+        if can_shoot:
             hold(session, 1, "R", "X", reason="mb_mb1_fire")
         else:
             hold(session, 1, "R", reason="mb_mb1_wait")
@@ -1550,8 +1564,10 @@ _MB2_KILL_WAITS = (0, 3, 6, 9, 12, 16, 20, 24, 32, 40, 48, 64, 80, 96, 128, 160)
 # Parallel fighting stances (target_x, drop_x) raced during MB2's forced standup
 # so any arrival RNG / entry offset lands a fast cadence and Thinking-aligned kill.
 _MB2_STANCES: tuple[tuple[int, int], ...] = (
-    (198, 200), (202, 204), (206, 206), (209, 210), (212, 214), (215, 216),
-    (218, 220), (221, 222), (224, 224), (227, 226), (212, 208), (218, 214),
+    (198, 200), (200, 202), (202, 204), (204, 206), (206, 206), (208, 208),
+    (209, 210), (210, 212), (212, 214), (214, 214), (215, 216), (216, 218),
+    (218, 220), (220, 220), (221, 222), (222, 224), (224, 224), (226, 226),
+    (227, 226), (212, 208), (218, 214), (216, 210), (220, 214), (214, 208),
 )
 
 
@@ -1606,45 +1622,40 @@ def _mb2_plan_kill(env: object) -> tuple[int, int, tuple[np.ndarray, ...]] | Non
     return best
 
 
-def _mb2_stance_worker(args: tuple[bytes, int, int]) -> tuple[int, int, int, int, int, int, int, list[np.ndarray]] | None:
-    """Run one MB2 wide-shot stance in a worker process; return (total_f, mb2_f, pre_e, dodges, shots, tx, dx, actions)."""
+def _mb2_stance_worker(
+    args: tuple[bytes, int, int, int],
+) -> tuple[int, int, int, int, int, int, int, int, list[np.ndarray]] | None:
+    """Race one stance and dodge duration through the Rainbow kneel."""
     global _MB_TARGET_X
     from super_metroid.dev.common import make_search_env
     from super_metroid.routes.skills.race import RolloutSession
 
-    snap, target_x, drop_x = args
+    from super_metroid.routes.skills.race import RecordingRolloutSession
+
+    snap, target_x, drop_x, dodge_frames = args
     env = make_search_env()
     try:
         env.em.set_state(snap)
         _MB_TARGET_X = target_x
-        actions: list[np.ndarray] = []
-
-        class _Rec(RolloutSession):
-            def step(self, action: np.ndarray, reason: str = "") -> SuperMetroidState:
-                actions.append(np.asarray(action, dtype=np.int8).copy())
-                return super().step(action, reason)
-
-        rec = _Rec(env)
+        rec = RecordingRolloutSession(env)
         if drop_x != 214:
             for _ in range(45):
                 if abs(rec.state.samus_x - drop_x) <= 2:
                     break
                 hold(rec, 1, "RIGHT" if rec.state.samus_x < drop_x else "LEFT", "X", reason="mb_mb2_stance")
-        mb2_f, pre_e, dodges, shots = play_mb2_adaptive(rec, wide_shots=True, race_stances=False)
-        return (rec.frame, mb2_f, pre_e, dodges, shots, target_x, drop_x, actions)
+        mb2_f, pre_e, dodges, shots = play_mb2_adaptive(
+            rec, wide_shots=True, race_stances=False, dodge_frames=dodge_frames,
+        )
+        return (rec.frame, mb2_f, pre_e, dodges, shots, target_x, drop_x, dodge_frames, rec.actions)
     except Exception:
         return None
     finally:
         env.close()
 
 
-def play_mb2_wide(session: ControllerSession) -> tuple[int, int, int, int]:
-    """:func:`play_mb2_adaptive` that fires facing either way and from the air (turn/step/hop/wait shots)."""
-    return play_mb2_adaptive(session, wide_shots=True)
-
-
 def play_mb2_adaptive(
     session: ControllerSession, *, wide_shots: bool = False, race_stances: bool = True,
+    dodge_frames: int = _MB2_DODGE_COMMIT,
 ) -> tuple[int, int, int, int]:
     """High-cadence adaptive MB2 (works with Plasma or Spazer, Space Jump or Hi-Jump) -> Rainbow Kneel."""
     from super_metroid.dev.common import make_search_env
@@ -1655,17 +1666,22 @@ def play_mb2_adaptive(
     if wide_shots and race_stances and not mp.current_process().daemon:
         n_jobs = int(os.environ.get("SUPER_METROID_ROLLOUT_JOBS", os.environ.get("RETRO_SM_MAX_JOBS", "12")))
         if n_jobs >= 2:
-            with mp.get_context("spawn").Pool(min(n_jobs, len(_MB2_STANCES))) as pool:
+            # A longer safe dodge can clear the projectile in one move.
+            # Measure through the kneel so a late Rainbow also counts.
+            jobs = [(mb2_entry_snap, tx, dx, dodge_frames) for tx, dx in _MB2_STANCES]
+            jobs.extend((mb2_entry_snap, 212, 214, duration) for duration in (6, 8, 9))
+            jobs.extend((mb2_entry_snap, tx, dx, 8) for tx, dx in ((216, 218), (218, 214)))
+            with mp.get_context("spawn").Pool(min(n_jobs, len(jobs))) as pool:
                 candidates = [
-                    r for r in pool.map(_mb2_stance_worker, [(mb2_entry_snap, tx, dx) for tx, dx in _MB2_STANCES])
+                    r for r in pool.map(_mb2_stance_worker, jobs)
                     if r is not None
                 ]
             if candidates:
                 best_r = min(candidates, key=lambda r: r[0])
-                tot_f, mb2_f, pre_e, dodges, shots, tx, dx, actions = best_r
+                tot_f, mb2_f, pre_e, dodges, shots, tx, dx, duration, actions = best_r
                 print(
-                    f"[mb2_race] {len(candidates)}/{len(_MB2_STANCES)} stances cleared; "
-                    f"winner tx={tx} dx={dx} mb2={mb2_f}f total={tot_f}f preE={pre_e} dodges={dodges} shots={shots}",
+                    f"[mb2_race] {len(candidates)}/{len(jobs)} trials cleared; "
+                    f"winner tx={tx} dx={dx} dodge={duration}f mb2={mb2_f}f total={tot_f}f preE={pre_e} dodges={dodges} shots={shots}",
                     flush=True,
                 )
                 live_env.em.set_state(mb2_entry_snap)
@@ -1830,7 +1846,7 @@ def play_mb2_adaptive(
                             break
                     if best is not None and best[0][0] < base_loss:
                         dodges += 1
-                        commit = 2 if charge >= 55 else (_MB2_DODGE_COMMIT if best[0][0] == 0 else 2)
+                        commit = 2 if charge >= 55 else (dodge_frames if best[0][0] == 0 else 2)
                         for act in _MB2_DODGE_ACTS[best[1]][:commit]:
                             _step_buf(act)
                         check_cd = 0
@@ -1881,7 +1897,7 @@ def play_mb2_adaptive(
                         if loss == 0:
                             break
                     if best_post is not None and best_post[0][0] < base_loss:
-                        for btns in _MB2_DODGE_SPECS[best_post[1]][:_MB2_DODGE_COMMIT]:
+                        for btns in _MB2_DODGE_SPECS[best_post[1]][:dodge_frames]:
                             hold(session, 1, *btns, reason="mb_post_dodge")
                         continue
             if wide_shots and projs:

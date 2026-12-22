@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping, Sequence
 
 from super_metroid.paths import GAME_DIR, RECORDINGS_DIR
-from super_metroid.routes.kpdr import room_ids as rid
+from super_metroid.routes.rooms import room_ids as rid
 from super_metroid.tas.stages import STAGE_CATALOG, export_room_body_spec
 
 # ---------------------------------------------------------------------------

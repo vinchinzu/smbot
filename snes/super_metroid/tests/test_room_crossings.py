@@ -71,7 +71,7 @@ def test_room_crossings_registry_and_unknown_room_error() -> None:
         play_room_crossing(sess, ROOM_CATERPILLAR)  # type: ignore[arg-type]
 
 
-@pytest.mark.parametrize("profile_name", ["prkd_v5.json"])
+@pytest.mark.parametrize("profile_name", ["prkd_v5.json", "prkd_v11.json", "v11_mainline.json"])
 def test_prkd_profile_skill_targets_resolve(profile_name: str) -> None:
     from super_metroid.splice.route_policy import SKILL_REGISTRY
 
@@ -87,3 +87,28 @@ def test_prkd_profile_skill_targets_resolve(profile_name: str) -> None:
             assert callable(getattr(mod, func_name)), f"broken target {target} in {profile_name}"
         else:
             assert target in SKILL_REGISTRY, f"unknown skill_id {target} in {profile_name}"
+
+
+def test_room_catalog_selects_by_constraints_and_legacy_kpdr_redirect() -> None:
+    from super_metroid.routes.rooms import CrossingVariant, describe_room, load_room_catalog, select_crossings
+
+    cat = load_room_catalog()
+    assert len(cat) >= 200
+    assert (0xB4AD, 0xB4E5) in cat
+    assert "0xB4AD" in describe_room(0xB4AD)
+
+    v_fast = CrossingVariant(0xB4AD, 0xB4E5, "a:fast", requires_items=0x0000, min_pbs=1, tags=("fast",), priority=20)
+    v_sj = CrossingVariant(0xB4AD, 0xB4E5, "a:sj", requires_items=0x0200, tags=("space_jump",), priority=10)
+    custom = {(0xB4AD, 0xB4E5): (v_fast, v_sj)}
+
+    no_sj = _state(room_id=0xB4AD, health=99, equipped_items=0x0000, power_bombs=1)
+    assert [v.target for v in select_crossings(no_sj, 0xB4E5, catalog=custom)] == ["a:fast"]
+
+    with_sj_no_pb = _state(room_id=0xB4AD, health=99, equipped_items=0x0200, power_bombs=0)
+    assert [v.target for v in select_crossings(with_sj_no_pb, 0xB4E5, catalog=custom)] == ["a:sj"]
+
+    # Legacy routes.kpdr.<area> imports still resolve to routes.rooms.<area>.
+    import super_metroid.routes.kpdr  # noqa: F401
+    legacy_mod = importlib.import_module("super_metroid.routes.kpdr.norfair.prkd_gauntlet")
+    canon_mod = importlib.import_module("super_metroid.routes.rooms.norfair.prkd_gauntlet")
+    assert legacy_mod is canon_mod

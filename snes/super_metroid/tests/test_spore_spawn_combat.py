@@ -214,7 +214,7 @@ def test_floor_bounce_requires_spore_room_and_full_hp() -> None:
 
 def test_floor_bounce_reports_defeat_when_hp_hits_zero() -> None:
     from super_metroid.combat.spore_spawn import play_spore_spawn_floor_bounce
-    from super_metroid.routes.kpdr.brinstar.spore_spawn import SporeSpawnEvidence
+    from super_metroid.routes.rooms.brinstar.spore_spawn import SporeSpawnEvidence
 
     session = _Session(
         _state(samus_x=100, samus_y=720, enemy0_spritemap=0xEF3D),
@@ -292,7 +292,7 @@ def test_rom_rollout_finishes_kill_and_exit_to_super_room(
     from super_metroid.dev.common import boot_from_state, make_dev_env
     from super_metroid.paths import INTEGRATION_DIR
     from super_metroid.ram import parse_env_state
-    from super_metroid.routes.kpdr.brinstar.spore_spawn import (
+    from super_metroid.routes.rooms.brinstar.spore_spawn import (
         play_clean_spore_spawn_leave,
     )
 

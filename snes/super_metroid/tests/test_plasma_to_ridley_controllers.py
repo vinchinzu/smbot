@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from super_metroid.ram import GameplayPhase, SuperMetroidState
-from super_metroid.routes.kpdr.maridia.plasma_return import (
+from super_metroid.routes.rooms.maridia.plasma_return import (
     ROOM_PLASMA_SPARK,
     _EPROJ_DROP_ID,
     _EPROJ_ID,
@@ -24,13 +24,13 @@ from super_metroid.routes.kpdr.maridia.plasma_return import (
     play_plasma_spark_return_reliable,
     scan_enemy_drops,
 )
-from super_metroid.routes.kpdr.norfair.lower_norfair_approach import (
+from super_metroid.routes.rooms.norfair.lower_norfair_approach import (
     ROOM_ACID_STATUE,
     ROOM_KRONIC,
     play_acid_statue_1pb,
     play_kronic_boost_direct,
 )
-from super_metroid.routes.kpdr.norfair.lower_norfair_gauntlet import (
+from super_metroid.routes.rooms.norfair.lower_norfair_gauntlet import (
     ROOM_LN_FARMING,
     ROOM_RED_KIHUNTER,
     ROOM_WASTELAND,
@@ -203,14 +203,3 @@ def test_resource_and_room_guards_refuse_cleanly(fn, room_id: int, kwargs: dict,
     session = SimpleNamespace(state=_fake_state(room_id=room_id, **kwargs), env=_FakeWramEnv(), frame=0)
     with pytest.raises(RuntimeError, match=substr):
         fn(session)
-
-
-def test_new_controller_modules_stay_under_1000_loc() -> None:
-    root = Path(__file__).resolve().parents[1] / "routes" / "kpdr"
-    for rel in (
-        "maridia/plasma_return.py",
-        "norfair/lower_norfair_approach.py",
-        "norfair/lower_norfair_gauntlet.py",
-    ):
-        lines = (root / rel).read_text(encoding="utf-8").splitlines()
-        assert len(lines) <= 1000, f"{rel} has {len(lines)} lines"

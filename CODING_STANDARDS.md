@@ -33,9 +33,9 @@ Three interfaces, not today’s filenames:
 2. Play two **Skills** or **input tapes** through the **Composer**.
 3. Compare RAM (and video only when a human is watching).
 
-**Gut** may fold a fat loader until it is under ~2000 LOC. **Gut** does not
-remove the interface or mint a replacement CLI. **Speed** (button-press / RTA)
-goes through this loop only.
+**Gut** may fold and prune a fat loader to keep it single-purpose. **Gut** does
+not remove the interface or mint a replacement CLI. **Speed** (button-press /
+RTA) goes through this loop only.
 
 **Tape** trees (`human_tape`, `tas`, Harvest CrossMap movies) are *inputs*.
 Delete a tape file once the **Skill** exists. Keep the player.
@@ -58,10 +58,17 @@ Git is the restore path. Prefer a missing file over a second copy.
 
 ## Size
 
-Soft max **~2000 LOC** per source file. Crossing 2k means merge into the
-**Composer** (or the module that already owns that **Skill**) or delete.
-A sibling extract to beat the bar (`foo_2.py`, a 13-file mixin) is a
-violation even when every file is under 2k.
+No hard line-count cap. Judge a file by **cohesion and single ownership**, not
+by a LOC ceiling:
+
+- **Keep it whole** when a file owns one cohesive **Skill**, boss policy, or
+  domain (even past 2k LOC). Never golf code, strip clarity, drop working
+  behavior, or extract a fake sibling (`foo_2.py`, a 13-file mixin) just to
+  beat a line count.
+- **Prune or merge** when growth comes from dead variants, copy-pasted loops,
+  or a second responsibility creeping in—delete unused code, fold shared
+  mechanics into the **Composer** (or the module that owns that **Skill**), or
+  split only along a real domain seam with its own interface and tests.
 
 ROM eval for the **Skill** still passes after the fold. A Gut sitting does not
 add a package, a new tick, or a probe CLI.
@@ -70,8 +77,9 @@ add a package, a new tick, or a probe CLI.
 
 - **Campaign:** one package (`routes/kpdr/`, `harvest/tasks/`, `combat`).
 - **Agent:** one source file, or one named cluster.
-- **Done:** that file is gone or lives in the owner under ~2000 LOC; no new
-  sibling; no second **Composer**; ROM eval for the touched **Skill** passes.
+- **Done:** dead code is deleted and live code has one clear owner (no mixed
+  responsibilities, no fake sibling, no second **Composer**); ROM eval for the
+  touched **Skill** passes.
 - **Non-claims:** did not edit `STATUS.md`; did not change the living **Tip**
   / rung; did not overwrite a published recording on a red run.
 

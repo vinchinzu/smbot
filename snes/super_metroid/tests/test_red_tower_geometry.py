@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from super_metroid.routes.kpdr.red_tower.bat_to_red import (
+from super_metroid.routes.rooms.red_tower.bat_to_red import (
     _in_water,
     _is_crouch,
     _is_knockback,
@@ -13,9 +13,9 @@ from super_metroid.routes.kpdr.red_tower.bat_to_red import (
     _traverse_buttons,
     _water_direction,
 )
-from super_metroid.routes.kpdr.red_tower.below_to_bat import _on_bat_right_sill
-from super_metroid.routes.kpdr.red_tower.caterpillar_to_alpha_pb import _entry_shelf_dir
-from super_metroid.routes.kpdr.red_tower.geometry import (
+from super_metroid.routes.rooms.red_tower.below_to_bat import _on_bat_right_sill
+from super_metroid.routes.rooms.red_tower.caterpillar_to_alpha_pb import _entry_shelf_dir
+from super_metroid.routes.rooms.red_tower.geometry import (
     BAT_SILL_X_MAX,
     BAT_SILL_X_MIN,
     BAT_SILL_Y_MAX,
@@ -25,8 +25,8 @@ from super_metroid.routes.kpdr.red_tower.geometry import (
     BAT_TO_RED_JUMP_HOLD,
     BAT_TO_RED_RUNUP,
 )
-from super_metroid.routes.kpdr.red_tower.hellway_to_caterpillar import _in_right_door_band
-from super_metroid.routes.kpdr.rooms import ROOM_BAT
+from super_metroid.routes.rooms.red_tower.hellway_to_caterpillar import _in_right_door_band
+from super_metroid.routes.rooms.rooms import ROOM_BAT
 
 
 def _state(**kwargs: object) -> SimpleNamespace:

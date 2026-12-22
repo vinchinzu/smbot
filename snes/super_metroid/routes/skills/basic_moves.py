@@ -221,17 +221,20 @@ def dismiss_item_box(
     session: ControllerSession,
     *,
     buttons: tuple[str, ...] = ("A",),
+    suit_buttons: tuple[str, ...] = (),
     label: str = "item_box",
     timeout: int = 720,
 ) -> int:
     """Close any item message box on the exact first accepted frame.
 
     Works for every pickup (Energy Tanks, Missiles, Supers, Power Bombs, Boots,
-    Beams, and Suits). During the message box inner loop, ``$05B6`` (gameplay
-    frame counter) is frozen; holding ``buttons`` (often the next movement
-    direction such as ``("RIGHT", "B")``) dismisses the box on the first
-    accepted frame (~399f) and begins moving immediately. If a suit animation
-    follows (``$0A42 != 0xE695``), waits until normal control returns.
+    Beams, and Suits). During the message box inner loop ($85:8490, 360f),
+    ``$05B6`` (gameplay frame counter) is frozen; after the loop, ``$85:84AA``
+    checks raw JOY1 (``$4218/$4219``), so holding ``buttons`` (often the next
+    movement direction such as ``("RIGHT", "B")``) dismisses the box on the
+    exact first accepted frame (~399f) and begins moving immediately. If a suit
+    animation follows (``$0A42 != 0xE695``), waits until normal control returns,
+    optionally holding ``suit_buttons`` so Samus exits already facing the door.
     """
     env = getattr(session, "env", None)
     if env is None:
@@ -248,7 +251,7 @@ def dismiss_item_box(
     suit_start = session.frame
     if read_wram_u16(env, _STATE_HANDLER) != _HANDLER_NORMAL:
         for _ in range(360):
-            hold(session, 1, reason=f"{label}_suit")
+            hold(session, 1, *suit_buttons, reason=f"{label}_suit")
             if read_wram_u16(env, _STATE_HANDLER) == _HANDLER_NORMAL:
                 break
         else:

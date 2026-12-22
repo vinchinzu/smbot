@@ -14,7 +14,7 @@ from super_metroid.progression.stages.spore import (
 )
 from super_metroid.progression.types import ProgressCondition, ProgressionMilestone, RoomNode
 from super_metroid.ram import BOMBS_MASK, MORPH_BALL_MASK
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BAT,
     ROOM_BELOW_SPAZER,
     ROOM_EAST_TUNNEL,

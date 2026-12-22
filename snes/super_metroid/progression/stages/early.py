@@ -10,7 +10,7 @@ from super_metroid.progression.stages.morph import (
 )
 from super_metroid.progression.types import DoorEdge, ProgressCondition, ProgressionMilestone, RoomNode
 from super_metroid.ram import BOMBS_MASK, MORPH_BALL_MASK
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BLUE_BRINSTAR_ELEVATOR,
     ROOM_BLUE_BRINSTAR_ETANK,
     ROOM_BOMB_TORIZO,

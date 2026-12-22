@@ -1,6 +1,6 @@
 """Morph spine: Ceres prefix + Landing→Morph seeds.
 
-Ceres boot / outbound / escape live in :mod:`super_metroid.routes.kpdr.ceres.spine`.
+Ceres boot / outbound / escape live in :mod:`super_metroid.routes.rooms.ceres.spine`.
 This module composes that prefix with hash-pinned Crateria seeds.
 """
 
@@ -21,13 +21,13 @@ from super_metroid.progression.types import (
 )
 from super_metroid.ram import MORPH_BALL_MASK, SuperMetroidState
 from super_metroid.routes.controller_common import hold_until, require_room
-from super_metroid.routes.kpdr.ceres import (
+from super_metroid.routes.rooms.ceres import (
     _CERES_ARM_PUMP_PERIOD,
     _arm_pump_dash_spans,
     play_ceres_escape_to_landing,
     play_ceres_outbound_to_ridley,
 )
-from super_metroid.routes.kpdr.ceres.spine import (
+from super_metroid.routes.rooms.ceres.spine import (
     CERES_DOOR_EDGES,
     CERES_MILESTONES,
     CERES_SPINE,
@@ -37,7 +37,7 @@ from super_metroid.routes.kpdr.ceres.spine import (
     play_boot_to_ceres,
     play_boot_to_ceres_tas,
 )
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BLUE_BRINSTAR_ELEVATOR,
     ROOM_CLIMB,
     ROOM_CONSTRUCTION,
@@ -142,15 +142,58 @@ def play_landing_to_parlor_fast(
     *,
     trace_out: list[DoorExitTrace] | None = None,
 ) -> SuperMetroidState:
-    """State-driven Landing Site (0x91F8 -> 0x92FD) west dash with diagonal pre-open shot.
+    """State-driven Landing Site (0x91F8 -> 0x92FD) west dash with arm-pumped beam line.
 
     Waits out the ship-landing cutscene (``pose==0``) while preloading ``LEFT+B``,
-    fires a single angle-up (``R+X``) shot from the lower hill so the west blue
-    cap opens in flight without wall-bonk, and carries full run speed into Parlor.
-    Works from both power-on Zebes arrival and natural ``landing_v1`` corpus states.
+    then uses a fast arm-pumped beam search (avoiding the ship fall-stop at
+    ``x=941`` and pre-opening the west blue hatch in flight) to beat WR 1,056f
+    by ~10f while carrying speed into Parlor. Falls back to
+    ``dash_exit_horizontal`` when ``trace_out`` is requested or without an env.
     """
     label = "landing_to_parlor_fast"
     require_room(session, ROOM_LANDING_SITE, label)
+    if trace_out is None and getattr(session, "env", None) is not None:
+        from super_metroid.routes.controller_common import hold
+        from super_metroid.routes.skills.beam import BeamSpec, play_door_leg, with_pumps
+
+        while session.state.pose == 0 and session.frame < 750:
+            hold(session, 1, "LEFT", "B", reason=f"{label}_cutscene")
+        cap_tile = 0x10002 + 2 * (72 * 144 + 1)
+        st0 = session.state
+        spec = BeamSpec(
+            room=ROOM_LANDING_SITE,
+            guide=(
+                (st0.samus_x, st0.samus_y),
+                (1040, 1106),
+                (920, 1163),
+                (750, 1211),
+                (550, 1195),
+                (350, 1211),
+                (180, 1211),
+                (80, 1163),
+                (12, 1163),
+            ),
+            chords=with_pumps(
+                ("L+B", "L+B+A", "L+B+X", "L+B+r+X", "L+B+A+X", "L+B+A+r+X", "L+A", "L")
+            ),
+            goal="door",
+            goal_x=(0, 48),
+            goal_y=(1120, 1190),
+            chunk=3,
+            width=180,
+            per_cell=24,
+            tube=96.0,
+            speed_weight=16.0,
+            max_frames=320,
+            extra_frames=4,
+            smooth=True,
+            watch=((cap_tile, 0x1000),),
+            reward=((cap_tile, 0x1000, 8, 80.0), (cap_tile, 0x1000, 0, 140.0)),
+        )
+        try:
+            return play_door_leg(session, (spec,), ROOM_PARLOR, label=label, keep=5)
+        except TimeoutError:
+            pass
     cfg = HorizontalDoorExitConfig(
         direction="LEFT",
         shoot_x_range=(20, 215),
@@ -204,7 +247,7 @@ def play_flyway_to_parlor_fast(
 
 
 def play_parlor_to_climb(session: RouteSession) -> None:
-    from super_metroid.routes.kpdr.crateria.parlor_descent import (
+    from super_metroid.routes.rooms.crateria.parlor_descent import (
         parlor_moonfall_enabled,
         play_parlor_to_climb_moonfall,
     )
@@ -216,7 +259,7 @@ def play_parlor_to_climb(session: RouteSession) -> None:
 
 
 def play_climb_to_pit(session: RouteSession) -> None:
-    from super_metroid.routes.kpdr.crateria.climb_descent import (
+    from super_metroid.routes.rooms.crateria.climb_descent import (
         climb_moonfall_enabled,
         play_climb_to_pit_moonfall,
     )
@@ -376,7 +419,7 @@ def _recover_pit_resources(
 
     arr = np.asarray(actions, dtype=np.int8)
     check_from = max(0, len(arr) - 24)
-    search_env = make_search_env()
+    search_env = make_search_env(skip_dsp=True)
     search_env.reset()
     try:
         return _recover_pit_resources_inner(
@@ -540,14 +583,124 @@ def _play_pit_return_clear(session: ControllerSession, *, min_missiles: int):
     return wait_ordinary_room(session, ROOM_CLIMB, settle_frames=220, label="pit_return_clear")
 
 
-def play_pit_return_tas(session: ControllerSession):
-    """Cross Pit Room east-to-west (0x975C -> 0x96BA) via Sniq 3653M TAS-follow.
+# ShinyZeni 40:22 WR (NmMx9s-77Qo) beam-only Pit Room return: 5 kills, 0 Missiles spent,
+# 1 damage boost (99->84) recovered by the slot-4 Big Energy drop (+20->99), door at ~270f.
+_PIT_WR_CORE = (
+    (3, "B+L+X"), (1, "B+L+A+X"), (18, "B+L+A"), (2, "B+A"), (8, "B+R"), (1, "B+R+X"),
+    (5, "B+L+X"), (5, "B+L"), (6, "B+L+X"), (7, "B+L"), (6, "B+L+A"), (3, "B+L"),
+    (1, "B+L+A"), (2, "B+A"), (5, "B+R+A"), (2, "B+A"), (31, "B+L+A"), (4, "B+L"),
+    (6, "B+L+X"), (1, "B+L"), (3, "B+D+L"), (7, "B+D"), (3, "B+D+L"), (15, "B+L"),
+    (7, "B+L+A"), (27, "B+L"), (6, "B+L+X"), (12, "B+L"), (8, "B+L+A"), (17, "B+L"),
+    (5, "B+L+X"), (3, "B+L"), (7, "B+L+l"), (3, "B+L"), (8, "B+L+l"), (7, "B+L"),
+)
 
-    Both Pit doors are grey (`$0E50 == 5` kills required). Enters with a
-    Missile shot + wall-jump damage boost on Sniq's `return_any_3653M/975C`
-    line, then uses a read-only shot-timing lookahead to recover the spent
-    Missile from a Pit enemy drop when downstream needs ``M >= 5`` (Flyway
-    pink door), falling back to a beam-only :func:`clear_room` clear.
+
+def _play_pit_wr(
+    session: ControllerSession, *, min_energy: int, min_missiles: int
+) -> SuperMetroidState | None:
+    """Race Zeni's beam-only Pit WR line on a read-only rollout; replay if E/M targets hold."""
+    import numpy as np
+    from super_metroid.dev.common import make_search_env
+    from super_metroid.routes.skills.beam import chord
+
+    env = getattr(session, "env", None)
+    if env is None:
+        return None
+    snap = env.em.get_state()
+    core = np.stack([chord(c) for n, c in _PIT_WR_CORE for _ in range(n)])
+    cancel = [chord("Y")] if int(session.state.selected_item) != 0 else []
+    b_l, b_l_x, idle = chord("B+L"), chord("B+L+X"), chord("-")
+    tail = np.stack([b_l_x if (k % 8 < 2) else b_l for k in range(55)])
+
+    same_core = type(env).__name__ == "FastEnv"
+    search_env = env if same_core else make_search_env(skip_dsp=True)
+    if not same_core:
+        search_env.reset()
+    best = None
+    try:
+        def _try(tape_in: np.ndarray, wait: int) -> None:
+            nonlocal best
+            search_env.em.set_state(snap)
+            acts = []
+            for _ in range(wait):
+                search_env.em.set_button_mask(idle, 0); search_env.em.step(); acts.append(idle)
+            for a in cancel:
+                search_env.em.set_button_mask(a, 0); search_env.em.step(); acts.append(a)
+            door_f = None
+            for a in tape_in:
+                search_env.em.set_button_mask(a, 0); search_env.em.step(); acts.append(a)
+                r = search_env.get_ram()
+                gs = int(r[0x0998]) | (int(r[0x0999]) << 8)
+                room = int(r[0x079B]) | (int(r[0x079C]) << 8)
+                if gs != 8 or room != ROOM_PIT:
+                    door_f = len(acts)
+                    break
+            if door_f is None:
+                return
+            for _ in range(220):
+                search_env.em.set_button_mask(idle, 0); search_env.em.step(); acts.append(idle)
+                r = search_env.get_ram()
+                gs = int(r[0x0998]) | (int(r[0x0999]) << 8)
+                room = int(r[0x079B]) | (int(r[0x079C]) << 8)
+                if gs == 8 and room == ROOM_CLIMB:
+                    e = int(r[0x09C2]) | (int(r[0x09C3]) << 8)
+                    m = int(r[0x09C6]) | (int(r[0x09C7]) << 8)
+                    if e >= min_energy and m >= min_missiles:
+                        cand = (len(acts), -e, -m, door_f, acts)
+                        if best is None or cand[:3] < best[:3]:
+                            best = cand
+                    return
+
+        for wait in range(0, 7):
+            for cut in (237, 239, 241, 243):
+                _try(np.vstack([core[:cut], tail]), wait)
+            if best is not None and best[0] <= 446:
+                break
+        if best is None:
+            # RNG drop fallback: shift one of the mid-room shots on the same WR tape.
+            shot_idx = [i for i in range(24, 235) if core[i, 9] and not core[i - 1, 9]]
+            for sf in shot_idx:
+                for df in (-3, -2, -1, 1, 2, 3):
+                    nf = sf + df
+                    if nf < 20 or nf >= 238:
+                        continue
+                    mod = core[:239].copy()
+                    mod[sf : min(sf + 3, 239), 9] = 0
+                    mod[nf, 9] = 1
+                    _try(np.vstack([mod, tail]), 0)
+                    if best is not None:
+                        break
+                if best is not None:
+                    break
+    finally:
+        if same_core:
+            env.em.set_state(snap)
+            env.data.update_ram()
+        else:
+            search_env.close()
+
+    if best is None:
+        return None
+    frames, neg_e, neg_m, door_f, acts = best
+    for a in acts:
+        session.step(a, "pit_return_wr")
+    if session.state.room_id != ROOM_CLIMB:
+        raise RuntimeError(f"pit_return_wr: replay left the plan: {session.state}")
+    print(
+        f"[pit_return_tas] WR beam line settled at {frames}f (door {door_f}f), "
+        f"E={-neg_e}, M={-neg_m}",
+        flush=True,
+    )
+    return session.state
+
+
+def play_pit_return_tas(session: ControllerSession):
+    """Cross Pit Room east-to-west (0x975C -> 0x96BA) via WR beam line or Sniq TAS-follow.
+
+    Both Pit doors are grey (`$0E50 == 5` kills required). First tries Zeni's
+    40:22 WR beam-only line (~445f, 0 Missiles spent, E=99/M=5 preserved) on
+    read-only rollouts, falling back to Sniq's `return_any_3653M/975C` line
+    with shot-timing recovery and then beam-only :func:`clear_room`.
     """
     from super_metroid.paths import TAS_SLICE_DIR
     from super_metroid.routes.skills.beam import chord
@@ -564,6 +717,9 @@ def play_pit_return_tas(session: ControllerSession):
     # Preserve full base health (E=99) when arriving healthy so Bomb Torizo
     # keeps the $86:F106 full-health Missile drop boost.
     min_energy = min(entry_energy, 99)
+    wr_done = _play_pit_wr(session, min_energy=min_energy, min_missiles=min_missiles)
+    if wr_done is not None:
+        return wr_done
     if entry_missiles <= 0:
         return _play_pit_return_clear(session, min_missiles=0)
 

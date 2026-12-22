@@ -20,7 +20,7 @@ from super_metroid.routes.controller_common import (
     unmorph,
     wait_ordinary_room,
 )
-from super_metroid.routes.kpdr.rooms import ROOM_RED_TOWER
+from super_metroid.routes.rooms.rooms import ROOM_RED_TOWER
 from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg, with_pumps
 

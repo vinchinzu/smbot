@@ -66,7 +66,7 @@
       "from_room": "0x97B5",
       "to_room": "0x9E9F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_elevator_to_morph",
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_elevator_to_morph",
       "enabled": true
     },
     {
@@ -286,7 +286,7 @@
       "from_room": "0x9969",
       "to_room": "0x9938",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.early_brinstar:play_lower_mushrooms_to_elevator",
+      "target": "super_metroid.routes.rooms.brinstar.early_brinstar:play_lower_mushrooms_to_elevator",
       "enabled": true
     },
     {
@@ -297,7 +297,7 @@
       "from_room": "0x9938",
       "to_room": "0x9AD9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.early_brinstar:play_green_elevator_to_main_shaft",
+      "target": "super_metroid.routes.rooms.brinstar.early_brinstar:play_green_elevator_to_main_shaft",
       "enabled": true
     },
     {
@@ -418,7 +418,7 @@
       "from_room": "0xA3DD",
       "to_room": "0xA408",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.below_spazer_west:play_prkd_skree_to_below_spazer",
+      "target": "super_metroid.routes.rooms.red_tower.below_spazer_west:play_prkd_skree_to_below_spazer",
       "enabled": true
     },
     {
@@ -440,7 +440,7 @@
       "from_room": "0xCF54",
       "to_room": "0xCEFB",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.red_stack:play_west_to_glass",
+      "target": "super_metroid.routes.rooms.red_tower.red_stack:play_west_to_glass",
       "enabled": true
     },
     {
@@ -462,7 +462,7 @@
       "from_room": "0xCF80",
       "to_room": "0xA6A1",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.red_stack:play_east_to_warehouse",
+      "target": "super_metroid.routes.rooms.red_tower.red_stack:play_east_to_warehouse",
       "enabled": true
     },
     {

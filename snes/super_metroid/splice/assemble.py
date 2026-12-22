@@ -222,18 +222,18 @@ def _chain_controller(env: Any, row: Mapping[str, Any]) -> tuple[Any, int] | Non
     room, to_room, controller = int(row["room"], 16), row.get("to_room"), row.get("controller_id")
     owners = {
         (0x9804, "0x9879", False): ("super_metroid.combat.bomb_torizo", "play_clean_bomb_torizo_leave"),
-        (0x9D19, "0x9D9C", False): ("super_metroid.routes.kpdr.brinstar.big_pink", "play_clean_big_pink_leave"),
-        (0x9DC7, "0x9B5B", False): ("super_metroid.routes.kpdr.brinstar.spore_spawn", "play_clean_spore_spawn_leave"),
-        (0xA447, "0xA408", False): ("super_metroid.routes.kpdr.spazer.collect", "play_spazer_return_to_below"),
+        (0x9D19, "0x9D9C", False): ("super_metroid.routes.rooms.brinstar.big_pink", "play_clean_big_pink_leave"),
+        (0x9DC7, "0x9B5B", False): ("super_metroid.routes.rooms.brinstar.spore_spawn", "play_clean_spore_spawn_leave"),
+        (0xA447, "0xA408", False): ("super_metroid.routes.rooms.spazer.collect", "play_spazer_return_to_below"),
         (0xA59F, "0xA6E2", False): ("super_metroid.combat.kraid", "play_kraid_adaptive_kill"),
         (0xA6E2, None, True): ("super_metroid.combat.kraid", "play_varia_collect"),
-        (0xA6E2, "0xA59F", False): ("super_metroid.routes.kpdr.kraid.varia_return", "play_varia_to_kraid"),
-        (0xA59F, "0xA56B", False): ("super_metroid.routes.kpdr.kraid.varia_return", "play_kraid_to_eye_return"),
+        (0xA6E2, "0xA59F", False): ("super_metroid.routes.rooms.kraid.varia_return", "play_varia_to_kraid"),
+        (0xA59F, "0xA56B", False): ("super_metroid.routes.rooms.kraid.varia_return", "play_kraid_to_eye_return"),
         (0xDA60, "0xD9AA", False): ("super_metroid.combat.draygon", "play_clean_draygon_leave"),
     }
     by_id = {
-        "moat_cross": ("super_metroid.routes.kpdr.wrecked_ship.moat", "play_moat_cross"),
-        "west_ocean_to_ws": ("super_metroid.routes.kpdr.wrecked_ship.west_ocean", "play_west_ocean_over_ocean_spark"),
+        "moat_cross": ("super_metroid.routes.rooms.wrecked_ship.moat", "play_moat_cross"),
+        "west_ocean_to_ws": ("super_metroid.routes.rooms.wrecked_ship.west_ocean", "play_west_ocean_over_ocean_spark"),
     }
     spec = owners.get((room, to_room, bool(row.get("continuation")))) or by_id.get(controller or "")
     if spec is None:

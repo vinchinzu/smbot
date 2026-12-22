@@ -5,7 +5,7 @@ from __future__ import annotations
 from super_metroid.progression.graph import RoomProgressionGraph
 from super_metroid.progression.types import RoomNode
 from super_metroid.routes.kpdr.early_spine import MORPH_DOOR_EDGES, MORPH_MILESTONES
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BLUE_BRINSTAR_ELEVATOR,
     ROOM_CERES_ELEVATOR,
     ROOM_CERES_FALLING,

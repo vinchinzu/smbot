@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from super_metroid.routes import controller_common
-from super_metroid.routes.kpdr.wrecked_ship import gravity_run
+from super_metroid.routes.rooms.wrecked_ship import gravity_run
 from super_metroid.routes.skills import beam
 from super_metroid.routes.skills.beam import BeamSpec, ClearSpec
 
@@ -134,7 +134,21 @@ def test_item_box_waits_for_the_box_then_the_suit(monkeypatch) -> None:
     monkeypatch.setattr(controller_common, "hold", hold)
     closed = controller_common.wait_item_box(session, label="t")
     assert closed == 2 and session.frame == 3
-    assert pressed == [("A",), (), ()]
+    assert pressed == [("A",), ("A",), ()]
+
+    handler2 = iter([0xE695, 0xE713, 0xE713, 0xE695])
+    pressed2: list[tuple[str, ...]] = []
+    session2 = SimpleNamespace(env=None, frame=0, state=None)
+
+    def hold2(live, frames, *buttons, reason=""):
+        pressed2.append(buttons)
+        live.frame += 1
+
+    monkeypatch.setattr(controller_common, "read_wram_u16", lambda _env, _addr: next(handler2))
+    monkeypatch.setattr(controller_common, "hold", hold2)
+    closed2 = controller_common.wait_item_box(session2, label="t", suit_buttons=("LEFT", "B"))
+    assert closed2 == 1 and session2.frame == 2
+    assert pressed2 == [("A",), ("LEFT", "B")]
 
 
 def test_item_box_that_never_closes_is_an_error(monkeypatch) -> None:
@@ -150,3 +164,73 @@ def test_aim_error_is_the_distance_to_a_firing_line() -> None:
     assert beam._aim_error(80, -80) == 0  # diagonal
     assert beam._aim_error(3, -90) == 3  # straight up
     assert beam._aim_error(3, 90) == 87  # nothing fires straight down at a stand
+
+
+def test_attic_alternatives_restore_after_failure_and_respect_reserves(monkeypatch) -> None:
+    entry = dict(E=90, M=2, S=5, PB=3)
+    env = SimpleNamespace(
+        em=SimpleNamespace(get_state=lambda: b"entry", set_state=lambda state: setattr(env, "state", state)),
+        data=SimpleNamespace(update_ram=lambda: None),
+    )
+    monkeypatch.setattr(gravity_run, "_attic_obs", lambda env: entry)
+    attempts = []
+
+    def volley(env, *, run_in, shots):
+        assert env.state == b"entry"
+        attempts.append(shots)
+        env.state = b"failed"
+        raise TimeoutError("miss")
+
+    def leg(env, **kw):
+        assert env.state == b"entry"
+        attempts.append(0)
+        assert kw["min_e"] == 1 and kw["exit_e"] == 160
+        assert kw["keep_s"] >= 2
+        env.state = b"failed"
+        raise TimeoutError("miss")
+
+    monkeypatch.setattr(gravity_run, "_attic_pb_volley", volley)
+    monkeypatch.setattr(gravity_run, "_attic_search_leg", leg)
+    for reserve in (3, 2):
+        attempts.clear()
+        assert not list(gravity_run.attic_alternatives(env, keep_pb=reserve, keep_s=2, exit_e=160))
+        assert env.state == b"entry"
+        assert 0 in attempts and 4 not in attempts
+        assert (2 in attempts) == (reserve == 2)
+
+
+@pytest.mark.rom
+def test_attic_split_volley_kills_both_robots_from_the_banked_entry() -> None:
+    from super_metroid.dev.common import make_search_env, read_state_bytes
+    from super_metroid.splice import bank
+
+    path = bank.entry_path(bank.bank_dir("prkd_v12_pass3_rows"), 58)
+    if not path.exists():
+        pytest.skip("local PRKD Attic entry unavailable")
+    env = make_search_env(skip_dsp=True)
+    try:
+        bank._load(env, read_state_bytes(path))
+        before = gravity_run._attic_obs(env)
+        seq = gravity_run._attic_pb_volley(env, run_in=0, shots=4)
+        after = gravity_run._attic_obs(env)
+        assert "RIGHT" in seq[0]
+        assert before["PB"] - after["PB"] == 1
+        assert before["M"] - after["M"] == 4
+        for _ in range(60):
+            env.em.set_button_mask(gravity_run._attic_act(), 0)
+            env.em.step()
+        out = gravity_run._attic_obs(env)
+        assert out["E"] >= before["E"]
+        assert all(before["foes"][slot][0] and not out["foes"][slot][0] for slot in (0, 10))
+    finally:
+        env.close()
+
+
+def test_bowling_wr_tapes_keep_their_length_and_legal_dpad() -> None:
+    approach = gravity_run._runs_tape(gravity_run._BOWLING_WR_APPROACH)
+    assert len(approach) == 352  # grab at 340f from the banked entry, 12 frames of slack
+    assert len(gravity_run._runs_tape(gravity_run._BOWLING_WR_APPROACH, 3)) == 349
+    waited = gravity_run._runs_tape(gravity_run._BOWLING_WR_EXIT, -2)
+    assert len(waited) == 60 and not waited[:2].any()
+    for tape in (approach, waited):
+        assert not ((tape[:, 4] & tape[:, 5]) | (tape[:, 6] & tape[:, 7])).any()

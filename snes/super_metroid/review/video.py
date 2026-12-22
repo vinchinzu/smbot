@@ -365,8 +365,11 @@ class Sidebar:
         self.splits = split_table(t, base)
         done = {s["id"] for s in self.splits}
         self.pending = [s for s in KPDR_REFERENCE_SPLITS if s.id not in done]
+        # The run clock stops at boarding (the human timer), not at the ledger's
+        # ship split, which adds the launch cutscene (640f on PRKD v12).
         ship = t.splits.get("splits", {}).get("ship")
-        self.ship = None if ship is None else int(ship["rta_frames"])
+        board = t.boarding
+        self.ship = board - self.ctrl if board is not None else None if ship is None else int(ship["rta_frames"])
         self.row_bounds = t.row_bounds()
         self.row_starts = np.array([s for s, _e, _r in self.row_bounds], dtype=np.int64)
         self.last_row_end = self.row_bounds[-1][1] if self.row_bounds else 0

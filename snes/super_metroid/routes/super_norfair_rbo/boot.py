@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from retro_harness.actions import buttons, idle_action
 from super_metroid.ram import SuperMetroidState
-from super_metroid.routes.kpdr.room_ids import ROOM_LANDING_SITE
+from super_metroid.routes.rooms.room_ids import ROOM_LANDING_SITE
 from super_metroid.routes.runtime import ControllerSession
 
 ADDR_BRIGHTNESS = 0x0051

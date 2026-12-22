@@ -274,8 +274,8 @@ def _merge_tip_play_results(
         return base
 
     # Local imports: avoid tips ↔ early controller cycles at module load.
-    from super_metroid.routes.kpdr.brinstar.spore_spawn import SporeSpawnEvidence
-    from super_metroid.routes.kpdr.brinstar.super_collect import SuperCollectEvidence
+    from super_metroid.routes.rooms.brinstar.spore_spawn import SporeSpawnEvidence
+    from super_metroid.routes.rooms.brinstar.super_collect import SuperCollectEvidence
 
     boss = base.boss
     super_collect = base.super_collect
@@ -341,7 +341,7 @@ def _spine_final_conditions(
     early_prefix: Callable[[SuperMetroidState], dict[str, bool]],
     extra: dict[str, bool] | None = None,
 ) -> dict[str, bool]:
-    from super_metroid.routes.kpdr.brinstar.spore_spawn import SporeSpawnEvidence
+    from super_metroid.routes.rooms.brinstar.spore_spawn import SporeSpawnEvidence
 
     conditions = early_prefix(final)
     conditions.update(
@@ -390,20 +390,20 @@ _KPDR_POLICY_SOURCES: dict[str, object] | None = None
 def _kpdr_policy_sources() -> dict[str, object]:
     global _KPDR_POLICY_SOURCES
     if _KPDR_POLICY_SOURCES is None:
-        kpdr = _THIS.parent / "kpdr"
+        rooms = _THIS.parent / "rooms"
         _KPDR_POLICY_SOURCES = {
             "continuous_route_module": hashed_policy_source(
                 _THIS.with_name("continuous.py")
             ),
             "post_torizo_controller": hashed_policy_source(
-                kpdr / "brinstar" / "spore_spawn.py"
+                rooms / "brinstar" / "spore_spawn.py"
             ),
             "kpdr_super_room": hashed_policy_source(
-                kpdr / "brinstar" / "super_collect.py"
+                rooms / "brinstar" / "super_collect.py"
             ),
             "kpdr_package": {
-                "path": str(kpdr.resolve()),
-                "note": "K1/K2 segment controllers under routes/kpdr/",
+                "path": str(rooms.resolve()),
+                "note": "Room controllers under routes/rooms/",
             },
         }
     return dict(_KPDR_POLICY_SOURCES)
@@ -468,7 +468,7 @@ def run_tip(
 ) -> ContinuousRunReport:
     """Power-on once through a tip (assist + condition plugins on TipSpec)."""
     from super_metroid.routes.kpdr import SuperCollectEvidence
-    from super_metroid.routes.kpdr.brinstar.spore_spawn import SporeSpawnEvidence
+    from super_metroid.routes.rooms.brinstar.spore_spawn import SporeSpawnEvidence
 
     spec = get_tip(tip_id)
 

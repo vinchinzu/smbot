@@ -28,7 +28,7 @@ from super_metroid.ram import (
     parse_env_state,
 )
 from super_metroid.routes.controller_common import require_room
-from super_metroid.routes.kpdr.brinstar.early_supers import drops, zeelas
+from super_metroid.routes.rooms.brinstar.early_supers import drops, zeelas
 from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.beam import BeamSpec, chord, play_beam
 from super_metroid.routes.skills.tas_follow import Follow, Seed, _follow, _live, cost

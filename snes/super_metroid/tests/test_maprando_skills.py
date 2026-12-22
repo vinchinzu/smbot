@@ -1083,6 +1083,688 @@ def test_skills_respect_deadline_exceeded(monkeypatch: pytest.MonkeyPatch) -> No
     assert skills.farm_health_or_ammo(sess, deadline=past) == (False, 0, "deadline_exceeded")
 
 
+def test_is_standing_pose_and_low_state_reject_unmorph_transition() -> None:
+    assert skills._is_standing_pose(0x3D) is False
+    assert skills._is_standing_pose(0x3E) is False
+    assert skills._is_low_state(_make_state(pose=0x3D, movement_type=0)) is True
+    assert skills._is_low_state(_make_state(pose=0x01, movement_type=0x05)) is True
+    assert skills._is_low_state(_make_state(pose=0x01, movement_type=0x00)) is False
+
+
+def test_find_elevated_bomb_tunnel_skips_dead_end_backed_by_solid() -> None:
+    clip = np.zeros((10, 12), dtype=np.uint8)
+    # Real tunnel at (6, 3): solid above/below, open left with no floor below, open right.
+    clip[2, 6] = 0x8
+    clip[3, 6] = 0xF
+    clip[4, 6] = 0x8
+    clip[3, 7] = 0x5
+    # Closer dead-end at (6, 5): backed by solid 0x8 at (7, 5) -> must be ignored!
+    clip[4, 6] = 0x8
+    clip[5, 6] = 0xF
+    clip[6, 6] = 0x8
+    clip[5, 7] = 0x8
+    cd = ram.RoomClipdata(width=12, height=10, clip=clip, bts=np.zeros_like(clip))
+    found = skills._find_elevated_bomb_tunnel(cd, (32, 96), (176, 96))
+    assert found == (6, 3, 1)
+
+
+def test_find_elevated_bomb_tunnel_accepts_recessed_zigzag_mouth() -> None:
+    clip = np.zeros((10, 14), dtype=np.uint8)
+    # Recessed 1-tile-tall tunnel: open shaft at x=4, tunnel floor at x=5..7, bomb block at x=8.
+    for x in (5, 6, 7, 8):
+        clip[3, x] = 0x8
+        clip[5, x] = 0x8
+    clip[4, 8] = 0xF
+    cd = ram.RoomClipdata(width=14, height=10, clip=clip, bts=np.zeros_like(clip))
+    # Start on the left of the shaft mouth, target above-left (zig-zag route).
+    found = skills._find_elevated_bomb_tunnel(cd, (80, 112), (48, 32))
+    assert found == (8, 4, 1)
+
+
+def test_clear_pb_wall_nearby_selects_pb_morphs_and_opens_wall() -> None:
+    env = _FakeEnv(width=20, height=12)
+    env.set_tile_clip(10, 6, 0xF)
+    pb_fuse = -1
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal pb_fuse
+        st = s.state
+        if "DOWN" in newly and st.pose not in MORPH_POSES:
+            return replace(st, pose=30, movement_type=4)
+        if "X" in newly and st.pose in MORPH_POSES and st.selected_item == skills.WEAPON_POWER_BOMB and st.power_bombs > 0:
+            pb_fuse = 5
+            return replace(st, power_bombs=st.power_bombs - 1)
+        if pb_fuse > 0:
+            pb_fuse -= 1
+            if pb_fuse == 0:
+                env.set_tile_clip(10, 6, 0x0)
+        if "UP" in btns and st.pose in MORPH_POSES:
+            return replace(st, pose=0, movement_type=0)
+        return st
+
+    sess = _MockSession(
+        _make_state(samus_x=150, samus_y=104, power_bombs=3, max_power_bombs=5, equipped_items=ram.MORPH_BALL_MASK),
+        env=env,
+        on_step=_on_step,
+    )
+    used = skills.clear_pb_wall_nearby(sess, (168, 104), wall_check_blk=(10, 6))
+    assert used > 0
+    assert sess.state.power_bombs == 2
+    assert sess.state.selected_item == skills.WEAPON_BEAM
+    assert skills._read_cap_clip(sess, (168, 104)) == 0x0
+
+
+def test_use_refill_station_drops_off_pedestal_and_nudges_missile_pod() -> None:
+    env = _FakeEnv(width=16, height=16)
+    # Missile refill PLM 0xB6EB at (9, 10) -> px (152, 168).
+    env.set_plm(0, 0xB6EB, 9, 10)
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        _ = newly
+        st = s.state
+        sx, sy = st.samus_x, st.samus_y
+        if "RIGHT" in btns:
+            sx += 2
+        elif "LEFT" in btns:
+            sx -= 2
+        # Walking past x=178 drops off the pedestal top (y=139) onto the floor (y=171).
+        if sx >= 178 and sy < 171:
+            sy = 171
+        # Trigger refill once on the floor at the right side of the pod.
+        if sy >= 168 and 172 <= sx <= 184:
+            return replace(st, samus_x=sx, samus_y=sy, missiles=st.max_missiles)
+        return replace(st, samus_x=sx, samus_y=sy)
+
+    sess = _MockSession(
+        _make_state(room_id=0xA641, samus_x=176, samus_y=139, health=99, max_health=99, missiles=0, max_missiles=5),
+        env=env,
+        on_step=_on_step,
+    )
+    ok, frames, detail = skills.use_refill_station(sess, (177, 171), station_kind="missile", max_frames=120)
+    assert (ok, detail) == (True, "ok")
+    assert frames > 0
+    assert sess.state.missiles == 5
+    assert sess.state.samus_y == 171
+
+
+def test_is_morphed_state_covers_spring_ball_movement_types() -> None:
+    # Spring Ball airborne morph pose 0x7E (126) is not in MORPH_POSES, only mtype 0x13.
+    st_sb = _make_state(pose=0x7E, movement_type=0x13)
+    assert skills._is_morphed_state(st_sb) is True
+    assert skills._is_low_state(st_sb) is True
+    assert skills._is_morphed_state(_make_state(pose=0x01, movement_type=0x00)) is False
+
+
+def test_board_and_ride_elevator_unmorphs_spring_ball_before_trigger() -> None:
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        _ = newly
+        st = s.state
+        if st.movement_type == 0x12 and "UP" in btns:
+            return replace(st, pose=0x00, movement_type=0x00)
+        if st.movement_type == 0x00 and "DOWN" in btns and st.room_id == 0x9E9F:
+            return replace(st, room_id=0x9AD9, pose=0x00, movement_type=0x00)
+        return st
+
+    sess = _MockSession(
+        _make_state(room_id=0x9E9F, samus_x=1335, samus_y=669, pose=128, movement_type=0x12),
+        on_step=_on_step,
+    )
+    ok, frames, detail = skills.board_and_ride_elevator(sess, (1335, 669), 0x9E9F, direction="DOWN")
+    assert (ok, detail) == (True, "ok")
+    assert frames > 0
+    assert sess.state.room_id == 0x9AD9
+
+
+def test_aim_buttons_and_open_locked_door_side_hatch_guards() -> None:
+    # Close to a top-tile side-hatch PLM (dx=12, dy=-35): must aim RIGHT, never UP.
+    st_close = _make_state(samus_x=220, samus_y=1163)
+    assert skills._aim_buttons_for_cap(st_close, (232, 1128), "right") == ("right", ("RIGHT",))
+    # Beneath a ceiling hatch offset horizontally (dx=-36, dy=-28): must aim UP, never LEFT.
+    assert skills._aim_buttons_for_cap(_make_state(samus_x=140, samus_y=68), (104, 40), "up") == ("up", ("UP",))
+    # Below the raised door ledge (y=1200 > 1128 + 64): must abort without wasting Missiles.
+    env = _FakeEnv(width=20, height=80)
+    env.set_tile_clip(14, 70, 0xC)
+    env.set_plm(0, 0xC88A, 14, 70)
+    sess_low = _MockSession(
+        _make_state(samus_x=196, samus_y=1200, missiles=5, super_missiles=0),
+        env=env,
+    )
+    ok, _ = skills.open_locked_door_at_cap(sess_low, (232, 1128), "red", door_direction="right")
+    assert ok is False
+    assert sess_low.state.missiles == 5
+
+
+def test_find_pb_morph_chimney_skips_passable_lower_floor_and_exclude() -> None:
+    # Mirrors Botwoon Energy Tank Room: cols 11 & 3 blocked on cy+1; col 7 open on cy+1.
+    clip = np.zeros((8, 16), dtype=np.uint8)
+    clip[:3, :] = 0x8
+    clip[6:, :] = 0x8
+    # Row 4 walls flanking necks at cols 3, 7, 11
+    clip[4, :] = 0x8
+    clip[4, 3] = 0x0
+    clip[4, 7] = 0x0
+    clip[4, 11] = 0x0
+    # Upper floor wall blocks between col 3 and 7
+    clip[3, 4:7] = 0x8
+    # Lower floor wall blocks left of col 11 and col 3, open left of col 7
+    clip[5, 10] = 0x8
+    clip[5, 2] = 0x8
+    cd = SimpleNamespace(clip=clip, width=16, height=8)
+    assert skills._find_pb_morph_chimney(cd, (14 * 16 + 8, 5 * 16 + 8), (1 * 16 + 8, 3 * 16 + 8)) == (11, 4, -1)
+    assert skills._find_pb_morph_chimney(
+        cd, (11 * 16 + 8, 3 * 16 + 8), (1 * 16 + 8, 3 * 16 + 8), exclude={(11, 4)}
+    ) == (3, 4, -1)
+
+    # Also accepts a chimney whose lower corridor hits a wall 3 tiles ahead while
+    # the upper exit corridor stays open straight to target_bx (like col 54 -> col 50).
+    clip2 = np.zeros((8, 12), dtype=np.uint8)
+    clip2[:3, :] = 0x8
+    clip2[6:, :] = 0x8
+    clip2[4, :] = 0x8
+    clip2[4, 6] = 0x0
+    clip2[5, 3] = 0x8  # wall on lower row; upper row 3 stays open past col 3 to col 2
+    cd2 = SimpleNamespace(clip=clip2, width=12, height=8)
+    assert skills._find_pb_morph_chimney(cd2, (8 * 16 + 8, 5 * 16 + 8), (2 * 16 + 8, 5 * 16 + 8)) == (6, 4, -1)
+
+
+def test_climb_pb_morph_chimney_uses_regular_bombs(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.maprando import reactive_nav
+
+    monkeypatch.setattr(
+        reactive_nav, "run_reactive_nav", lambda *_a, **_kw: SimpleNamespace(reached=True)
+    )
+    env = _FakeEnv(width=16, height=10)
+    # Chimney neck at (8, 4), floor at y=6 -> floor_px=(136, 91), top_y=60, exit_x=120
+    laid_bomb = False
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal laid_bomb
+        _ = newly
+        st = s.state
+        if "DOWN" in btns and st.movement_type != 0x04:
+            return replace(st, pose=0x1D, movement_type=0x04)
+        if st.movement_type == 0x04 and "X" in btns and st.selected_item == skills.WEAPON_BEAM:
+            laid_bomb = True
+            return st
+        if laid_bomb and st.samus_y > 56:
+            return replace(st, samus_y=st.samus_y - 10)
+        if st.samus_y <= 60 and "LEFT" in btns:
+            return replace(st, samus_x=st.samus_x - 4)
+        return st
+
+    sess = _MockSession(
+        _make_state(
+            samus_x=136, samus_y=91, pose=0x1D, movement_type=0x04,
+            collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+            equipped_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+            power_bombs=0, selected_item=skills.WEAPON_BEAM,
+        ),
+        env=env,
+        on_step=_on_step,
+    )
+    ok, frames, detail = skills.climb_pb_morph_chimney(sess, (8, 4), -1)
+    assert (ok, detail) == (True, "ok")
+    assert laid_bomb is True
+    assert frames > 0
+    assert sess.state.samus_x <= 120
+    assert sess.state.samus_y <= 60
+
+
+def test_find_and_open_green_gate_switch(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.maprando import reactive_nav
+
+    monkeypatch.setattr(
+        reactive_nav, "run_reactive_nav", lambda *_a, **_kw: SimpleNamespace(reached=True)
+    )
+    env = _FakeEnv(width=30, height=12)
+    env.set_tile_clip(23, 5, 0xC)
+    env.set_tile_bts(23, 5, 0x4B)
+    for gy in range(6, 10):
+        env.set_tile_clip(22, gy, 0xC)
+        env.set_tile_bts(22, gy, 0x10)
+    env.set_tile_clip(23, 10, 0x8)
+    cd = ram.read_room_clipdata(env)
+    # Only matches when start is on the switch side (right) and target is across the gate (left).
+    assert skills._find_green_gate_switch(cd, (28 * 16, 139), (4 * 16, 139)) == ((23, 5), (22, 6))
+    assert skills._find_green_gate_switch(cd, (4 * 16, 139), (28 * 16, 139)) is None
+
+    aim_frames = 0
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal aim_frames
+        _ = newly
+        st = s.state
+        if "UP" in btns and "X" not in btns:
+            aim_frames += 1
+        if "UP" in btns and "X" in btns and st.selected_item == skills.WEAPON_SUPER and st.super_missiles > 0:
+            assert aim_frames >= 4
+            for gy in range(6, 10):
+                s.env.set_tile_clip(22, gy, 0x0)
+            return replace(st, super_missiles=st.super_missiles - 1)
+        return st
+
+    sess = _MockSession(
+        _make_state(samus_x=23 * 16 + 8, samus_y=139, super_missiles=1, selected_item=skills.WEAPON_BEAM),
+        env=env,
+        on_step=_on_step,
+    )
+    ok, frames, detail = skills.open_green_gate_switch(sess, (23, 5), (22, 6))
+    assert (ok, detail) == (True, "ok")
+    assert frames > 0
+    assert sess.state.super_missiles == 0
+    assert sess.state.selected_item == skills.WEAPON_BEAM
+
+    # Also verify bts=0x47 gate switch opens with free Beam (0 Supers spent!).
+    env.set_tile_bts(23, 5, 0x47)
+    for gy in range(6, 10):
+        env.set_tile_clip(22, gy, 0xC)
+        env.set_tile_bts(22, gy, 0x10)
+
+    def _on_beam_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        _ = newly
+        st = s.state
+        if "UP" in btns and "X" in btns and st.selected_item == skills.WEAPON_BEAM:
+            for gy in range(6, 10):
+                s.env.set_tile_clip(22, gy, 0x0)
+        return st
+
+    sess_b = _MockSession(
+        _make_state(samus_x=23 * 16 + 8, samus_y=139, super_missiles=0, selected_item=skills.WEAPON_BEAM),
+        env=env,
+        on_step=_on_beam_step,
+    )
+    ok_b, _, detail_b = skills.open_green_gate_switch(sess_b, (23, 5), (22, 6))
+    assert (ok_b, detail_b) == (True, "ok")
+    assert sess_b.state.super_missiles == 0
+
+
+def test_farm_health_or_ammo_approaches_distant_enemy(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.maprando import reactive_nav
+
+    nav_targets: list[tuple[int, int]] = []
+    sweep_exits: list[int] = []
+
+    def _fake_nav(sess: _MockSession, tgt: tuple[int, int], **_kw: object) -> SimpleNamespace:
+        nav_targets.append(tgt)
+        sess.state = replace(sess.state, samus_x=780, samus_y=1350)
+        sess.frame += 120
+        return SimpleNamespace(reached=True)
+
+    def _fake_sweep(_sess: _MockSession, **kw: object) -> int:
+        sweep_exits.append(int(kw["exit_x"]))  # type: ignore[arg-type]
+        return 90
+
+    monkeypatch.setattr(skills, "enemies_from_ram", lambda _buf: [SimpleNamespace(x=800, y=1353, hp=9)])
+    monkeypatch.setattr(reactive_nav, "run_reactive_nav", _fake_nav)
+    monkeypatch.setattr(skills.beam, "sweep_drops", _fake_sweep)
+
+    sess = _MockSession(_make_state(room_id=0x9D19, samus_x=42, samus_y=2421, health=30, max_health=199), env=_FakeEnv())
+    ok, used, detail = skills.farm_health_or_ammo(sess, rom_path="dummy.sfc")
+    assert (ok, detail) == (True, "ok")
+    assert nav_targets == [(800, 1353)]
+    assert sweep_exits == [780]
+    assert used == 210
+
+
+def test_open_locked_door_down_floor_hatch_hops_and_shoots_down() -> None:
+    env = _FakeEnv(width=16, height=20)
+    cap_bx, cap_by = 6, 12
+    cap_px = (cap_bx * 16 + 8, cap_by * 16 + 8)
+    env.set_tile_clip(cap_bx, cap_by, 0xC)
+    env.set_plm(0, 0xC896, cap_bx, cap_by)
+    assert skills._aim_buttons_for_cap(_make_state(samus_x=136, samus_y=171), cap_px, "down") == ("down", ("DOWN",))
+
+    hopped = False
+    shot_down_airborne = False
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal hopped, shot_down_airborne
+        _ = newly
+        st = s.state
+        if "A" in btns and st.vertical_direction == 0:
+            hopped = True
+            return replace(st, vertical_direction=1, samus_y=st.samus_y - 12)
+        if st.vertical_direction != 0 and "DOWN" in btns and "X" in btns and st.selected_item == skills.WEAPON_SUPER:
+            shot_down_airborne = True
+            s.env.set_tile_clip(cap_bx, cap_by, 0x0)
+            s.env.set_plm(0, 0, cap_bx, cap_by)
+            return replace(st, super_missiles=st.super_missiles - 1)
+        return st
+
+    sess = _MockSession(
+        _make_state(samus_x=136, samus_y=171, super_missiles=1, missiles=0, selected_item=skills.WEAPON_BEAM),
+        env=env,
+        on_step=_on_step,
+    )
+    ok, frames = skills.open_locked_door_at_cap(sess, cap_px, "red", door_direction="down")
+    assert ok is True
+    assert hopped is True
+    assert shot_down_airborne is True
+    assert sess.state.super_missiles == 0
+    assert frames > 0
+
+
+def test_cross_big_boy_room_tolerates_1hp_drain_and_hands_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.maprando import reactive_nav
+
+    nav_called: list[tuple[int, int]] = []
+
+    def _fake_nav(sess: _MockSession, tgt: tuple[int, int], **_kw: object) -> SimpleNamespace:
+        nav_called.append(tgt)
+        sess.state = replace(sess.state, room_id=0xA7DE, samus_x=40)
+        return SimpleNamespace(reached=True)
+
+    monkeypatch.setattr(reactive_nav, "run_reactive_nav", _fake_nav)
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        _ = newly
+        st = s.state
+        hp = 1 if st.samus_x <= 520 else st.health
+        nx = st.samus_x - 20 if "LEFT" in btns else st.samus_x
+        return replace(st, samus_x=nx, health=hp)
+
+    sess = _MockSession(
+        _make_state(room_id=0xDCB1, samus_x=600, samus_y=139, health=284, max_health=399),
+        env=_FakeEnv(),
+        on_step=_on_step,
+    )
+    ok, frames, detail = skills.cross_big_boy_room(sess)
+    assert (ok, detail) == (True, "ok")
+    assert nav_called == [(8, 136)]
+    assert sess.state.room_id == 0xA7DE
+    assert sess.state.health == 1
+    assert frames > 0
+
+
+def test_open_locked_door_up_ceiling_hatch_aims_up_and_guards_offscreen() -> None:
+    env = _FakeEnv(width=16, height=40)
+    cap_bx, cap_by = 6, 2
+    cap_px = (cap_bx * 16 + 8, cap_by * 16 + 8)
+    env.set_tile_clip(cap_bx, cap_by, 0xC)
+    env.set_plm(0, 0xC89C, cap_bx, cap_by)
+
+    aim_before_fire = 0
+    fired = 0
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal aim_before_fire, fired
+        _ = newly
+        st = s.state
+        if "UP" in btns and "X" not in btns and fired == 0:
+            aim_before_fire += 1
+        if "UP" in btns and "X" in btns and st.selected_item == skills.WEAPON_MISSILE:
+            fired += 1
+            if fired == 1:
+                assert aim_before_fire >= 2
+            # Drop Samus far offscreen after the first shot to verify we abort without burning ammo.
+            return replace(st, missiles=st.missiles - 1, samus_y=st.samus_y + 200)
+        return st
+
+    sess = _MockSession(
+        _make_state(samus_x=128, samus_y=92, missiles=10, super_missiles=0, selected_item=skills.WEAPON_BEAM),
+        env=env,
+        on_step=_on_step,
+    )
+    ok, _ = skills.open_locked_door_at_cap(sess, cap_px, "red", door_direction="up")
+    assert ok is False
+    assert sess.state.missiles >= 8  # never burns remaining Missiles offscreen
+
+
+def test_search_ceiling_hatch_closed_loop_fast_path_and_beam_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Case A: Fast restore-free closed-loop ascent opens blue ceiling cap at y=2 and enters y=0 door
+    # WITHOUT calling beam.beam_search and with ZERO live restores!
+    env = _FakeEnv(width=16, height=12)
+    for bx in (6, 7, 8, 9):
+        env.set_tile_clip(bx, 0, 0x9)
+        env.set_tile_clip(bx, 2, 0xC)
+
+    beam_calls = 0
+
+    def _boom_beam(*_a: Any, **_kw: Any) -> list[Any]:
+        nonlocal beam_calls
+        beam_calls += 1
+        return []
+
+    monkeypatch.setattr(beam, "beam_search", _boom_beam)
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        st = s.state
+        if int(st.room_id) != 0xD5A7:
+            return st
+        x, y, vd = int(st.samus_x), int(st.samus_y), int(st.vertical_direction)
+        if "UP" in btns and "X" in newly and 96 <= x <= 160:
+            for bx in (6, 7, 8, 9):
+                s.env.set_tile_clip(bx, 2, 0x0)
+        if "RIGHT" in btns:
+            x += 4
+        elif "LEFT" in btns:
+            x -= 4
+        if vd == 0 and "A" in newly:
+            vd = 1
+        if vd == 1 and "A" in btns:
+            y -= 8
+        elif y < 107:
+            y = min(107, y + 4)
+            vd = 0 if y >= 107 else 2
+        if y <= 24 and 96 <= x <= 160 and int(s.env.wram[ram.ADDR_LEVEL_DATA + 2 * (2 * 16 + 7) + 1] >> 4) == 0:
+            return replace(st, room_id=0xD408, samus_x=128, samus_y=2502, game_state=ram.GS_ORDINARY, door_transition=0)
+        return replace(st, samus_x=x, samus_y=y, vertical_direction=vd)
+
+    sess = _MockSession(
+        _make_state(room_id=0xD5A7, samus_x=120, samus_y=107, equipped_items=ram.SPACE_JUMP_MASK | ram.GRAVITY_MASK),
+        env=env,
+        on_step=_on_step,
+    )
+    used = skills.search_ceiling_hatch(sess, (136, 8), rom_path="/tmp/fake.sfc", jobs=1, deadline=None, log=None)
+    assert used > 0
+    assert beam_calls == 0
+    assert sess.env.em.restores == []
+    assert sess.state.room_id == 0xD408
+
+    # Case B: When closed-loop cannot exit, restores snapshot and falls back to beam.beam_search.
+    env_b = _FakeEnv(width=16, height=12)
+    env_b.set_tile_clip(8, 2, 0xC)
+
+    def _fake_beam_ok(*_a: Any, **_kw: Any) -> list[beam.BeamHit]:
+        nonlocal beam_calls
+        beam_calls += 1
+        return [beam.BeamHit(frames=2, actions=np.zeros((2, 12), dtype=np.int8), energy=99, features={})]
+
+    monkeypatch.setattr(beam, "beam_search", _fake_beam_ok)
+    monkeypatch.setattr(skills, "_wait_door_transition", lambda *a, **kw: (True, 0))
+    sess_b = _MockSession(_make_state(room_id=0xD5A7, samus_x=120, samus_y=107), env=env_b)
+    used_b = skills.search_ceiling_hatch(sess_b, (136, 8), rom_path="/tmp/fake.sfc", jobs=1, deadline=None, log=None)
+    assert used_b == 2
+    assert beam_calls == 1
+    assert len(sess_b.env.em.restores) == 1
+
+    # Case C: allow_beam_fallback=False (live mode) NEVER calls set_state or beam.beam_search on fail!
+    env_c = _FakeEnv(width=16, height=12)
+    env_c.set_tile_clip(8, 2, 0xC)
+    beam_calls_before = beam_calls
+    sess_c = _MockSession(_make_state(room_id=0xD5A7, samus_x=120, samus_y=107), env=env_c)
+    used_c = skills.search_ceiling_hatch(
+        sess_c, (136, 8), rom_path="/tmp/fake.sfc", jobs=1, deadline=None, log=None,
+        allow_beam_fallback=False,
+    )
+    assert used_c == 0
+    assert beam_calls == beam_calls_before
+    assert sess_c.env.em.restores == []
+
+
+def test_boosted_run_to_delays_door_shots_until_near_exit() -> None:
+    shot_xs: list[int] = []
+
+    def _on_step(s: _MockSession, btns: set[str], _newly: set[str]) -> ram.SuperMetroidState:
+        st = s.state
+        if "X" in btns:
+            shot_xs.append(int(st.samus_x))
+        nx = int(st.samus_x) + (12 if "RIGHT" in btns else 0)
+        if nx >= 1780:
+            return replace(st, room_id=0x957D, samus_x=40, game_state=ram.GS_ORDINARY, door_transition=0)
+        return replace(st, samus_x=nx)
+
+    sess = _MockSession(
+        _make_state(room_id=0xD7E4, samus_x=40, samus_y=155, health=299, max_health=299),
+        env=_FakeEnv(),
+        on_step=_on_step,
+    )
+    used = skills.boosted_run_to(sess, 1784, short_charge=False, cross_door=True, deadline=None)
+    assert used > 0
+    assert sess.state.room_id == 0x957D
+    assert sess.env.em.restores == []
+    # Never fires mid-runway (where Ice Beam freezes enemies); only fires within 220px of target_x.
+    assert shot_xs and all(x >= 1784 - 220 for x in shot_xs)
+
+
+def test_cross_mission_impossible_lower_and_prepare_room_approach_dispatch() -> None:
+    env = _FakeEnv(width=32, height=32)
+    env.set_tile_clip(2, 26, 0xF)
+    env.set_tile_bts(2, 26, 0x04)
+    env.set_enemy(0, skills._ENEMY_RISING_SHUTTER, 56, 400, hp=20)
+    shutter_y = [400]
+    down_edges = [0]
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        st = s.state
+        x, y, pose, mtype = int(st.samus_x), int(st.samus_y), int(st.pose), int(st.movement_type)
+        # Morph / unmorph handling
+        if "DOWN" in newly and pose not in MORPH_POSES:
+            down_edges[0] += 1
+            if down_edges[0] >= 2:
+                pose, mtype = 29, 4
+        elif "UP" in newly and pose in MORPH_POSES and x >= 448:
+            pose, mtype = 0, 0
+        # Phase 1: walk left to shutter lip x=69, lift shutter via X bombs, bomb (2,26), drop to y=456!
+        if y < 448 and x <= 120:
+            if "X" in newly and pose in MORPH_POSES:
+                if x <= 60:
+                    s.env.set_tile_clip(2, 26, 0x0)
+                else:
+                    shutter_y[0] = max(360, shutter_y[0] - 20)
+                    s.env.set_enemy(0, skills._ENEMY_RISING_SHUTTER, 56, shutter_y[0], hp=20)
+            if "LEFT" in btns:
+                if x > 69:
+                    x = max(69, x - 6)
+                    y = 395 if pose not in MORPH_POSES else 409
+                elif shutter_y[0] <= 386:
+                    c26 = int(s.env.wram[ram.ADDR_LEVEL_DATA + 2 * (26 * 32 + 2) + 1] >> 4)
+                    if x > 54:
+                        x, y = max(54, x - 6), 425
+                    elif c26 == 0:
+                        x, y = 37, 456
+        else:
+            # Phase 2: roll right to x=408, IBJ up chimney to y=392, exit neck to x>=452 and stand!
+            if "RIGHT" in btns and (y >= 440 or y <= 396):
+                x = min(408, x + 12) if y >= 440 else min(456, x + 8)
+            elif "LEFT" in btns and y > 396:
+                x = max(408, x - 2)
+            if "X" in newly and 404 <= x <= 412 and y > 396:
+                y = max(392, y - 24)
+        return replace(st, samus_x=x, samus_y=y, pose=pose, movement_type=mtype, vertical_direction=0)
+
+    sess = _MockSession(
+        _make_state(
+            room_id=0x9E11, samus_x=114, samus_y=368, health=12,
+            equipped_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.SPACE_JUMP_MASK,
+            collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.SPACE_JUMP_MASK,
+        ),
+        env=env,
+        on_step=_on_step,
+    )
+    caps = skills.InventoryCaps(morph=True, bombs=True, space_jump=True)
+    name, used = skills.prepare_room_approach(
+        sess, (504, 392), goal_kind="door", caps=caps, needs_bomb=True, deadline=None,
+    )
+    assert name == "mission_impossible_lower"
+    assert used > 0
+    assert sess.env.em.restores == []
+    assert sess.state.samus_x >= 448
+    assert sess.state.samus_y <= 406
+    assert sess.state.pose == 0
+    assert sess.state.health == 12
+
+
+def test_climb_crab_hole_chute_waits_for_n1_doorway_crabs_when_no_screw(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Without Screw Attack heading to n1 (x<=64), wait on the upper-right shelf until crabs clear."""
+    from super_metroid.routes import controller_common
+
+    def _fake_fly_gates(session: Any, gates: Any, **_kw: Any) -> None:
+        gx, gy = gates[-1]
+        session.state = replace(session.state, samus_x=gx, samus_y=gy, vertical_direction=1, velocity_y=3)
+        session.frame += 5
+
+    def _fake_stand_fully(session: Any, **_kw: Any) -> ram.SuperMetroidState:
+        session.state = replace(session.state, pose=0, movement_type=0, vertical_direction=0)
+        return session.state
+
+    monkeypatch.setattr(controller_common, "fly_gates", _fake_fly_gates)
+    monkeypatch.setattr(controller_common, "stand_fully", _fake_stand_fully)
+
+    env = _FakeEnv()
+    env.set_enemy(0, 0xD77F, 48, 150, hp=200)
+    wait_ticks = [0]
+
+    def _on_step(s: _MockSession, btns: set[str], _newly: set[str]) -> ram.SuperMetroidState:
+        st = s.state
+        x, y, vd = int(st.samus_x), int(st.samus_y), int(st.vertical_direction)
+        if "RIGHT" in btns and "A" in btns:
+            return replace(st, samus_x=160, samus_y=190, vertical_direction=0)
+        if "A" in btns and "LEFT" in btns:
+            return replace(st, samus_x=147, samus_y=148, vertical_direction=1)
+        wait_ticks[0] += 1
+        if wait_ticks[0] >= 25:
+            # Crab climbs to the ceiling, clearing the n1 doorway corridor.
+            s.env.set_enemy(0, 0xD77F, 56, 80, hp=200)
+        if "RIGHT" in btns:
+            return replace(st, samus_x=min(180, x + 8), samus_y=183, vertical_direction=0)
+        return replace(st, samus_y=183, vertical_direction=0)
+
+    sess = _MockSession(
+        _make_state(
+            room_id=0xD21C, samus_x=39, samus_y=373, health=27,
+            equipped_items=ram.MORPH_BALL_MASK | ram.GRAVITY_MASK | ram.SPACE_JUMP_MASK,
+        ),
+        env=env,
+        on_step=_on_step,
+    )
+    used = skills._climb_crab_hole_chute(sess, target_px=(8, 136), deadline=None)
+    assert used > 0
+    assert wait_ticks[0] >= 25
+    assert sess.state.samus_x >= 170
+    assert sess.env.em.restores == []
+
+    # With Screw Attack, no waiting occurs even when a crab is in the doorway.
+    env2 = _FakeEnv()
+    env2.set_enemy(0, 0xD77F, 48, 150, hp=200)
+    wait_ticks_screw = [0]
+
+    def _on_step_screw(s: _MockSession, btns: set[str], _newly: set[str]) -> ram.SuperMetroidState:
+        st = s.state
+        if "RIGHT" in btns and "A" in btns:
+            return replace(st, samus_x=160, samus_y=190, vertical_direction=0)
+        if "A" in btns and "LEFT" in btns:
+            return replace(st, samus_x=147, samus_y=148, vertical_direction=1)
+        wait_ticks_screw[0] += 1
+        return st
+
+    sess2 = _MockSession(
+        _make_state(
+            room_id=0xD21C, samus_x=39, samus_y=373, health=99,
+            equipped_items=ram.MORPH_BALL_MASK | ram.GRAVITY_MASK | ram.SPACE_JUMP_MASK | ram.SCREW_ATTACK_MASK,
+        ),
+        env=env2,
+        on_step=_on_step_screw,
+    )
+    used2 = skills._climb_crab_hole_chute(sess2, target_px=(8, 136), deadline=None)
+    assert used2 > 0
+    assert wait_ticks_screw[0] == 3  # only the 3 air-morph frames, zero shelf wait
+
+
 @pytest.mark.rom
 def test_rom_seed3_ship_refill_from_return_tape() -> None:
     """Fast ROM regression: replay seed3_return_buttons.npy[:4792] and refill at Gunship."""
@@ -1151,3 +1833,65 @@ if __name__ == "__main__":
     assert out["hp_after"] == out["max_hp"]
     assert out["pb_after"] == out["max_pb"]
     assert out["x_moved"] > out["x_after"] + 40
+
+
+def test_prepare_room_approach_ice_beam_gate_room_without_gravity(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.rooms import pathfind
+
+    calls: list[tuple[Any, ...]] = []
+
+    def fake_boosted(session: Any, target_x: int, *, short_charge: bool, cross_door: bool, deadline: Any, live_mode: bool = False) -> int:
+        calls.append((target_x, short_charge, cross_door, live_mode))
+        return 139
+
+    monkeypatch.setattr(skills, "boosted_run_to", fake_boosted)
+    sess = _MockSession(
+        _make_state(
+            room_id=0xA815,
+            samus_x=1749,
+            samus_y=647,
+            equipped_items=ram.SPEED_BOOSTER_MASK,
+        )
+    )
+    caps = pathfind.InventoryCaps(speed_booster=True, gravity=False)
+    name, used = skills.prepare_room_approach(
+        sess, (784, 640), goal_kind="door", caps=caps, needs_bomb=False, deadline=None,
+    )
+    assert name == "ice_gate_speed_through"
+    assert used == 139
+    assert calls == [(940, False, False, True)]
+
+
+def test_break_grapple_block_overhead_restore_free() -> None:
+    env = _FakeEnv(width=16, height=16)
+    env.set_tile_clip(6, 6, 0xE)
+    env.set_tile_bts(6, 6, 0x02)
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        st = s.state
+        if "SELECT" in newly:
+            nxt = (int(st.selected_item) + 1) % 5
+            return replace(st, selected_item=nxt)
+        if "Y" in newly:
+            return replace(st, selected_item=0)
+        if int(st.selected_item) == skills.WEAPON_GRAPPLE and "X" in btns and ("R" in btns or "L" in btns):
+            env.set_tile_clip(6, 6, 0x0)
+            env.set_tile_bts(6, 6, 0x00)
+        return st
+
+    sess = _MockSession(
+        _make_state(
+            room_id=0xD646,
+            samus_x=10 * 16 + 4,
+            samus_y=10 * 16 + 4,
+            equipped_items=ram.GRAPPLE_MASK,
+        ),
+        env=env,
+        on_step=_on_step,
+    )
+    ok, used, detail = skills.break_grapple_block_overhead(sess, (6 * 16 + 8, 2 * 16 + 8), deadline=None)
+    assert ok is True
+    assert used > 0
+    assert detail == "ok"
+    assert sess.state.selected_item == skills.WEAPON_BEAM
+

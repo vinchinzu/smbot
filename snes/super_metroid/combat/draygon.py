@@ -332,6 +332,10 @@ class DraygonCleanConfig:
     skip_intro: bool = False
     max_goop_bx: int = 425
     fast_stand_s3: bool = False
+    intro_sba_fa4: int = 0
+    intro_sba_x: int = 0
+    mid_sba: bool = False
+    fast_mid_sba: bool = False
 
 
 @dataclass(frozen=True)
@@ -354,8 +358,7 @@ class DraygonCleanResult:
     exit_method: str = "left_door"
 
 
-def _u16(ram: object, addr: int) -> int:
-    return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+from super_metroid.ram import ram_u16 as _u16
 
 
 def _s16(ram: object, addr: int) -> int:
@@ -398,10 +401,10 @@ def select_shinespark_window(
         return None
     if phase == "swoop_lr_desc" and samus_x >= 325 and 35 <= boss_x <= 185 and boss_y >= 245 and (samus_x - boss_x) >= 210:
         return ("LEFT", swoop_target_y)
-    if phase == "swoop_rl_desc" and samus_x <= 165 and 305 <= boss_x <= 465 and boss_y >= 245 and (boss_x - samus_x) >= 210:
+    if phase == "swoop_rl_desc" and samus_x <= 265 and 290 <= boss_x <= 485 and boss_y >= 220 and (boss_x - samus_x) >= 140:
         return ("RIGHT", swoop_target_y)
     if phase == "goop_r" and spark_timer >= 28 and not has_near_goop:
-        if samus_x <= 285 and 195 <= boss_x <= max_goop_bx and (boss_x - samus_x) >= 130:
+        if samus_x <= 285 and 195 <= boss_x <= max_goop_bx and (boss_x - samus_x) >= (110 if max_goop_bx >= 450 else 130):
             return ("RIGHT", max(335, min(385, predict_goop_y(goop_phase) - 24)))
         if samus_x >= 180 and 20 <= boss_x <= 325 and (samus_x - boss_x) >= 55:
             return ("LEFT", max(335, min(392, predict_goop_y(goop_phase) - 24)))
@@ -699,13 +702,40 @@ def _charge_beam_fallback_step(session: ControllerSession, tick: int, *, hold_ki
     hold(session, 1, *btns, reason="draygon_charge_hold")
 
 
+def _fire_wave_sba(session: ControllerSession, *, max_frames: int = 140) -> bool:
+    """Fire 1-PB Wave SBA when Charge+Wave only (0x1001) is equipped and cooldown is clear."""
+    env = session.env
+    if _u16(env.get_ram(), 0x09A6) != 0x1001 or session.state.power_bombs < 1 or _u16(env.get_ram(), 0x0CCC) != 0:
+        return False
+    _select_item(session, 3)
+    if session.state.selected_item != 3:
+        _select_item(session, 0)
+        return False
+    pb0 = session.state.power_bombs
+    fired = False
+    for _ in range(max_frames):
+        ram = env.get_ram()
+        if session.state.power_bombs < pb0:
+            fired = True
+            break
+        ai = _u16(ram, 0x0FA8)
+        if ai in GRAB_AI_FUNCS or session.state.pose in _GRAB_ALL_POSES or _u16(ram, 0x0F8C) == 0:
+            break
+        if _goop_near(ram, session.state.samus_x, DRAYGON_FLOOR_Y, 34, 40):
+            break
+        hold(session, 1, "X", reason="draygon_wave_sba")
+    _select_item(session, 0)
+    return fired
+
+
 def _clear_intro_turrets(session: ControllerSession, *, break_br: bool, min_missiles_keep: int, keep_supers: int = 0) -> None:
     env, use_super_br = session.env, False
     if session.state.super_missiles > keep_supers:
         _select_item(session, WEAPON_SUPERS)
         while session.state.samus_x > 395: hold(session, 1, "LEFT", reason="draygon_intro_tr")
-        while session.state.samus_y < 246: hold(session, 1, "RIGHT", reason="draygon_intro_tr")
-        hold(session, 1, "RIGHT", "X", reason="draygon_intro_tr")
+        if session.state.super_missiles >= keep_supers + 2 or session.state.missiles >= min_missiles_keep + 6:
+            while session.state.samus_y < 246: hold(session, 1, "RIGHT", reason="draygon_intro_tr")
+            hold(session, 1, "RIGHT", "X", reason="draygon_intro_tr")
         if session.state.super_missiles > keep_supers:
             use_super_br = True
             while session.state.samus_y < 342: hold(session, 1, "RIGHT", reason="draygon_intro_br_super")
@@ -713,12 +743,37 @@ def _clear_intro_turrets(session: ControllerSession, *, break_br: bool, min_miss
     else:
         while session.state.samus_x > 395: hold(session, 1, "LEFT", reason="draygon_intro_drop")
     use_br_m = break_br and not use_super_br
-    drift_x = 348 if use_br_m else 250
     while session.state.samus_y < DRAYGON_FLOOR_Y:
-        btns = ("LEFT",) if (use_br_m and session.state.samus_x > drift_x) else (("LEFT", "B") if session.state.samus_x > drift_x else ())
-        hold(session, 1, *btns, reason="draygon_intro_land")
+        hold(session, 1, *(("LEFT", "B") if session.state.samus_x > 250 else ()), reason="draygon_intro_land")
     _select_item(session, 1)
-    if use_br_m:
+
+    def _walk_to(tx: int, face: str, reason: str, *, run: bool = True) -> None:
+        for _ in range(180):
+            sx = session.state.samus_x
+            if abs(sx - tx) <= (2 if not run else 3): break
+            d = "RIGHT" if sx < tx else "LEFT"
+            if not run and _turret_shot_near(env.get_ram(), sx, session.state.samus_y, dist=65) and session.state.vertical_direction == 0:
+                _guard_turret_shot(session, (d,), 1, reason)
+            else:
+                hold(session, 1, d, *(("B",) if (run and abs(sx - tx) > 22) else ()), reason=reason)
+        _brake_and_face(session, face, max_wait=15)
+
+    if use_br_m and turrets_intact(env.get_ram())["BR"] and session.state.missiles >= min_missiles_keep + 3:
+        # Fast standing diagonal 3-Missile BR clear: wait out BR shot, walk without B-skid to x=368 (stops ~383).
+        for _ in range(90):
+            ram = env.get_ram()
+            if not any(_u16(ram, 0x1997 + 2 * i) == DRAYGON_TURRET_SHOT_ID and _u16(ram, 0x1A4B + 2 * i) > 310 and 290 <= _u16(ram, 0x1A93 + 2 * i) <= 455 for i in range(18)): break
+            hold(session, 1, *(("LEFT", "B") if session.state.samus_x > 310 else ()), reason="draygon_intro_br_wait")
+        _walk_to(368, "RIGHT", "draygon_intro_br_m", run=False)
+        hold(session, 3, "R", reason="draygon_intro_br_m")
+        for _ in range(3):
+            if not turrets_intact(env.get_ram())["BR"] or session.state.missiles <= min_missiles_keep: break
+            hold(session, 2, "R", "X", reason="draygon_intro_br_m")
+            hold(session, 16, "R", reason="draygon_intro_br_m")
+        for _ in range(30):
+            if not turrets_intact(env.get_ram())["BR"]: break
+            hold(session, 1, "R", reason="draygon_intro_br_m")
+    if use_br_m and turrets_intact(env.get_ram())["BR"]:
         for _ in range(10):
             if not turrets_intact(env.get_ram())["BR"] or session.state.missiles <= min_missiles_keep or _u16(env.get_ram(), 0x0FA4) > 976: break
             for _ in range(90):
@@ -737,6 +792,28 @@ def _clear_intro_turrets(session: ControllerSession, *, break_br: bool, min_miss
                 if session.state.vertical_direction == 0 and k > 4: break
             for _ in range(16): hold(session, 1, *(("LEFT", "B") if session.state.samus_x > 340 else ()), reason="draygon_intro_br")
     missile_floor, bl_deadline = (min_missiles_keep, 1266) if break_br else (min_missiles_keep, 980)
+    if turrets_intact(env.get_ram())["BL"] and session.state.missiles >= missile_floor + 3 and _u16(env.get_ram(), 0x0FA4) < bl_deadline:
+        # Fast standing diagonal 3-Missile BL clear at x=210 (0 jumping, 0 dmg!).
+        _walk_to(210, "LEFT", "draygon_intro_bl_m", run=False)
+        hold(session, 3, "R", reason="draygon_intro_bl_m")
+        for _ in range(3):
+            if not turrets_intact(env.get_ram())["BL"] or session.state.missiles <= missile_floor: break
+            hold(session, 2, "R", "X", reason="draygon_intro_bl_m")
+            hold(session, 16, "R", reason="draygon_intro_bl_m")
+        for _ in range(30):
+            if not turrets_intact(env.get_ram())["BL"]: break
+            hold(session, 1, "R", reason="draygon_intro_bl_m")
+    if use_br_m and turrets_intact(env.get_ram())["TR"] and session.state.missiles >= min_missiles_keep + 3:
+        # Fast standing diagonal 3-Missile TR clear at x~260 (stops ~276; 0 jumping, 0 dmg, done by fa4~525!).
+        _walk_to(260, "RIGHT", "draygon_intro_tr_m", run=False)
+        hold(session, 3, "R", reason="draygon_intro_tr_m")
+        for _ in range(3):
+            if not turrets_intact(env.get_ram())["TR"] or session.state.missiles <= min_missiles_keep: break
+            hold(session, 2, "R", "X", reason="draygon_intro_tr_m")
+            hold(session, 16, "R", reason="draygon_intro_tr_m")
+        for _ in range(45):
+            if not turrets_intact(env.get_ram())["TR"]: break
+            hold(session, 1, "R", reason="draygon_intro_tr_m")
     bl_started = False
     for _ in range(10):
         if not turrets_intact(env.get_ram())["BL"] or _u16(env.get_ram(), 0x0FA4) > bl_deadline:
@@ -790,7 +867,11 @@ def _do_short_charge(session: ControllerSession, direction: str, *, fast_stand: 
             continue
         break
     _brake_and_face(session, direction, max_wait=24)
-    for btns in short_charge_plan(stutter=True, direction=direction, store_on_last=True):
+    plan = list(short_charge_plan(stutter=True, direction=direction, store_on_last=True))
+    idx = 0
+    for _ in range(len(plan) + 90):
+        if idx >= len(plan):
+            break
         ram = env.get_ram()
         ai = _u16(ram, 0x0FA8)
         if ai in GRAB_AI_FUNCS or session.state.pose in _GRAB_ALL_POSES:
@@ -804,7 +885,11 @@ def _do_short_charge(session: ControllerSession, direction: str, *, fast_stand: 
             _morph_dodge_swoop(session); return False
         if ai == 0x8C33 and dy >= 380 and 0 <= (sx - dx) < 95:
             _morph_dodge_swoop(session); return False
-        hold(session, 1, *btns, reason="draygon_short_charge")
+        # Gate plan advance on non-lag frame counter ($05B6) so active Wave SBA / goop lag cannot desync short-charge.
+        prev_c = int(ram[0x05B6])
+        hold(session, 1, *plan[idx], reason="draygon_short_charge")
+        if int(env.get_ram()[0x05B6]) != prev_c:
+            idx += 1
     timer = _u16(env.get_ram(), 0x0A68)
     (_fast_stand_now if fast_stand else _fast_stand)(session)
     return timer > 0 and _u16(env.get_ram(), 0x0A68) > 0
@@ -830,6 +915,7 @@ def _launch_horizontal_spark(
     *,
     fast_stand: bool = False,
     blue_suit_kill: bool = False,
+    precharge_sba: bool = False,
 ) -> int:
     env, hp0, want_right = session.env, _u16(session.env.get_ram(), 0x0F8C), (spark_dir == "RIGHT")
     (_fast_stand_now if fast_stand else _fast_stand)(session)
@@ -863,6 +949,42 @@ def _launch_horizontal_spark(
         hold(session, 1, reason="draygon_spark_cruise")
     if _u16(env.get_ram(), 0x0F8C) == 0 and has_blue_suit(env):
         return hp0
+    if (
+        precharge_sba and _u16(env.get_ram(), 0x0F8C) > 0
+        and _u16(env.get_ram(), 0x09A6) == 0x1001 and session.state.power_bombs >= 1
+    ):
+        sel_prev, pb0, holding_x = False, session.state.power_bombs, False
+        for _ in range(190):
+            st, ram = session.state, env.get_ram()
+            if st.power_bombs < pb0 or _u16(ram, 0x0F8C) == 0 or st.health <= 0:
+                break
+            if _u16(ram, 0x0FA8) in GRAB_AI_FUNCS or st.pose in _GRAB_ALL_POSES:
+                break
+            pbtns: list[str] = []
+            if not holding_x:
+                if st.samus_x < 68:
+                    pbtns.append("RIGHT")
+                elif st.samus_x > 410:
+                    pbtns.append("LEFT")
+                if st.selected_item != 3:
+                    if not sel_prev:
+                        pbtns.append("SELECT")
+                        sel_prev = True
+                    else:
+                        sel_prev = False
+                else:
+                    sel_prev = False
+                    if _u16(ram, 0x0CCC) == 0:
+                        holding_x = True
+                        pbtns.append("X")
+            else:
+                pbtns.append("X")
+            if pbtns:
+                hold(session, 1, *pbtns, reason="draygon_spark_land_sba")
+            else:
+                hold(session, 1, reason="draygon_spark_land_sba")
+        _select_item(session, 0)
+        return hp0 - _u16(env.get_ram(), 0x0F8C)
     for _ in range(95):
         st = session.state
         if st.samus_y == DRAYGON_FLOOR_Y and st.vertical_direction == 0 and 72 <= st.samus_x <= 406: break
@@ -1030,7 +1152,7 @@ def _climb_to_top_right_walljump(session: ControllerSession, *, allow_beam: bool
 
 
 def _climb_to_top_right_bluesuit(session: ControllerSession) -> bool:
-    """Zero-B L-pump upright walk + RAM-timer IBJ climb onto top-right ledge (0xD78F door), preserving Blue Suit."""
+    """Zero-B L-pump walk + Hi-Jump mid-air morph bomb-catch + IBJ onto top-right ledge, preserving Blue Suit."""
     env = session.env
     _select_item(session, 0)
     # 1. Immediately steer RIGHT and L-pump walk upright to x=376..382 (~132f vs ~260f morph-rolling, keeping Blue Suit!).
@@ -1038,28 +1160,27 @@ def _climb_to_top_right_bluesuit(session: ControllerSession) -> bool:
         _fast_stand_now(session)
     for f_w in range(215):
         st = session.state
+        if st.health <= 0 or st.game_state != 8:
+            return False
         if st.vertical_direction == 0 and 372 <= st.samus_x <= 384 and st.samus_y >= 440:
             break
         if st.samus_x < 378:
             hold(session, 1, "RIGHT", *(("L",) if f_w % 2 == 0 and st.vertical_direction == 0 else ()), reason="draygon_bs_walk")
         else:
             hold(session, 1, "LEFT", *(("L",) if f_w % 2 == 0 and st.vertical_direction == 0 else ()), reason="draygon_bs_walk")
-    for _ in range(12):
-        if session.state.pose in _MORPH_POSES:
-            break
-        hold(session, 2, "DOWN", reason="draygon_bs_morph")
-        if session.state.pose in _MORPH_POSES:
-            break
-        hold(session, 2, reason="draygon_bs_morph")
     for _ in range(24):
         ram = env.get_ram()
         if _u16(ram, 0x0B42) == 0 and _u16(ram, 0x0B44) == 0 and _u16(ram, 0x0B46) == 0 and _u16(ram, 0x0B48) == 0:
             break
         hold(session, 1, reason="draygon_bs_brake")
+    # If Wave SBA orbs are still orbiting after a 2-spark kill ($0CCC==2 blocks Morph Bombs), wait for them to clear.
+    for _ in range(360):
+        if _u16(env.get_ram(), 0x0CCC) == 0 or session.state.health <= 0 or not has_blue_suit(env):
+            break
+        hold(session, 1, reason="draygon_bs_sba_clear")
     if not has_blue_suit(env):
         return False
 
-    # 2. Lag-proof RAM-timer IBJ (bomb timer thresh=34) straight up to y<=152 at x~380.
     def _active_bombs() -> list[int]:
         ram = env.get_ram()
         return [
@@ -1067,6 +1188,41 @@ def _climb_to_top_right_bluesuit(session: ControllerSession) -> bool:
             for i in range(5, 10)
             if (_u16(ram, 0x0C18 + 2 * i) & 0x0F00) == 0x0500 and _u16(ram, 0x0C7C + 2 * i) > 0
         ]
+
+    # 2a. Zero-B Hi-Jump mid-air morph bomb-catch skips ~157px (443->286) in ~100f (~260f faster than floor IBJ!).
+    if (_u16(env.get_ram(), 0x09A2) & 0x0100) and session.state.vertical_direction == 0:
+        t_j = 0
+        for _ in range(10):
+            hold(session, 1, "A", reason="draygon_bs_hj")
+            t_j += 1
+        for m in range(8):
+            if session.state.pose in _MORPH_POSES:
+                break
+            hold(session, 1, *(("DOWN", "A") if m % 2 == 0 else ("A",)), reason="draygon_bs_hj_morph")
+            t_j += 1
+        while t_j < 31:
+            hold(session, 1, "A", reason="draygon_bs_hj_rise")
+            t_j += 1
+        bt0 = _active_bombs()
+        for _ in range(4):
+            hold(session, 1, "A", "X", reason="draygon_bs_hj_bomb")
+            t_j += 1
+            if len(_active_bombs()) > len(bt0):
+                break
+        while session.state.vertical_direction == 1 and t_j < 70:
+            hold(session, 1, "A", reason="draygon_bs_hj_apex")
+            t_j += 1
+    for _ in range(12):
+        if session.state.pose in _MORPH_POSES:
+            break
+        hold(session, 2, "DOWN", reason="draygon_bs_morph")
+        if session.state.pose in _MORPH_POSES:
+            break
+        hold(session, 2, reason="draygon_bs_morph")
+    if not has_blue_suit(env):
+        return False
+
+    # 2b. Lag-proof RAM-timer IBJ (bomb timer thresh=34) straight up to y<=158 at x~380.
 
     def _drop_bomb() -> None:
         bt0 = _active_bombs()
@@ -1132,13 +1288,15 @@ def exit_draygon_to_precious(
         if not on_ledge and allow_beam and _climb_to_top_right_walljump(session, allow_beam=True):
             on_ledge, exit_method = True, "walljump_beam"
     min_health = min(min_health, session.state.health)
+    if not on_ledge and (session.state.health <= 0 or session.state.game_state != 8):
+        raise RuntimeError(f"draygon died before reaching top-right ledge: {session.state}")
     if not on_ledge:
         raise RuntimeError(f"draygon failed to reach top-right ledge (x>=400, y<=155): {session.state}")
 
     _select_item(session, 0)
     _fast_stand(session)
     boss_bit_frame: int | None = None
-    for _ in range(1000):
+    for wait_k in range(1000):
         min_health = min(min_health, session.state.health)
         if session.state.health <= 0:
             raise RuntimeError(f"draygon died during death wait at frame {session.frame}")
@@ -1146,7 +1304,15 @@ def exit_draygon_to_precious(
             boss_bit_frame = session.frame
             break
         if has_blue_suit(env):
-            hold(session, 1, *(("RIGHT",) if (session.state.samus_x < 466 or session.state.facing != 8) else ()), reason="draygon_ledge_wait")
+            ram = env.get_ram()
+            ai, dy, sx = _u16(ram, 0x0FA8), _s16(ram, 0x0F7E), session.state.samus_x
+            if ai == 0x92AB and dy >= 560:
+                sh = wait_k % 4 == 0
+                hold(session, 1, "RIGHT", *(("X",) if sh else ("L",) if wait_k % 2 == 1 else ()), reason="draygon_pre_shoot_bs")
+            elif sx < 475 or session.state.facing != 8:
+                hold(session, 1, "RIGHT", *(("L",) if wait_k % 2 == 0 else ()), reason="draygon_ledge_wait")
+            else:
+                hold(session, 1, reason="draygon_ledge_wait")
         else:
             ram = env.get_ram()
             ai, dy, sx = _u16(ram, 0x0FA8), _s16(ram, 0x0F7E), session.state.samus_x
@@ -1170,7 +1336,7 @@ def exit_draygon_to_precious(
         if st.room_id == ROOM_PRECIOUS:
             hold(session, 1, reason="draygon_precious_settle")
         elif has_blue_suit(env):
-            sh = k in (0, 1, 5, 6, 11, 12) or k % 6 == 0
+            sh = k % 4 == 0
             hold(session, 1, "RIGHT", *(("X",) if sh else ("L",) if k % 2 == 1 else ()), reason="draygon_precious_door_bs")
         else:
             btns = ("RIGHT", "B", "X") if k in (0, 1, 5, 6, 12, 13, 19, 20) else ("RIGHT", "B")
@@ -1179,7 +1345,7 @@ def exit_draygon_to_precious(
 
 
 def _run_draygon_intro_to_staging(
-    session: ControllerSession, config: DraygonCleanConfig, *, stage_fa4: int = 1345,
+    session: ControllerSession, config: DraygonCleanConfig, *, stage_fa4: int = 1345, stage_x: int = 400,
 ) -> int:
     """Clear intro turrets, run to right side facing left, and wait until ``stage_fa4``."""
     env, min_health = session.env, session.state.health
@@ -1187,13 +1353,13 @@ def _run_draygon_intro_to_staging(
         session, break_br=config.break_br_turret,
         min_missiles_keep=config.min_exit_missiles, keep_supers=config.keep_supers,
     )
-    while session.state.samus_x < 400 and _u16(env.get_ram(), 0x0FA4) < 1470:
+    while session.state.samus_x < stage_x and _u16(env.get_ram(), 0x0FA4) < 1470:
         if _turret_shot_near(env.get_ram(), session.state.samus_x, session.state.samus_y, dist=60) and session.state.vertical_direction == 0:
             hold(session, 12, "RIGHT", "B", "A", reason="draygon_intro_right_hop")
         else:
             hold(session, 1, "RIGHT", "B", reason="draygon_intro_right_run")
         min_health = min(min_health, session.state.health)
-    _brake_and_face(session, "LEFT")
+    _brake_and_face(session, "RIGHT" if stage_x < 360 else "LEFT")
     while _u16(env.get_ram(), 0x0FA4) < stage_fa4 and _u16(env.get_ram(), 0x0FA8) in INTRO_AI_FUNCS:
         if _turret_shot_near(env.get_ram(), session.state.samus_x, session.state.samus_y, dist=70) and session.state.vertical_direction == 0:
             _guard_turret_shot(session, ("A",), 12, "draygon_intro_spark_dodge")
@@ -1212,8 +1378,46 @@ def play_draygon_clean_fight_and_exit(
     env, start_frame, min_health = session.env, session.frame, session.state.health
     blue_suit_acquired = False
     if not config.skip_intro:
-        min_health = min(min_health, _run_draygon_intro_to_staging(session, config, stage_fa4=config.intro_spark_frame + 16))
-    else:
+        stage_target = config.intro_sba_fa4 if (config.intro_sba_fa4 > 0 and _u16(env.get_ram(), 0x09A6) == 0x1001 and session.state.power_bombs >= 1) else (config.intro_spark_frame + 16)
+        min_health = min(min_health, _run_draygon_intro_to_staging(session, config, stage_fa4=stage_target))
+    if config.intro_sba_fa4 > 0 and _u16(env.get_ram(), 0x09A6) == 0x1001 and session.state.power_bombs >= 1:
+        if config.intro_sba_x > 0 and abs(session.state.samus_x - config.intro_sba_x) > 4:
+            for _ in range(120):
+                sx = session.state.samus_x
+                mx = session.state.momentum_x
+                if abs(sx - config.intro_sba_x) <= 2 and mx == 0:
+                    break
+                d = "RIGHT" if sx < config.intro_sba_x else "LEFT"
+                if _turret_shot_near(env.get_ram(), sx, session.state.samus_y, dist=60) and session.state.vertical_direction == 0:
+                    hold(session, 12, d, "B", "A", reason="draygon_intro_sba_pos")
+                elif abs(sx - config.intro_sba_x) <= 10 and mx > 0:
+                    hold(session, 1, reason="draygon_intro_sba_pos")
+                else:
+                    hold(session, 1, d, *(("B",) if abs(sx - config.intro_sba_x) > 35 else ()), reason="draygon_intro_sba_pos")
+                min_health = min(min_health, session.state.health)
+            _brake_and_face(session, "RIGHT", max_wait=16)
+        while _u16(env.get_ram(), 0x0FA4) < config.intro_sba_fa4 and _u16(env.get_ram(), 0x0FA8) in INTRO_AI_FUNCS:
+            if _turret_shot_near(env.get_ram(), session.state.samus_x, session.state.samus_y, dist=70) and session.state.vertical_direction == 0:
+                _guard_turret_shot(session, ("A",), 12, "draygon_intro_sba_dodge")
+            else:
+                _guard_turret_shot(session, (), 1, "draygon_intro_sba_wait")
+            min_health = min(min_health, session.state.health)
+        _fire_wave_sba(session)
+        if config.intro_sba_x > 0:
+            for _ in range(100):
+                if session.state.samus_x <= 220:
+                    break
+                hold(session, 1, "LEFT", "B", reason="draygon_intro_sba_runway")
+                min_health = min(min_health, session.state.health)
+            _brake_and_face(session, "RIGHT", max_wait=20)
+            while _u16(env.get_ram(), 0x0FA4) < config.intro_spark_frame and _u16(env.get_ram(), 0x0FA8) in INTRO_AI_FUNCS:
+                if _turret_shot_near(env.get_ram(), session.state.samus_x, session.state.samus_y, dist=70) and session.state.vertical_direction == 0:
+                    _guard_turret_shot(session, ("A",), 12, "draygon_intro_spark_dodge")
+                else:
+                    _guard_turret_shot(session, (), 1, "draygon_intro_spark_wait")
+                min_health = min(min_health, session.state.health)
+            _do_short_charge(session, "RIGHT")
+    if (config.skip_intro or config.intro_sba_fa4 > 0) and config.intro_sba_x == 0:
         while _u16(env.get_ram(), 0x0FA4) < (config.intro_spark_frame + 16) and _u16(env.get_ram(), 0x0FA8) in INTRO_AI_FUNCS:
             if _turret_shot_near(env.get_ram(), session.state.samus_x, session.state.samus_y, dist=70) and session.state.vertical_direction == 0:
                 _guard_turret_shot(session, ("A",), 12, "draygon_intro_spark_dodge")
@@ -1222,6 +1426,7 @@ def play_draygon_clean_fight_and_exit(
             min_health = min(min_health, session.state.health)
 
     spark_damages: list[int] = []
+    mid_sba_done = False
     tick, kill_frame = 0, None
     while (session.frame - start_frame) < config.max_fight_frames and session.state.health > 0:
         tick += 1
@@ -1255,6 +1460,17 @@ def play_draygon_clean_fight_and_exit(
         if low_hp or low_boss_finish:
             _charge_beam_fallback_step(session, tick, hold_kill=False)
             continue
+        if phase in ("swoop_lr_asc", "swoop_rl_asc", "swoop_rl_desc", "goop_r", "goop_l"):
+            if (
+                config.mid_sba and not mid_sba_done and len(spark_damages) == 1
+                and bhp > 2250 and session.state.power_bombs >= 1
+                and _u16(ram, 0x09A6) == 0x1001 and _u16(ram, 0x0CCC) == 0
+                and session.state.samus_y == DRAYGON_FLOOR_Y and session.state.vertical_direction == 0
+                and not _goop_near(ram, sx, DRAYGON_FLOOR_Y, 44, 50)
+            ):
+                mid_sba_done = True
+                _fire_wave_sba(session)
+                continue
         if phase in ("goop_l", "goop_r", "chase"):
             _fast_stand(session)
             sp_now = _u16(ram, 0x0A68)
@@ -1307,7 +1523,7 @@ def play_draygon_clean_fight_and_exit(
             if dy >= 300 and abs(dx - sx) < 110:
                 _morph_dodge_swoop(session)
                 continue
-            if not (95 <= dy <= 345 and abs(dx - sx) >= 100 and not _goop_near(ram, sx, DRAYGON_FLOOR_Y, 30, 34)):
+            if not (dy <= 345 and abs(dx - sx) >= 100 and not _goop_near(ram, sx, DRAYGON_FLOOR_Y, 30, 34)):
                 hold(session, 1, reason="draygon_asc_wait")
                 continue
         if 0 < _u16(env.get_ram(), 0x0A68) <= 28:
@@ -1347,12 +1563,6 @@ def play_draygon_clean_fight_and_exit(
             if phase == "intro":
                 hold(session, 1, *(("RIGHT", "B") if sx < 385 else ()), reason="draygon_armed_intro")
                 continue
-            if phase == "swoop_lr_desc" and sx < 375 and dx < sx - 80:
-                hold(session, 1, "RIGHT", "B", reason="draygon_armed_pos")
-                continue
-            if phase == "swoop_rl_desc" and sx > 110 and dx > sx + 80:
-                hold(session, 1, "LEFT", "B", reason="draygon_armed_pos")
-                continue
             goop_phase, near_goop = 0, False
             skip_goop_spark = config.seek_bluesuit and not blue_suit_acquired and phase in ("goop_r", "goop_l")
             if phase in ("goop_r", "goop_l", "goop_leave"):
@@ -1381,14 +1591,30 @@ def play_draygon_clean_fight_and_exit(
                 hold(session, 1, reason="draygon_spark_hold")
                 continue
             if window is not None:
-                kill_bs = config.exit_room == ROOM_PRECIOUS and _u16(ram, 0x0F8C) <= 2400
+                kill_bs = config.exit_room == ROOM_PRECIOUS and _u16(ram, 0x0F8C) <= (
+                    3600 if _u16(ram, 0x0CCC) == 2 else 2550
+                )
+                pb_before = session.state.power_bombs
+                want_pre_sba = (
+                    config.fast_mid_sba and not mid_sba_done and len(spark_damages) == 0
+                    and pb_before >= 1 and _u16(ram, 0x09A6) == 0x1001
+                )
                 spark_damages.append(_launch_horizontal_spark(
                     session, window[0], window[1] + y_off,
                     fast_stand=(config.fast_stand_s3 and len(spark_damages) >= 2),
                     blue_suit_kill=kill_bs,
+                    precharge_sba=want_pre_sba,
                 ))
+                if want_pre_sba and session.state.power_bombs < pb_before:
+                    mid_sba_done = True
                 min_health = min(min_health, session.state.health)
                 break
+            if phase == "swoop_lr_desc" and sx < 375 and dx < sx - 80:
+                hold(session, 1, "RIGHT", "B", reason="draygon_armed_pos")
+                continue
+            if phase == "swoop_rl_desc" and sx > 110 and dx > sx + 80:
+                hold(session, 1, "LEFT", "B", reason="draygon_armed_pos")
+                continue
             if phase in ("swoop_lr_desc", "swoop_rl_desc") and dy >= 300 and abs(dx - sx) < 135:
                 _morph_dodge_swoop(session)
                 break
@@ -1405,7 +1631,7 @@ def play_draygon_clean_fight_and_exit(
                 hold(session, 1, "LEFT", "B", reason="draygon_armed_prepos")
             elif ai in (SWOOP_RL_ASC_FUNCS | {0x8DB2, 0x9154}) and sx < 375:
                 hold(session, 1, "RIGHT", "B", reason="draygon_armed_prepos")
-            elif phase == "swoop_lr_desc" and sx >= 320 and bool(_u16(ram, 0x0A1E) & 0x08):
+            elif phase == "swoop_lr_desc" and not config.fast_mid_sba and sx >= 320 and bool(_u16(ram, 0x0A1E) & 0x08):
                 hold(session, 1, "LEFT", reason="draygon_armed_face")
             elif phase == "swoop_rl_desc" and sx <= 165 and not bool(_u16(ram, 0x0A1E) & 0x08):
                 hold(session, 1, "RIGHT", reason="draygon_armed_face")
@@ -1547,31 +1773,48 @@ def _post_intro_eval_worker(env: object, config: DraygonCleanConfig) -> tuple[in
         return None
     dmg1 = res.spark_damages[0] if res.spark_damages else 0
     bs = 1 if res.exit_blue_suit else 0
-    # Blue Suit saves ~480f in R165 Colosseum when E>=152 (full spark to door) or ~200f at E>=118;
-    # below E=118 the horizontal spark runs dry mid-room and cannot finish Colosseum, so grant no BS bonus.
+    # Blue Suit saves ~372f in R165-166 Colosseum when E>=152 (full spark to door); below E=152 the
+    # horizontal spark runs dry mid-room (E=118 stopped at x=429, +372f in v13p3), so grant no BS bonus.
     # E>=183 preserves E>=88 for R172 430f Everest hspark (-210f); E>=202 allows immediate spark (-40f more).
     bonus = 0
     if bs:
-        if res.final_health >= 202:
-            bonus += 725
-        elif res.final_health >= 183:
-            bonus += 665
+        if res.final_health >= 248:
+            # R165 (-115) -> E>=133 -> R166 skip Mochtroid + R172 crab hspark (-65E -> E>=68) + R173 0 farm!
+            bonus += 960
+        elif res.final_health >= 210:
+            # R165 (-115) -> E>=95 -> R166 skip Mochtroid (-34f) + R169 spark (-235f) + R172 crab hspark (-107f)!
+            bonus += 900
+        elif res.final_health >= 183 and (res.supers < 3 or res.final_health <= 202):
+            # R165 (-115) -> E=68..94 -> R166 Mochtroid (+20E -> 88..114) -> R169 spark + R172 crab hspark.
+            bonus += 890
+        elif res.supers >= 3 and 163 <= res.final_health <= 182:
+            # R165 (-115) -> E=48..67 -> R166 Mochtroid (+20E -> 68..87 < 88) -> R173 0 farm.
+            bonus += 855
+        elif res.final_health >= 203:
+            # Dead zone 203..209 when S>=3: R165=88..94 skips Mochtroid, then fails R172 crab hspark!
+            bonus += 720
         elif res.final_health >= 152:
-            bonus += 520
-        elif res.final_health >= 118:
-            bonus += 220
-    bonus += min(res.supers, 4) * 60
+            bonus += 660
+    bonus += min(res.supers, 4) * 60 + (220 if res.supers >= 3 else 0)
     return (sess.frame - bonus, sess.frame, dmg1, res.final_health, res.supers, bs)
 
 
-def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) -> DraygonCleanConfig:
+def _race_post_intro_fast(
+    session: ControllerSession,
+    base: DraygonCleanConfig,
+    *,
+    return_all: bool = False,
+) -> Any:
     """3-stage fast post-intro race on fastcore: Spark 1 -> Spark 2 -> Spark 3 (optimizing R163 + Blue Suit Colosseum)."""
     from super_metroid.routes.skills.race import race_map
+
+    all_hits: list[tuple[int, int, int, int, int, int, DraygonCleanConfig]] = []
 
     def _run_batch(jobs: list[DraygonCleanConfig]) -> list[tuple[int, int, int, int, int, int, DraygonCleanConfig]]:
         outs = race_map(session, _post_intro_eval_worker, jobs)
         hits = [(o[0], o[1], o[2], o[3], o[4], o[5], cfg) for cfg, o in zip(jobs, outs) if o is not None]
         hits.sort(key=lambda x: x[0])
+        all_hits.extend(hits)
         return hits
 
     # Stage 1: Spark 1 (intro_spark_frame, y1, d1) + early goop Spark 2 window (max_goop_bx).
@@ -1587,6 +1830,29 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
         for d1 in (0, 4)
         for bx in (425, 442, 458)
     ]
+    if _u16(session.env.get_ram(), 0x09A6) == 0x1001 and session.state.power_bombs >= 1:
+        for sba_f in (1190, 1210, 1230, 1255):
+            for msba in ((False, True) if session.state.power_bombs >= 2 else (False,)):
+                for isf in (1356, 1370):
+                    for y1, d1 in ((-4, 0), (4, 12), (10, 14)):
+                        s1_jobs.append(replace(
+                            base, skip_intro=True, max_fight_frames=2150, min_exit_hp=s1_hp_seed,
+                            intro_sba_fa4=sba_f, mid_sba=msba, intro_spark_frame=isf,
+                            max_goop_bx=458, spark_plan=((y1, d1),),
+                        ))
+        if session.state.power_bombs >= 2 and not turrets_intact(session.env.get_ram())["BR"]:
+            # 2-swoop 2-PB Wave SBA + fast-precharged SBA2 Blue-Suit kill (~2,909f, -255f vs 3-spark!).
+            for sba_f in (1162, 1166, 1170, 1174):
+                for y1 in (-8, -4):
+                    for d1 in (0, 2):
+                        for y2 in (-24, -18, -12, -6):
+                            for d2 in (8, 12, 16, 20):
+                                s1_jobs.append(replace(
+                                    base, skip_intro=True, max_fight_frames=1960, min_exit_hp=s1_hp_seed,
+                                    intro_sba_x=338, intro_sba_fa4=sba_f, intro_spark_frame=1340,
+                                    mid_sba=True, fast_mid_sba=True, max_goop_bx=458,
+                                    spark_plan=((y1, d1), (y2, d2)),
+                                ))
     s1_hits = _run_batch(s1_jobs)
     if not s1_hits:
         wide_jobs = [
@@ -1604,38 +1870,62 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
         ]
         s1_hits = _run_batch(wide_jobs)
     if not s1_hits:
-        return replace(base, skip_intro=True, allow_beam_exit=True)
+        fb = replace(base, skip_intro=True, allow_beam_exit=True)
+        return (fb, all_hits) if return_all else fb
 
     # Prefer a Stage 1 hit meeting base.min_exit_hp as baseline; otherwise take fastest overall.
     full_s1 = [h for h in s1_hits if h[3] >= base.min_exit_hp]
     best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = full_s1[0] if full_s1 else s1_hits[0]
     print(f"[draygon_fast] stage1: {len(s1_hits)}/{len(s1_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
+    if best_cfg.fast_mid_sba and best_bs == 1 and best_e >= base.min_exit_hp and len(best_cfg.spark_plan) == 2:
+        # Fine-tune Spark 2 (y2, d2) around the 2-swoop Blue-Suit winner and skip Stage 3!
+        y1_w, d1_w = best_cfg.spark_plan[0]
+        y2_w, d2_w = best_cfg.spark_plan[1]
+        fine_jobs = [
+            replace(best_cfg, max_fight_frames=best_f + 120, min_exit_hp=base.min_exit_hp,
+                    spark_plan=((y1_w, d1_w), (y2_w + dy, max(0, d2_w + dd))))
+            for dy in (-4, -2, 0, 2, 4)
+            for dd in (-3, -2, -1, 0, 1, 2, 3)
+        ]
+        fine_hits = _run_batch(fine_jobs)
+        if fine_hits and fine_hits[0][0] < best_sc:
+            best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = fine_hits[0]
+            print(f"[draygon_fast] stage2_2swoop: {len(fine_hits)}/{len(fine_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
+        win = replace(best_cfg, max_fight_frames=max(best_cfg.max_fight_frames + 300, 4000), allow_beam_exit=True)
+        return (win, all_hits) if return_all else win
 
     # Stage 2: refine Spark 2 (max_goop_bx, y2, d2) on top 2 scored + fastest dmg1>=2100 (immediate goop_r!).
     # Keep s1_hp_seed in Stage 2 so high-damage Spark 2 lines reach Stage 3 Spark 3 HP/BS refinement.
     top_s1: list[DraygonCleanConfig] = []
-    seen_s1: set[tuple[int, tuple[tuple[int, int], ...]]] = set()
+    seen_s1: set[tuple[int, int, int, bool, bool, tuple[tuple[int, int], ...]]] = set()
     for _, _, _, _, _, _, cfg in (full_s1 or s1_hits):
-        key = (cfg.intro_spark_frame, cfg.spark_plan)
+        key = (cfg.intro_sba_x, cfg.intro_sba_fa4, cfg.intro_spark_frame, cfg.mid_sba, cfg.fast_mid_sba, cfg.spark_plan)
         if key not in seen_s1:
             seen_s1.add(key)
             top_s1.append(replace(cfg, min_exit_hp=s1_hp_seed))
             if len(top_s1) >= 2:
                 break
     for _, _, dmg1, _, _, _, cfg in sorted(s1_hits, key=lambda x: (-x[2], x[1])):
-        if len(top_s1) >= 4:
+        if len(top_s1) >= 5:
             break
-        key = (cfg.intro_spark_frame, cfg.spark_plan)
-        if key not in seen_s1 and dmg1 >= 2100:
+        key = (cfg.intro_sba_x, cfg.intro_sba_fa4, cfg.intro_spark_frame, cfg.mid_sba, cfg.fast_mid_sba, cfg.spark_plan)
+        if key not in seen_s1 and (dmg1 >= 2100 or cfg.intro_sba_fa4 > 0):
             seen_s1.add(key)
             top_s1.append(replace(cfg, min_exit_hp=s1_hp_seed))
+    for y1_c, d1_c in ((-4, 0), (0, 2), (5, 4)):
+        if (0, 0, 1340, False, False, ((y1_c, d1_c),)) not in seen_s1:
+            seen_s1.add((0, 0, 1340, False, False, ((y1_c, d1_c),)))
+            top_s1.append(replace(
+                base, skip_intro=True, min_exit_hp=s1_hp_seed,
+                intro_spark_frame=1340, spark_plan=((y1_c, d1_c),),
+            ))
     cap2 = min(best_f + 220, 2250)
     s2_jobs = [
         replace(cfg, max_fight_frames=cap2, max_goop_bx=bx, spark_plan=cfg.spark_plan + ((y2, d2),))
         for cfg in top_s1
-        for bx in (425, 442, 450, 458)
-        for y2 in (-24, -18, -12, -4)
-        for d2 in (0, 4, 8, 12)
+        for bx in ((458,) if cfg.fast_mid_sba else (425, 442, 450, 458))
+        for y2 in ((-12, -6, -2, 2, 6, 10) if cfg.fast_mid_sba else (-24, -18, -12, -4))
+        for d2 in ((0, 4, 8, 12, 16, 20) if cfg.fast_mid_sba else (0, 4, 8, 12))
     ]
     s2_hits = _run_batch(s2_jobs)
     full_s2 = [h for h in s2_hits if h[3] >= base.min_exit_hp]
@@ -1647,23 +1937,23 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
         best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = best_s2
         print(f"[draygon_fast] stage2: {len(s2_hits)}/{len(s2_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
-    # Stage 3: refine Spark 3 (kill + Blue Suit + high E>=152/183/202!) on top diverse Stage 2 winners.
+    # Stage 3: refine Spark 3 (kill + Blue Suit + high E>=152/183/203!) on top diverse Stage 2 winners.
     top_s2: list[DraygonCleanConfig] = []
+    seen_s2: set[tuple[tuple[int, int], ...]] = set()
+    b_plan = best_cfg.spark_plan if len(best_cfg.spark_plan) >= 2 else (best_cfg.spark_plan + ((0, 0),))
+    top_s2.append(replace(best_cfg, spark_plan=b_plan, min_exit_hp=base.min_exit_hp))
+    seen_s2.add(b_plan)
     if s2_hits:
-        seen_s2: set[tuple[int, int, tuple[tuple[int, int], ...]]] = set()
         for cand_list, cap_n in (
-            (full_s2 or s2_hits, 2),
-            (sorted(s2_hits, key=lambda x: (-x[5], -x[3], x[1])), 4),
+            (full_s2 or s2_hits, 3),
+            (sorted(s2_hits, key=lambda x: (-x[5], -x[3], x[1], x[6].max_goop_bx)), 6),
         ):
             for *_, cfg in cand_list:
                 if len(top_s2) >= cap_n:
                     break
-                key2 = (cfg.intro_spark_frame, cfg.max_goop_bx, cfg.spark_plan)
-                if key2 not in seen_s2:
-                    seen_s2.add(key2)
+                if cfg.spark_plan not in seen_s2:
+                    seen_s2.add(cfg.spark_plan)
                     top_s2.append(replace(cfg, min_exit_hp=base.min_exit_hp))
-    else:
-        top_s2 = [replace(best_cfg, min_exit_hp=base.min_exit_hp)]
     cap3 = best_f + 180
     s3_jobs = [
         replace(cfg, max_fight_frames=cap3, fast_stand_s3=fs3, spark_plan=cfg.spark_plan[:2] + ((y3, d3),))
@@ -1677,7 +1967,99 @@ def _race_post_intro_fast(session: ControllerSession, base: DraygonCleanConfig) 
         best_sc, best_f, _, best_e, best_s, best_bs, best_cfg = s3_hits[0]
         print(f"[draygon_fast] stage3: {len(s3_hits)}/{len(s3_jobs)} clear, best post={best_f}f E={best_e} S={best_s} bs={best_bs}", flush=True)
 
-    return replace(best_cfg, max_fight_frames=max(best_cfg.max_fight_frames + 300, 4000), allow_beam_exit=True)
+    win = replace(best_cfg, max_fight_frames=max(best_cfg.max_fight_frames + 300, 4000), allow_beam_exit=True)
+    return (win, all_hits) if return_all else win
+
+
+def play_draygon_candidates(
+    env: Any,
+    *,
+    max_candidates: int = 4,
+    min_exit_hp: int = 45,
+) -> list[tuple[str, Any, bytes]]:
+    """Multi-exit provider for R163 Draygon: emits distinct Blue-Suit finishes (fastest, high-E, stocked)."""
+    import numpy as np
+    from super_metroid.routes.skills.race import RecordingRolloutSession
+
+    snap0 = env.em.get_state()
+    rec_intro = RecordingRolloutSession(env)
+    st = rec_intro.state
+    # Preserve S>=3 (R163_DRAYGON_EXIT_S -> avoids +450..550f R173 Red Fish Super farm) whenever
+    # surplus Supers + Missiles cover >=2 turrets (BR+BL = 6 pts; TR+BR+BL = 9 pts).
+    can_keep_s3 = st.super_missiles >= 3 and (3 * (st.super_missiles - 3) + st.missiles >= 6)
+    can_sba = _u16(env.get_ram(), 0x09A6) == 0x1001 and st.power_bombs >= 1
+    can_2swoop_clear = can_sba and st.power_bombs >= 2 and not can_keep_s3 and st.super_missiles >= 2 and st.missiles >= 3
+    use_m_turrets = (st.missiles >= 12 or (st.super_missiles <= 4 and st.missiles >= 6)) and not can_2swoop_clear and not (can_keep_s3 and st.super_missiles >= 5)
+    low_m = st.missiles < 5
+    keep_s = (
+        min(3, st.super_missiles) if can_keep_s3
+        else (max(0, st.super_missiles - 2) if can_2swoop_clear else (st.super_missiles if use_m_turrets else (2 if st.super_missiles >= 4 else min(1, st.super_missiles))))
+    )
+    hp_floor = max(min_exit_hp, 115) if st.health >= 230 else min(min_exit_hp, max(20, st.health - 170))
+    base = DraygonCleanConfig(
+        exit_room=ROOM_PRECIOUS,
+        seek_bluesuit=False,
+        break_br_turret=use_m_turrets,
+        min_exit_missiles=0 if (low_m or use_m_turrets or can_keep_s3 or can_2swoop_clear) else 5,
+        keep_supers=keep_s,
+        intro_spark_frame=1360,
+        swoop_target_y=340,
+        low_hp_fallback=52,
+        finish_hp_threshold=600,
+        min_exit_hp=hp_floor,
+    )
+    stage_fa4 = 1090 if (can_sba and st.power_bombs >= 2) else (1205 if can_sba else 1345)
+    stage_x = 300 if (can_sba and st.power_bombs >= 2) else 400
+    _run_draygon_intro_to_staging(rec_intro, base, stage_fa4=stage_fa4, stage_x=stage_x)
+    intro_acts = list(rec_intro.actions)
+    snap_post = env.em.get_state()
+    best_cfg, all_hits = _race_post_intro_fast(rec_intro, base, return_all=True)
+
+    picked_cfgs: list[tuple[str, DraygonCleanConfig]] = []
+    seen: set[tuple[int, int, int, int]] = set()
+
+    def _add(tag: str, hit: tuple[int, int, int, int, int, int, DraygonCleanConfig] | None) -> None:
+        if hit is None or len(picked_cfgs) >= max_candidates:
+            return
+        _sc, f_post, _d1, e_out, s_out, bs, cfg = hit
+        key = (f_post, e_out // 10, s_out, bs)
+        if key in seen:
+            return
+        seen.add(key)
+        picked_cfgs.append((tag, replace(cfg, max_fight_frames=max(cfg.max_fight_frames + 300, 4000), allow_beam_exit=True)))
+
+    bs_hits = [h for h in all_hits if h[5] == 1 and h[3] >= hp_floor]
+    pool = bs_hits or all_hits
+    if pool:
+        _add("scored", min(pool, key=lambda h: h[0]))
+        high_e248 = [h for h in pool if h[3] >= 248]
+        if high_e248:
+            _add("e248", min(high_e248, key=lambda h: (h[1], -h[3])))
+        high_e218 = [h for h in pool if h[3] >= 218]
+        if high_e218:
+            _add("e218", min(high_e218, key=lambda h: (h[1], -h[3])))
+        _add("max_e", min(pool, key=lambda h: (-h[3], h[1])))
+        _add("fastest", min(pool, key=lambda h: (h[1], -h[3])))
+    else:
+        picked_cfgs.append(("default", best_cfg))
+
+    out: list[tuple[str, Any, bytes]] = []
+    for tag, cfg in picked_cfgs:
+        env.em.set_state(snap_post)
+        env.data.update_ram()
+        rec_post = RecordingRolloutSession(env)
+        try:
+            res = play_draygon_clean_fight_and_exit(rec_post, config=cfg)
+        except (RuntimeError, TimeoutError):
+            continue
+        if res.boss_bit_frame is not None and rec_post.state.room_id == ROOM_PRECIOUS:
+            acts = np.asarray(intro_acts + list(rec_post.actions), dtype=np.int8)
+            bs_flag = int(env.get_ram()[0x0B3F])
+            label = f"draygon:{tag}({len(acts)}f,E{res.final_health}/S{res.supers}/BS{bs_flag})"
+            out.append((label, acts, env.em.get_state()))
+    env.em.set_state(snap0)
+    env.data.update_ram()
+    return out
 
 
 def play_draygon_to_precious(
@@ -1689,14 +2071,23 @@ def play_draygon_to_precious(
     """Adaptive post-intro raced Draygon shinespark kill + Blue Suit top-right exit to 0xD78F."""
     st = session.state
     start_frame = session.frame
+    # Preserve S>=3 (R163_DRAYGON_EXIT_S -> avoids +450..550f R173 Red Fish Super farm) whenever
+    # surplus Supers + Missiles cover >=2 turrets (BR+BL = 6 pts; TR+BR+BL = 9 pts).
+    can_keep_s3 = st.super_missiles >= 3 and (3 * (st.super_missiles - 3) + st.missiles >= 6)
+    can_sba = _u16(session.env.get_ram(), 0x09A6) == 0x1001 and st.power_bombs >= 1
+    can_2swoop_clear = can_sba and st.power_bombs >= 2 and not can_keep_s3 and st.super_missiles >= 2 and st.missiles >= 3
+    use_m_turrets = (st.missiles >= 12 or (st.super_missiles <= 4 and st.missiles >= 6)) and not can_2swoop_clear and not (can_keep_s3 and st.super_missiles >= 5)
     low_m = st.missiles < 5
-    # Break both TR and BR turrets with Supers when S>=3 (BR shoots straight through x=380 IBJ and drains HP!).
-    keep_s = 2 if st.super_missiles >= 4 else min(1, st.super_missiles)
+    keep_s = (
+        min(3, st.super_missiles) if can_keep_s3
+        else (max(0, st.super_missiles - 2) if can_2swoop_clear else (st.super_missiles if use_m_turrets else (2 if st.super_missiles >= 4 else min(1, st.super_missiles))))
+    )
     hp_floor = max(min_exit_hp, 115) if st.health >= 230 else min(min_exit_hp, max(20, st.health - 170))
     base = DraygonCleanConfig(
         exit_room=ROOM_PRECIOUS,
         seek_bluesuit=seek_bluesuit,
-        min_exit_missiles=0 if low_m else 5,
+        break_br_turret=use_m_turrets,
+        min_exit_missiles=0 if (low_m or use_m_turrets or can_keep_s3 or can_2swoop_clear) else 5,
         keep_supers=keep_s,
         intro_spark_frame=1360,
         swoop_target_y=340,
@@ -1704,7 +2095,9 @@ def play_draygon_to_precious(
         finish_hp_threshold=600,
         min_exit_hp=hp_floor,
     )
-    intro_min_hp = _run_draygon_intro_to_staging(session, base, stage_fa4=1345)
+    stage_fa4 = 1090 if (can_sba and st.power_bombs >= 2) else (1205 if can_sba else 1345)
+    stage_x = 300 if (can_sba and st.power_bombs >= 2) else 400
+    intro_min_hp = _run_draygon_intro_to_staging(session, base, stage_fa4=stage_fa4, stage_x=stage_x)
     cfg = _race_post_intro_fast(session, base)
     res = play_draygon_clean_fight_and_exit(session, config=cfg)
     return replace(res, start_frame=start_frame, min_health=min(intro_min_hp, res.min_health))

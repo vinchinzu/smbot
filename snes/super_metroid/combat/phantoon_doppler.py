@@ -388,27 +388,6 @@ def _wait_tick(session: ControllerSession, park_x: int, strategy: DopplerStrateg
     hold(session, 1, "DOWN", reason="phan_doppler_wait_eye")
 
 
-def wait_doppler_window(
-    session: ControllerSession, strategy: DopplerStrategy, *, timeout: int = 2400,
-) -> bool:
-    """Left-corner wait for ``charge_window_ok`` open. Rain uses product snipe."""
-    _go_to_seat(session, strategy.seat)
-    _select(session, WEAPON_MISSILES)
-    park_x = int(session.state.enemy0_x)
-    last_func: int | None = None
-    for _ in range(timeout):
-        st = session.state
-        if _dead(session) or int(st.enemy0_hp) == 0:
-            return False
-        func_now = _body_func(session)
-        if func_now != last_func:
-            park_x, last_func = int(st.enemy0_x), func_now
-        if _window_ready(session, park_x, strategy):
-            return True
-        _wait_tick(session, park_x, strategy)
-    return _window_ready(session, park_x, strategy)
-
-
 def _require_room(session: ControllerSession) -> None:
     if int(session.state.room_id) != ROOM_PHANTOON:
         raise RuntimeError(

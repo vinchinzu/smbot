@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import numpy as np
 
 from super_metroid.paths import GAME_DIR
-from super_metroid.routes.kpdr.red_tower.red_ice_climb import (
+from super_metroid.routes.rooms.red_tower.red_ice_climb import (
     BOTTOM_FLOOR,
     HELLWAY_SILL,
     LOWER_RIPPER_1,
@@ -236,7 +236,7 @@ def test_checkpoint_plan_has_one_verified_edge_and_planned_recovery_tree() -> No
     path = (
         GAME_DIR
         / "routes"
-        / "kpdr"
+        / "rooms"
         / "data"
         / "red_tower_ice_checkpoint_plan.json"
     )

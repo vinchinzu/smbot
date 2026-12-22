@@ -25,9 +25,9 @@ late pin
 
 **Gut**:
 File/module structure until a **Skill** has a stable **A/B loop**. Merge into
-the **Composer** (`tips.play_hops` / `TipSpec`) or delete. Soft max ~2000 LOC;
-no sibling extract. Probe CLIs, clone runners, and leftover packages go unless
-they *are* the loop.
+the **Composer** (`tips.play_hops` / `TipSpec`) or delete; keep one cohesive
+owner per file with no hard LOC cap and no fake sibling extracts. Probe CLIs,
+clone runners, and leftover packages go unless they *are* the loop.
 _Avoid_: minting `start_to_*.py`, a 13-file extract, calling this **Speed**
 
 **A/B loop**:

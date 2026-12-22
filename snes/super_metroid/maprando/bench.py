@@ -29,11 +29,17 @@ import tempfile
 import time
 from typing import Any, Mapping, Sequence
 
+from super_metroid.maprando.live import (
+    FPS_NOMINAL,
+    classify_failure,
+    summarize_execution_costs,
+)
 from super_metroid.maprando.world import node_key
 from super_metroid.paths import RECORDINGS_DIR, REPO_DIR
 
 DEFAULT_MANIFEST_PATH = REPO_DIR / "roms" / "maprando" / "manifest.json"
 DEFAULT_BENCH_DIR = RECORDINGS_DIR / "maprando_bench"
+VALID_SEED_SETS: tuple[str, ...] = ("dev", "regression", "discovery", "holdout")
 
 
 @dataclass(frozen=True)
@@ -89,6 +95,20 @@ class SeedBenchResult:
     traversed_exits: int = 0
     unique_locations: int = 0
     longest_no_progress_streak: int = 0
+    live_mode: bool = False
+    live_compliant: bool = False
+    controller_wall_s: float = 0.0
+    search_wall_s: float = 0.0
+    simulated_frames: int = 0
+    state_restores: int = 0
+    committed_frames: int = 0
+    realtime_ratio: float = 0.0
+    max_frame_stall_ms: float = 0.0
+    recovery_attempts: int = 0
+    recovery_succeeded: int = 0
+    unrecoverable_failures: int = 0
+    has_execution_metrics: bool = False
+    step_failures: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         data = asdict(self)
@@ -134,15 +154,20 @@ class BenchmarkReport:
     config: dict[str, Any]
     seeds: list[SeedBenchResult] = field(default_factory=list)
     totals: dict[str, Any] = field(default_factory=dict)
+    seed_set: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "version": 1,
             "timestamp_utc": self.timestamp_utc,
             "config": dict(self.config),
             "totals": dict(self.totals),
             "seeds": [s.to_dict() for s in self.seeds],
         }
+        resolved_set = self.seed_set or self.config.get("seed_set")
+        if resolved_set is not None:
+            out["seed_set"] = str(resolved_set)
+        return out
 
 
 # ---------------------------------------------------------------------------
@@ -509,14 +534,39 @@ def _build_seed_result_from_report(
     pass_rate = (steps_succeeded / steps_executed) if steps_executed > 0 else 0.0
 
     fail_counter: Counter[str] = Counter()
+    step_failures: list[dict[str, Any]] = []
     for s in steps:
         if not s.get("success") and not _is_interrupted_step(s):
             detail = str(s.get("detail") or "unknown")
             fail_counter[detail] += 1
+            step_failures.append(_extract_step_failure_record(s))
     failure_reasons_counts = {
         reason: int(cnt) for reason, cnt in sorted(fail_counter.items(), key=lambda kv: (-kv[1], kv[0]))
     }
     top_failures = fail_counter.most_common(3)
+
+    live_mode = bool(payload.get("live_mode", False))
+    exec_summary_raw = payload.get("execution_summary")
+    step_has_exec = any(
+        isinstance(s, Mapping)
+        and any(
+            k in s
+            for k in (
+                "controller_wall_s",
+                "search_wall_s",
+                "state_restores",
+                "recovery_attempts",
+                "max_frame_stall_ms",
+            )
+        )
+        for s in steps
+    )
+    has_exec_metrics = bool(isinstance(exec_summary_raw, Mapping) and exec_summary_raw) or step_has_exec or live_mode
+    exec_summary: dict[str, Any] = {}
+    if isinstance(exec_summary_raw, Mapping) and exec_summary_raw:
+        exec_summary = dict(exec_summary_raw)
+    elif has_exec_metrics:
+        exec_summary = summarize_execution_costs(steps, live_mode=live_mode)
 
     items_detail = list(payload.get("items_collected", ()))
     items_names = [
@@ -597,6 +647,20 @@ def _build_seed_result_from_report(
         traversed_exits=traversed_exits,
         unique_locations=unique_locations,
         longest_no_progress_streak=longest_no_progress_streak,
+        live_mode=live_mode,
+        live_compliant=bool(exec_summary.get("live_compliant", False)),
+        controller_wall_s=round(float(exec_summary.get("controller_wall_s", 0.0) or 0.0), 4),
+        search_wall_s=round(float(exec_summary.get("search_wall_s", 0.0) or 0.0), 4),
+        simulated_frames=int(exec_summary.get("simulated_frames", 0) or 0),
+        state_restores=int(exec_summary.get("state_restores", 0) or 0),
+        committed_frames=int(exec_summary.get("committed_frames", 0) or 0),
+        realtime_ratio=round(float(exec_summary.get("realtime_ratio", 0.0) or 0.0), 4),
+        max_frame_stall_ms=round(float(exec_summary.get("max_frame_stall_ms", 0.0) or 0.0), 3),
+        recovery_attempts=int(exec_summary.get("recovery_attempts", 0) or 0),
+        recovery_succeeded=int(exec_summary.get("recovery_succeeded", 0) or 0),
+        unrecoverable_failures=int(exec_summary.get("unrecoverable_failures", 0) or 0),
+        has_execution_metrics=has_exec_metrics,
+        step_failures=step_failures,
     )
 
 
@@ -638,6 +702,28 @@ def _read_progress_file(progress_path: Path) -> dict[str, Any] | None:
     return parsed if isinstance(parsed, dict) else None
 
 
+def _resolve_spoiler_override(
+    target: SeedTarget,
+    spoiler_dir: Path | None,
+) -> Path | None:
+    """Resolve an optional ``--spoiler-dir`` path for ``target``."""
+    if spoiler_dir is None:
+        return None
+    if spoiler_dir.is_file():
+        return spoiler_dir.resolve()
+    candidates = [
+        spoiler_dir / target.seed_id / "spoiler.json",
+        spoiler_dir / f"{target.seed_id}_spoiler.json",
+        spoiler_dir / f"{target.seed_id}.json",
+    ]
+    if target.idx is not None:
+        candidates.append(spoiler_dir / f"seed_{target.idx}" / "spoiler.json")
+    for cand in candidates:
+        if cand.is_file():
+            return cand.resolve()
+    return target.spoiler_path
+
+
 def run_seed_subprocess(
     target: SeedTarget,
     *,
@@ -648,6 +734,8 @@ def run_seed_subprocess(
     use_reactive: bool = True,
     save_graphs_dir: Path | None = None,
     python_executable: str = sys.executable,
+    live_mode: bool = False,
+    spoiler_dir: Path | None = None,
 ) -> tuple[SeedBenchResult, dict[str, Any] | None]:
     """Execute one seed blindly in an isolated subprocess and parse its JSON report."""
     env = os.environ.copy()
@@ -675,6 +763,11 @@ def run_seed_subprocess(
         ]
         if not use_reactive:
             cmd.append("--no-reactive")
+        if live_mode:
+            cmd.append("--live")
+        resolved_spoiler = _resolve_spoiler_override(target, spoiler_dir)
+        if resolved_spoiler is not None:
+            cmd.extend(["--spoiler", str(resolved_spoiler)])
         if timeout > 25.0:
             cmd.extend(["--max-seconds", f"{max(10.0, timeout - 25.0):.1f}"])
         if target.state_path is not None:
@@ -986,6 +1079,325 @@ def evaluate_against_spoiler(
 # ---------------------------------------------------------------------------
 
 
+# ---------------------------------------------------------------------------
+# Structured failure mining & aggregation
+# ---------------------------------------------------------------------------
+
+
+def _extract_step_failure_record(step: Mapping[str, Any]) -> dict[str, Any]:
+    """Normalize one failed step (new ``failure_diagnostic`` or legacy progress record)."""
+    diag = step.get("failure_diagnostic")
+    diag_map = diag if isinstance(diag, Mapping) else {}
+    action_kind = str(step.get("action_kind") or "")
+    detail = str(diag_map.get("detail") or step.get("detail") or "unknown")
+    reactive_stop = step.get("reactive_stop")
+    nav_tier = step.get("nav_tier")
+
+    raw_class = str(diag_map.get("failure_class") or "").strip()
+    if raw_class:
+        mechanic = raw_class
+    else:
+        mechanic = classify_failure(detail, action_kind=action_kind)
+        if mechanic in ("unknown_failure", "unknown") and reactive_stop:
+            mechanic = classify_failure(str(reactive_stop), action_kind=action_kind)
+
+    room_id_raw = diag_map.get("room_id", step.get("room_id"))
+    room_id = int(room_id_raw) if room_id_raw is not None else -1
+    room_name = str(diag_map.get("room_name") or step.get("room_name") or (f"0x{room_id:04X}" if room_id >= 0 else "unknown"))
+    from_node = diag_map.get("from_node", step.get("from_node"))
+    to_node = diag_map.get("to_node", step.get("to_node"))
+
+    srch_raw = diag_map.get("search_wall_s", step.get("search_wall_s"))
+    search_wall_s = float(srch_raw) if srch_raw is not None else 0.0
+    if search_wall_s <= 0.0:
+        wall_s = float(step.get("wall_s", 0.0) or 0.0)
+        nav_meta = step.get("nav_meta") if isinstance(step.get("nav_meta"), Mapping) else {}
+        meta_srch = float(nav_meta.get("search_wall_s", 0.0) or 0.0)
+        if meta_srch > 0.0:
+            search_wall_s = meta_srch
+        elif wall_s > 0.0 and (
+            mechanic in ("beam_search_no_hit", "walljump_failed", "timeout_or_deadline")
+            or "no_hit" in detail
+            or "leg_" in detail
+        ):
+            search_wall_s = wall_s
+
+    rec_attempted = bool(
+        diag_map.get("recovery_attempted")
+        or int(step.get("recovery_attempts", 0) or 0) > 0
+    )
+    rec_succeeded = bool(
+        diag_map.get("recovery_succeeded")
+        or step.get("recovery_succeeded", False)
+    )
+    attempted_controller = str(
+        diag_map.get("attempted_controller")
+        or (f"tier:{nav_tier}" if nav_tier else "")
+        or (f"reactive:{reactive_stop}" if reactive_stop else "")
+        or action_kind
+        or "unknown"
+    )
+    return {
+        "mechanic": mechanic,
+        "room_id": room_id,
+        "room_hex": f"0x{room_id:04X}" if room_id >= 0 else "",
+        "room_name": room_name,
+        "from_node": from_node,
+        "to_node": to_node,
+        "detail": detail,
+        "action_kind": action_kind,
+        "reactive_stop": str(reactive_stop) if reactive_stop else None,
+        "nav_tier": str(nav_tier) if nav_tier else None,
+        "attempted_controller": attempted_controller,
+        "intended_strat": str(diag_map.get("intended_strat") or action_kind),
+        "search_wall_s": round(max(0.0, search_wall_s), 4),
+        "recovery_attempted": rec_attempted,
+        "recovery_succeeded": rec_succeeded,
+    }
+
+
+def _infer_seed_id(entry: SeedBenchResult | Mapping[str, Any], index: int) -> str:
+    if isinstance(entry, SeedBenchResult):
+        return entry.seed_id
+    if entry.get("seed_id"):
+        return str(entry["seed_id"])
+    rom_path = str(entry.get("rom_path") or "")
+    if rom_path:
+        p = Path(rom_path)
+        if p.parent.name.startswith("seed_"):
+            return p.parent.name
+        return p.stem
+    return f"seed_{index + 1}"
+
+
+def _assign_mechanic_priority(
+    *,
+    mechanic: str,
+    seeds_blocked: int,
+    unrecoverable_count: int,
+    total_search_wall_s: float,
+    occurrences: int,
+) -> str:
+    if (
+        mechanic == "live_restore_violation"
+        or seeds_blocked >= 2
+        or unrecoverable_count >= 3
+        or total_search_wall_s >= 120.0
+    ):
+        return "P0"
+    if seeds_blocked >= 1 and (
+        occurrences >= 2 or unrecoverable_count >= 1 or total_search_wall_s >= 15.0
+    ):
+        return "P1"
+    return "P2"
+
+
+def aggregate_failures_by_mechanic(
+    seed_results: Sequence[SeedBenchResult | Mapping[str, Any]],
+) -> list[dict[str, Any]]:
+    """Group failed steps by underlying mechanic/failure-class and rank by ``seeds_blocked``.
+
+    Accepts :class:`SeedBenchResult` objects, serialized seed dicts, or raw progress/run
+    JSON payloads containing ``steps``. Inspects ``failure_diagnostic`` first and falls
+    back cleanly to ``detail``/``reactive_stop``/``nav_tier`` for legacy progress files.
+    """
+    buckets: dict[str, dict[str, Any]] = {}
+
+    def _add_record(seed_id: str, rec: Mapping[str, Any]) -> None:
+        mech = str(rec.get("mechanic") or "unknown_failure")
+        b = buckets.setdefault(
+            mech,
+            {
+                "mechanic": mech,
+                "seed_ids": set(),
+                "occurrences": 0,
+                "unrecoverable_count": 0,
+                "recovery_attempts": 0,
+                "recovery_succeeded": 0,
+                "total_search_wall_s": 0.0,
+                "room_counts": Counter(),
+                "reactive_stops": Counter(),
+                "nav_tiers": Counter(),
+                "sample_details": [],
+            },
+        )
+        b["seed_ids"].add(seed_id)
+        b["occurrences"] += 1
+        rec_att = bool(rec.get("recovery_attempted", False))
+        rec_ok = bool(rec.get("recovery_succeeded", False))
+        if rec_att:
+            b["recovery_attempts"] += 1
+        if rec_ok:
+            b["recovery_succeeded"] += 1
+        else:
+            b["unrecoverable_count"] += 1
+        b["total_search_wall_s"] += float(rec.get("search_wall_s", 0.0) or 0.0)
+
+        rname = str(rec.get("room_name") or "")
+        rhex = str(rec.get("room_hex") or "")
+        if rname or rhex:
+            b["room_counts"][(rhex, rname)] += 1
+        if rec.get("reactive_stop"):
+            b["reactive_stops"][str(rec["reactive_stop"])] += 1
+        if rec.get("nav_tier"):
+            b["nav_tiers"][str(rec["nav_tier"])] += 1
+        sample = (
+            f"{rname}({rhex} n{rec.get('from_node')}->n{rec.get('to_node')}): "
+            f"{rec.get('detail')}"
+        )
+        if sample not in b["sample_details"] and len(b["sample_details"]) < 3:
+            b["sample_details"].append(sample)
+
+    for idx, entry in enumerate(seed_results):
+        seed_id = _infer_seed_id(entry, idx)
+        if isinstance(entry, SeedBenchResult):
+            if entry.step_failures:
+                for rec in entry.step_failures:
+                    _add_record(seed_id, rec)
+            elif entry.failure_reasons_counts:
+                for detail, cnt in entry.failure_reasons_counts.items():
+                    mech = classify_failure(detail)
+                    for _ in range(int(cnt)):
+                        _add_record(
+                            seed_id,
+                            {
+                                "mechanic": mech,
+                                "detail": detail,
+                                "room_name": "",
+                                "room_hex": "",
+                                "search_wall_s": 0.0,
+                                "recovery_attempted": False,
+                                "recovery_succeeded": False,
+                            },
+                        )
+            continue
+
+        if not isinstance(entry, Mapping):
+            continue
+        if isinstance(entry.get("step_failures"), Sequence) and entry["step_failures"]:
+            for rec in entry["step_failures"]:
+                if isinstance(rec, Mapping):
+                    _add_record(seed_id, rec)
+        elif isinstance(entry.get("steps"), Sequence):
+            for s in entry["steps"]:
+                if isinstance(s, Mapping) and not s.get("success") and not _is_interrupted_step(s):
+                    _add_record(seed_id, _extract_step_failure_record(s))
+        elif isinstance(entry.get("failure_reasons_counts"), Mapping):
+            for detail, cnt in entry["failure_reasons_counts"].items():
+                mech = classify_failure(str(detail))
+                for _ in range(int(cnt)):
+                    _add_record(
+                        seed_id,
+                        {
+                            "mechanic": mech,
+                            "detail": str(detail),
+                            "room_name": "",
+                            "room_hex": "",
+                            "search_wall_s": 0.0,
+                            "recovery_attempted": False,
+                            "recovery_succeeded": False,
+                        },
+                    )
+
+    ranked: list[dict[str, Any]] = []
+    for mech, b in buckets.items():
+        seeds_blocked = len(b["seed_ids"])
+        rec_att = int(b["recovery_attempts"])
+        rec_ok = int(b["recovery_succeeded"])
+        rec_rate = round(rec_ok / rec_att, 4) if rec_att > 0 else 0.0
+        srch_s = round(float(b["total_search_wall_s"]), 2)
+        unrec = int(b["unrecoverable_count"])
+        occ = int(b["occurrences"])
+        priority = _assign_mechanic_priority(
+            mechanic=mech,
+            seeds_blocked=seeds_blocked,
+            unrecoverable_count=unrec,
+            total_search_wall_s=srch_s,
+            occurrences=occ,
+        )
+        rooms = [
+            {"room_hex": rhex, "room_name": rname, "count": int(cnt)}
+            for (rhex, rname), cnt in b["room_counts"].most_common(5)
+        ]
+        ranked.append(
+            {
+                "mechanic": mech,
+                "priority": priority,
+                "seeds_blocked": seeds_blocked,
+                "seed_ids": sorted(b["seed_ids"]),
+                "occurrences": occ,
+                "unrecoverable_count": unrec,
+                "recovery_attempts": rec_att,
+                "recovery_succeeded": rec_ok,
+                "recovery_rate": rec_rate,
+                "total_search_wall_s": srch_s,
+                "rooms": rooms,
+                "reactive_stops": dict(b["reactive_stops"]),
+                "nav_tiers": dict(b["nav_tiers"]),
+                "sample_details": list(b["sample_details"]),
+            }
+        )
+
+    ranked.sort(
+        key=lambda item: (
+            -int(item["seeds_blocked"]),
+            -int(item["unrecoverable_count"]),
+            -float(item["total_search_wall_s"]),
+            -int(item["occurrences"]),
+            str(item["mechanic"]),
+        )
+    )
+    return ranked
+
+
+def format_failure_mining_table(ranked: Sequence[Mapping[str, Any]]) -> str:
+    """Format ``aggregate_failures_by_mechanic`` output as a compact ASCII table."""
+    if not ranked:
+        return "Failure mining by mechanic: (no failures)"
+    headers = [
+        "prio",
+        "mechanic",
+        "seeds",
+        "occ",
+        "unrec",
+        "rec_rate",
+        "search_s",
+        "top_rooms",
+    ]
+    rows: list[list[str]] = []
+    for item in ranked:
+        rooms = item.get("rooms") or ()
+        top_rooms = ", ".join(
+            f"{r.get('room_name') or r.get('room_hex')}({r.get('count')})" for r in rooms[:2]
+        ) or "-"
+        rec_att = int(item.get("recovery_attempts", 0))
+        rec_str = f"{float(item.get('recovery_rate', 0.0)) * 100:.0f}%({int(item.get('recovery_succeeded', 0))}/{rec_att})" if rec_att > 0 else "0%(0/0)"
+        rows.append(
+            [
+                str(item.get("priority", "P2")),
+                str(item.get("mechanic", "unknown")),
+                str(int(item.get("seeds_blocked", 0))),
+                str(int(item.get("occurrences", 0))),
+                str(int(item.get("unrecoverable_count", 0))),
+                rec_str,
+                f"{float(item.get('total_search_wall_s', 0.0)):.1f}s",
+                top_rooms,
+            ]
+        )
+    all_rows = [headers, *rows]
+    widths = [max(len(r[i]) for r in all_rows) for i in range(len(headers))]
+
+    def _fmt(cols: Sequence[str]) -> str:
+        return " | ".join(
+            cols[i].rjust(widths[i]) if i in (2, 3, 4, 6) else cols[i].ljust(widths[i])
+            for i in range(len(cols))
+        )
+
+    sep = "-+-".join("-" * w for w in widths)
+    lines = [_fmt(headers), sep, *(_fmt(r) for r in rows)]
+    return "\n".join(lines)
+
+
 def compute_totals(
     results: Sequence[SeedBenchResult],
     *,
@@ -1056,6 +1468,53 @@ def compute_totals(
             k: int(v) for k, v in sorted(blocker_counter.items(), key=lambda kv: (-kv[1], kv[0]))
         },
     }
+
+    has_any_exec = any(
+        r.has_execution_metrics
+        or r.live_mode
+        or r.controller_wall_s > 0.0
+        or r.search_wall_s > 0.0
+        or r.state_restores > 0
+        or r.committed_frames > 0
+        or r.recovery_attempts > 0
+        or r.unrecoverable_failures > 0
+        for r in results
+    )
+    if has_any_exec:
+        tot_ctrl_s = round(sum(r.controller_wall_s for r in results), 4)
+        tot_srch_s = round(sum(r.search_wall_s for r in results), 4)
+        tot_restores = sum(r.state_restores for r in results)
+        tot_committed = sum(r.committed_frames for r in results)
+        tot_rec_att = sum(r.recovery_attempts for r in results)
+        tot_rec_ok = sum(r.recovery_succeeded for r in results)
+        tot_unrec = sum(r.unrecoverable_failures for r in results)
+        live_compliant_seeds = sum(1 for r in results if r.live_compliant)
+        tot_exec_wall = tot_ctrl_s + tot_srch_s
+        if tot_exec_wall <= 0.0:
+            tot_exec_wall = sum(r.wall_s for r in results)
+        if tot_committed > 0 and tot_exec_wall > 0.0:
+            agg_rt_ratio = round((tot_committed / FPS_NOMINAL) / tot_exec_wall, 4)
+        elif tot_committed > 0:
+            agg_rt_ratio = 1.0
+        else:
+            agg_rt_ratio = 0.0
+        totals.update(
+            {
+                "controller_wall_s": tot_ctrl_s,
+                "search_wall_s": tot_srch_s,
+                "state_restores": int(tot_restores),
+                "committed_frames": int(tot_committed),
+                "realtime_ratio": agg_rt_ratio,
+                "recovery_attempts": int(tot_rec_att),
+                "recovery_succeeded": int(tot_rec_ok),
+                "unrecoverable_failures": int(tot_unrec),
+                "live_compliant_seeds": int(live_compliant_seeds),
+            }
+        )
+
+    failures_by_mechanic = aggregate_failures_by_mechanic(results)
+    if failures_by_mechanic:
+        totals["failures_by_mechanic"] = failures_by_mechanic
 
     spoiler_runs = [r.spoiler_eval for r in results if r.spoiler_eval and r.spoiler_eval.get("available")]
     if spoiler_runs:
@@ -1263,6 +1722,10 @@ def format_scoreboard(
     lines.append(sep)
     lines.append(_fmt_row(total_row))
 
+    seed_set_val = report.seed_set or report.config.get("seed_set")
+    if seed_set_val:
+        lines.append(f"Seed set: {seed_set_val}")
+
     sum_wall_s = float(t.get("sum_seed_wall_s", t.get("wall_s", 0.0)))
     batch_wall_s = float(t.get("batch_wall_s", sum_wall_s))
     lines.append(
@@ -1280,6 +1743,22 @@ def format_scoreboard(
         f"unique_locations={int(t.get('unique_locations', 0))} "
         f"interrupted_steps={int(t.get('steps_interrupted', 0))}"
     )
+    if "controller_wall_s" in t or "search_wall_s" in t:
+        lines.append(
+            f"Live/exec costs: ctrl={float(t.get('controller_wall_s', 0.0)):.2f}s "
+            f"search={float(t.get('search_wall_s', 0.0)):.2f}s "
+            f"restores={int(t.get('state_restores', 0))} "
+            f"committed={int(t.get('committed_frames', 0))}f "
+            f"realtime={float(t.get('realtime_ratio', 0.0)):.2f}x "
+            f"recovery={int(t.get('recovery_succeeded', 0))}/{int(t.get('recovery_attempts', 0))} "
+            f"unrec={int(t.get('unrecoverable_failures', 0))} "
+            f"live_compliant={int(t.get('live_compliant_seeds', 0))}/{seeds_total}"
+        )
+
+    failures_by_mech = t.get("failures_by_mechanic") or ()
+    if failures_by_mech:
+        lines.append("Failure mining by mechanic:")
+        lines.append(format_failure_mining_table(failures_by_mech))
 
     blocked_hist = t.get("blocked_by_item_hist") or {}
     if blocked_hist:
@@ -1364,8 +1843,13 @@ def run_benchmark(
     save_graphs_dir: Path | None = None,
     spoiler_eval: bool = False,
     quiet: bool = False,
+    seed_set: str | None = None,
+    live_mode: bool = False,
+    spoiler_dir: Path | None = None,
 ) -> BenchmarkReport:
     """Run all ``targets`` in isolated subprocesses and collect a ``BenchmarkReport``."""
+    if seed_set is not None and seed_set not in VALID_SEED_SETS:
+        raise ValueError(f"invalid seed_set {seed_set!r}; expected one of {VALID_SEED_SETS}")
     worker_count = max(1, min(int(parallel), max(1, len(targets))))
     worker_jobs = partition_jobs(jobs, worker_count)
 
@@ -1376,7 +1860,9 @@ def run_benchmark(
         print(
             f"[bench] running {len(targets)} seed(s): steps={steps} width={width} "
             f"parallel={worker_count} jobs/seed={worker_jobs} timeout={timeout:.0f}s "
-            f"reactive={use_reactive}",
+            f"reactive={use_reactive}"
+            + (f" seed_set={seed_set}" if seed_set else "")
+            + (" live=True" if live_mode else ""),
             file=sys.stderr,
             flush=True,
         )
@@ -1390,6 +1876,8 @@ def run_benchmark(
             timeout=timeout,
             use_reactive=use_reactive,
             save_graphs_dir=save_graphs_dir,
+            live_mode=live_mode,
+            spoiler_dir=spoiler_dir,
         )
         return target, res, raw
 
@@ -1444,20 +1932,29 @@ def run_benchmark(
                 max_sphere=6,
             )
 
+    cfg: dict[str, Any] = {
+        "steps": steps,
+        "width": width,
+        "jobs": jobs,
+        "jobs_per_seed": worker_jobs,
+        "parallel": worker_count,
+        "timeout": timeout,
+        "use_reactive": use_reactive,
+        "spoiler_eval": spoiler_eval,
+    }
+    if seed_set is not None:
+        cfg["seed_set"] = seed_set
+    if live_mode:
+        cfg["live_mode"] = True
+    if spoiler_dir is not None:
+        cfg["spoiler_dir"] = str(spoiler_dir)
+
     report = BenchmarkReport(
         timestamp_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
-        config={
-            "steps": steps,
-            "width": width,
-            "jobs": jobs,
-            "jobs_per_seed": worker_jobs,
-            "parallel": worker_count,
-            "timeout": timeout,
-            "use_reactive": use_reactive,
-            "spoiler_eval": spoiler_eval,
-        },
+        config=cfg,
         seeds=ordered_results,
         totals=compute_totals(ordered_results, batch_wall_s=batch_wall_s),
+        seed_set=seed_set,
     )
     return report
 
@@ -1543,6 +2040,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Disable Tier-0 DirectWeightReactiveNet (deterministic skills + beam search only).",
     )
     parser.add_argument(
+        "--seed-set",
+        choices=VALID_SEED_SETS,
+        default=None,
+        help="Optional benchmark seed-set classification (dev, regression, discovery, holdout).",
+    )
+    parser.add_argument(
+        "--live",
+        action="store_true",
+        help="Pass --live to each child runner (strict real-time mode; zero state restores/search).",
+    )
+    parser.add_argument(
+        "--spoiler-dir",
+        type=Path,
+        default=None,
+        help="Optional directory (or single spoiler.json) passed via --spoiler to child runners for guided discovery.",
+    )
+    parser.add_argument(
         "--spoiler-eval",
         action="store_true",
         help="Post-run offline diagnostic ONLY: compare finished blind runs against spoiler Step 1-2 spheres.",
@@ -1586,6 +2100,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         save_graphs_dir=args.save_graphs,
         spoiler_eval=args.spoiler_eval,
         quiet=args.quiet or args.json,
+        seed_set=args.seed_set,
+        live_mode=args.live,
+        spoiler_dir=args.spoiler_dir,
     )
 
     report_dict = report.to_dict()
@@ -1622,12 +2139,15 @@ __all__ = [
     "DEFAULT_MANIFEST_PATH",
     "SeedBenchResult",
     "SeedTarget",
+    "VALID_SEED_SETS",
+    "aggregate_failures_by_mechanic",
     "build_parser",
     "classify_seed_outcome",
     "compare_reports",
     "compute_totals",
     "discover_seeds",
     "evaluate_against_spoiler",
+    "format_failure_mining_table",
     "format_scoreboard",
     "main",
     "parse_seed_spec",

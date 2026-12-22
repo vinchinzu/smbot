@@ -4995,7 +4995,7 @@
       "category": "movement_advanced",
       "difficulty": "Very Hard",
       "builder_status": "partial",
-      "bot_surface": "super_metroid.routes.kpdr.wrecked_ship.moat:play_prkd_moat_to_west_ocean (PRKD Missile pedestal setup)",
+      "bot_surface": "super_metroid.routes.rooms.wrecked_ship.moat:play_prkd_moat_to_west_ocean (PRKD Missile pedestal setup)",
       "prkd_leg_count": 1,
       "prkd_unique_rooms": 1,
       "kpdr_backport_value": "medium",
@@ -5677,8 +5677,8 @@
       "kpdr_reuse": {
         "reuse_class": "direct_reuse",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.crateria.parlor_descent:play_parlor_to_climb_moonfall_clean (v10:parlor_moonfall_r14)",
-          "super_metroid.routes.kpdr.crateria.parlor_descent:play_parlor_to_climb_moonfall_clean (v11:parlor_moonfall_r14)"
+          "super_metroid.routes.rooms.crateria.parlor_descent:play_parlor_to_climb_moonfall_clean (v10:parlor_moonfall_r14)",
+          "super_metroid.routes.rooms.crateria.parlor_descent:play_parlor_to_climb_moonfall_clean (v11:parlor_moonfall_r14)"
         ],
         "loadout_delta_vs_kpdr": null,
         "backports_to_kpdr": true
@@ -5722,8 +5722,8 @@
       "kpdr_reuse": {
         "reuse_class": "direct_reuse",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.crateria.climb_descent:play_climb_to_pit_moonfall_clean (v10:climb_moonfall_r15)",
-          "super_metroid.routes.kpdr.crateria.climb_descent:play_climb_to_pit_moonfall_clean (v11:climb_moonfall_r15)"
+          "super_metroid.routes.rooms.crateria.climb_descent:play_climb_to_pit_moonfall_clean (v10:climb_moonfall_r15)",
+          "super_metroid.routes.rooms.crateria.climb_descent:play_climb_to_pit_moonfall_clean (v11:climb_moonfall_r15)"
         ],
         "loadout_delta_vs_kpdr": null,
         "backports_to_kpdr": true
@@ -6985,9 +6985,9 @@
       "kpdr_reuse": {
         "reuse_class": "loadout_adapted",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.red_tower.red_stack:play_first_red_ascent (v10:red_ascent_r127)",
+          "super_metroid.routes.rooms.red_tower.red_stack:play_first_red_ascent (v10:red_ascent_r127)",
           "red_tower.direct_to_hellway (v10:red_tower_direct_r297_301)",
-          "super_metroid.routes.kpdr.red_tower.red_stack:play_first_red_ascent (v11:red_ascent_r127)",
+          "super_metroid.routes.rooms.red_tower.red_stack:play_first_red_ascent (v11:red_ascent_r127)",
           "red_tower.direct_to_hellway (v11:red_tower_direct_r297_301)"
         ],
         "loadout_delta_vs_kpdr": "PRKD enters WITHOUT Speed Booster, Hi-Jump, Varia, Wave, or Ice (KPDR has all 5)",
@@ -7332,8 +7332,8 @@
       "kpdr_reuse": {
         "reuse_class": "loadout_adapted",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.wrecked_ship.moat:play_moat_stocked_cross (v10:moat_stocked_r135)",
-          "super_metroid.routes.kpdr.wrecked_ship.moat:play_moat_stocked_cross (v11:moat_stocked_r135)"
+          "super_metroid.routes.rooms.wrecked_ship.moat:play_moat_stocked_cross (v10:moat_stocked_r135)",
+          "super_metroid.routes.rooms.wrecked_ship.moat:play_moat_stocked_cross (v11:moat_stocked_r135)"
         ],
         "loadout_delta_vs_kpdr": "PRKD enters WITHOUT Speed Booster, Hi-Jump, Varia, Wave, or Ice (KPDR has all 5)",
         "backports_to_kpdr": true
@@ -7527,8 +7527,8 @@
       "kpdr_reuse": {
         "reuse_class": "loadout_adapted",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.wrecked_ship.ws_basement:play_ws_basement_stocked_arrival (v10:stocked_basement_r139)",
-          "super_metroid.routes.kpdr.wrecked_ship.ws_basement:play_ws_basement_stocked_arrival (v11:stocked_basement_r139)"
+          "super_metroid.routes.rooms.wrecked_ship.ws_basement:play_ws_basement_stocked_arrival (v10:stocked_basement_r139)",
+          "super_metroid.routes.rooms.wrecked_ship.ws_basement:play_ws_basement_stocked_arrival (v11:stocked_basement_r139)"
         ],
         "loadout_delta_vs_kpdr": "PRKD enters WITHOUT Speed Booster, Hi-Jump, Varia, Wave, or Ice (KPDR has all 5)",
         "backports_to_kpdr": true
@@ -12757,8 +12757,8 @@
       "kpdr_reuse": {
         "reuse_class": "direct_reuse",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.maridia.entry:play_tube_direct (v10:tube_direct_r164)",
-          "super_metroid.routes.kpdr.maridia.entry:play_tube_direct (v11:tube_direct_r164)",
+          "super_metroid.routes.rooms.maridia.entry:play_tube_direct (v10:tube_direct_r164)",
+          "super_metroid.routes.rooms.maridia.entry:play_tube_direct (v11:tube_direct_r164)",
           "maridia.tube_direct (bundled)"
         ],
         "loadout_delta_vs_kpdr": null,
@@ -12924,8 +12924,8 @@
       "kpdr_reuse": {
         "reuse_class": "direct_reuse",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.maridia.entry:play_everest_short_sparks (v10:everest_short_sparks_r201)",
-          "super_metroid.routes.kpdr.maridia.entry:play_everest_short_sparks (v11:everest_short_sparks_r201)"
+          "super_metroid.routes.rooms.maridia.entry:play_everest_short_sparks (v10:everest_short_sparks_r201)",
+          "super_metroid.routes.rooms.maridia.entry:play_everest_short_sparks (v11:everest_short_sparks_r201)"
         ],
         "loadout_delta_vs_kpdr": null,
         "backports_to_kpdr": true
@@ -12979,8 +12979,8 @@
       "kpdr_reuse": {
         "reuse_class": "direct_reuse",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.maridia.entry:play_crab_shaft_direct (v10:crab_shaft_direct_r202)",
-          "super_metroid.routes.kpdr.maridia.entry:play_crab_shaft_direct (v11:crab_shaft_direct_r202)"
+          "super_metroid.routes.rooms.maridia.entry:play_crab_shaft_direct (v10:crab_shaft_direct_r202)",
+          "super_metroid.routes.rooms.maridia.entry:play_crab_shaft_direct (v11:crab_shaft_direct_r202)"
         ],
         "loadout_delta_vs_kpdr": null,
         "backports_to_kpdr": true
@@ -13035,8 +13035,8 @@
       "kpdr_reuse": {
         "reuse_class": "direct_reuse",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.maridia.entry:play_aqueduct_short_spark (v10:aqueduct_short_spark_r203)",
-          "super_metroid.routes.kpdr.maridia.entry:play_aqueduct_short_spark (v11:aqueduct_short_spark_r203)"
+          "super_metroid.routes.rooms.maridia.entry:play_aqueduct_short_spark (v10:aqueduct_short_spark_r203)",
+          "super_metroid.routes.rooms.maridia.entry:play_aqueduct_short_spark (v11:aqueduct_short_spark_r203)"
         ],
         "loadout_delta_vs_kpdr": null,
         "backports_to_kpdr": true
@@ -13091,8 +13091,8 @@
       "kpdr_reuse": {
         "reuse_class": "direct_reuse",
         "existing_kpdr_skills": [
-          "super_metroid.routes.kpdr.maridia.entry:play_botwoon_hallway_direct (v10:botwoon_hallway_direct_r204)",
-          "super_metroid.routes.kpdr.maridia.entry:play_botwoon_hallway_direct (v11:botwoon_hallway_direct_r204)"
+          "super_metroid.routes.rooms.maridia.entry:play_botwoon_hallway_direct (v10:botwoon_hallway_direct_r204)",
+          "super_metroid.routes.rooms.maridia.entry:play_botwoon_hallway_direct (v11:botwoon_hallway_direct_r204)"
         ],
         "loadout_delta_vs_kpdr": null,
         "backports_to_kpdr": true

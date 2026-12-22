@@ -14,7 +14,7 @@ from __future__ import annotations
 
 from super_metroid.ram import MORPH_BALL_MASK, SuperMetroidState, read_wram_u16
 from super_metroid.routes.controller_common import hold, require_room
-from super_metroid.routes.kpdr.brinstar.morph_loop import (
+from super_metroid.routes.rooms.brinstar.morph_loop import (
     _CZ_LOWER_LEFT_CAP,
     _CZ_UPPER_LEFT_CAP,
     _ELEVATOR_WEST_CAP,
@@ -29,21 +29,21 @@ from super_metroid.routes.kpdr.brinstar.morph_loop import (
     play_prkd_cz_return,
     play_prkd_morph_return,
 )
-from super_metroid.routes.kpdr.crateria.climb_descent import (
+from super_metroid.routes.rooms.crateria.climb_descent import (
     play_climb_descent_searched,
     play_climb_return_tas,
     play_climb_to_pit_moonfall,
 )
-from super_metroid.routes.kpdr.crateria.parlor_descent import (
+from super_metroid.routes.rooms.crateria.parlor_descent import (
     play_parlor_descent_searched,
     play_parlor_to_climb_moonfall_clean,
 )
-from super_metroid.routes.kpdr.crateria.pit_room import (
+from super_metroid.routes.rooms.crateria.pit_room import (
     _EAST_DOOR_CAP as _PIT_EAST_DOOR_CAP,
     _FAST_LINE as _PIT_FAST_LINE,
     _UPPER_LINE as _PIT_UPPER_LINE,
 )
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BLUE_BRINSTAR_ELEVATOR,
     ROOM_BLUE_BRINSTAR_ETANK,
     ROOM_CLIMB,
@@ -56,7 +56,7 @@ from super_metroid.routes.kpdr.room_ids import (
     ROOM_PIT,
     ROOM_TERMINATOR,
 )
-from super_metroid.routes.kpdr.wave.searched import cap_open
+from super_metroid.routes.rooms.wave.searched import cap_open
 from super_metroid.routes.runtime import ControllerSession
 from super_metroid.routes.skills.beam import BeamSpec, play_beam, play_door_leg
 
@@ -707,7 +707,7 @@ _PARLOR_FLYWAY_CAP = _parlor_block(38, 62)
 
 def play_sn_parlor_to_landing(session: ControllerSession) -> SuperMetroidState:
     """R16: Parlor climb from Climb hatch -> top-right door to Landing Site (0x92FD -> 0x91F8)."""
-    from super_metroid.routes.kpdr.crateria.parlor_descent import _RETURN_UP
+    from super_metroid.routes.rooms.crateria.parlor_descent import _RETURN_UP
 
     label = "sn_rbo_parlor_to_landing"
     require_room(session, ROOM_PARLOR, label)
@@ -843,7 +843,7 @@ def play_sn_landing_gunship_refill(session: ControllerSession) -> SuperMetroidSt
 
 def play_sn_parlor_to_flyway(session: ControllerSession) -> SuperMetroidState:
     """R18: Parlor east door (from Landing Site) -> over arch -> right chute to Flyway (0x92FD -> 0x9879)."""
-    from super_metroid.routes.kpdr.crateria.parlor_descent import _RETURN_DOWN
+    from super_metroid.routes.rooms.crateria.parlor_descent import _RETURN_DOWN
 
     label = "sn_rbo_parlor_to_flyway"
     require_room(session, ROOM_PARLOR, label)
@@ -907,7 +907,7 @@ def play_sn_bomb_torizo(session: ControllerSession) -> SuperMetroidState:
         play_bomb_torizo_room,
     )
     from super_metroid.ram import BOMBS_MASK
-    from super_metroid.routes.kpdr.room_ids import ROOM_BOMB_TORIZO
+    from super_metroid.routes.rooms.room_ids import ROOM_BOMB_TORIZO
 
     require_room(session, ROOM_BOMB_TORIZO, "sn_rbo_bomb_torizo")
     if not (session.state.collected_items & BOMBS_MASK):
@@ -918,7 +918,7 @@ def play_sn_bomb_torizo(session: ControllerSession) -> SuperMetroidState:
 
 def play_sn_parlor_alcatraz(session: ControllerSession) -> SuperMetroidState:
     """R22: Post-Bombs Parlor Alcatraz exit to Terminator (0x92FD -> 0x990D), heat-safe."""
-    from super_metroid.routes.kpdr.crateria.alcatraz_escape import (
+    from super_metroid.routes.rooms.crateria.alcatraz_escape import (
         ROLLOUT_MAX_X,
         ROLLOUT_MAX_Y,
         _BOMB_WATCH,
@@ -931,7 +931,7 @@ def play_sn_parlor_alcatraz(session: ControllerSession) -> SuperMetroidState:
         _dash_to_terminator,
         _unmorph_in_place,
     )
-    from super_metroid.routes.kpdr.wave.searched import block_addr
+    from super_metroid.routes.rooms.wave.searched import block_addr
 
     label = "sn_rbo_alcatraz"
     require_room(session, ROOM_PARLOR, label)
@@ -995,8 +995,8 @@ def play_sn_parlor_alcatraz(session: ControllerSession) -> SuperMetroidState:
 
 def play_sn_terminator_etank(session: ControllerSession) -> SuperMetroidState:
     """R23: Terminator Room (0x990D -> 0x99BD) E-Tank pickup (+100 HP full heal) + west exit."""
-    from super_metroid.routes.kpdr.room_ids import ROOM_GREEN_PIRATES
-    from super_metroid.routes.kpdr.wave.searched import block_addr
+    from super_metroid.routes.rooms.room_ids import ROOM_GREEN_PIRATES
+    from super_metroid.routes.rooms.wave.searched import block_addr
 
     label = "sn_rbo_terminator"
     require_room(session, ROOM_TERMINATOR, label)
@@ -1052,8 +1052,8 @@ def play_sn_terminator_etank(session: ControllerSession) -> SuperMetroidState:
 def play_sn_green_pirates(session: ControllerSession) -> SuperMetroidState:
     """R24: Green Pirates Shaft (0x99BD -> 0x9969) firing 1 spare Missile on Pirate 0 (+20 HP)."""
     from super_metroid.routes.controller_common import beam_door_exit, wait_ordinary_room
-    from super_metroid.routes.kpdr.room_ids import ROOM_GREEN_PIRATES, ROOM_LOWER_MUSHROOMS
-    from super_metroid.routes.kpdr.tourian.entry import (
+    from super_metroid.routes.rooms.room_ids import ROOM_GREEN_PIRATES, ROOM_LOWER_MUSHROOMS
+    from super_metroid.routes.rooms.tourian.entry import (
         green_pirates_fast_target_x,
         green_pirates_run_buttons,
     )

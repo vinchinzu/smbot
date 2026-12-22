@@ -968,3 +968,297 @@ def test_beam_expand_raw_step_matches_dict_step_for_climbing_and_goals(
     assert [(idx, hit, e) for idx, hit, e, _f in hits] == [(3, 2, 99)]
     assert [c[-1] for c in cands] == [0]
     assert cands[0][3].y == 845 and cands[0][3].misses == 0
+
+
+# ---------------------------------------------------------------------------
+# 7. Discovery bench: seed sets, failure mining, live/cost totals & CLI flags
+# ---------------------------------------------------------------------------
+
+
+def test_aggregate_failures_by_mechanic_with_diagnostics_and_legacy_fallback(
+    tmp_path: Path,
+) -> None:
+    # Seed 1: modern structured failure_diagnostic entries (one recovered, one unrecoverable).
+    s1_payload = {
+        "seed_id": "seed_1",
+        "steps_executed": 4,
+        "stopped_reason": "max_steps_reached",
+        "steps": [
+            {
+                "step_index": 1,
+                "action_kind": "intra_door",
+                "room_id": 0xB510,
+                "room_name": "Spring Ball Maze",
+                "from_node": 1,
+                "to_node": 2,
+                "success": False,
+                "detail": "walljump_failed",
+                "search_wall_s": 12.5,
+                "recovery_attempts": 1,
+                "recovery_succeeded": True,
+                "failure_diagnostic": {
+                    "room_id": 0xB510,
+                    "room_name": "Spring Ball Maze",
+                    "from_node": 1,
+                    "to_node": 2,
+                    "failure_class": "walljump_failed",
+                    "search_wall_s": 12.5,
+                    "recovery_attempted": True,
+                    "recovery_succeeded": True,
+                    "detail": "walljump_failed",
+                },
+            },
+            {
+                "step_index": 2,
+                "action_kind": "intra_door",
+                "room_id": 0x9E11,
+                "room_name": "Mission Impossible",
+                "from_node": 3,
+                "to_node": 2,
+                "success": False,
+                "detail": "leg_0_no_hit",
+                "search_wall_s": 80.0,
+                "recovery_attempts": 1,
+                "recovery_succeeded": False,
+                "failure_diagnostic": {
+                    "room_id": 0x9E11,
+                    "room_name": "Mission Impossible",
+                    "from_node": 3,
+                    "to_node": 2,
+                    "failure_class": "beam_search_no_hit",
+                    "search_wall_s": 80.0,
+                    "recovery_attempted": True,
+                    "recovery_succeeded": False,
+                    "detail": "leg_0_no_hit",
+                },
+            },
+        ],
+    }
+
+    # Seed 2: legacy progress format (no failure_diagnostic, no search_wall_s; uses detail/reactive_stop/wall_s).
+    s2_payload = {
+        "seed_id": "seed_2",
+        "steps_executed": 3,
+        "stopped_reason": "time_budget_reached",
+        "steps": [
+            {
+                "step_index": 1,
+                "action_kind": "intra_door",
+                "room_id": 0xB510,
+                "room_name": "Spring Ball Maze",
+                "from_node": 1,
+                "to_node": 2,
+                "success": False,
+                "detail": "leg_0_no_hit",
+                "reactive_stop": "stalled",
+                "nav_tier": "reactive",
+                "wall_s": 150.0,
+            },
+            {
+                "step_index": 2,
+                "action_kind": "intra_item",
+                "room_id": 0xD5A7,
+                "room_name": "Aqueduct",
+                "from_node": 5,
+                "to_node": 7,
+                "success": False,
+                "detail": "no_grid_path",
+                "wall_s": 0.05,
+            },
+            {
+                "step_index": 3,
+                "action_kind": "intra_door",
+                "room_id": 0x91F8,
+                "room_name": "Landing Site",
+                "from_node": 1,
+                "to_node": 2,
+                "success": False,
+                "interrupted": True,
+                "detail": "interrupted",
+                "wall_s": 2.0,
+            },
+        ],
+    }
+
+    ranked = bench.aggregate_failures_by_mechanic([s1_payload, s2_payload])
+    # beam_search_no_hit blocks 2 seeds (P0), ranked #1 ahead of single-seed mechanics!
+    assert ranked[0]["mechanic"] == "beam_search_no_hit"
+    assert ranked[0]["priority"] == "P0"
+    assert ranked[0]["seeds_blocked"] == 2
+    assert ranked[0]["seed_ids"] == ["seed_1", "seed_2"]
+    assert ranked[0]["occurrences"] == 2
+    assert ranked[0]["unrecoverable_count"] == 2
+    assert ranked[0]["total_search_wall_s"] == pytest.approx(230.0)
+    assert ranked[0]["reactive_stops"] == {"stalled": 1}
+    assert ranked[0]["nav_tiers"] == {"reactive": 1}
+
+    by_mech = {item["mechanic"]: item for item in ranked}
+    assert by_mech["walljump_failed"]["recovery_attempts"] == 1
+    assert by_mech["walljump_failed"]["recovery_succeeded"] == 1
+    assert by_mech["walljump_failed"]["recovery_rate"] == pytest.approx(1.0)
+    assert by_mech["walljump_failed"]["unrecoverable_count"] == 0
+    assert by_mech["walljump_failed"]["priority"] == "P2"
+    assert by_mech["no_grid_path"]["priority"] == "P1"
+    assert by_mech["no_grid_path"]["seeds_blocked"] == 1
+
+    # Interrupted step must NOT appear in failure mining.
+    assert "interrupted" not in by_mech
+
+    # Also works directly on SeedBenchResult objects built via _build_seed_result_from_report!
+    r1 = bench._build_seed_result_from_report(
+        _make_target(tmp_path, "seed_1", 1), s1_payload, steps_requested=4, wall_s=95.0
+    )
+    r2 = bench._build_seed_result_from_report(
+        _make_target(tmp_path, "seed_2", 2), s2_payload, steps_requested=3, wall_s=155.0
+    )
+    ranked_res = bench.aggregate_failures_by_mechanic([r1, r2])
+    assert [x["mechanic"] for x in ranked_res] == [x["mechanic"] for x in ranked]
+
+    table = bench.format_failure_mining_table(ranked_res)
+    assert "beam_search_no_hit" in table
+    assert "P0" in table
+    assert "230.0s" in table
+
+
+def test_compute_totals_surfaces_live_and_execution_cost_metrics(tmp_path: Path) -> None:
+    t1 = _make_target(tmp_path, "seed_1", 1)
+    t2 = _make_target(tmp_path, "seed_2", 2)
+
+    p1 = {
+        "steps_executed": 2,
+        "total_frames": 600,
+        "stopped_reason": "max_steps_reached",
+        "live_mode": True,
+        "execution_summary": {
+            "controller_wall_s": 5.0,
+            "search_wall_s": 0.0,
+            "simulated_frames": 0,
+            "state_restores": 0,
+            "committed_frames": 600,
+            "realtime_ratio": 2.0,
+            "max_frame_stall_ms": 8.5,
+            "recovery_attempts": 1,
+            "recovery_succeeded": 1,
+            "unrecoverable_failures": 0,
+            "live_compliant": True,
+        },
+        "steps": [
+            {"step_index": 1, "action_kind": "intra_door", "room_id": 0x91F8, "success": True, "frames": 300, "detail": "ok"},
+            {"step_index": 2, "action_kind": "intra_door", "room_id": 0x92FD, "success": True, "frames": 300, "detail": "ok"},
+        ],
+    }
+    p2 = {
+        "steps_executed": 2,
+        "total_frames": 300,
+        "stopped_reason": "time_budget_reached",
+        "live_mode": True,
+        "execution_summary": {
+            "controller_wall_s": 3.0,
+            "search_wall_s": 12.0,
+            "simulated_frames": 5000,
+            "state_restores": 2,
+            "committed_frames": 300,
+            "realtime_ratio": 0.3333,
+            "max_frame_stall_ms": 42.0,
+            "recovery_attempts": 2,
+            "recovery_succeeded": 0,
+            "unrecoverable_failures": 1,
+            "live_compliant": False,
+        },
+        "steps": [
+            {"step_index": 1, "action_kind": "intra_door", "room_id": 0x91F8, "success": True, "frames": 300, "detail": "ok"},
+            {"step_index": 2, "action_kind": "intra_door", "room_id": 0x92FD, "success": False, "frames": 0, "detail": "leg_0_no_hit"},
+        ],
+    }
+
+    r1 = bench._build_seed_result_from_report(t1, p1, steps_requested=2, wall_s=5.0)
+    r2 = bench._build_seed_result_from_report(t2, p2, steps_requested=2, wall_s=15.0)
+    totals = bench.compute_totals([r1, r2], batch_wall_s=15.5)
+
+    assert totals["controller_wall_s"] == pytest.approx(8.0)
+    assert totals["search_wall_s"] == pytest.approx(12.0)
+    assert totals["state_restores"] == 2
+    assert totals["committed_frames"] == 900
+    # 900 frames / 60 fps = 15.0s gameplay over 20.0s total exec wall = 0.75x
+    assert totals["realtime_ratio"] == pytest.approx(0.75)
+    assert totals["recovery_attempts"] == 3
+    assert totals["recovery_succeeded"] == 1
+    assert totals["unrecoverable_failures"] == 1
+    assert totals["live_compliant_seeds"] == 1
+
+    report = bench.BenchmarkReport(
+        timestamp_utc="2026-12-21T00:00:00+00:00",
+        config={"steps": 2, "seed_set": "discovery", "live_mode": True},
+        seeds=[r1, r2],
+        totals=totals,
+        seed_set="discovery",
+    )
+    out = report.to_dict()
+    assert out["seed_set"] == "discovery"
+    board = bench.format_scoreboard(report)
+    assert "Seed set: discovery" in board
+    assert "Live/exec costs:" in board
+    assert "live_compliant=1/2" in board
+    assert "Failure mining by mechanic:" in board
+
+
+def test_cli_flags_seed_set_live_and_spoiler_dir_passthrough(tmp_path: Path) -> None:
+    parser = bench.build_parser()
+    args = parser.parse_args(
+        ["--seeds", "1-2", "--seed-set", "holdout", "--live", "--spoiler-dir", str(tmp_path)]
+    )
+    assert args.seed_set == "holdout"
+    assert args.live is True
+    assert args.spoiler_dir == tmp_path
+
+    # Verify child subprocess receives --live ONLY when live_mode=True, and --spoiler when spoiler_dir resolves.
+    seed_dir = tmp_path / "seed_1"
+    seed_dir.mkdir()
+    rom = seed_dir / "seed_1.sfc"
+    rom.write_bytes(b"\x00" * 16)
+    spoiler_file = seed_dir / "spoiler.json"
+    spoiler_file.write_text("{}", encoding="utf-8")
+    target = bench.SeedTarget(seed_id="seed_1", idx=1, rom_path=rom, spoiler_path=spoiler_file)
+
+    captured_args_file = tmp_path / "captured_args.json"
+    script = f"""
+import json, sys
+from pathlib import Path
+Path({str(captured_args_file)!r}).write_text(json.dumps(sys.argv[1:]), encoding="utf-8")
+print(json.dumps({{
+    "steps_executed": 1,
+    "total_frames": 60,
+    "rooms_visited_int": [0x91F8],
+    "doors_discovered": 0,
+    "items_collected": [],
+    "bosses_defeated": [],
+    "stopped_reason": "max_steps_reached",
+    "live_mode": "--live" in sys.argv,
+    "steps": [{{"step_index": 1, "action_kind": "intra_door", "room_id": 0x91F8, "success": True, "frames": 60, "detail": "ok"}}],
+}}))
+"""
+    fake_py = _write_fake_python_wrapper(tmp_path, script, "fake_cli_echo.py")
+
+    # 1. Default (live_mode=False, spoiler_dir=None): neither --live nor --spoiler passed.
+    res_off, _ = bench.run_seed_subprocess(
+        target, steps=1, timeout=5.0, python_executable=str(fake_py)
+    )
+    argv_off = json.loads(captured_args_file.read_text(encoding="utf-8"))
+    assert "--live" not in argv_off
+    assert "--spoiler" not in argv_off
+    assert res_off.live_mode is False
+
+    # 2. With live_mode=True and spoiler_dir=tmp_path: both --live and --spoiler passed!
+    res_on, _ = bench.run_seed_subprocess(
+        target,
+        steps=1,
+        timeout=5.0,
+        python_executable=str(fake_py),
+        live_mode=True,
+        spoiler_dir=tmp_path,
+    )
+    argv_on = json.loads(captured_args_file.read_text(encoding="utf-8"))
+    assert "--live" in argv_on
+    assert "--spoiler" in argv_on
+    assert argv_on[argv_on.index("--spoiler") + 1] == str(spoiler_file.resolve())
+    assert res_on.live_mode is True

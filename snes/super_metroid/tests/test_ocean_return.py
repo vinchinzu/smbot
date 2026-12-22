@@ -5,7 +5,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from super_metroid.routes.controller_common import MORPH_POSES
-from super_metroid.routes.kpdr.wrecked_ship import ocean_return
+from super_metroid.routes.rooms.wrecked_ship import ocean_return
 
 _SELECT, _DOWN, _X = 2, 5, 9
 
@@ -44,3 +44,35 @@ def test_power_bomb_is_laid_after_morphing_and_selecting_it() -> None:
     ocean_return._lay_power_bomb(session, "test")
     assert session.state.power_bombs == 1
     assert sum(int(a[_SELECT]) for a in session.pressed) == 2
+
+
+def test_hellway_door_settle_holds_left_and_run() -> None:
+    class Session:
+        def __init__(self) -> None:
+            self.n = 0
+            self.pressed: list = []
+            self.state = SimpleNamespace(room_id=ocean_return.ROOM_CATERPILLAR, game_state=11, door_transition=1)
+
+        def step(self, action, _reason):
+            self.pressed.append(action)
+            self.n += 1
+            if self.n >= 4:
+                self.state = SimpleNamespace(room_id=ocean_return.ROOM_HELLWAY, game_state=8, door_transition=0)
+            return self.state
+
+    sess = Session()
+    end = ocean_return._settle_hellway_holding_left(sess, "test")
+    assert end.room_id == ocean_return.ROOM_HELLWAY
+    assert len(sess.pressed) == 4
+    # Index 0 is B (run), index 6 is LEFT.
+    assert all(int(a[0]) == 1 and int(a[6]) == 1 for a in sess.pressed)
+
+
+def test_fast_moonfall_specs_and_early_econ_exports() -> None:
+    from super_metroid.routes.rooms.brinstar import early_brinstar
+    from super_metroid.routes.rooms.crateria import terminator_descent
+
+    assert ocean_return._KIHUNTER_DESCENT_FAST.moonfall is True
+    assert ocean_return._CATERPILLAR_FAST_DROP.moonfall is True
+    assert callable(terminator_descent.play_prkd_green_pirates_clean)
+    assert callable(early_brinstar.play_ghz_to_noob_zeni_clean)

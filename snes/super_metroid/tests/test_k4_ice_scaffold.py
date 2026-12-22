@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from types import SimpleNamespace
 
-from super_metroid.routes.kpdr.ice import (
+from super_metroid.routes.rooms.ice import (
     ICE_SUPER_Y_MAX,
     ICE_SUPER_Y_MIN,
     on_ice_super_lip,
 )
-from super_metroid.routes.kpdr.ice.geometry import (
+from super_metroid.routes.rooms.ice.geometry import (
     SNAKE_L4_Y,
     SNAKE_TOP_Y,
     has_ice,
@@ -18,7 +18,7 @@ from super_metroid.routes.kpdr.ice.geometry import (
     on_snake_floor,
     on_snake_top,
 )
-from super_metroid.routes.kpdr.rooms import (
+from super_metroid.routes.rooms.rooms import (
     ROOM_BUSINESS,
     ROOM_ICE_ACID,
     ROOM_ICE_GATE,
@@ -114,7 +114,7 @@ def test_snake_climb_bands_and_ice_mask() -> None:
 
 def test_snake_tunnel_excludes_false_ledge() -> None:
     """Tunnel floor y~377 is not the morph trap ledge y~409."""
-    from super_metroid.routes.kpdr.ice.geometry import (
+    from super_metroid.routes.rooms.ice.geometry import (
         SNAKE_TUNNEL_Y,
         on_snake_false_ledge,
         on_snake_tunnel_band,

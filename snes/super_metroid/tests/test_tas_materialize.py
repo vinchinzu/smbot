@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from super_metroid.paths import GAME_DIR
-from super_metroid.routes.kpdr.room_ids import ROOM_LANDING_SITE, ROOM_PARLOR
+from super_metroid.routes.rooms.room_ids import ROOM_LANDING_SITE, ROOM_PARLOR
 from super_metroid.tas.materialize import (
     ANY_LANDING_TO_PARLOR_BODY,
     STATUS_MATERIALIZED,

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_CLIMB,
     ROOM_LANDING_SITE,
     ROOM_MORPH,

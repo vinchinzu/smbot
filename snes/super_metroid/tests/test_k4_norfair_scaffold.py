@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from super_metroid.routes.kpdr.norfair import to_bat_cave
-from super_metroid.routes.kpdr.rooms import ROOM_BAT_CAVE, ROOM_BUBBLE
+from super_metroid.routes.rooms.norfair import to_bat_cave
+from super_metroid.routes.rooms.rooms import ROOM_BAT_CAVE, ROOM_BUBBLE
 
 
 class _FakeState:

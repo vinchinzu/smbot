@@ -1,7 +1,7 @@
 """Bubble Mountain → Bat Cave hop policy (geometry + budgets + WJ timings).
 
 Room-agnostic skills read these attributes; they must not hardcode Bubble
-geometry. Product compose lives in :mod:`super_metroid.routes.kpdr.norfair.to_bat_cave`.
+geometry. Product compose lives in :mod:`super_metroid.routes.rooms.norfair.to_bat_cave`.
 
 No controller imports — safe for all skill layers.
 """
@@ -9,7 +9,7 @@ No controller imports — safe for all skill layers.
 from __future__ import annotations
 
 from super_metroid.routes.controller_common import WallJumpTiming
-from super_metroid.routes.kpdr.rooms import ROOM_BAT_CAVE, ROOM_BUBBLE
+from super_metroid.routes.rooms.rooms import ROOM_BAT_CAVE, ROOM_BUBBLE
 
 # ---------------------------------------------------------------------------
 # Room identity

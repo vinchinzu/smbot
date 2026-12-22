@@ -32,8 +32,7 @@ class Enemy(NamedTuple):
     spritemap: int = 0
 
 
-def _u16(ram: Any, addr: int) -> int:
-    return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+from super_metroid.ram import ram_u16 as _u16
 
 
 def ram_from(source: object) -> Any | None:

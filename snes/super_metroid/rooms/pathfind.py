@@ -204,6 +204,7 @@ class InventoryCaps:
     wave: bool = False
     ice: bool = False
     screw_attack: bool = False
+    hyper_beam: bool = False
 
 
 @dataclass(frozen=True)
@@ -235,12 +236,14 @@ class _PhysicsGrid:
     air_height: np.ndarray
     near_wall: np.ndarray
     max_jump_tiles: int
+    downward_only: np.ndarray
 
 
 def inventory_caps_from_state(state: Any) -> InventoryCaps:
     """Read :class:`InventoryCaps` directly from state bitmasks and ammo counts."""
     items = int(getattr(state, "collected_items", 0)) | int(getattr(state, "equipped_items", 0))
     beams = int(getattr(state, "collected_beams", 0)) | int(getattr(state, "equipped_beams", 0))
+    hyper_beam = int(getattr(state, "timer_type", 0)) in (4, 6)
     return InventoryCaps(
         morph=bool(items & _ITEM_MORPH),
         bombs=bool(items & _ITEM_BOMBS),
@@ -258,6 +261,7 @@ def inventory_caps_from_state(state: Any) -> InventoryCaps:
         wave=bool(beams & _BEAM_WAVE),
         ice=bool(beams & _BEAM_ICE),
         screw_attack=bool(items & _ITEM_SCREW_ATTACK),
+        hyper_beam=hyper_beam,
     )
 
 
@@ -326,13 +330,21 @@ def _classify_resolved_tile(
     if clip_val in _OPEN_CLIPS:
         return True, 0.0, 0
     if clip_val == 0xB:
-        return True, 0.5, 0
+        if bts_val is None or 0x00 <= bts_val <= 0x07:
+            return True, 0.5, 0
+        if bts_val in (0x0E, 0x0F):
+            return caps.speed_booster, 60.0, _REQ_SPEED
+        return False, 0.0, 0
     if clip_val == 0xC:
         if bts_val is None or 0x00 <= bts_val <= 0x07 or bts_val >= 0x40:
             return True, 1.5, _REQ_SHOOT
         if bts_val in (0x08, 0x09):
+            if caps.hyper_beam:
+                return True, 1.5, _REQ_SHOOT
             return caps.power_bombs, 3.5, _REQ_PB
-        if bts_val in (0x0A, 0x0B):
+        if bts_val in (0x0A, 0x0B, 0x10):
+            if caps.hyper_beam:
+                return True, 1.5, _REQ_SHOOT
             return caps.supers, 2.5, _REQ_SUPER
         if bts_val in (0x0C, 0x0D):
             return caps.speed_booster, 2.5, _REQ_SPEED
@@ -348,6 +360,8 @@ def _classify_resolved_tile(
         if bts_val == 0x07 and caps.screw_attack:
             return True, 2.5, 0
         if bts_val is None or 0x00 <= bts_val <= 0x07:
+            if caps.hyper_beam:
+                return True, 1.5, _REQ_SHOOT
             if caps.bombs:
                 return True, 3.0, _REQ_BOMB
             if caps.power_bombs:
@@ -376,7 +390,7 @@ def _build_physics_grid(
         empty_f = np.zeros((0, 0), dtype=np.float32)
         empty_u = np.zeros((0, 0), dtype=np.uint8)
         empty_h = np.zeros((0, 0), dtype=np.int16)
-        return _PhysicsGrid(empty_b, empty_f, empty_f.copy(), empty_u, empty_h, empty_b.copy(), max_jump_tiles)
+        return _PhysicsGrid(empty_b, empty_f, empty_f.copy(), empty_u, empty_h, empty_b.copy(), max_jump_tiles, empty_b.copy())
     bts_arr = None if bts is None else np.asarray(bts, dtype=np.uint8)
     if bts_arr is not None and bts_arr.shape != clip_arr.shape:
         raise ValueError(f"bts shape {bts_arr.shape} does not match clip shape {clip_arr.shape}")
@@ -398,7 +412,25 @@ def _build_physics_grid(
     extra = np.zeros((height, width), dtype=np.float32)
     req = np.zeros((height, width), dtype=np.uint8)
 
-    m_crumble = res_clip == 0xB
+    if res_bts is not None:
+        m_sand = (res_clip == 0x3) & (res_bts == 0x81)
+        if np.any(m_sand):
+            # Slow quicksand (3/81) severely slows movement and traps morph ball; prefer dry routes.
+            extra[m_sand] = 8.0
+            if height > 1:
+                extra[:-1, :][m_sand[1:, :]] += 4.0
+
+    m_b = res_clip == 0xB
+    if res_bts is None:
+        m_crumble = m_b
+    else:
+        m_crumble = m_b & (res_bts <= 0x07)
+        if caps.speed_booster:
+            m_b_speed = m_b & ((res_bts == 0x0E) | (res_bts == 0x0F))
+            if np.any(m_b_speed):
+                base_open |= m_b_speed
+                extra[m_b_speed] = 60.0
+                req[m_b_speed] = _REQ_SPEED
     if np.any(m_crumble):
         base_open |= m_crumble
         extra[m_crumble] = 0.5
@@ -421,18 +453,38 @@ def _build_physics_grid(
                 base_open |= m_shot
                 extra[m_shot] = 1.5
                 req[m_shot] = _REQ_SHOOT
-            if caps.power_bombs:
+            # Closed gate body (0xC:0x10) with an adjacent Blue Gate beam switch (0xC:0x46..0x47)
+            # opens with regular Beam even when supers == 0 (e.g. Upper Norfair Farming Room 0xAF72).
+            m_gate_body = m_c & (res_bts == 0x10)
+            m_blue_sw = m_c & ((res_bts == 0x46) | (res_bts == 0x47))
+            if np.any(m_gate_body) and np.any(m_blue_sw):
+                sw_ys, sw_xs = np.nonzero(m_blue_sw)
+                gb_ys, gb_xs = np.nonzero(m_gate_body)
+                for gy, gx in zip(gb_ys, gb_xs):
+                    if np.any((np.abs(sw_ys - gy) <= 5) & (np.abs(sw_xs - gx) <= 2)):
+                        base_open[gy, gx] = True
+                        extra[gy, gx] = 1.5
+                        req[gy, gx] = _REQ_SHOOT
+            if caps.hyper_beam or caps.power_bombs:
                 m_pb = m_c & ((res_bts == 0x08) | (res_bts == 0x09))
                 if np.any(m_pb):
                     base_open |= m_pb
-                    extra[m_pb] = 3.5
-                    req[m_pb] = _REQ_PB
-            if caps.supers:
-                m_sup = m_c & ((res_bts == 0x0A) | (res_bts == 0x0B))
+                    if caps.hyper_beam:
+                        extra[m_pb] = 1.5
+                        req[m_pb] = _REQ_SHOOT
+                    else:
+                        extra[m_pb] = 3.5
+                        req[m_pb] = _REQ_PB
+            if caps.hyper_beam or caps.supers:
+                m_sup = m_c & ((res_bts == 0x0A) | (res_bts == 0x0B) | (res_bts == 0x10))
                 if np.any(m_sup):
                     base_open |= m_sup
-                    extra[m_sup] = 2.5
-                    req[m_sup] = _REQ_SUPER
+                    if caps.hyper_beam:
+                        extra[m_sup] = 1.5
+                        req[m_sup] = _REQ_SHOOT
+                    else:
+                        extra[m_sup] = 2.5
+                        req[m_sup] = _REQ_SUPER
             if caps.speed_booster:
                 m_spd = m_c & ((res_bts == 0x0C) | (res_bts == 0x0D))
                 if np.any(m_spd):
@@ -454,13 +506,16 @@ def _build_physics_grid(
             extra[m_grap] = 3.0
             req[m_grap] = _REQ_GRAPPLE
 
-    if caps.bombs or caps.power_bombs:
+    if caps.hyper_beam or caps.bombs or caps.power_bombs:
         m_f = res_clip == 0xF
         if np.any(m_f):
             m_bomb = m_f if res_bts is None else (m_f & (res_bts <= 0x07))
             if np.any(m_bomb):
                 base_open |= m_bomb
-                if caps.bombs:
+                if caps.hyper_beam:
+                    extra[m_bomb] = 1.5
+                    req[m_bomb] = _REQ_SHOOT
+                elif caps.bombs:
                     extra[m_bomb] = 3.0
                     req[m_bomb] = _REQ_BOMB
                 else:
@@ -476,7 +531,8 @@ def _build_physics_grid(
 
     above_blocked = np.ones((height, width), dtype=bool)
     if height > 1:
-        above_blocked[1:, :] = ~base_open[:-1, :]
+        # Crumble blocks (0xB) are solid from below, so tiles directly underneath lack standing headroom.
+        above_blocked[1:, :] = (~base_open[:-1, :]) | m_crumble[:-1, :]
     below_blocked = np.ones((height, width), dtype=bool)
     if height > 1:
         below_blocked[:-1, :] = ~base_open[1:, :]
@@ -485,6 +541,18 @@ def _build_physics_grid(
     if caps.morph:
         final_open = base_open.copy()
         req[morph_only] |= _REQ_MORPH
+        # 2-tile-tall horizontal corridors (32px < 42px standing height) need Morph Ball
+        # (do not block final_open when Morph is absent since spin-jump can squeeze through).
+        if height > 2:
+            above2_blocked = np.ones((height, width), dtype=bool)
+            above2_blocked[2:, :] = (~base_open[:-2, :]) | m_crumble[:-2, :]
+            low_2tile_floor = base_open & below_blocked & ~above_blocked & above2_blocked
+            req[low_2tile_floor] |= _REQ_MORPH
+        if res_bts is not None and height > 1:
+            # 1-tile gaps between overhead crumble pillars and slow quicksand (3/81) benefit from Morph Ball.
+            below_sand = np.zeros((height, width), dtype=bool)
+            below_sand[:-1, :] = (res_clip[1:, :] == 0x3) & (res_bts[1:, :] == 0x81)
+            req[base_open & above_blocked & below_sand] |= _REQ_MORPH
     else:
         final_open = base_open & ~morph_only
 
@@ -568,6 +636,7 @@ def _build_physics_grid(
         air_height=air_height,
         near_wall=near_wall,
         max_jump_tiles=max_jump_tiles,
+        downward_only=m_crumble,
     )
 
 
@@ -832,6 +901,7 @@ def _dijkstra_grid(
     target: tuple[int, int],
     *,
     fall_cost: np.ndarray | None = None,
+    downward_only: np.ndarray | None = None,
 ) -> list[tuple[int, int]] | None:
     source = _nearest_traversable(traversable, start)
     goal = _nearest_traversable(traversable, target)
@@ -845,6 +915,7 @@ def _dijkstra_grid(
     tr = traversable.ravel().tolist()
     sc = step_cost.ravel().tolist()
     fc = sc if fall_cost is None else fall_cost.ravel().tolist()
+    dw = None if downward_only is None else downward_only.ravel().tolist()
 
     src_idx = source[1] * width + source[0]
     dst_idx = goal[1] * width + goal[0]
@@ -867,7 +938,7 @@ def _dijkstra_grid(
         x = u % width
         if x:
             v = u - 1
-            if tr[v]:
+            if tr[v] and (dw is None or not dw[v]):
                 nc = cost + sc[v]
                 if nc < dist[v]:
                     dist[v] = nc
@@ -875,7 +946,7 @@ def _dijkstra_grid(
                     heappush(heap, (nc, v))
         if x < wm1:
             v = u + 1
-            if tr[v]:
+            if tr[v] and (dw is None or not dw[v]):
                 nc = cost + sc[v]
                 if nc < dist[v]:
                     dist[v] = nc
@@ -883,7 +954,7 @@ def _dijkstra_grid(
                     heappush(heap, (nc, v))
         if u >= width:
             v = u - width  # upward move
-            if tr[v]:
+            if tr[v] and (dw is None or not dw[v]):
                 nc = cost + sc[v]
                 if nc < dist[v]:
                     dist[v] = nc
@@ -938,6 +1009,7 @@ def compute_distance_field(
     tr = grid.traversable.ravel().tolist()
     sc = grid.step_cost.ravel().tolist()
     fc = grid.fall_cost.ravel().tolist()
+    dw = grid.downward_only.ravel().tolist()
 
     dst_idx = goal[1] * width + goal[0]
     inf = float("inf")
@@ -950,29 +1022,30 @@ def compute_distance_field(
     nw = n - width
 
     # Reverse edges v -> u:
-    # - horizontal (v = u - 1 or u + 1) and upward (v = u + width) use sc[u]
+    # - horizontal (v = u - 1 or u + 1) and upward (v = u + width) use sc[u] (blocked into crumble blocks)
     # - downward fall (v = u - width -> u) uses fc[u]
     while heap:
         cost, u = heappop(heap)
         if cost > dist[u]:
             continue
         x = u % width
-        cs = cost + sc[u]
-        if x:
-            v = u - 1
-            if tr[v] and cs < dist[v]:
-                dist[v] = cs
-                heappush(heap, (cs, v))
-        if x < wm1:
-            v = u + 1
-            if tr[v] and cs < dist[v]:
-                dist[v] = cs
-                heappush(heap, (cs, v))
-        if u < nw:
-            v = u + width
-            if tr[v] and cs < dist[v]:
-                dist[v] = cs
-                heappush(heap, (cs, v))
+        if not dw[u]:
+            cs = cost + sc[u]
+            if x:
+                v = u - 1
+                if tr[v] and cs < dist[v]:
+                    dist[v] = cs
+                    heappush(heap, (cs, v))
+            if x < wm1:
+                v = u + 1
+                if tr[v] and cs < dist[v]:
+                    dist[v] = cs
+                    heappush(heap, (cs, v))
+            if u < nw:
+                v = u + width
+                if tr[v] and cs < dist[v]:
+                    dist[v] = cs
+                    heappush(heap, (cs, v))
         if u >= width:
             v = u - width
             cf = cost + fc[u]
@@ -996,7 +1069,14 @@ def grid_path_inventory(
     """Weighted 4-connected Dijkstra over SM clipdata+BTS gated by ``caps``."""
     use_caps = caps if caps is not None else InventoryCaps()
     grid = _build_physics_grid(clip, bts, use_caps, allow_spikes)
-    return _dijkstra_grid(grid.traversable, grid.step_cost, start, target, fall_cost=grid.fall_cost)
+    return _dijkstra_grid(
+        grid.traversable,
+        grid.step_cost,
+        start,
+        target,
+        fall_cost=grid.fall_cost,
+        downward_only=grid.downward_only,
+    )
 
 
 def _split_vertical_legs(
@@ -1093,6 +1173,7 @@ def build_guide_legs(
         start_blk,
         target_blk,
         fall_cost=grid.fall_cost,
+        downward_only=grid.downward_only,
     )
     if not tile_path:
         return []
@@ -1112,6 +1193,18 @@ def build_guide_legs(
         needs_wall_jump = (not use_caps.space_jump) and (
             traverses_high_wall_climb or (ascending and climb_px > max_jump_px)
         )
+        grid_h, grid_w = grid.traversable.shape
+        needs_morph_flag = bool(mask & _REQ_MORPH)
+        morph_chimney_up = needs_morph_flag and any(
+            by < py
+            and (bx <= 0 or not bool(grid.traversable[by, bx - 1]))
+            and (bx + 1 >= grid_w or not bool(grid.traversable[by, bx + 1]))
+            for (_px, py), (bx, by) in zip(sub, sub[1:])
+        )
+        needs_bomb_flag = bool(mask & _REQ_BOMB) or (morph_chimney_up and use_caps.bombs)
+        needs_pb_flag = bool(mask & _REQ_PB) or (
+            morph_chimney_up and (not use_caps.bombs) and use_caps.power_bombs
+        )
         compressed = _compress_path(sub)
         guide_pts = tuple((int(bx) * 16 + 8, int(by) * 16 + 8) for bx, by in compressed)
         if len(guide_pts) == 1:
@@ -1121,10 +1214,10 @@ def build_guide_legs(
             GuideLeg(
                 guide=guide_pts,
                 ascending=ascending,
-                needs_morph=bool(mask & _REQ_MORPH),
-                needs_bomb=bool(mask & _REQ_BOMB),
+                needs_morph=needs_morph_flag,
+                needs_bomb=needs_bomb_flag,
                 needs_shoot=bool(mask & _REQ_SHOOT),
-                needs_power_bomb=bool(mask & _REQ_PB),
+                needs_power_bomb=needs_pb_flag,
                 needs_super=bool(mask & _REQ_SUPER),
                 goal_x=(gx - goal_radius_px, gx + goal_radius_px),
                 goal_y=(gy - goal_radius_px, gy + goal_radius_px),

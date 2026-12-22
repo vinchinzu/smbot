@@ -10,8 +10,8 @@ import pytest
 
 from super_metroid.combat.enemies import Enemy
 from super_metroid.ram import GameplayPhase, parse_state
-from super_metroid.routes.kpdr.room_ids import ROOM_WS_ATTIC
-from super_metroid.routes.kpdr.wrecked_ship.gravity_collect import (
+from super_metroid.routes.rooms.room_ids import ROOM_WS_ATTIC
+from super_metroid.routes.rooms.wrecked_ship.gravity_collect import (
     ATTIC_ATOMIC_ID,
     ATTIC_HAZARDS,
     ATTIC_KIHUNTER_ID,

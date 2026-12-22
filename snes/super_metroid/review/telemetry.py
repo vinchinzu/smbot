@@ -19,6 +19,8 @@ from super_metroid.paths import GAME_DIR
 
 REVIEW_DIR = GAME_DIR / "recordings" / "review"
 CERES_ELEVATOR = 0xDF45
+LANDING_SITE = 0x91F8
+FACING_FORWARD = 0x9B  # boarding pose: the human timer stops on its first frame
 
 # column -> (WRAM address, dtype)
 _WORDS: dict[str, tuple[int, str]] = {
@@ -56,6 +58,27 @@ class Telemetry:
         """
         shown = np.nonzero((self.cols["room"] == CERES_ELEVATOR) & np.isin(self.cols["gs"], (7, 8)))[0]
         return int(shown[0]) if len(shown) else 0
+
+    @cached_property
+    def boarding(self) -> int | None:
+        """Frames from power-on to boarding, where the human timer stops.
+
+        The first frame of Samus's last forward-facing run in Landing Site
+        before the ship split (gs 38), counted like a row end (index + 1).
+        Samus also faces forward leaving the ship at R12, so only the final run
+        counts. ``None`` when the tape never boards.
+        """
+        ship = self.splits.get("ship_abs_frame")
+        if ship is None:
+            return None
+        hits = (self.cols["room"][:ship] == LANDING_SITE) & (self.cols["pose"][:ship] == FACING_FORWARD) & (self.cols["gs"][:ship] == 8)
+        found = np.flatnonzero(hits)
+        if not len(found):
+            return None
+        first = int(found[-1])
+        while first > 0 and hits[first - 1]:
+            first -= 1
+        return first + 1
 
     def __getattr__(self, name: str) -> np.ndarray:
         cols = self.__dict__.get("cols", {})

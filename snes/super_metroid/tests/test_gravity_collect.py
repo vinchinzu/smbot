@@ -11,14 +11,14 @@ from super_metroid.routes.catalog import DEFAULT_CONTINUOUS_TIP, get_continuous_
 from super_metroid.routes.kpdr.registry import KPDR_SEGMENTS
 from super_metroid.hop_glance import grade_final
 from super_metroid.leave_specs import BOWLING_TO_GRAVITY, HOMING_GEEMER_TO_BOWLING
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BOWLING,
     ROOM_GRAVITY,
     ROOM_HOMING_GEEMER,
     ROOM_PANCAKES,
     ROOM_WEST_OCEAN,
 )
-from super_metroid.routes.kpdr.wrecked_ship.gravity_collect import (
+from super_metroid.routes.rooms.wrecked_ship.gravity_collect import (
     ATTIC_ATOMIC_ID,
     ATTIC_GUIDE_BODY,
     ATTIC_KIHUNTER_ID,
@@ -351,7 +351,7 @@ def test_bowling_settle_covers_dest_door_transition() -> None:
     assert out.game_state == 8
     assert out.door_transition == 0
     assert session.frame == body_len + dest_settle_needed
-    from super_metroid.routes.kpdr.wrecked_ship import gravity_collect as gc
+    from super_metroid.routes.rooms.wrecked_ship import gravity_collect as gc
 
     assert gc.LAST_BOWLING_DROP is not None
     assert gc.LAST_BOWLING_DROP["pose"] == 31

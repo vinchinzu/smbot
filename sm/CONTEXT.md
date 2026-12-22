@@ -73,8 +73,8 @@ sm/
    `sm/recordings/<tip>_leave.json`. Never overwrite assisted
    `snes/super_metroid/recordings/*.json`.
 6. Hop side is D-pad `LEFT`/`RIGHT`. Shoulders are `L`/`R`.
-7. Soft max ~1000 LOC per file. Merge into the spine composer, no sibling
-   extract.
+7. No hard LOC cap: keep one cohesive owner per file; merge into the spine
+   composer or delete dead code, no fake sibling extract.
 
 ## Boot
 

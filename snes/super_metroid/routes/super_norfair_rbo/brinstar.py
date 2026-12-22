@@ -39,7 +39,7 @@ from super_metroid.ram import (
     parse_env_state,
 )
 from super_metroid.routes.controller_common import hold, require_room
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BIG_PINK,
     ROOM_DACHORA,
     ROOM_GHZ,
@@ -251,7 +251,7 @@ def follow_sn_pickup_leg(
 
 def play_sn_main_shaft_to_early_supers(session: ControllerSession) -> SuperMetroidState:
     """R27: Green Brinstar Main Shaft (0x9AD9 -> 0x9BC8) straight drop with M >= 5."""
-    from super_metroid.routes.kpdr.brinstar.early_supers import play_main_shaft_to_early_supers
+    from super_metroid.routes.rooms.brinstar.early_supers import play_main_shaft_to_early_supers
 
     require_room(session, ROOM_GREEN_MAIN_SHAFT, "sn_rbo_main_shaft_to_early_supers")
     play_main_shaft_to_early_supers(session)
@@ -260,8 +260,8 @@ def play_sn_main_shaft_to_early_supers(session: ControllerSession) -> SuperMetro
 
 def play_sn_early_supers_pickup(session: ControllerSession) -> SuperMetroidState:
     """R28: Early Supers Room (0x9BC8 -> 0x9AD9) mockball + Super pickup (5S) + exit."""
-    from super_metroid.routes.kpdr.brinstar.big_pink import _Lab
-    from super_metroid.routes.kpdr.brinstar.early_supers import (
+    from super_metroid.routes.rooms.brinstar.big_pink import _Lab
+    from super_metroid.routes.rooms.brinstar.early_supers import (
         _collect_supers,
         _mockball,
     )
@@ -365,7 +365,7 @@ def play_sn_dachora_to_big_pink_fast(session: ControllerSession) -> SuperMetroid
         morph_pose_confirmed,
         read_room_tile_type,
     )
-    from super_metroid.routes.kpdr.wave.searched import block_addr, cap_open
+    from super_metroid.routes.rooms.wave.searched import block_addr, cap_open
 
     label = "sn_rbo_dachora_fast"
     require_room(session, ROOM_DACHORA, label)
@@ -709,7 +709,7 @@ def play_sn_big_pink_charge_fast(session: ControllerSession) -> SuperMetroidStat
         read_room_tile_type,
         wait_ordinary_room,
     )
-    from super_metroid.routes.kpdr.brinstar.charge_return import CHARGE_BEAM_MASK
+    from super_metroid.routes.rooms.brinstar.charge_return import CHARGE_BEAM_MASK
 
     label = "sn_rbo_big_pink_charge"
     require_room(session, ROOM_BIG_PINK, label)
@@ -878,7 +878,7 @@ def play_sn_ghz_to_noob_bridge(session: ControllerSession) -> SuperMetroidState:
     switch, and sprints through the east door into Noob Bridge with $0E1A = 1.
     """
     from super_metroid.routes.controller_common import wait_ordinary_room
-    from super_metroid.routes.kpdr.brinstar.early_brinstar import (
+    from super_metroid.routes.rooms.brinstar.early_brinstar import (
         _GHZ_EAST_CAP,
         _GHZ_GATE_BODY,
         _GHZ_GATE_SWITCH,
@@ -999,8 +999,8 @@ def play_sn_noob_bridge_to_red_tower(session: ControllerSession) -> SuperMetroid
     from super_metroid.combat.enemies.scan import list_enemies
     from super_metroid.ram import read_wram_u16
     from super_metroid.routes.controller_common import unmorph, wait_ordinary_room
-    from super_metroid.routes.kpdr.brinstar.early_brinstar import fast_select_weapon
-    from super_metroid.routes.kpdr.brinstar.ghz_to_red import _CACATAC, _LOW_DROP_FLAG
+    from super_metroid.routes.rooms.brinstar.early_brinstar import fast_select_weapon
+    from super_metroid.routes.rooms.brinstar.ghz_to_red import _CACATAC, _LOW_DROP_FLAG
 
     label = "sn_rbo_noob_bridge_to_red_tower"
     require_room(session, ROOM_NOOB, label)
@@ -1131,7 +1131,7 @@ def play_sn_red_tower_to_sloaters(session: ControllerSession) -> SuperMetroidSta
     the bottom-left green door, and settles in Sloaters Energy Recharge.
     """
     from super_metroid.routes.controller_common import wait_ordinary_room
-    from super_metroid.routes.kpdr.brinstar.early_brinstar import fast_select_weapon
+    from super_metroid.routes.rooms.brinstar.early_brinstar import fast_select_weapon
 
     label = "sn_rbo_red_tower_to_sloaters"
     require_room(session, ROOM_RED_TOWER, label)
@@ -1290,7 +1290,7 @@ ROOM_WEST_TUNNEL = 0xCF54
 def play_sn_below_spazer_to_west(session: ControllerSession) -> SuperMetroidState:
     """R38: Below Spazer -> West Tunnel (0xA408 -> 0xCF54, fast heat-safe beam to door)."""
     from super_metroid.routes.controller_common import unmorph, wait_ordinary_room
-    from super_metroid.routes.kpdr.red_tower.below_spazer_west import (
+    from super_metroid.routes.rooms.red_tower.below_spazer_west import (
         _BELOW_SPAZER_EAST_CHORDS,
         _BELOW_SPAZER_EAST_GUIDE,
     )
@@ -1325,8 +1325,8 @@ def play_sn_below_spazer_to_west(session: ControllerSession) -> SuperMetroidStat
 
 def play_sn_glass_to_east(session: ControllerSession) -> SuperMetroidState:
     """R40: Glass Tunnel -> East Tunnel (0xCEFB -> 0xCF80, fast arm-pump sprint)."""
-    from super_metroid.routes.kpdr.red_tower.red_stack import _fast_arm_pump_corridor
-    from super_metroid.routes.kpdr.room_ids import ROOM_EAST_TUNNEL, ROOM_GLASS
+    from super_metroid.routes.rooms.red_tower.red_stack import _fast_arm_pump_corridor
+    from super_metroid.routes.rooms.room_ids import ROOM_EAST_TUNNEL, ROOM_GLASS
 
     return _fast_arm_pump_corridor(
         session, ROOM_GLASS, ROOM_EAST_TUNNEL, "RIGHT", (22, 14),

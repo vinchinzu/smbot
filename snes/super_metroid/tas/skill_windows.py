@@ -22,7 +22,7 @@ from super_metroid.ram import (
     ADDR_VERTICAL_DIRECTION,
     parse_env_state,
 )
-from super_metroid.routes.kpdr.ceres.spine import TAS_CLOCK_SETTLED_GS8
+from super_metroid.routes.rooms.ceres.spine import TAS_CLOCK_SETTLED_GS8
 from super_metroid.tas.rle import FORMAT, expand_snes12_rle, frames_to_snes12_rle_payload
 from super_metroid.tas.slice import load_movie_frames
 

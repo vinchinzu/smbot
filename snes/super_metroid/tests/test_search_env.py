@@ -24,7 +24,7 @@ _PINS = (
 def test_tourian_non_slot_lsnes_worker_receives_context(monkeypatch: pytest.MonkeyPatch) -> None:
     """Non-slot workers (e.g. lsnes) receive SearchContext independently of StateSlots."""
     from retro_harness.fastcore import pool as pool_mod
-    from super_metroid.routes.kpdr.tourian import metroid_search as ms
+    from super_metroid.routes.rooms.tourian import metroid_search as ms
 
     spec = ms.MetroidRoom(
         ms.ROOM_METROID_1, ms.ROOM_METROID_2,

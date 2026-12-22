@@ -8,13 +8,13 @@ import numpy as np
 import pytest
 
 from super_metroid.ram import GameplayPhase, parse_state
-from super_metroid.routes.kpdr.wrecked_ship.ws_ceiling_door import (
+from super_metroid.routes.rooms.wrecked_ship.ws_ceiling_door import (
     ceiling_door_action,
     play_ceiling_door,
     settle_ceiling_dest,
     tap_up_action,
 )
-from super_metroid.routes.kpdr.room_ids import ROOM_WS_ATTIC, ROOM_WS_MAIN
+from super_metroid.routes.rooms.room_ids import ROOM_WS_ATTIC, ROOM_WS_MAIN
 
 
 def _state(**overrides):

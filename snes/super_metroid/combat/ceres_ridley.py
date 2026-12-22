@@ -31,7 +31,7 @@ from super_metroid.ram import (
     SuperMetroidState,
 )
 from super_metroid.room_timer import format_segment_time
-from super_metroid.routes.kpdr.room_ids import ROOM_CERES_FLAT, ROOM_CERES_RIDLEY
+from super_metroid.routes.rooms.room_ids import ROOM_CERES_FLAT, ROOM_CERES_RIDLEY
 from super_metroid.routes.skills.geometry import POSE_KNOCKBACK
 from super_metroid.routes.runtime import ControllerSession, hold
 
@@ -200,8 +200,7 @@ def fight_ceres_ridley_action(
     return tuple(names)
 
 
-def _u16(ram, addr: int) -> int:
-    return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+from super_metroid.ram import ram_u16 as _u16
 
 
 def _timers(session: ControllerSession) -> tuple[int, int]:

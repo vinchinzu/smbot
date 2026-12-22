@@ -351,6 +351,58 @@ def test_build_leg_spec_and_long_leg_splitting() -> None:
     assert spec.max_damage == 79
     assert any(addr == mr_runner._block_wram_addr(5, 6, 16) for addr, *_ in spec.reward)
 
+    pb_leg = pathfind.GuideLeg(
+        guide=((88, 120), (88, 40)),
+        ascending=True, needs_morph=True, needs_bomb=False, needs_shoot=True,
+        needs_power_bomb=True, needs_super=False,
+        goal_x=(64, 112), goal_y=(16, 64),
+    )
+    pb_spec = mr_runner._build_leg_spec(
+        env, cd, caps, pb_leg, start_room_id=0xB3A5, target_px=(88, 40),
+        is_final=True, goal_kind="door", item_plm_slot=None, item_name=None,
+        lock_color=None, width=160, max_frames=600, tube=64.0,
+        rom_path="/tmp/fake.sfc", jobs=2,
+    )
+    assert (ram.ADDR_POWER_BOMBS, 1) in pb_spec.watch
+    assert pb_spec.stall_depths == 75
+    assert pb_spec.need == ()
+
+    # Non-PB red door leg protects remaining Power Bombs (1..5), while allowing Supers.
+    wram_red = _make_wram_room(
+        room_id=0xA471, width=16, height=16, samus_x=40, samus_y=40,
+        health=51, collected_items=ram.MORPH_BALL_MASK,
+        missiles=0, max_missiles=0, supers=2, max_supers=5, pbs=1, max_pbs=5,
+    )
+    env_red = _FakeEnv(wram_red)
+    cd_red = ram.read_room_clipdata(env_red)
+    red_leg = pathfind.GuideLeg(
+        guide=((40, 40), (16, 40)), ascending=False, needs_morph=False,
+        needs_bomb=False, needs_shoot=True, needs_power_bomb=False, needs_super=False,
+        goal_x=(0, 40), goal_y=(16, 64),
+    )
+    red_spec = mr_runner._build_leg_spec(
+        env_red, cd_red, caps, red_leg, start_room_id=0xA471, target_px=(16, 40),
+        is_final=True, goal_kind="door", item_plm_slot=None, item_name=None,
+        lock_color="red", width=160, max_frames=600, tube=64.0,
+        rom_path="/tmp/fake.sfc", jobs=2,
+    )
+    assert red_spec.need == tuple((ram.ADDR_POWER_BOMBS, 1, v) for v in range(1, 6))
+
+    # Blue door leg with PB=0 protects remaining Supers (2..5).
+    wram_blue = _make_wram_room(
+        room_id=0xA7DE, width=16, height=16, samus_x=40, samus_y=40,
+        health=51, collected_items=ram.MORPH_BALL_MASK,
+        missiles=0, max_missiles=0, supers=2, max_supers=5, pbs=0, max_pbs=5,
+    )
+    env_blue = _FakeEnv(wram_blue)
+    blue_spec = mr_runner._build_leg_spec(
+        env_blue, ram.read_room_clipdata(env_blue), caps, red_leg,
+        start_room_id=0xA7DE, target_px=(16, 40), is_final=True, goal_kind="door",
+        item_plm_slot=None, item_name=None, lock_color="blue",
+        width=160, max_frames=600, tube=64.0, rom_path="/tmp/fake.sfc", jobs=2,
+    )
+    assert blue_spec.need == tuple((ram.ADDR_SUPER_MISSILES, 1, v) for v in range(2, 6))
+
     # Long ascending leg splits at base of climb
     long_leg = pathfind.GuideLeg(
         guide=((40, 1160), (600, 1160), (1500, 1100), (1600, 900), (1700, 620)),
@@ -447,6 +499,9 @@ def test_run_blind_maprando_loop_rollback_and_graph_save(
     assert isinstance(report, MapRandoRunReport)
     assert report.steps_executed == 3
     assert report.steps[0].success is False
+    assert report.steps[0].state_restores >= 1
+    assert report.steps[0].failure_diagnostic is not None
+    assert report.steps[0].failure_diagnostic["detail"] == "leg_0_no_hit"
     assert report.steps[1].success is True
     assert report.steps[1].item_collected == "space_jump"
     assert report.steps[2].success is True
@@ -458,7 +513,13 @@ def test_run_blind_maprando_loop_rollback_and_graph_save(
     saved = json.loads(graph_path.read_text(encoding="utf-8"))
     assert "0xA447:n1" in saved["door_links"]
     assert saved["collected_items"] == ["0xA447:n2"]
-    assert isinstance(report.to_dict(), dict)
+    report_dict = report.to_dict()
+    assert isinstance(report_dict, dict)
+    assert report_dict["live_mode"] is False
+    assert report_dict["execution_summary"]["state_restores"] >= 1
+    assert report_dict["execution_summary"]["live_compliant"] is False
+    assert report_dict["execution_stats"]["rooms"]["0xA447"]["attempts"] == 3
+    assert report_dict["execution_stats"]["rooms"]["0xA447"]["failures"] == 1
 
 
 def test_cli_parser_and_json_output(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1027,6 +1088,980 @@ def test_failed_boss_rollout_restores_frames_and_backs_off(
     assert report.stopped_reason == "no_reachable_goals"
 
 
+def test_need_ammo_refill_detects_empty_supers_and_power_bombs() -> None:
+    inv_ok = mr_runner.InventorySnapshot(
+        items=frozenset(), missiles=5, max_missiles=5, supers=5, max_supers=5, power_bombs=5, max_power_bombs=5
+    )
+    assert mr_runner._need_ammo_refill(inv_ok) is False
+    inv_no_pb = mr_runner.InventorySnapshot(
+        items=frozenset(), missiles=5, max_missiles=5, supers=5, max_supers=5, power_bombs=0, max_power_bombs=5
+    )
+    assert mr_runner._need_ammo_refill(inv_no_pb) is True
+    inv_no_super = mr_runner.InventorySnapshot(
+        items=frozenset(), missiles=5, max_missiles=5, supers=0, max_supers=5, power_bombs=5, max_power_bombs=5
+    )
+    assert mr_runner._need_ammo_refill(inv_no_super) is True
+    inv_low_m_no_s = mr_runner.InventorySnapshot(
+        items=frozenset(), missiles=3, max_missiles=30, supers=0, max_supers=5, power_bombs=5, max_power_bombs=5
+    )
+    assert mr_runner._need_ammo_refill(inv_low_m_no_s) is True
+    inv_low_m_with_s = mr_runner.InventorySnapshot(
+        items=frozenset(), missiles=3, max_missiles=30, supers=1, max_supers=5, power_bombs=5, max_power_bombs=5
+    )
+    assert mr_runner._need_ammo_refill(inv_low_m_with_s) is False
+    inv_unowned = mr_runner.InventorySnapshot(
+        items=frozenset(), missiles=5, max_missiles=5, supers=0, max_supers=0, power_bombs=0, max_power_bombs=0
+    )
+    assert mr_runner._need_ammo_refill(inv_unowned) is False
+
+
+def test_escape_ship_and_credits_stop_cleanly(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"\x00" * 16)
+    state_path = tmp_path / "start.state"
+
+    wram = _make_wram_room(
+        room_id=0x91F8, width=144, height=80, samus_x=1152, samus_y=1088, health=199, max_health=199
+    )
+    wram[0x0943] = 6  # Active escape timer type
+    for bx, by in ((0, 40), (0, 72), (143, 24), (143, 72)):
+        for dy in range(4):
+            _set_clip_tile(wram, 144, bx, by - 2 + dy, 0x9)
+    state_path.write_bytes(bytes(wram))
+
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: fake_env)
+
+    def _fake_nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        session.frame += 10
+        return True, 10, "ok"
+
+    def _fake_credits(session: Any, **kw: Any) -> tuple[bool, int, str]:
+        _put_u16(session.env.wram, ram.ADDR_GAME_STATE, 39)
+        session.frame += 25
+        return True, 25, "credits_reached"
+
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _fake_nav)
+    monkeypatch.setattr(mr_runner, "_board_escape_ship_and_credits", _fake_credits)
+
+    report = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=5)
+    assert report.stopped_reason == "credits_reached"
+    assert report.steps_executed == 1
+    assert report.steps[0].action_kind == "escape_ship"
+    assert report.steps[0].success is True
+    assert report.total_frames == 35
+
+
+def test_open_doors_upgraded_from_locked_in_perceive_room() -> None:
+    logic = RoomLogicIndex.load_default()
+    wram = _make_wram_room(room_id=0x91F8, width=144, height=80, samus_x=1152, samus_y=1088)
+    for bx, by in ((0, 40), (0, 72), (143, 24), (143, 72)):
+        for dy in range(4):
+            _set_clip_tile(wram, 144, bx, by - 2 + dy, 0x9)
+    # Yellow lock on n4 (142, 70), opened gray door (0xBAF4 -> clip 0x0) on n1 (1, 38)
+    _add_plm(wram, 144, 0, 0xC85A, 142, 70)
+    _add_plm(wram, 144, 1, 0xBAF4, 1, 38)
+    _set_clip_tile(wram, 144, 1, 38, 0x0)
+    env = _FakeEnv(wram)
+    perc = perceive_room(env, logic, previous_room=None)
+    assert perc.door_locks == {4: "yellow", 1: "blue"}
+    assert 1 in perc.open_doors
+
+    # In Bomb Torizo Room (0x9804), PLM 0xBAF4 with clip=0 must stay "gray" while BT is undefeated.
+    bt_wram = _make_wram_room(room_id=0x9804, width=16, height=16, samus_x=187, samus_y=187)
+    for dy in range(4):
+        _set_clip_tile(bt_wram, 16, 0, 6 + dy, 0x9)
+    _add_plm(bt_wram, 16, 0, 0xBAF4, 1, 6)
+    _set_clip_tile(bt_wram, 16, 1, 6, 0x0)
+    bt_env = _FakeEnv(bt_wram)
+    bt_perc = perceive_room(bt_env, logic, previous_room=None)
+    assert bt_perc.door_locks.get(1) == "gray"
+    assert 1 not in bt_perc.open_doors
+    bt_wram[ram.ADDR_BOSS_BITS] |= 0x04  # Bomb Torizo defeated
+    bt_perc_dead = perceive_room(bt_env, logic, previous_room=None)
+    assert bt_perc_dead.door_locks.get(1) == "blue"
+    assert 1 in bt_perc_dead.open_doors
+
+
+def test_mother_brain_victory_exit_updates_room_and_enters_escape(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"\x00" * 16)
+    state_path = tmp_path / "start.state"
+
+    # Start in Mother Brain Room (0xDD58) with Right Door (n2) at x=976
+    wram = _make_wram_room(
+        room_id=0xDD58, width=64, height=16, samus_x=960, samus_y=180, health=299, max_health=299
+    )
+    for dy in range(4):
+        _set_clip_tile(wram, 64, 0, 10 + dy, 0x9)
+        _set_clip_tile(wram, 64, 63, 10 + dy, 0x9)
+    state_path.write_bytes(bytes(wram))
+
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: fake_env)
+    mb_defeated = {"done": False}
+    monkeypatch.setattr(
+        mr_runner.combat_adapter,
+        "is_boss_defeated",
+        lambda env, rid: mb_defeated["done"] if rid == 0xDD58 else False,
+    )
+    monkeypatch.setattr(
+        mr_runner.combat_adapter,
+        "boss_readiness",
+        lambda rid, st: SimpleNamespace(ready=True),
+    )
+    monkeypatch.setattr(
+        mr_runner.combat_adapter,
+        "is_escape_active",
+        lambda env: mb_defeated["done"],
+    )
+
+    def _beat_mb(session: Any, rid: int, **kw: Any) -> None:
+        assert rid == 0xDD58
+        mb_defeated["done"] = True
+        session.frame += 120
+        # Transition out MB Left Door into Landing Site (0x91F8) near bottom-left door
+        dst = _make_wram_room(
+            room_id=0x91F8, width=144, height=80, samus_x=40, samus_y=1150, health=250, max_health=299
+        )
+        dst[0x0943] = 6
+        for bx, by in ((0, 40), (0, 72), (143, 24), (143, 72)):
+            for dy in range(4):
+                _set_clip_tile(dst, 144, bx, by - 2 + dy, 0x9)
+        session.env.wram = dst
+
+    monkeypatch.setattr(mr_runner.combat_adapter, "play_boss_adaptive", _beat_mb)
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", lambda self, *a, **kw: None)
+
+    report = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=2)
+    assert report.steps_executed == 1
+    assert report.steps[0].action_kind == "boss"
+    assert report.steps[0].success is True
+    assert report.steps[0].dst_room_id == 0x91F8
+    assert report.final_room_id == 0x91F8
+    assert report.stopped_reason == "no_reachable_goals"
+    assert "mother_brain" in report.bosses_defeated
+
+
+def test_board_escape_ship_and_credits_delegates_with_exact_kwargs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wram = _make_wram_room(room_id=0x91F8, width=144, height=80, samus_x=1152, samus_y=1088)
+    fake_env = _FakeEnv(wram)
+    sess = mr_runner.MapRandoSession(fake_env)
+    seen: dict[str, Any] = {}
+
+    def _fake_play(session: Any, *, board_timeout: int = 2400, credits_timeout: int = 24_000) -> Any:
+        seen["board_timeout"] = board_timeout
+        seen["credits_timeout"] = credits_timeout
+        session.frame += 42
+        _put_u16(session.env.wram, ram.ADDR_GAME_STATE, 39)
+        _put_u16(session.env.wram, 0x1F51, 0xE7BA)
+        _put_u16(session.env.wram, 0x1997, 0xFFB0)
+        return session.sync_state()
+
+    monkeypatch.setattr(mr_runner.combat_adapter, "play_escape_ship_and_credits", _fake_play)
+    ok, used, detail = mr_runner._board_escape_ship_and_credits(sess, board_timeout=100, credits_timeout=200)
+    assert ok is True
+    assert used == 42
+    assert detail == "credits_reached"
+    assert seen == {"board_timeout": 100, "credits_timeout": 200}
+
+
+def test_locked_door_approach_uses_standing_y_and_skips_wide_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wram = _make_wram_room(
+        room_id=0xCFC9, width=40, height=130, samus_x=400, samus_y=1928,
+        health=99, missiles=5, max_missiles=5,
+    )
+    # Place red door PLM on TOP tile (30, 118) -> px (488, 1896), target center (504, 1928)
+    _add_plm(wram, 40, 0, 0xC842, 30, 118)
+    env = _FakeEnv(wram)
+    sess = mr_runner.MapRandoSession(env)
+    cd = ram.read_room_clipdata(env)
+    caps = pathfind.inventory_caps_from_state(ram.parse_env_state(env))
+    leg = pathfind.GuideLeg(
+        guide=((400, 1928), (504, 1928)),
+        ascending=False, needs_morph=False, needs_bomb=False, needs_shoot=True,
+        needs_power_bomb=False, needs_super=False,
+        goal_x=(480, 528), goal_y=(1904, 1952),
+    )
+
+    specs: list[mr_runner.beam.BeamSpec] = []
+
+    def _fake_beam(snap: bytes, spec: mr_runner.beam.BeamSpec, **kw: Any) -> list[Any]:
+        specs.append(spec)
+        if len(specs) == 2:  # approach leg succeeds!
+            return [SimpleNamespace(actions=np.zeros((2, 12), dtype=np.uint8))]
+        if len(specs) == 3:  # post-unlock enter succeeds!
+            return [SimpleNamespace(actions=np.zeros((2, 12), dtype=np.uint8))]
+        return []
+
+    seen_dir: list[str | None] = []
+    monkeypatch.setattr(mr_runner.beam, "beam_search", _fake_beam)
+    monkeypatch.setattr(
+        mr_runner.skills,
+        "open_locked_door_at_cap",
+        lambda *a, **kw: (seen_dir.append(kw.get("door_direction")) or (True, 10)),
+    )
+
+    ok, used, reason, _done = mr_runner._execute_legs_tier1(
+        sess, [leg], clipdata=cd, caps=caps, start_room_id=0xCFC9,
+        target_px=(504, 1928), goal_kind="door", use_rom=None,
+        item_plm_slot=None, item_name=None, lock_color="red",
+        is_elevator=False, use_reactive=False, width=160,
+        max_frames_per_leg=600, jobs=1, door_direction="right", log=None,
+    )
+    assert ok is True, reason
+    assert used == 14
+    # Spec 0 = initial door beam (missed), Spec 1 = approach (region clamped to 4-tile hatch span), Spec 2 = post-unlock blue door
+    assert len(specs) == 3
+    assert specs[1].goal == "region"
+    assert specs[1].goal_x == (488 - 32, 488 + 32)
+    assert specs[1].goal_y == (1896, 1944)
+    assert specs[2].goal == "door"
+    assert seen_dir == ["right"]
+
+
+def test_locked_ceiling_hatch_approach_stages_beneath_hatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wram = _make_wram_room(
+        room_id=0xD1A3, width=16, height=16, samus_x=128, samus_y=120,
+        health=299, max_health=299, supers=10, max_supers=10,
+    )
+    # Red ceiling hatch PLM on left edge (6, 2) -> cap_px (104, 40), target_px (128, 8)
+    _add_plm(wram, 16, 0, 0xC842, 6, 2)
+    env = _FakeEnv(wram)
+    sess = mr_runner.MapRandoSession(env)
+    cd = ram.read_room_clipdata(env)
+    caps = pathfind.InventoryCaps(space_jump=True, gravity=True, supers=True)
+    leg = pathfind.GuideLeg(
+        guide=((128, 120), (128, 8)), ascending=True, needs_morph=False,
+        needs_bomb=False, needs_shoot=True, needs_power_bomb=False, needs_super=False,
+        goal_x=(104, 152), goal_y=(-16, 32),
+    )
+    specs: list[mr_runner.beam.BeamSpec] = []
+
+    def _fake_beam(snap: bytes, spec: mr_runner.beam.BeamSpec, **kw: Any) -> list[Any]:
+        specs.append(spec)
+        if len(specs) in (2, 3):
+            return [SimpleNamespace(actions=np.zeros((2, 12), dtype=np.uint8))]
+        return []
+
+    seen_dir: list[str | None] = []
+    monkeypatch.setattr(mr_runner.beam, "beam_search", _fake_beam)
+    monkeypatch.setattr(
+        mr_runner.skills,
+        "open_locked_door_at_cap",
+        lambda *a, **kw: (seen_dir.append(kw.get("door_direction")) or (True, 12)),
+    )
+    ok, _used, reason, _done = mr_runner._execute_legs_tier1(
+        sess, [leg], clipdata=cd, caps=caps, start_room_id=0xD1A3,
+        target_px=(128, 8), goal_kind="door", use_rom=None,
+        item_plm_slot=None, item_name=None, lock_color="red",
+        is_elevator=False, use_reactive=False, width=160,
+        max_frames_per_leg=600, jobs=1, door_direction="up", log=None,
+    )
+    assert ok is True, reason
+    assert specs[1].goal == "region"
+    assert specs[1].goal_x == (128 - 48, 128 + 48)
+    assert specs[1].goal_y == (88 - 48, 88 + 48)  # beneath y=32 ceiling, NOT inside ceiling!
+    assert seen_dir == ["up"]
+
+
+def test_locked_floor_hatch_approach_stages_above_hatch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wram = _make_wram_room(
+        room_id=0xA4DA, width=16, height=20, samus_x=136, samus_y=120,
+        health=277, max_health=299, missiles=10, max_missiles=30,
+    )
+    # Red floor hatch PLM on left edge (6, 12) -> cap_px (104, 200), target_px (136, 248)
+    _add_plm(wram, 16, 0, 0xC842, 6, 12)
+    env = _FakeEnv(wram)
+    sess = mr_runner.MapRandoSession(env)
+    cd = ram.read_room_clipdata(env)
+    caps = pathfind.InventoryCaps(space_jump=True, gravity=True, missiles=True)
+    leg = pathfind.GuideLeg(
+        guide=((136, 120), (136, 248)), ascending=False, needs_morph=False,
+        needs_bomb=False, needs_shoot=True, needs_power_bomb=False, needs_super=False,
+        goal_x=(112, 160), goal_y=(224, 272),
+    )
+    specs: list[mr_runner.beam.BeamSpec] = []
+
+    def _fake_beam(snap: bytes, spec: mr_runner.beam.BeamSpec, **kw: Any) -> list[Any]:
+        specs.append(spec)
+        if len(specs) in (2, 3):
+            return [SimpleNamespace(actions=np.zeros((2, 12), dtype=np.uint8))]
+        return []
+
+    seen_dir: list[str | None] = []
+    monkeypatch.setattr(mr_runner.beam, "beam_search", _fake_beam)
+    monkeypatch.setattr(
+        mr_runner.skills,
+        "open_locked_door_at_cap",
+        lambda *a, **kw: (seen_dir.append(kw.get("door_direction")) or (True, 12)),
+    )
+    ok, _used, reason, _done = mr_runner._execute_legs_tier1(
+        sess, [leg], clipdata=cd, caps=caps, start_room_id=0xA4DA,
+        target_px=(136, 248), goal_kind="door", use_rom=None,
+        item_plm_slot=None, item_name=None, lock_color="red",
+        is_elevator=False, use_reactive=False, width=160,
+        max_frames_per_leg=600, jobs=1, door_direction="down", log=None,
+    )
+    assert ok is True, reason
+    assert specs[1].goal == "region"
+    assert specs[1].goal_x == (128 - 48, 128 + 48)
+    assert specs[1].goal_y == (168 - 48, 168 + 48)  # on top of y=192 hatch, NOT below at y=248!
+    assert seen_dir == ["down"]
+
+
+def test_resolve_refill_station_px_uses_live_plms_for_both_pods() -> None:
+    wram = _make_wram_room(room_id=0xA641, width=16, height=16, samus_x=24, samus_y=135)
+    # Match live Kraid Recharge Station pods: Energy 0xB6DF at (7,10), Missile 0xB6EB at (9,10)
+    _set_clip_tile(wram, 16, 7, 10, 0x8)
+    _set_clip_tile(wram, 16, 9, 10, 0x8)
+    _add_plm(wram, 16, 38, 0xB6DF, 7, 10)
+    _add_plm(wram, 16, 39, 0xB6EB, 9, 10)
+    env = _FakeEnv(wram)
+    logic = RoomLogicIndex.load_default()
+    rm = logic.by_snes_room_id(0xA641)
+    assert mr_runner._resolve_refill_station_px(env, 0xA641, rm, 2, "energy") == ((95, 171), "energy")
+    assert mr_runner._resolve_refill_station_px(env, 0xA641, rm, 3, "missile") == ((177, 171), "missile")
+
+
+def test_refill_timeout_charges_station_node_not_approach_edge(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"\x00" * 16)
+    state_path = tmp_path / "start.state"
+    wram = _make_wram_room(
+        room_id=0xA641, width=16, height=16, samus_x=24, samus_y=135,
+        health=99, max_health=99, missiles=0, max_missiles=5,
+    )
+    for dy in range(4):
+        _set_clip_tile(wram, 16, 0, 6 + dy, 0x9)
+    _add_plm(wram, 16, 39, 0xB6EB, 9, 10)
+    state_path.write_bytes(bytes(wram))
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: fake_env)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", lambda *a, **kw: (True, 10, "ok"))
+    monkeypatch.setattr(mr_runner.skills, "use_refill_station", lambda *a, **kw: (False, 50, "refill_timeout"))
+
+    captured_worlds: list[BlindWorldGraph] = []
+    orig_choose = BlindWorldGraph.choose_next_goal
+
+    def _spy_choose(self: BlindWorldGraph, *a: Any, **kw: Any) -> Any:
+        captured_worlds.append(self)
+        if self.failed_attempts.get((0xA641, 3, 3), 0) >= 1:
+            return None
+        return orig_choose(self, *a, **kw)
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _spy_choose)
+    report = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=3)
+    assert report.steps[0].action_kind == "intra_refill"
+    assert report.steps[0].detail == "refill_timeout"
+    # Charged station self-node (3, 3), NOT approach edge (1, 3)!
+    assert captured_worlds[-1].failed_attempts.get((0xA641, 3, 3)) == 1
+    assert captured_worlds[-1].failed_attempts.get((0xA641, 1, 3), 0) == 0
+
+
+def test_reactive_heavy_damage_races_tier1_and_preserves_tape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert mr_runner._reactive_damage_is_heavy(99, 19, 40) is True
+    assert mr_runner._reactive_damage_is_heavy(99, 80, 40) is False
+    assert mr_runner._reactive_damage_is_heavy(199, 70, 40) is True  # 65% loss
+
+    rx_act = np.ones((12,), dtype=np.uint8)
+    rx_act[0] = 0
+    t1_act = np.zeros((12,), dtype=np.uint8)
+    t1_act[7] = 1
+
+    for t1_wins in (True, False):
+        wram = _make_wram_room(room_id=0xCFC9, width=12, height=8, samus_x=24, samus_y=80, health=99, max_health=99)
+        env = _FakeEnv(wram.copy())
+        sess = mr_runner.MapRandoSession(env)
+        sess.frames = []
+        sess.frame = 0
+
+        def _fake_rx(session: Any, *a: Any, **kw: Any) -> Any:
+            _put_u16(session.env.wram, ram.ADDR_HEALTH, 19)
+            session.frames.extend([rx_act.copy(), rx_act.copy(), rx_act.copy()])
+            session.frame += 3
+            session.sync_state()
+            return SimpleNamespace(
+                reached=True, reason="door_entered", frames=3,
+                last_in_room_px=(100, 80), best_snapshot=None,
+                start_dist_tiles=10.0, best_dist_tiles=0.0,
+                actions=np.repeat(rx_act[np.newaxis, :], 3, axis=0), best_actions_prefix_len=0,
+            )
+
+        def _fake_t1(session: Any, *a: Any, **kw: Any) -> tuple[bool, int, str, bool]:
+            assert kw.get("use_reactive") is False
+            if t1_wins:
+                _put_u16(session.env.wram, ram.ADDR_HEALTH, 92)
+                session.frames.extend([t1_act.copy(), t1_act.copy()])
+                session.frame += 2
+                session.sync_state()
+                return True, 2, "ok", True
+            return False, 0, "leg_0_no_hit", False
+
+        monkeypatch.setattr(mr_runner.reactive_nav, "run_reactive_nav", _fake_rx)
+        monkeypatch.setattr(mr_runner, "_execute_legs_tier1", _fake_t1)
+        monkeypatch.setattr(mr_runner, "_wait_samus_controllable", lambda *a, **kw: 0)
+        monkeypatch.setattr(mr_runner.skills, "prepare_room_approach", lambda *a, **kw: ("", 0))
+        nav_meta: dict[str, Any] = {}
+        ok, frames, detail = mr_runner.navigate_in_room(
+            sess, (140, 80), goal_kind="door", low_energy_threshold=40, nav_meta=nav_meta,
+        )
+        assert ok is True and detail == "ok"
+        if t1_wins:
+            assert frames == 2
+            assert int(sess.sync_state().health) == 92
+            assert sess.frame == 2 and len(sess.frames) == 2
+            assert np.array_equal(sess.frames[0], t1_act)
+            assert nav_meta["tier"].endswith("+saved_hp")
+            assert nav_meta["reactive_hp"] == 19 and nav_meta["beam_hp"] == 92
+        else:
+            assert frames == 3
+            assert int(sess.sync_state().health) == 19
+            assert sess.frame == 3 and len(sess.frames) == 3
+            assert np.array_equal(sess.frames[0], rx_act)
+            assert nav_meta["tier"] == "reactive:door_entered"
+            assert nav_meta["last_in_room_px"] == [100, 80]
+
+
+def test_navigate_in_room_general_ceiling_hatch_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wram = _make_wram_room(room_id=0xCEFB, width=16, height=16, samus_x=120, samus_y=120)
+    # Seal row y=2 with 0x8 ceiling hatch blocks so _plan_guide_legs returns []
+    for bx in range(16):
+        _set_clip_tile(wram, 16, bx, 2, 0x8, 0x43 if bx == 6 else 0x00)
+    env = _FakeEnv(wram)
+    sess = mr_runner.MapRandoSession(env)
+    seen: list[tuple[str, tuple[int, int]]] = []
+
+    def _fake_plan(clip: Any, bts: Any, start: Any, tgt: Any, caps: Any, **_kw: Any) -> list[Any]:
+        seen.append(("plan", tgt))
+        return [] if tgt[1] <= 16 else [SimpleNamespace(needs_bomb=False)]
+
+    monkeypatch.setattr(mr_runner, "_plan_guide_legs", _fake_plan)
+    monkeypatch.setattr(mr_runner, "_wait_samus_controllable", lambda *a, **kw: 0)
+    monkeypatch.setattr(mr_runner.skills, "prepare_room_approach", lambda *a, **kw: ("", 0))
+    monkeypatch.setattr(
+        mr_runner.reactive_nav,
+        "run_reactive_nav",
+        lambda *a, **kw: SimpleNamespace(reached=True, reason="region_reached", frames=12, last_in_room_px=(120, 68)),
+    )
+    monkeypatch.setattr(
+        mr_runner.skills,
+        "search_ceiling_hatch",
+        lambda *a, **kw: (seen.append(("hatch", a[1])) or 30),
+    )
+
+    nav_meta: dict[str, Any] = {}
+    ok, frames, detail = mr_runner.navigate_in_room(
+        sess, (120, 8), goal_kind="door", lock_color="blue", nav_meta=nav_meta,
+    )
+    assert ok is True and detail == "ok"
+    assert frames == 42
+    assert nav_meta["tier"] == "ceiling_hatch"
+    assert ("hatch", (120, 8)) in seen
+
+
+def test_navigate_in_room_locked_ceiling_hatch_unlocks_then_exits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wram = _make_wram_room(
+        room_id=0xD017, width=16, height=16, samus_x=136, samus_y=120,
+        health=146, max_health=199, missiles=10, max_missiles=10,
+    )
+    _put_u16(wram, ram.ADDR_COLLECTED_ITEMS, ram.GRAVITY_MASK | ram.SPACE_JUMP_MASK)
+    # Red ceiling hatch PLM on left edge (6, 2) -> cap_px (104, 40), target_px (136, 8)
+    _add_plm(wram, 16, 0, 0xC842, 6, 2)
+    env = _FakeEnv(wram)
+    sess = mr_runner.MapRandoSession(env)
+    events: list[tuple[Any, ...]] = []
+
+    monkeypatch.setattr(
+        mr_runner,
+        "_plan_guide_legs",
+        lambda *a, **kw: [SimpleNamespace(needs_bomb=False)],
+    )
+    monkeypatch.setattr(mr_runner, "_wait_samus_controllable", lambda *a, **kw: 0)
+    monkeypatch.setattr(mr_runner.skills, "prepare_room_approach", lambda *a, **kw: ("", 0))
+    monkeypatch.setattr(
+        mr_runner,
+        "_execute_legs_tier1",
+        lambda *a, **kw: (False, 100, "beam_no_hit", False),
+    )
+    monkeypatch.setattr(
+        mr_runner.reactive_nav,
+        "run_reactive_nav",
+        lambda *a, **kw: SimpleNamespace(
+            reached=(kw.get("goal_kind") == "region"),
+            reason="region_reached" if kw.get("goal_kind") == "region" else "no_path",
+            frames=15,
+            best_snapshot=None,
+            last_in_room_px=(136, 68),
+        ),
+    )
+    monkeypatch.setattr(
+        mr_runner.skills,
+        "open_locked_door_at_cap",
+        lambda *a, **kw: (events.append(("unlock", a[1], a[2], kw.get("door_direction"))) or (True, 25)),
+    )
+    monkeypatch.setattr(
+        mr_runner.skills,
+        "search_ceiling_hatch",
+        lambda *a, **kw: (events.append(("hatch", a[1])) or 35),
+    )
+
+    nav_meta: dict[str, Any] = {}
+    ok, frames, detail = mr_runner.navigate_in_room(
+        sess, (136, 8), goal_kind="door", lock_color="red", door_direction="up", nav_meta=nav_meta,
+    )
+    assert ok is True and detail == "ok"
+    assert frames == 75  # 15 approach + 25 unlock + 35 hatch
+    assert nav_meta["tier"] == "ceiling_hatch"
+    assert events == [("unlock", (104, 40), "red", "up"), ("hatch", (136, 8))]
+
+
+def test_suitless_water_doubles_leg_frame_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    wram = _make_wram_room(room_id=0xD5A7, width=40, height=16, samus_x=40, samus_y=120)
+    env = _FakeEnv(wram)
+    sess = mr_runner.MapRandoSession(env)
+    cd = ram.read_room_clipdata(env)
+    caps = pathfind.InventoryCaps(space_jump=True, gravity=False)
+    leg = pathfind.GuideLeg(
+        guide=((40, 120), (540, 120)),
+        ascending=False, needs_morph=False, needs_bomb=False, needs_shoot=False,
+        needs_power_bomb=False, needs_super=False,
+        goal_x=(516, 564), goal_y=(96, 144),
+    )
+    seen_mf: list[int] = []
+
+    def _fake_beam(snap: bytes, spec: mr_runner.beam.BeamSpec, **kw: Any) -> list[Any]:
+        seen_mf.append(spec.max_frames)
+        return [SimpleNamespace(actions=np.zeros((1, 12), dtype=np.uint8))]
+
+    monkeypatch.setattr(mr_runner.beam, "beam_search", _fake_beam)
+    ok_dry, _f, _r, _d = mr_runner._execute_legs_tier1(
+        sess, [leg], clipdata=cd, caps=caps, start_room_id=0xD5A7,
+        target_px=(540, 120), goal_kind="region", use_rom=None,
+        item_plm_slot=None, item_name=None, lock_color=None,
+        is_elevator=False, use_reactive=False, width=160,
+        max_frames_per_leg=900, jobs=1, suitless_water=False, log=None,
+    )
+    ok_wet, _f2, _r2, _d2 = mr_runner._execute_legs_tier1(
+        sess, [leg], clipdata=cd, caps=caps, start_room_id=0xD5A7,
+        target_px=(540, 120), goal_kind="region", use_rom=None,
+        item_plm_slot=None, item_name=None, lock_color=None,
+        is_elevator=False, use_reactive=False, width=160,
+        max_frames_per_leg=900, jobs=1, suitless_water=True, log=None,
+    )
+    assert ok_dry is True and ok_wet is True
+    assert seen_mf[0] == 425  # int(500 * 0.85)
+    assert seen_mf[1] == 800  # int(500 * 1.6)
+
+
+def test_perceive_room_matches_sandpit_entrance_node() -> None:
+    logic = RoomLogicIndex.load_default()
+    # East Sand Hall (0xD4C2): width=48, height=16; doors at left (0,8) and right (47,8).
+    # Dropping through Top Sand Entrance (n3) lands at (369, 84) with no 0x9 tile at top.
+    wram = _make_wram_room(room_id=0xD4C2, width=48, height=16, samus_x=369, samus_y=84)
+    for dy in range(4):
+        _set_clip_tile(wram, 48, 0, 6 + dy, 0x9)
+        _set_clip_tile(wram, 48, 47, 6 + dy, 0x9)
+    env = _FakeEnv(wram)
+    perc = perceive_room(env, logic, previous_room=0xD48E)
+    assert perc.room_id == 0xD4C2
+    assert perc.node_id == 3  # Top Sand Entrance, NOT Left Door n1!
+
+
+def test_navigate_in_room_scales_reactive_stall_frames_for_large_rooms(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[int] = []
+    monkeypatch.setattr(mr_runner, "_wait_samus_controllable", lambda *a, **kw: 0)
+    monkeypatch.setattr(mr_runner.skills, "prepare_room_approach", lambda *a, **kw: ("", 0))
+    monkeypatch.setattr(
+        mr_runner, "_plan_guide_legs", lambda *a, **kw: [SimpleNamespace(needs_bomb=False)],
+    )
+
+    def _fake_rx(*a: Any, **kw: Any) -> Any:
+        seen.append(kw.get("stall_frames"))
+        return SimpleNamespace(reached=True, reason="door_entered", frames=5, last_in_room_px=(100, 100))
+
+    monkeypatch.setattr(mr_runner.reactive_nav, "run_reactive_nav", _fake_rx)
+
+    for w, h in ((16, 16), (64, 128)):
+        wram = _make_wram_room(room_id=0x9D19, width=w, height=h, samus_x=40, samus_y=40)
+        sess = mr_runner.MapRandoSession(_FakeEnv(wram))
+        ok, _f, _d = mr_runner.navigate_in_room(sess, (100, 100), goal_kind="door")
+        assert ok is True
+
+    assert seen == [135, 450]
+
+
+def test_no_reachable_goals_farms_drops_to_unblock_ammo(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"\x00" * 16)
+    state_path = tmp_path / "start.state"
+    wram = _make_wram_room(
+        room_id=0xAB64, width=48, height=32, samus_x=80, samus_y=360,
+        health=199, max_health=199, missiles=0, max_missiles=0,
+        supers=0, max_supers=5, pbs=0, max_pbs=5,
+    )
+    for dy in range(4):
+        _set_clip_tile(wram, 48, 0, 20 + dy, 0x9)
+    state_path.write_bytes(bytes(wram))
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: fake_env)
+    monkeypatch.setattr(mr_runner, "list_enemies", lambda sess: [SimpleNamespace(x=800, y=1353, hp=20)])
+    nav_seen: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        mr_runner.reactive_nav,
+        "run_reactive_nav",
+        lambda sess, tgt, **kw: (nav_seen.append(tgt) or SimpleNamespace(reached=True, reason="region_reached", frames=30)),
+    )
+
+    calls = {"farm": 0, "choose": 0}
+
+    def _fake_farm(session: Any, **kw: Any) -> tuple[bool, int, str]:
+        calls["farm"] += 1
+        session.frame += 120
+        _put_u16(session.env.wram, ram.ADDR_SUPER_MISSILES, 1)
+        session.sync_state()
+        return True, 120, "ok"
+
+    def _fake_choose(self: BlindWorldGraph, *a: Any, **kw: Any) -> Any:
+        calls["choose"] += 1
+        return None  # stop after farming once on step 2 (no further farm gain)
+
+    monkeypatch.setattr(mr_runner.skills, "farm_health_or_ammo", _fake_farm)
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _fake_choose)
+    report = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=3)
+    assert calls["farm"] == 2
+    assert nav_seen == [(800, 1353), (800, 1353)]
+    assert report.steps_executed == 1
+    assert report.steps[0].action_kind == "farm"
+    assert report.steps[0].success is True
+    assert report.steps[0].detail == "farmed:Super"
+    assert report.final_inventory["supers"] == 1
+    assert report.total_frames == 150
+    assert report.stopped_reason == "no_reachable_goals"
+
+
+def test_no_reachable_goals_hops_open_door_to_farm_drops(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"\x00" * 16)
+    state_path = tmp_path / "start.state"
+    # Big Pink (0x9D19, 80x160) at n9 left door (0, 136)
+    wram = _make_wram_room(
+        room_id=0x9D19, width=80, height=160, samus_x=42, samus_y=2176,
+        health=30, max_health=199, missiles=0, max_missiles=5,
+        supers=0, max_supers=5, pbs=0, max_pbs=5,
+    )
+    for dy in range(4):
+        _set_clip_tile(wram, 80, 0, 134 + dy, 0x9)
+    state_path.write_bytes(bytes(wram))
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: fake_env)
+
+    orig_observe_room = BlindWorldGraph.observe_room
+
+    def _seed_link(self: BlindWorldGraph, room_id: int, node_id: int, **kw: Any) -> None:
+        orig_observe_room(self, room_id, node_id, **kw)
+        if room_id == 0x9D19 and (0x9D19, 9) not in self.door_links:
+            self.observe_transition(0x9D19, 9, 0x948C, 2, bidirectional=True)
+            self.door_locks[(0x9D19, 9)] = "blue"
+
+    monkeypatch.setattr(BlindWorldGraph, "observe_room", _seed_link)
+
+    def _enemies(sess: Any) -> list[Any]:
+        rid = int(sess.sync_state().room_id)
+        if rid == 0x9D19:
+            return [SimpleNamespace(x=821, y=1449, hp=20)]  # unreachable inside Big Pink
+        if rid == 0x948C:
+            return [SimpleNamespace(x=660, y=128, hp=40)]  # reachable Kihunter right inside door
+        return []
+
+    monkeypatch.setattr(mr_runner, "list_enemies", _enemies)
+    monkeypatch.setattr(
+        mr_runner.reactive_nav,
+        "run_reactive_nav",
+        lambda sess, tgt, **kw: SimpleNamespace(reached=False, reason="no_path", frames=0),
+    )
+
+    def _fake_nav(session: Any, target_px: tuple[int, int], *, goal_kind: str, **kw: Any) -> tuple[bool, int, str]:
+        assert goal_kind == "door"
+        assert kw.get("lock_color") == "blue"
+        dst = _make_wram_room(
+            room_id=0x948C, width=48, height=48, samus_x=720, samus_y=128,
+            health=30, max_health=199, missiles=0, max_missiles=5,
+            supers=0, max_supers=5, pbs=0, max_pbs=5,
+        )
+        for dy in range(4):
+            _set_clip_tile(dst, 48, 47, 6 + dy, 0x9)
+        session.env.wram[:] = dst
+        session.frame += 45
+        session.sync_state()
+        return True, 45, "ok"
+
+    farm_rooms: list[int] = []
+
+    def _fake_farm(session: Any, **kw: Any) -> tuple[bool, int, str]:
+        rid = int(session.sync_state().room_id)
+        farm_rooms.append(rid)
+        if rid == 0x9D19:
+            return False, 0, "no_drops"
+        session.frame += 90
+        _put_u16(session.env.wram, ram.ADDR_POWER_BOMBS, 1)
+        session.sync_state()
+        return True, 90, "ok"
+
+    reset_calls: list[list[str]] = []
+    orig_reset = BlindWorldGraph.reset_failures_on_inventory_gain
+
+    def _track_reset(self: BlindWorldGraph, gained: Any = None) -> None:
+        if gained is not None:
+            reset_calls.append(list(gained))
+        orig_reset(self, gained)
+
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _fake_nav)
+    monkeypatch.setattr(mr_runner.skills, "farm_health_or_ammo", _fake_farm)
+    monkeypatch.setattr(BlindWorldGraph, "reset_failures_on_inventory_gain", _track_reset)
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", lambda self, *a, **kw: None)
+
+    logs: list[str] = []
+    report = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=2, log=logs.append)
+    assert farm_rooms == [0x9D19, 0x948C, 0x948C]
+    assert report.steps_executed == 1
+    assert report.steps[0].action_kind == "farm"
+    assert report.steps[0].success is True
+    assert report.steps[0].detail == "farm_hop:0x9D19->0x948C:PowerBomb"
+    assert report.steps[0].dst_room_id == 0x948C
+    assert report.steps[0].dst_node == 2
+    assert report.final_room_id == 0x948C
+    assert report.final_inventory["power_bombs"] == 1
+    assert report.total_frames == 135
+    assert reset_calls == [["PowerBomb"]]
+    assert any("farm_miss" in line for line in logs)
+    assert any("farm_hop:0x9D19->0x948C:PowerBomb" in line for line in logs)
+
+
+def test_perceive_room_reads_maridia_tube_broken_flag() -> None:
+    logic = RoomLogicIndex.load_default()
+    wram = _make_wram_room(room_id=0xCEFB, width=16, height=48, samus_x=40, samus_y=384)
+    _set_clip_tile(wram, 16, 8, 26, 0x8)  # intact glass floor
+    env = _FakeEnv(wram)
+    assert "f_MaridiaTubeBroken" not in perceive_room(env, logic).defeated_boss_flags
+    wram[ram.ADDR_EVENT_FLAGS + 1] = 0x08
+    assert "f_MaridiaTubeBroken" in perceive_room(env, logic).defeated_boss_flags
+    # Also detects broken glass via clip[26, 8] == 0 before event bit finishes flipping.
+    wram[ram.ADDR_EVENT_FLAGS + 1] = 0x00
+    _set_clip_tile(wram, 16, 8, 26, 0x0)
+    assert "f_MaridiaTubeBroken" in perceive_room(env, logic).defeated_boss_flags
+
+
+def test_break_tube_step_runs_and_clears_event(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"\x00" * 16)
+    state_path = tmp_path / "start.state"
+    wram = _make_wram_room(
+        room_id=0xCEFB, width=16, height=48, samus_x=40, samus_y=384,
+        health=195, max_health=199, collected_items=ram.MORPH_BALL_MASK,
+        pbs=3, max_pbs=5,
+    )
+    for dy in range(4):
+        _set_clip_tile(wram, 16, 0, 22 + dy, 0x9)
+    _set_clip_tile(wram, 16, 8, 26, 0x8)  # intact glass floor
+    state_path.write_bytes(bytes(wram))
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: fake_env)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", lambda *a, **kw: (True, 20, "ok"))
+
+    def _fake_break(session: Any, **kw: Any) -> tuple[bool, int, str]:
+        session.env.wram[ram.ADDR_EVENT_FLAGS + 1] |= 0x08
+        session.frame += 110
+        return True, 110, "tube_broken"
+
+    monkeypatch.setattr(mr_runner, "_break_maridia_tube", _fake_break)
+    report = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=1)
+    assert report.steps_executed == 1
+    assert report.steps[0].action_kind == "break_tube"
+    assert report.steps[0].success is True
+    assert report.steps[0].detail == "tube_broken"
+    assert report.total_frames == 130
+    assert "f_MaridiaTubeBroken" in report.final_inventory["flags"]
+
+    # Entering from n4 (above the intact glass ceiling, samus_y < 336) aims at (128, 304).
+    wram_top = _make_wram_room(
+        room_id=0xCEFB, width=16, height=48, samus_x=138, samus_y=95,
+        health=41, max_health=399, collected_items=ram.MORPH_BALL_MASK | ram.GRAVITY_MASK | ram.SPACE_JUMP_MASK,
+        pbs=1, max_pbs=5,
+    )
+    _set_clip_tile(wram_top, 16, 8, 26, 0x8)
+    _set_clip_tile(wram_top, 16, 6, 0, 0x9)
+    state_top = tmp_path / "start_top.state"
+    state_top.write_bytes(bytes(wram_top))
+    env_top = _FakeEnv(wram_top.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: env_top)
+    seen_targets: list[tuple[int, int]] = []
+    monkeypatch.setattr(
+        mr_runner, "navigate_in_room",
+        lambda sess, tgt, **kw: (seen_targets.append(tgt) or (True, 20, "ok")),
+    )
+    from super_metroid.maprando.world import GoalStep
+
+    monkeypatch.setattr(
+        BlindWorldGraph, "choose_next_goal",
+        lambda self, *a, **kw: None if env_top.wram[ram.ADDR_EVENT_FLAGS + 1] & 0x08 else mr_runner.ExplorationPlan(
+            goal_kind="event", target_room=0xCEFB, target_node=5,
+            steps=(GoalStep(room_id=0xCEFB, from_node=4, to_node=5, kind="break_tube", node_sub_type="power_bomb"),),
+            cost=1.0, reason="break tube", can_return=True,
+        ),
+    )
+    rep_top = run_blind_maprando(rom_path, start_state_path=state_top, max_steps=1)
+    assert rep_top.steps[0].success is True
+    assert seen_targets == [(128, 304)]
+
+
+def test_mandatory_kill_room_auto_clears_gray_doors(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"\x00" * 16)
+    state_path = tmp_path / "start.state"
+    # Pit Room (0x975C) with locked gray door on Left (n1)
+    wram = _make_wram_room(
+        room_id=0x975C, width=48, height=32, samus_x=80, samus_y=120,
+        health=299, max_health=299, missiles=19, max_missiles=25, supers=5, max_supers=5,
+    )
+    for dy in range(4):
+        _set_clip_tile(wram, 48, 0, 6 + dy, 0x9)
+    _add_plm(wram, 48, 0, 0xC848, 1, 6)  # gray door PLM
+    state_path.write_bytes(bytes(wram))
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: fake_env)
+
+    cleared = {"done": False}
+    monkeypatch.setattr(
+        mr_runner.combat_adapter,
+        "MANDATORY_CLEAR_ROOMS",
+        {0x975C: "pit_room"},
+        raising=False,
+    )
+    monkeypatch.setattr(
+        mr_runner.combat_adapter,
+        "is_room_cleared",
+        lambda env, rid: cleared["done"],
+        raising=False,
+    )
+
+    def _fake_clear(session: Any, rid: int, **kw: Any) -> None:
+        assert rid == 0x975C
+        cleared["done"] = True
+        session.frame += 200
+        # Unlock gray door PLM
+        _put_u16(session.env.wram, plm.ADDR_PLM_ID, 0)
+
+    monkeypatch.setattr(mr_runner.combat_adapter, "play_room_clear_combat", _fake_clear, raising=False)
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", lambda self, *a, **kw: None)
+
+    report = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=2)
+    assert report.steps_executed == 1
+    assert report.steps[0].action_kind == "room_clear"
+    assert report.steps[0].success is True
+    assert report.steps[0].detail == "cleared_0x975C"
+    assert report.total_frames == 200
+    assert report.stopped_reason == "no_reachable_goals"
+    # Once room is cleared, perceive_room upgrades gray door locks to blue automatically.
+    perc_after = perceive_room(fake_env, RoomLogicIndex.load_default())
+    _add_plm(fake_env.wram, 48, 0, 0xC848, 1, 6)
+    perc_cleared = perceive_room(fake_env, RoomLogicIndex.load_default())
+    assert perc_cleared.door_locks.get(1) == "blue"
+    assert 1 in perc_cleared.open_doors
+    assert "pit_room" in perc_cleared.defeated_boss_flags
+
+
+def test_cross_door_conflicting_exit_preserves_existing_link_and_marks_wrong_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"\x00" * 16)
+    state_path = tmp_path / "start.state"
+    # Botwoon Energy Tank Room (0xD7E4, 112x16) near n4 right door (111, 8)
+    wram = _make_wram_room(
+        room_id=0xD7E4, width=112, height=16, samus_x=1720, samus_y=128,
+        health=150, max_health=199,
+    )
+    for dy in range(4):
+        _set_clip_tile(wram, 112, 111, 6 + dy, 0x9)
+    state_path.write_bytes(bytes(wram))
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(rom_path))
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: fake_env)
+
+    captured: list[BlindWorldGraph] = []
+    orig_observe_room = BlindWorldGraph.observe_room
+
+    def _seed_link(self: BlindWorldGraph, room_id: int, node_id: int, **kw: Any) -> None:
+        orig_observe_room(self, room_id, node_id, **kw)
+        if not captured:
+            captured.append(self)
+        if room_id == 0xD7E4 and (0xD7E4, 4) not in self.door_links:
+            self.observe_transition(0xD7E4, 4, 0x957D, 2, bidirectional=True)
+
+    monkeypatch.setattr(BlindWorldGraph, "observe_room", _seed_link)
+
+    def _fake_nav(session: Any, target_px: tuple[int, int], *, nav_meta: dict[str, Any] | None = None, **kw: Any) -> tuple[bool, int, str]:
+        # Simulate accidentally dropping into 0xD898:n3 with no last_in_room_px override.
+        dst = _make_wram_room(room_id=0xD898, width=32, height=32, samus_x=40, samus_y=128, health=150, max_health=199)
+        for dy in range(4):
+            _set_clip_tile(dst, 32, 0, 6 + dy, 0x9)
+        session.env.wram[:] = dst
+        session.frame += 40
+        session.sync_state()
+        return True, 40, "ok"
+
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _fake_nav)
+    monkeypatch.setattr(
+        BlindWorldGraph, "choose_next_goal",
+        lambda self, *a, **kw: mr_runner.ExplorationPlan(
+            goal_kind="door", target_room=0x957D, target_node=2,
+            steps=(GoalStep(room_id=0xD7E4, from_node=4, to_node=4, kind="cross_door"),),
+            cost=1.0, reason="cross n4", can_return=True,
+        ),
+    )
+
+    report = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=1)
+    assert report.steps_executed == 1
+    assert report.steps[0].success is False
+    assert report.steps[0].detail == "wrong_exit"
+    assert captured[0].door_links[(0xD7E4, 4)] == (0x957D, 2)
+    assert (0xD7E4, 4) not in captured[0].one_way_links
+
+
 # ---------------------------------------------------------------------------
 # Live ROM verification tests (@pytest.mark.rom, subprocess-isolated)
 # ---------------------------------------------------------------------------
@@ -1212,7 +2247,8 @@ def test_rom_seed3_safe_return_opening_and_ship_refill() -> None:
         [
             sys.executable, "-m", "super_metroid.maprando",
             "--rom", str(rom), "--state", str(state), "--steps", "8",
-            "--width", "160", "--jobs", "5", "--json",
+            "--low-energy-threshold", "98",
+            "--width", "160", "--jobs", "4", "--json",
         ],
         check=True, capture_output=True, text=True, timeout=420,
     )

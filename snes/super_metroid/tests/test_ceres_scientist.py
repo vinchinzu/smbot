@@ -8,16 +8,16 @@ from unittest.mock import Mock
 import numpy as np
 
 from super_metroid.ram import FACING_RIGHT, GS_ORDINARY, parse_state
-from super_metroid.routes.kpdr.ceres.geometry import (
+from super_metroid.routes.rooms.ceres.geometry import (
     _CERES_SCI_DOOR_Y,
     _CERES_SCI_FLOOR_Y,
 )
-from super_metroid.routes.kpdr.ceres.scientist import (
+from super_metroid.routes.rooms.ceres.scientist import (
     CeresScientistCross,
     play_ceres_scientist_to_flat,
     scientist_on_entry_ledge,
 )
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_CERES_FLAT,
     ROOM_CERES_RIDLEY,
     ROOM_CERES_SCIENTIST,
@@ -93,7 +93,7 @@ def test_play_is_noop_when_already_in_flat() -> None:
 
 def test_door_transition_into_flat_is_not_done() -> None:
     st = _state(room_id=ROOM_CERES_FLAT, game_state=11, samus_x=493)
-    from super_metroid.routes.kpdr.ceres.scientist import _scientist_past
+    from super_metroid.routes.rooms.ceres.scientist import _scientist_past
 
     assert not _scientist_past(st)
 
@@ -128,8 +128,8 @@ def test_reverse_rejects_bad_direction() -> None:
 
 
 def test_reverse_is_noop_when_already_in_magnet() -> None:
-    from super_metroid.routes.kpdr.ceres.scientist import play_ceres_scientist_to_magnet
-    from super_metroid.routes.kpdr.room_ids import ROOM_CERES_MAGNET
+    from super_metroid.routes.rooms.ceres.scientist import play_ceres_scientist_to_magnet
+    from super_metroid.routes.rooms.room_ids import ROOM_CERES_MAGNET
 
     session = Mock()
     session.state = _state(room_id=ROOM_CERES_MAGNET, samus_x=216, game_state=GS_ORDINARY)

@@ -11,19 +11,19 @@ import numpy as np
 import pytest
 
 from super_metroid.ram import parse_state
-from super_metroid.routes.kpdr.wrecked_ship import ws_basement as ws
-from super_metroid.routes.kpdr.wrecked_ship.ws_basement import (
+from super_metroid.routes.rooms.wrecked_ship import ws_basement as ws
+from super_metroid.routes.rooms.wrecked_ship.ws_basement import (
     at_ws_basement_bomb_blocks,
     at_ws_basement_eye_seat,
 )
-from super_metroid.routes.kpdr.wrecked_ship.ws_entrance import (
+from super_metroid.routes.rooms.wrecked_ship.ws_entrance import (
     WEAPON_BEAM,
     WS_ENTRANCE_DOOR_X_MIN,
     at_ws_entrance_door_seat,
     ws_entrance_main_settled,
     ws_entrance_to_main_action,
 )
-from super_metroid.routes.kpdr.wrecked_ship.ws_main import (
+from super_metroid.routes.rooms.wrecked_ship.ws_main import (
     WEAPON_SUPER,
     WS_MAIN_BOTTOM_Y,
     at_ws_main_green_floor,

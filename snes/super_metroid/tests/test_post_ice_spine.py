@@ -4,7 +4,7 @@ import super_metroid.routes.continuous as _continuous  # noqa: F401
 
 from super_metroid.routes.kpdr.hops import ALPHA_PB_ONLY_HOPS, PHANTOON_ONLY_HOPS
 from super_metroid.routes.kpdr.post_ice_spine import POST_ICE_SPINE
-from super_metroid.routes.kpdr.rooms import ROOM_PHANTOON, ROOM_WS_BASEMENT
+from super_metroid.routes.rooms.rooms import ROOM_PHANTOON, ROOM_WS_BASEMENT
 from super_metroid.routes.kpdr.spine import validate_spine
 
 

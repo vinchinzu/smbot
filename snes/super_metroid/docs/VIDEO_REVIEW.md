@@ -62,6 +62,12 @@ notes survive upstream frame shifts:
 `kind` colours the tag: `note`, `fix`, `pause`, `fallback`, `bombjump`,
 `damage`. `--auto-captions` adds the detected findings.
 
+Write commentary for speedrunners (owner, 2026-12-17): one cue per room that
+loses or gains, headed by its frames against the WR room. Say what costs the
+frames (frame numbers, positions, stock), what Zeni does instead (from the
+ledger), and the fix. No "watch" lines, no tour-guide narration, nothing on
+rooms that are on pace. Example: `prkd_v12/gaps_broadcast.py`.
+
 To review by watching: write one line per thought with the video time shown
 by the player, then resolve the lines into commentary entries (and a contact
 sheet for each).
@@ -97,7 +103,10 @@ The frame is 1280x896: the game at 4x, then one 256 px strip, 20% of the frame
 (owner, 2026-12-16: info takes at most a quarter, no pad drawing, WR not 55:00).
 Top to bottom:
 
-- run clock (stops at the Ship, gold once there);
+- run clock (stops at boarding, Samus's first forward-facing frame in Landing
+  Site, gold once there; `Telemetry.boarding`). That is the human timer and the
+  "matched" time in STATUS. The ledger's ship split (gs 38) is 640f later on
+  v12 (owner, 2026-12-17);
 - pace against the PRKD world record at this room's entry (`WR -10.7s`), and
   against the `--base` tape's same row when one is given;
 - the room, its live timer (red once over the WR's time in it) and the WR's
@@ -195,6 +204,27 @@ $VT ab-test --vod dbDYK6db_uo --rows 139,162 --width 96 --chunk 6 --jobs 8
   - **R100 Bat Cave (`+796f`)**: Same geometry (`8.2px` div), revealed as a hidden drop farm (`+38E/+16M/+3S/+1PB`) in our incumbent; skip only when downstream ammo accounting allows.
   - **R051 Wrecked Ship Main Shaft (`+411f`)**: Our bot spends ~500f morphed at the bottom; Zeni drops and bombs straight through.
   - **R148 / R154 / R165 generic beam misses**: single-room generic chords without climbing `max_drop`/`footing` or cross-room speed carry miss multi-screen vertical/spark rooms — use the tracer's `beam_guide_xy` inside room-specific climb/spark specs (`play_climb`, `shinespark_plans.py`).
+
+## Ammo and drop ledger from Zeni VODs
+
+`review/vod_ledger.py` reads the HUD of every local ShinyZeni VOD (14 runs) and
+writes what each PRKD room spends and picks up, with the spread across runs.
+Rooms come from the overlay's room-time ticker.
+
+```bash
+export QT_QPA_PLATFORM=offscreen
+uv run python -m super_metroid.review.vod_ledger extract                   # HUD strips, all 14 runs in ~10 min
+uv run python -m super_metroid.review.vod_ledger report --rows 2-202       # full-run ledger (~1 min once cached)
+uv run python -m super_metroid.review.vod_ledger report --from-csv         # rebuild markdown from CSV in <1s
+uv run python -m super_metroid.splice bank zeni prkd_v12_pass3_rows --top 25
+```
+
+Output: [`research/zeni_ammo_ledger.md`](research/zeni_ammo_ledger.md) (summary
+for the row window) and `zeni_ammo_ledger.csv` (every run, every row, with timed
+events). HUD digits are read by a small classifier trained once on
+`dbDYK6db_uo`'s verified 60 fps reads (`report --retrain` refits it; it uses the
+GPU when there is one). A new VOD needs its `.mp4` and a game box in
+`refs/yt_reference/zeni_sub41_catalog.json`. Uncollected drops are not on the HUD.
 
 ### Scaling to More Online ShinyZeni VODs (20+ Available): When & How
 

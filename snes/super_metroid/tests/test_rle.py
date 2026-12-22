@@ -7,10 +7,10 @@ from pathlib import Path
 
 import pytest
 
-from super_metroid.routes.kpdr.spazer import helpers as spazer_helpers
+from super_metroid.routes.rooms.spazer import helpers as spazer_helpers
 from super_metroid.routes.rle import load_rle_json, play_script, play_snes12_frames
 
-_KPDR_DATA = Path(__file__).resolve().parents[1] / "routes" / "kpdr" / "data"
+_KPDR_DATA = Path(__file__).resolve().parents[1] / "routes" / "rooms" / "data"
 _GATE_OPEN_JSON = _KPDR_DATA / "double_chamber_gate_open_rle.json"
 
 # Product gate-open cadence (pre-rr-7sn.2 inlined tuple) — must match JSON.
@@ -102,7 +102,7 @@ def test_spazer_helpers_play_script_is_shared() -> None:
 
 def test_k4_wave_loads_gate_open_from_data() -> None:
     """Wave product path loads gate-open RLE from data/*.json (rr-7sn.1 + .2)."""
-    from super_metroid.routes.kpdr.wave import double_gate
+    from super_metroid.routes.rooms.wave import double_gate
 
     assert double_gate._HUMAN_GATE_OPEN_RLE == _KNOWN_GATE_OPEN
     # Must resolve under data/ (not an inlined paste-only constant).

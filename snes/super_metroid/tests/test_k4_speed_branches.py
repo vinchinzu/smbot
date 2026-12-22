@@ -3,7 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from super_metroid.progression import SPEED_GRAPH
-from super_metroid.routes.kpdr.wrecked_ship.moat import list_air_enemies
+from super_metroid.routes.rooms.wrecked_ship.moat import list_air_enemies
 
 
 CAPS = frozenset(

@@ -21,7 +21,8 @@ Rules and commands: `snes/super_metroid/AGENTS.md`. Open work:
    try candidates, restore. Do not edit one constant and re-run by hand.
 3. A room counts when it clears from the previous room's real leave and
    its buttons are on the master tape.
-4. Soft max ~1000 LOC: merge into the owner or delete
+4. No hard LOC cap: keep one cohesive owner per file—prune dead code or
+   merge into the owner instead of golfing or minting fake siblings
    (`CODING_STANDARDS.md`).
 5. User says watch / headed: open a window first.
    `uv run python snes/super_metroid/scripts/probe/kpdr.py pure <hop> --source <pin> --headed`

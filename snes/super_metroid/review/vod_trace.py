@@ -67,6 +67,9 @@ VOD2_SPLITS_JSON = YT_REF_DIR / "dbDYK6db_uo" / "dataset" / "room_splits.json"
 ZENI_OCR_CSV = GAME_DIR / "docs" / "research" / "zeni_room_times_combined.csv"
 DEFAULT_OUT_DIR = GAME_DIR / "recordings" / "review" / "vod_traces"
 
+DEFAULT_V12_STEM = (
+    GAME_DIR / "recordings" / "speed_benchmarks" / "prkd_v12" / "prkd_v12_pass3_clean"
+)
 DEFAULT_V5_STEM = (
     GAME_DIR / "recordings" / "speed_benchmarks" / "prkd_v5" / "prkd_v5_w4_escape_first_clean"
 )
@@ -128,8 +131,9 @@ def _window_for_row(row: int) -> str:
 
 
 def _default_our_stem() -> Path:
-    if DEFAULT_V5_STEM.with_suffix(".json").is_file():
-        return DEFAULT_V5_STEM
+    for cand in (DEFAULT_V12_STEM, DEFAULT_V5_STEM):
+        if cand.with_suffix(".json").is_file():
+            return cand
     return DEFAULT_PRKD_STEM
 
 
@@ -165,7 +169,10 @@ def find_focus_rooms(
             play_frames_by_row[i + 1] = int((seg_gs == 8).sum())
             cursor += nf
 
-    # Optional #54 / #92 Zeni OCR room times (additional online VOD reference)
+    # Optional #54 / #92 Zeni OCR room times plus 14-VOD ledger stats
+    from super_metroid.routes.economy import load_zeni_ledger
+
+    zeni_ledger = load_zeni_ledger()
     extra_zeni_best: dict[int, int] = {}
     if ZENI_OCR_CSV.is_file():
         with ZENI_OCR_CSV.open() as f:
@@ -211,34 +218,26 @@ def find_focus_rooms(
             category = "movement_long"
 
         is_focus = (abs(pct_e2e) > min_pct) if include_faster else (pct_e2e > min_pct)
+        z14 = zeni_ledger.get(row_num)
+        z14_fast = z14.fastest_vod() if z14 else None
         rec = {
-            "row": row_num,
-            "leg_index": i,
-            "window": _window_for_row(row_num),
-            "segment": vr["split_id"],
-            "room_id": pr["room"],
-            "to_room": pr["to_room"] or "Ship",
-            "name": pr["name"],
-            "area": rl.get("area", ""),
-            "category": category,
-            "boss": boss,
-            "ours_e2e_f": ours_e2e,
-            "ours_play_f": ours_play,
-            "zeni2_e2e_f": zeni2_e2e,
-            "zeni2_rta_f": zeni2_rta,
-            "zeni1_rta_f": zeni1_rta,
-            "zeni_best_rta_f": zeni_best_rta,
+            "row": row_num, "leg_index": i, "window": _window_for_row(row_num),
+            "segment": vr["split_id"], "room_id": pr["room"], "to_room": pr["to_room"] or "Ship",
+            "name": pr["name"], "area": rl.get("area", ""), "category": category, "boss": boss,
+            "ours_e2e_f": ours_e2e, "ours_play_f": ours_play, "zeni2_e2e_f": zeni2_e2e,
+            "zeni2_rta_f": zeni2_rta, "zeni1_rta_f": zeni1_rta, "zeni_best_rta_f": zeni_best_rta,
             "zeni54_92_best_rta_f": extra_zeni_best.get(row_num),
-            "diff_e2e_f": diff_e2e,
-            "diff_e2e_s": round(diff_e2e / 60.0, 2),
+            "zeni14_med_rta_s": z14.rta_median_s if z14 else None,
+            "zeni14_spread_s": round(z14.rta_spread_s, 2) if z14 else None,
+            "zeni14_variability": z14.variability if z14 else None,
+            "zeni14_exit_stock": z14.stock_str("out") if z14 else None,
+            "zeni14_fastest_vod": f"{z14_fast[0]}@{z14_fast[1]:.0f}s" if z14_fast else None,
+            "diff_e2e_f": diff_e2e, "diff_e2e_s": round(diff_e2e / 60.0, 2),
             "pct_diff_e2e": round(pct_e2e * 100.0, 2),
             "pct_diff_play": round(pct_play * 100.0, 2) if pct_play is not None else None,
-            "is_focus": is_focus,
-            "vod2_enter_frame": int(vr["vod_enter_frame"]),
-            "vod2_exit_frame": int(vr["vod_exit_frame"]),
-            "vod1_exit_s": float(rl["vod_exit_s"]),
-            "vod1_rta_s": float(rl["vod_rta_s"]),
-            "technique_note": rl.get("technique_note", ""),
+            "is_focus": is_focus, "vod2_enter_frame": int(vr["vod_enter_frame"]),
+            "vod2_exit_frame": int(vr["vod_exit_frame"]), "vod1_exit_s": float(rl["vod_exit_s"]),
+            "vod1_rta_s": float(rl["vod_rta_s"]), "technique_note": rl.get("technique_note", ""),
         }
         all_rooms.append(rec)
         if is_focus:
@@ -1837,49 +1836,29 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if args.cmd == "focus":
-        rep = find_focus_rooms(
-            stem=args.stem,
-            min_pct=args.min_pct / 100.0,
-            include_faster=args.include_faster,
-            out_dir=args.out_dir,
-        )
-        print(
-            f"[focus] {rep['focus_count']}/{rep['total_rooms']} rooms >{args.min_pct:.0f}% diff: "
-            f"+{rep['focus_loss_f']:,}f (+{rep['focus_loss_s']:.1f}s, {rep['focus_share_of_gap_pct']:.1f}% of gap)"
-        )
+        rep = find_focus_rooms(stem=args.stem, min_pct=args.min_pct / 100.0,
+                               include_faster=args.include_faster, out_dir=args.out_dir)
+        print(f"[focus] {rep['focus_count']}/{rep['total_rooms']} rooms >{args.min_pct:.0f}% diff: "
+              f"+{rep['focus_loss_f']:,}f (+{rep['focus_loss_s']:.1f}s, {rep['focus_share_of_gap_pct']:.1f}% of gap)")
         for cat, st in sorted(rep["by_category"].items(), key=lambda kv: -kv[1]["loss_f"]):
             print(f"  {cat:16s}: {st['count']:3d} rooms  +{st['loss_f']:6,d}f (+{st['loss_s']:5.1f}s)")
         print(f"  wrote {args.out_dir / 'focus_rooms.md'}")
         return 0
 
     if args.cmd == "dataset":
-        summary = generate_training_dataset(
-            stem=args.stem,
-            state_dir=args.state_dir,
-            out_path=args.out,
-            stride=args.stride,
-            max_per_row=args.max_per_row,
-            workers=args.workers,
-            max_rows=args.max_rows,
-        )
-        print(json.dumps(summary, indent=2))
+        print(json.dumps(generate_training_dataset(
+            stem=args.stem, state_dir=args.state_dir, out_path=args.out, stride=args.stride,
+            max_per_row=args.max_per_row, workers=args.workers, max_rows=args.max_rows), indent=2))
         return 0
 
     if args.cmd == "train":
-        metrics = train_models(
-            dataset_path=args.dataset,
-            ckpt_path=args.ckpt,
-            loc_epochs=args.loc_epochs,
-            pose_epochs=args.pose_epochs,
-            batch_size=args.batch_size,
-            lr=args.lr,
-        )
+        metrics = train_models(dataset_path=args.dataset, ckpt_path=args.ckpt, loc_epochs=args.loc_epochs,
+                               pose_epochs=args.pose_epochs, batch_size=args.batch_size, lr=args.lr)
         print(json.dumps(metrics["pose_btn_val"], indent=2))
         return 0
 
     if args.cmd == "calibrate-offset":
-        vod = load_vod_source(args.vod)
-        clf = VodFrameClassifier(args.ckpt)
+        vod, clf = load_vod_source(args.vod), VodFrameClassifier(args.ckpt)
         rows = tuple(int(x.strip()) for x in args.rows.split(",") if x.strip())
         res = calibrate_vod_button_offset(vod, clf, sample_rows=rows, max_lag=args.max_lag)
         if args.out:
@@ -1890,93 +1869,54 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "trace":
         t0 = time.time()
-        vod = load_vod_source(args.vod)
-        clf = VodFrameClassifier(args.ckpt)
-
+        vod, clf = load_vod_source(args.vod), VodFrameClassifier(args.ckpt)
         if args.rows:
             target_rows = [int(x.strip()) for x in args.rows.split(",") if x.strip()]
         else:
-            focus_rep = find_focus_rooms(stem=args.stem, min_pct=args.min_pct / 100.0, out_dir=args.out_dir)
-            pool = focus_rep["focus_rooms"]
+            pool = find_focus_rooms(stem=args.stem, min_pct=args.min_pct / 100.0, out_dir=args.out_dir)["focus_rooms"]
             if args.category:
                 pool = [r for r in pool if r["category"] == args.category]
             aligned = vod.aligned_splits()
             target_rows = [int(r["row"]) for r in pool if int(r["row"]) in aligned][: args.top]
 
         args.out_dir.mkdir(parents=True, exist_ok=True)
-
         if args.button_offset is None and vod.config.get("button_mode", "none") != "none":
             cal = calibrate_vod_button_offset(vod, clf)
             btn_offset = int(cal.get("best_lag", 0))
-            print(
-                f"[offset] auto-calibrated {vod.video_id}: best_lag={btn_offset:+d}f "
-                f"(score={cal.get('best_score', 0.0):.4f} vs lag0={cal.get('lag_zero_score', 0.0):.4f})",
-                flush=True,
-            )
-            args.out_dir.mkdir(parents=True, exist_ok=True)
-            (args.out_dir / f"{vod.video_id}_offset_calibration.json").write_text(
-                json.dumps(cal, indent=2) + "\n"
-            )
+            print(f"[offset] auto-calibrated {vod.video_id}: best_lag={btn_offset:+d}f "
+                  f"(score={cal.get('best_score', 0.0):.4f} vs lag0={cal.get('lag_zero_score', 0.0):.4f})", flush=True)
+            (args.out_dir / f"{vod.video_id}_offset_calibration.json").write_text(json.dumps(cal, indent=2) + "\n")
         else:
             btn_offset = int(args.button_offset or 0)
 
         summaries: list[dict[str, Any]] = []
         for rn in target_rows:
             try:
-                res = trace_vod_room(
-                    vod,
-                    rn,
-                    clf,
-                    our_stem=args.stem,
-                    state_dir=args.state_dir,
-                    button_offset=btn_offset,
-                    out_dir=args.out_dir,
-                    save_plot=not args.no_plot,
-                )
+                res = trace_vod_room(vod, rn, clf, our_stem=args.stem, state_dir=args.state_dir,
+                                     button_offset=btn_offset, out_dir=args.out_dir, save_plot=not args.no_plot)
                 summaries.append(res)
-                print(
-                    f"  R{rn:03d} {res['room_name']:28s} ours={res['ours_play_f']:4d}f "
-                    f"vod={res['zeni_play_f']:4d}f diff={res['diff_play_f']:+5d}f "
-                    f"dist={res['ours_dist_px']:5.0f}/{res['zeni_dist_px']:5.0f}px "
-                    f"div={res['spatial_divergence']['mean_px']:4.1f}px "
-                    f"cam_hits={res['camera_tracking']['mosaic_hits']:2d} "
-                    f"tags={','.join(res['diagnosis'])}",
-                    flush=True,
-                )
+                print(f"  R{rn:03d} {res['room_name']:28s} ours={res['ours_play_f']:4d}f vod={res['zeni_play_f']:4d}f "
+                      f"diff={res['diff_play_f']:+5d}f dist={res['ours_dist_px']:5.0f}/{res['zeni_dist_px']:5.0f}px "
+                      f"div={res['spatial_divergence']['mean_px']:4.1f}px cam_hits={res['camera_tracking']['mosaic_hits']:2d} "
+                      f"tags={','.join(res['diagnosis'])}", flush=True)
             except Exception as exc:
                 print(f"  R{rn:03d} FAILED: {exc}", flush=True)
 
         summary_path = args.out_dir / f"{vod.video_id}_trace_summary.json"
-        summary_path.write_text(
-            json.dumps(
-                {
-                    "vod_id": vod.video_id,
-                    "vod_label": vod.label,
-                    "button_offset": btn_offset,
-                    "elapsed_s": round(time.time() - t0, 2),
-                    "traced_count": len(summaries),
-                    "rooms": summaries,
-                },
-                indent=2,
-            )
-            + "\n"
-        )
+        summary_path.write_text(json.dumps({
+            "vod_id": vod.video_id, "vod_label": vod.label, "button_offset": btn_offset,
+            "elapsed_s": round(time.time() - t0, 2), "traced_count": len(summaries), "rooms": summaries,
+        }, indent=2) + "\n")
         md_lines = [
-            f"# VOD Path Comparison Report — {vod.label} (`{vod.video_id}`)",
-            "",
-            f"- **Traced rooms:** {len(summaries)} (button offset `{btn_offset:+d}f`)",
-            "",
+            f"# VOD Path Comparison Report — {vod.label} (`{vod.video_id}`)", "",
+            f"- **Traced rooms:** {len(summaries)} (button offset `{btn_offset:+d}f`)", "",
             "| Row | Room | Ours (f) | VOD (f) | Diff (f) | Distance Ours/VOD (px) | Spatial Div | Mosaic Hits | Diagnosis |",
             "|---:|---|---:|---:|---:|---|---:|---:|---|",
+            *(f"| R{s['row']:03d} | {s['room_name']} (`{s['room_id']}`) | {s['ours_play_f']} | {s['zeni_play_f']} | "
+              f"{s['diff_play_f']:+d} | {s['ours_dist_px']:.0f} / {s['zeni_dist_px']:.0f} | "
+              f"{s['spatial_divergence']['mean_px']:.1f}px | {s['camera_tracking']['mosaic_hits']} | {', '.join(s['diagnosis'])} |"
+              for s in sorted(summaries, key=lambda r: -r["diff_play_f"])),
         ]
-        for s in sorted(summaries, key=lambda r: -r["diff_play_f"]):
-            md_lines.append(
-                f"| R{s['row']:03d} | {s['room_name']} (`{s['room_id']}`) | {s['ours_play_f']} | "
-                f"{s['zeni_play_f']} | {s['diff_play_f']:+d} | "
-                f"{s['ours_dist_px']:.0f} / {s['zeni_dist_px']:.0f} | "
-                f"{s['spatial_divergence']['mean_px']:.1f}px | "
-                f"{s['camera_tracking']['mosaic_hits']} | {', '.join(s['diagnosis'])} |"
-            )
         md_path = args.out_dir / f"{vod.video_id}_bot_report.md"
         md_path.write_text("\n".join(md_lines) + "\n")
         print(f"[trace] done {len(summaries)} rooms in {time.time()-t0:.1f}s -> {summary_path} & {md_path}")
@@ -1985,34 +1925,16 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "ab-test":
         target_rows = [int(x.strip()) for x in args.rows.split(",") if x.strip()]
         results: list[dict[str, Any]] = []
+        _fmt = lambda a: "MISS" if not a.get("found") else f"{a['settled_frames']}f{'' if a.get('contract_ok') else '!'}"  # noqa: E731
         for rn in target_rows:
-            r = ab_test_vod_guide(
-                rn,
-                vod_id=args.vod,
-                stem=args.stem,
-                state_dir=args.state_dir,
-                out_dir=args.out_dir,
-                width=args.width,
-                chunk=args.chunk,
-                jobs=args.jobs,
-            )
+            r = ab_test_vod_guide(rn, vod_id=args.vod, stem=args.stem, state_dir=args.state_dir,
+                                  out_dir=args.out_dir, width=args.width, chunk=args.chunk, jobs=args.jobs)
             results.append(r)
-            def _fmt(a: dict[str, Any]) -> str:
-                if not a.get("found"):
-                    return "MISS"
-                tag = "" if a.get("contract_ok") else "!"
-                return f"{a['settled_frames']}f{tag}"
             off_ok = sum(1 for o in r["zeni_offsets"] if o.get("contract_ok"))
-            off_tot = len(r["zeni_offsets"])
-            print(
-                f"  R{rn:03d} {r['room_name']:26s} inc={r['incumbent_row_f']:4d}f | "
-                f"straight={_fmt(r['arms']['straight']):7s} "
-                f"ours_g={_fmt(r['arms']['ours_guide']):7s} "
-                f"zeni_g={_fmt(r['arms']['zeni_guide']):7s} | "
-                f"gain={r['gain_vs_incumbent_f']:+4d}f ({r['winner']}) "
-                f"offsets={off_ok}/{off_tot}",
-                flush=True,
-            )
+            print(f"  R{rn:03d} {r['room_name']:26s} inc={r['incumbent_row_f']:4d}f | "
+                  f"straight={_fmt(r['arms']['straight']):7s} ours_g={_fmt(r['arms']['ours_guide']):7s} "
+                  f"zeni_g={_fmt(r['arms']['zeni_guide']):7s} | gain={r['gain_vs_incumbent_f']:+4d}f "
+                  f"({r['winner']}) offsets={off_ok}/{len(r['zeni_offsets'])}", flush=True)
         summary_p = args.out_dir / "ab_results" / f"{args.vod}_ab_summary.json"
         summary_p.parent.mkdir(parents=True, exist_ok=True)
         summary_p.write_text(json.dumps(results, indent=2) + "\n")

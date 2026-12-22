@@ -19,7 +19,7 @@ from super_metroid.combat.primitives import (
     ADDR_PROJ_ID, ADDR_PROJ_ILIST, ADDR_PROJ_X, ADDR_PROJ_Y,
     N_ENEMY_PROJECTILES, PICKUP_PROJ_ID, ensure_weapon, settle_standing,
 )
-from super_metroid.ram import GameplayPhase, SuperMetroidState, read_bank7e_wram
+from super_metroid.ram import GameplayPhase, SuperMetroidState, read_bank7e_wram, read_wram_u16
 from super_metroid.routes.controller_common import is_morph, unmorph
 from super_metroid.routes.runtime import ControllerSession, hold
 
@@ -744,7 +744,7 @@ class PhantoonSearchConfig:
     # v11's R053 entry (E57) width 160 killed at f=2,605 (room 4,036f), 320 at
     # f=1,346 (2,720f), 640 at f=1,311 (2,788f). The live fight races every width.
     width: int = 320
-    race_widths: tuple[int, ...] = (160,)
+    race_widths: tuple[int, ...] = (240,)
     intro_width: int = 48
     macro_frames: int = 8
     max_frames: int = 12_000
@@ -767,11 +767,11 @@ class PhantoonSearchConfig:
     quota_min_hp: float = 0.25
     max_damage_level_share: float = 0.72
     unbiased_kill_grace: int = 45
-    min_exit_energy: int = 150
-    min_exit_missiles: int = 5
+    min_exit_energy: int = 185
+    min_exit_missiles: int = 7
     boss_bit_grace_frames: int = 1_500
     # After the first clean kill, keep searching this many frames for a kill whose
-    # death drops (read from the spawned pickups) meet S>=4 PB>=3 E>=165.
+    # death drops (read from the spawned pickups) meet S>=3 PB>=4 E>=165.
     drop_wait: int = 60
 
 
@@ -971,6 +971,7 @@ def _search_materialize(job: tuple[bytes, int]) -> bytes:
 def search_phantoon_fight(
     start: bytes, config: PhantoonSearchConfig | None = None, *,
     keep: int = 8, log: Any = None, rom_path: str | None = None,
+    out_drops: list[tuple[int, int, int, int, int]] | None = None,
 ) -> list[PhantoonPlan]:
     """Time-synchronous beam search from a live snapshot to a kill.
 
@@ -984,9 +985,11 @@ def search_phantoon_fight(
     backend = state_backend(start)
     cfg = config or PhantoonSearchConfig()
     if backend == "snes9x":
-        plans = _search_doppler(start, cfg, keep, log, rom_path=rom_path)
-        if plans:
-            return plans
+        plans = _search_doppler(start, cfg, keep, log, rom_path=rom_path, out_drops=out_drops)
+        if plans or cfg.max_frames < 10_000:
+            if plans:
+                return plans
+            raise TimeoutError(f"phantoon doppler: no kill in {cfg.max_frames} frames")
     macros = phantoon_search_macros(cfg.macro_frames)
     default_jobs = rollout_jobs(backend, 0 if backend == "lsnes" else max(1, (os.cpu_count() or 4) - 2))
     jobs = cfg.jobs or default_jobs
@@ -1043,21 +1046,44 @@ def play_phantoon_search_fight(
     cfg = config or PhantoonSearchConfig()
     resolved_rom = rom_path or (str(getattr(session.env, "rom_path", "") or "") or None)
     start = session.env.em.get_state()
-    plans = []
-    for width in dict.fromkeys((cfg.width, *cfg.race_widths)):
-        try:
-            found = search_phantoon_fight(
-                start, replace(cfg, width=width), keep=1, rom_path=resolved_rom,
-                log=lambda line: print(line, flush=True))[0]
-        except (RuntimeError, TimeoutError) as exc:
-            print(f"[phantoon] width {width}: no kill ({exc})", flush=True)
-            continue
-        print(f"[phantoon] width {width}: kill plan {len(found.actions)}f", flush=True)
-        plans.append(found)
+    plans: list[tuple[tuple[int, int, int], PhantoonPlan]] = []
+    # Fast Round-2 pass first (width 240 then 320 capped to 1,480f); falls back to full budget if neither hits.
+    fast_cap = min(cfg.max_frames, 1_480)
+    widths = tuple(dict.fromkeys((*cfg.race_widths, cfg.width)))
+    for budget in ((fast_cap, cfg.max_frames) if cfg.max_frames > fast_cap else (cfg.max_frames,)):
+        cap_f = budget
+        for width in widths:
+            drops_out: list[tuple[int, int, int, int, int]] = []
+            try:
+                found = search_phantoon_fight(
+                    start, replace(cfg, width=width, max_frames=cap_f), keep=1, rom_path=resolved_rom,
+                    out_drops=drops_out, log=lambda line: print(line, flush=True))[0]
+            except (RuntimeError, TimeoutError) as exc:
+                print(f"[phantoon] width {width}: no kill ({exc})", flush=True)
+                continue
+            ds = drops_out[0] if drops_out else (0, 0, 0, 0, -1025)
+            high_hp_ok = ds[0] >= 3 and ds[1] >= 4 and ds[2] >= 165
+            stock_ok = ds[0] >= 3 and ds[1] >= 4 and ds[2] >= 120
+            tier = 0 if high_hp_ok else (1 if stock_ok else 2)
+            rank = (tier, len(found.actions) - ds[4], -ds[2])
+            print(
+                f"[phantoon] width {width}: kill plan {len(found.actions)}f "
+                f"(E~={ds[2]} S={ds[0]} PB={ds[1]} high_hp={high_hp_ok} stock_ok={stock_ok})",
+                flush=True,
+            )
+            plans.append((rank, found))
+            if high_hp_ok:
+                cap_f = min(cap_f, len(found.actions) + 25)
+                if len(found.actions) <= 1_365 or (len(found.actions) <= 1_400 and ds[2] >= 175):
+                    break
+            elif stock_ok:
+                cap_f = min(cap_f, len(found.actions) + 35)
+        if plans:
+            break
     if not plans:
         raise RuntimeError("phantoon search: no width found a kill")
-    plan = min(plans, key=lambda p: len(p.actions))
-    restores = sum(p.rollout_restores for p in plans)
+    plan = min(plans, key=lambda p: p[0])[1]
+    restores = sum(p[1].rollout_restores for p in plans)
     for buttons in plan.actions:
         session.step(buttons, "phantoon_search")
     if int(session.state.enemy0_hp) != 0:
@@ -1077,7 +1103,7 @@ __all__ = [
     "PhantoonSearchConfig", "PhantoonStrategy", "charge_window_ok",
     "clean_phantoon_step_action", "enemy_extra", "eye_ilist_open", "eye_open",
     "func_vulnerable", "phantoon_node", "phantoon_search_macros", "phantoon_search_score",
-    "play_phantoon_clean_fight", "play_phantoon_fast_exit", "play_phantoon_search_fight",
+    "play_phantoon_candidates", "play_phantoon_clean_fight", "play_phantoon_fast_exit", "play_phantoon_search_fight",
     "rain_charge_ok", "rain_phase", "rain_vulnerable", "read_phantoon_projectiles",
     "right_park", "search_phantoon_fight", "seated", "select_phantoon_beam",
 ]
@@ -1367,7 +1393,7 @@ def _rank_window(w: _Window, target: tuple[int, int] | None) -> float:
     stock = n.missiles + 6 * n.supers + (w.shots if firing_burst else 0)
     super_bonus = min(n.supers, 2) * 130 if n.boss_hp > 600 else min(n.supers, 1) * 130
     score = (2500 - n.boss_hp) * 1.35 + min(stock, (n.boss_hp + 99) // 100) * 38 + stock * 6 + super_bonus
-    score += (140 if w.bias == 0 and n.health >= 30 else 0) + min(n.health, 52) * 2.1 + min(n.health, 120) * 0.25
+    score += (140 if w.bias == 0 and n.health >= 30 else 0) + min(n.health, 52) * 2.1 + min(n.health, 120) * 0.60
     if n.boss_hp <= 700 and (n.health >= 50 or (n.health >= 30 and w.bias == 0)):
         score += 120
     score += w.loot * 8 + w.pending * 14 + (140 - w.distance) * 0.35
@@ -1617,7 +1643,7 @@ def _search_doppler(
         best = 2501
         biased_fallback: list[PhantoonPlan] = []
         biased_kill_frame: int | None = None
-        best_unbiased: tuple[tuple, list[PhantoonPlan], str] | None = None
+        best_unbiased: tuple[tuple, tuple, list[PhantoonPlan], str] | None = None
         unbiased_frame: int | None = None
         while frame < cfg.max_frames:
             if best_unbiased is None and frame >= 1060:
@@ -1655,7 +1681,7 @@ def _search_doppler(
                     for masks, cw, tgt in fb
                 ]
             if not candidates:
-                return best_unbiased[1] if best_unbiased is not None else biased_fallback
+                return best_unbiased[2] if best_unbiased is not None else biased_fallback
             kills = [c for c in candidates if c[2].node.boss_hp == 0]
             if kills:
                 kills.sort(key=_kill_rank, reverse=True)
@@ -1667,61 +1693,71 @@ def _search_doppler(
                         if k_sig not in seen_k:
                             seen_k.add(k_sig)
                             pool_cands.append(c)
-                        if len(pool_cands) >= max(keep, 48):
+                        if len(pool_cands) >= max(keep, 96):
                             break
                     sjobs = [(slots.path, beam[i][0], beam[i][1], masks, cfg.min_exit_energy, cfg.min_exit_missiles)
                              for i, masks, _, _ in pool_cands]
                     dscores = pool.map(_scout_death_drops, sjobs, chunksize=1)
-                    def _dkey(ds_t: tuple[int, int, int, int, int]) -> tuple:
+                    def _dkey(ds_t: tuple[int, int, int, int, int], kf: int) -> tuple:
                         s_v, pb_v, e_v, m_v, df_v = ds_t
-                        ok = int(s_v >= 4 and pb_v >= 3 and e_v >= 165)
-                        return (ok, int(e_v >= 165), min(s_v, 4), min(pb_v, 3), min(e_v, 175), min(m_v, 5), min(pb_v, 4), s_v, pb_v, e_v, m_v, df_v)
-                    ranked_kills = sorted(zip(dscores, pool_cands), key=lambda x: (_dkey(x[0]), _kill_rank(x[1])), reverse=True)
+                        stock_ok = int(s_v >= 3 and pb_v >= 3 and e_v >= 155)
+                        ok = int(stock_ok and e_v >= 165 and pb_v >= 4 and m_v >= 5 and s_v >= 4)
+                        tot_f = kf - df_v
+                        pen = (
+                            max(0, 3 - pb_v) * 320
+                            + max(0, 4 - pb_v) * 140
+                            + max(0, 4 - s_v) * 90
+                            + max(0, 165 - e_v) * 8
+                        )
+                        eff = -tot_f - pen + (20 if pb_v >= 5 else 0) + (18 if m_v >= 7 else 0)
+                        return (ok, stock_ok, eff, min(pb_v, 5), min(e_v, 185), min(s_v, 4), min(m_v, 7), -tot_f)
+                    ranked_kills = sorted(zip(dscores, pool_cands), key=lambda x: (_dkey(x[0], frame), _kill_rank(x[1])), reverse=True)
                     picked = [c for _, c in ranked_kills[:keep]]
                     ds, bw = ranked_kills[0][0], picked[0][2]
+                    dkey = _dkey(ds, frame)
                     plans = [PhantoonPlan(_buttons(beam[i][2] + masks), cw.node, restores) for i, masks, cw, _ in picked]
                     msg = (f"phantoon doppler KILL f={frame} (first clean kill f={unbiased_frame or frame}) E={bw.node.health} bias={bw.bias} M={bw.node.missiles} "
                            f"S={bw.node.supers} px={bw.tx} drops(S={ds[0]} PB={ds[1]} E~={ds[2]} M~={ds[3]} df={-ds[4]}) ({len(unbiased)} unbiased)")
                     unbiased_frame = frame if unbiased_frame is None else unbiased_frame
-                    if best_unbiased is None or _dkey(ds) > _dkey(best_unbiased[0]):
-                        best_unbiased = (ds, plans, msg)
-                    best_ok = (
-                        best_unbiased[0][0] >= 4
-                        and best_unbiased[0][1] >= 3
-                        and best_unbiased[0][2] >= 165
-                    )
-                    if best_ok or frame - unbiased_frame >= cfg.drop_wait:
+                    if best_unbiased is None or dkey > best_unbiased[0]:
+                        best_unbiased = (dkey, ds, plans, msg)
+                    wait_lim = (15 if (best_unbiased[1][1] >= 5 and best_unbiased[1][2] >= 160) else 25) if best_unbiased[0][0] else cfg.drop_wait
+                    if frame - unbiased_frame >= wait_lim:
                         if out_drops is not None:
-                            out_drops.append(best_unbiased[0])
+                            out_drops.append(best_unbiased[1])
                         if log:
-                            log(best_unbiased[2])
-                        return best_unbiased[1]
+                            log(best_unbiased[3])
+                        return best_unbiased[2]
                 elif not biased_fallback and best_unbiased is None:
                     biased_kill_frame = frame
                     biased_fallback = [PhantoonPlan(_buttons(beam[i][2] + masks), cw.node, restores) for i, masks, cw, _ in kills[:keep]]
                     if log:
                         log(f"phantoon doppler biased kill f={frame} E={kills[0][2].node.health}, continuing for unbiased kill")
-                if best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= cfg.drop_wait:
-                    if out_drops is not None:
-                        out_drops.append(best_unbiased[0])
-                    if log:
-                        log(best_unbiased[2])
-                    return best_unbiased[1]
+                if best_unbiased is not None and unbiased_frame is not None:
+                    wait_lim = (15 if (best_unbiased[1][1] >= 5 and best_unbiased[1][2] >= 160) else 25) if best_unbiased[0][0] else cfg.drop_wait
+                    if frame - unbiased_frame >= wait_lim:
+                        if out_drops is not None:
+                            out_drops.append(best_unbiased[1])
+                        if log:
+                            log(best_unbiased[3])
+                        return best_unbiased[2]
                 candidates = [c for c in candidates if c[2].node.boss_hp > 0]
                 if not candidates:
                     if best_unbiased is not None:
                         if out_drops is not None:
-                            out_drops.append(best_unbiased[0])
+                            out_drops.append(best_unbiased[1])
                         if log:
-                            log(best_unbiased[2])
-                        return best_unbiased[1]
+                            log(best_unbiased[3])
+                        return best_unbiased[2]
                     return biased_fallback
-            elif best_unbiased is not None and unbiased_frame is not None and frame - unbiased_frame >= cfg.drop_wait:
-                if out_drops is not None:
-                    out_drops.append(best_unbiased[0])
-                if log:
-                    log(best_unbiased[2])
-                return best_unbiased[1]
+            elif best_unbiased is not None and unbiased_frame is not None:
+                wait_lim = (15 if (best_unbiased[1][1] >= 5 and best_unbiased[1][2] >= 160) else 25) if best_unbiased[0][0] else cfg.drop_wait
+                if frame - unbiased_frame >= wait_lim:
+                    if out_drops is not None:
+                        out_drops.append(best_unbiased[1])
+                    if log:
+                        log(best_unbiased[3])
+                    return best_unbiased[2]
             picked = _pick_windows(candidates, width, low_entry_hp=low_entry_hp)
             beam = [
                 (slots.slot(bank, i), masks, beam[i][2] + masks, cw, tgt)
@@ -1737,10 +1773,10 @@ def _search_doppler(
             best = min(best, low)
         if best_unbiased is not None:
             if out_drops is not None:
-                out_drops.append(best_unbiased[0])
+                out_drops.append(best_unbiased[1])
             if log:
-                log(best_unbiased[2])
-            return best_unbiased[1]
+                log(best_unbiased[3])
+            return best_unbiased[2]
         return biased_fallback
     finally:
         slots.close()
@@ -1818,13 +1854,15 @@ def _exit_expand(job: tuple) -> tuple:
         gs = _u16(ram, 0x0998)
         have = (hp, _u16(ram, 0x09C6), _u16(ram, 0x09CA), _u16(ram, 0x09CE))
         drops = () if rm != ROOM_PHANTOON else tuple(live_drops(ram))
-        out.append((ci, rm, gs, _u16(ram, 0x0AF6), _u16(ram, 0x0AFA), int(ram[0x0A1C]), have, drops))
+        d_open = 1 if rm != ROOM_PHANTOON else int((read_wram_u16(env, 0x100C4) >> 12) == 0)
+        d_shot = 1 if (not d_open and _u16(ram, 0x0CCE)) else 0
+        out.append((ci, rm, gs, _u16(ram, 0x0AF6), _u16(ram, 0x0AFA), int(ram[0x0A1C]), have, drops, d_open, d_shot))
     return out
 
 
 def play_phantoon_fast_exit(
-    session: ControllerSession, *, min_energy: int = 175, min_missiles: int = 5,
-    min_supers: int = 4, min_pbs: int = 4,
+    session: ControllerSession, *, min_energy: int = 175, min_missiles: int = 7,
+    min_supers: int = 4, min_pbs: int = 5,
     width: int = 96, chunk: int = 3, max_frames: int = 320, jobs: int = 0,
     rom_path: str | None = None,
 ) -> SuperMetroidState | None:
@@ -1833,7 +1871,7 @@ def play_phantoon_fast_exit(
     from retro_harness.fastcore.pool import get_pool
     from super_metroid.dev.common import SearchEnvFactory, rollout_jobs, state_backend
     from super_metroid.routes.controller_common import wait_ordinary_room
-    from super_metroid.routes.kpdr.room_ids import ROOM_WS_BASEMENT
+    from super_metroid.routes.rooms.room_ids import ROOM_WS_BASEMENT
     from super_metroid.routes.skills.beam import _wram
 
     env = getattr(session, "env", None)
@@ -1853,13 +1891,20 @@ def play_phantoon_fast_exit(
         min(cap0[2], max(have0[2], min(min_supers, have0[2] + avail[2]))),
         min(cap0[3], max(have0[3], min(min_pbs, have0[3] + avail[3]))),
     )
+    floor_t = (
+        min(target[0], max(have0[0], 155)),
+        target[1],
+        target[2],
+        min(target[3], max(have0[3], 3)),
+    )
     n_jobs = rollout_jobs("snes9x", jobs)
     resolved_rom = rom_path or (str(getattr(env, "rom_path", "") or "") or None)
     pool_key = ("snes9x", True, resolved_rom) if resolved_rom else ("snes9x", True)
     factory = SearchEnvFactory("snes9x", skip_dsp=True, **({"rom_path": resolved_rom} if resolved_rom else {}))
     pool, owned = get_pool(pool_key, n_jobs, factory)
     slots = StateSlots.create(len(start), width)
-    best_path: tuple[int, ...] | None = None
+    best_ok: tuple[float, int, tuple[int, ...]] | None = None
+    first_ok_depth: int | None = None
     best_fallback: tuple[tuple, tuple[int, ...]] | None = None
     try:
         slots.put(0, start)
@@ -1871,15 +1916,21 @@ def play_phantoon_fast_exit(
             cands = []
             for i, rows in enumerate(results):
                 path, src_slot = frontier[i][2], slots.slot(bank, i)
-                for ci, rm, gs, x, y, pose, have, drops in rows:
+                for ci, rm, gs, x, y, pose, have, drops, d_open, d_shot in rows:
                     npath = path + (ci,)
-                    met = all(have[k] >= target[k] for k in range(4))
                     if rm == ROOM_WS_BASEMENT or (rm == ROOM_PHANTOON and gs != 8):
-                        if met:
-                            best_path = npath
-                            break
-                        deficit = (max(0, target[2] - have[2]) * 200 + max(0, target[3] - have[3]) * 160
-                                   + max(0, target[1] - have[1]) * 25 + max(0, target[0] - have[0]) * 3)
+                        if all(have[k] >= floor_t[k] for k in range(4)):
+                            cost = (depth * chunk + max(0, target[0] - have[0]) * 1.8
+                                    + max(0, target[3] - have[3]) * 40.0 + max(0, target[1] - have[1]) * 12.0)
+                            if best_ok is None or (cost, depth) < (best_ok[0], best_ok[1]):
+                                best_ok = (cost, depth, npath)
+                            if first_ok_depth is None:
+                                first_ok_depth = depth
+                            if all(have[k] >= target[k] for k in range(4)):
+                                first_ok_depth = min(first_ok_depth, depth - 10)
+                            continue
+                        deficit = (max(0, floor_t[2] - have[2]) * 200 + max(0, floor_t[3] - have[3]) * 160
+                                   + max(0, floor_t[1] - have[1]) * 25 + max(0, floor_t[0] - have[0]) * 3)
                         rank = (deficit, depth)
                         if best_fallback is None or rank < best_fallback[0]:
                             best_fallback = (rank, npath)
@@ -1893,23 +1944,31 @@ def play_phantoon_fast_exit(
                              + (have[0] - min(have[0], target[0])) * 0.1)
                     if useful:
                         score -= min(abs(dx - x) + abs(dy - y) * 0.8 for dx, dy in useful) * 1.4
+                        score += 60 * d_open
                     else:
-                        score += 280 - abs(x - 20) * 2.5 - abs(y - 132) * 1.8
+                        score += 280 + 160 * d_open + 35 * d_shot - abs(x - 20) * 2.5 - abs(y - 132) * 1.8
                     door_d = abs(x - 20) + abs(y - 132)
-                    cands.append((score, (x // 8, y // 12, pose, have), (src_slot, ci, npath), door_d))
-                if best_path is not None:
-                    break
-            if best_path is not None:
+                    cands.append((score, (x // 8, y // 12, pose, have, d_open, d_shot), (src_slot, ci, npath), door_d))
+            if first_ok_depth is not None and depth >= first_ok_depth + 10:
                 break
             cands.sort(key=lambda c: -c[0])
             nxt, seen, cells = [], set(), Counter()
-            if depth * chunk >= 100:
-                left = sorted(cands, key=lambda c: (-(c[1][3][2] * 4 + c[1][3][3] * 3 + (c[1][3][0] >= min_energy) * 2), c[3], -c[0]))
+            if depth * chunk >= 30:
+                left = sorted(
+                    cands,
+                    key=lambda c: (
+                        0 if all(c[1][3][k] >= floor_t[k] for k in range(4)) else 1,
+                        -(c[1][3][2] * 4 + c[1][3][3] * 3 + (c[1][3][0] >= 145) * 2),
+                        -c[1][4],
+                        c[3],
+                        -c[0],
+                    ),
+                )
                 for _sc, key, node, _d in left:
                     if key not in seen:
                         seen.add(key)
                         nxt.append(node)
-                    if len(nxt) >= width // 6:
+                    if len(nxt) >= width // 3:
                         break
             for _sc, key, node, _d in cands:
                 cell = (key[0] // 3, key[1] // 3, key[3][2], key[3][3])
@@ -1929,7 +1988,7 @@ def play_phantoon_fast_exit(
             pool.terminate()
             pool.join()
 
-    chosen = best_path or (best_fallback[1] if best_fallback is not None else None)
+    chosen = (best_ok[2] if best_ok is not None else None) or (best_fallback[1] if best_fallback is not None else None)
     if chosen is not None:
         masks = tuple(m for ci in chosen for m in _exit_chunk(ci, chunk))
         for row in _buttons(masks):
@@ -1937,3 +1996,94 @@ def play_phantoon_fast_exit(
         if int(session.state.room_id) == ROOM_WS_BASEMENT or int(session.state.game_state) != 8:
             return wait_ordinary_room(session, ROOM_WS_BASEMENT, settle_frames=260, label="phantoon_fast_exit")
     return None
+
+
+def play_phantoon_candidates(
+    env: Any, *, max_candidates: int = 4, config: PhantoonSearchConfig | None = None,
+) -> list[tuple[str, Any, bytes]]:
+    """Multi-exit provider for R053 Phantoon: races distinct kill plans & exit HP targets."""
+    from super_metroid.routes.rooms.wrecked_ship.phantoon_leave import play_phantoon_loot_exit
+    from super_metroid.routes.skills.race import RecordingRolloutSession
+
+    cfg = config or PhantoonSearchConfig()
+    resolved_rom = str(getattr(env, "rom_path", "") or "") or None
+    snap = env.em.get_state()
+    env.data.update_ram()
+    fast_cap = min(cfg.max_frames, 1_480)
+    widths = tuple(dict.fromkeys((*cfg.race_widths, cfg.width)))
+    raw_plans: list[tuple[str, PhantoonPlan]] = []
+    seen_acts: set[bytes] = set()
+    for budget in ((fast_cap, cfg.max_frames) if cfg.max_frames > fast_cap else (cfg.max_frames,)):
+        for width in widths:
+            try:
+                found = search_phantoon_fight(
+                    snap, replace(cfg, width=width, max_frames=budget),
+                    keep=max(3, max_candidates), rom_path=resolved_rom,
+                )
+            except (RuntimeError, TimeoutError):
+                continue
+            for idx, plan in enumerate(found):
+                sig = plan.actions.tobytes()
+                if sig in seen_acts:
+                    continue
+                seen_acts.add(sig)
+                raw_plans.append((f"w{width}_{idx}", plan))
+        if raw_plans:
+            break
+
+    out: list[tuple[str, Any, bytes]] = []
+    seen_ram: set[bytes] = set()
+    exit_targets = (("fast", 160), ("hiE", 185))
+    for ptag, plan in raw_plans[: max(3, max_candidates)]:
+        for etag, min_e in exit_targets:
+            env.em.set_state(snap)
+            env.data.update_ram()
+            rec = RecordingRolloutSession(env)
+            try:
+                for buttons in plan.actions:
+                    rec.step(buttons, "phantoon_cands")
+                if int(rec.state.enemy0_hp) != 0:
+                    continue
+                res = _wait_death_and_position(rec, cfg)
+                if res.outcome != "phantoon_defeated":
+                    continue
+                st = play_phantoon_fast_exit(rec, min_energy=min_e, rom_path=resolved_rom)
+                if st is None:
+                    st = play_phantoon_loot_exit(rec, collect=True)
+            except (RuntimeError, TimeoutError):
+                continue
+            ram_b = np.asarray(env.get_ram()).tobytes()
+            if ram_b in seen_ram:
+                continue
+            seen_ram.add(ram_b)
+            acts = rec.actions_array()
+            tag = (
+                f"phantoon:{ptag}_{etag}({len(acts)}f,"
+                f"E{st.health}/M{st.missiles}/S{st.super_missiles}/PB{st.power_bombs})"
+            )
+            out.append((tag, acts, env.em.get_state()))
+    out.sort(key=lambda item: len(item[1]))
+    # Keep fastest plus best distinct (E//15, PB, S) tiers up to max_candidates.
+    if len(out) > max_candidates:
+        kept: list[tuple[str, Any, bytes]] = [out[0]]
+        seen_tags = {out[0][0]}
+        for item in out[1:]:
+            if len(kept) >= max_candidates:
+                break
+            if item[0] not in seen_tags:
+                seen_tags.add(item[0])
+                kept.append(item)
+        out = kept
+    if not out:
+        env.em.set_state(snap)
+        env.data.update_ram()
+        rec_fb = RecordingRolloutSession(env)
+        play_phantoon_search_fight(rec_fb, config=cfg, rom_path=resolved_rom)
+        st = play_phantoon_fast_exit(rec_fb, rom_path=resolved_rom)
+        if st is None:
+            st = play_phantoon_loot_exit(rec_fb, collect=True)
+        acts_fb = rec_fb.actions_array()
+        out.append((f"phantoon:default({len(acts_fb)}f)", acts_fb, env.em.get_state()))
+    env.em.set_state(snap)
+    env.data.update_ram()
+    return out

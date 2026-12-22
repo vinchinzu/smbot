@@ -18,7 +18,7 @@ from super_metroid.ram import (
     credits_complete,
     read_wram_u16,
 )
-from super_metroid.routes.kpdr.room_ids import ROOM_CLIMB, ROOM_LANDING_SITE, ROOM_PARLOR
+from super_metroid.routes.rooms.room_ids import ROOM_CLIMB, ROOM_LANDING_SITE, ROOM_PARLOR
 from super_metroid.routes.runtime import ControllerSession
 
 
@@ -950,7 +950,7 @@ _ANY_R199_DOOR_CHORDS = (
 )
 _ANY_PARLOR_CORR_CHORDS = (
     "-", "R", "R+B", "R+B/R+B+l", "R+B/R+B+r", "R+A", "R+B+A",
-    "R+B+X", "R+X", "A", "D", "D+R", "D+R+B", "D+A", "U", "U+R+B", "L",
+    "R+B+X", "R+X", "A", "U", "U+R+B", "L",
 )
 
 
@@ -1016,18 +1016,19 @@ def _play_any_escape(
         return fallback(session)
 
 
-def play_tourian_escape_one_any(session: ControllerSession) -> object:
-    """Escape Room 1: the any% movie's dash and drop through the floor hatch."""
-    return _play_any_escape(
-        session, ROOM_ESCAPE_1, ROOM_ESCAPE_2, "escape_room1_any", play_tourian_escape_one_tas,
-    )
-
-
 def play_tourian_escape_three_any(session: ControllerSession) -> object:
     """Escape Room 3: blue run, speed-block shaft and a rising spin through the hatch."""
+    from super_metroid.routes.skills.tas_follow import Follow
+
+    steps = (
+        Follow(
+            max_frames=600, width=160, per_cell=18, shifts=_ANY_SHIFTS,
+            door_y=5, chords=_ANY_FOLLOW_CHORDS, retries=((18.0, 220, 24),),
+        ),
+    )
     return _play_any_escape(
         session, ROOM_ESCAPE_3, ROOM_ESCAPE_4, "escape_room3_any", play_tourian_escape_three_spark,
-        max_frames=600, door_y=5,
+        steps=steps, max_frames=600, door_y=5, gap_weight=0.0,
     )
 
 
@@ -1114,6 +1115,88 @@ def _has_parlor_left_momentum(env: Any) -> bool:
     return mom >= 0.75
 
 
+def _spark_climb_to_ceiling_exit(session: ControllerSession) -> bool:
+    """Short-charge vertical shinespark up Climb until the ceiling crash finishes.
+
+    Used when Climb is entered without carried Speed Booster (``speed_counter < 2``)
+    so the TAS top-of-Climb exit can still deliver Parlor left momentum.
+    Returns True if the spark reached the top of the shaft (y <= 220), False otherwise.
+    """
+    phase = "charge"
+    local = still = 0
+    previous_x: int | None = None
+    queue: list[tuple[str, ...]] = []
+    sparked = False
+
+    def enter(name: str) -> None:
+        nonlocal phase, local
+        phase, local = name, 0
+
+    for frame in range(420):
+        state = session.state
+        if state.room_id != ROOM_CLIMB or state.health <= 0 or state.phase is not GameplayPhase.ORDINARY_GAMEPLAY:
+            return False
+        x = state.samus_x
+        grounded = state.vertical_direction == 0
+        if phase == "charge":
+            if state.speed_counter >= 4 and x >= CLIMB_SPARK_STORE_X and grounded:
+                enter("store")
+            elif x > 330 or frame > 150 or (state.samus_y < 2130 and grounded):
+                return False
+        if phase == "store":
+            if state.shinespark_timer:
+                enter("column")
+            elif local > 8:
+                return False
+        if phase == "column":
+            still = still + 1 if x == previous_x else 0
+            previous_x = x
+            inside = CLIMB_SPARK_COLUMN[0] <= x <= CLIMB_SPARK_COLUMN[1]
+            if not queue and still >= 2 and inside and state.pose in (1, 2):
+                enter("launch")
+                queue.extend([("A",)] * 2 + [("UP", "A")] * 3)
+            elif state.shinespark_timer < 20:
+                return False
+        if phase == "launch" and not queue:
+            enter("flight")
+        if phase == "flight":
+            sparking = state.pose in SPARK_TRAVEL_POSES
+            sparked |= sparking
+            if sparked and not sparking:
+                return state.samus_y <= 220
+            if not sparked and local > 40:
+                return False
+
+        local += 1
+        names: tuple[str, ...]
+        if phase == "charge":
+            ram = session.env.get_ram()
+            wrapping = int(ram[ADDR_ANIMATION_FRAME]) >= 9 and int(ram[ADDR_ANIMATION_TIMER]) <= 1
+            dash = wrapping or state.speed_counter >= 4
+            names = ("RIGHT",) + (("B",) if dash else ()) + (("X",) if frame == 0 else ())
+        elif phase == "store":
+            names = ("RIGHT", "B", "DOWN")
+        elif phase in ("column", "launch"):
+            if queue:
+                names = queue.pop(0)
+            elif x < CLIMB_SPARK_COLUMN[0] - 8:
+                names = ("RIGHT",)
+            elif still < 2:
+                names = ()
+            elif not CLIMB_SPARK_COLUMN[0] <= x <= CLIMB_SPARK_COLUMN[1]:
+                queue.append(())
+                names = ("RIGHT",) if x < CLIMB_SPARK_COLUMN[0] else ("LEFT",)
+            elif state.pose not in (1, 2):
+                queue.append(())
+                names = ("UP",)
+            else:
+                names = ()
+        else:
+            names = ()
+        session.step(snes_action(*names, dtype=np.int8), "escape_climb_short_spark")
+    return False
+
+
 def play_escape_climb_any(session: ControllerSession) -> object:
     """Climb: carried door speed, short charge, and the spark up the west column."""
     from super_metroid.routes.skills.tas_follow import Follow, play_tas_room
@@ -1133,22 +1216,41 @@ def play_escape_climb_any(session: ControllerSession) -> object:
             door_y=5, chords=_ANY_FOLLOW_CHORDS, retries=((18.0, 180, 18),),
         ),
     )
-    for plan, accept in (
-        (fast_plan, _has_parlor_left_momentum),
-        (fast_plan, None),
-        (wide_plan, _has_parlor_left_momentum),
-        (wide_plan, None),
-    ):
-        try:
-            return play_tas_room(
-                session, ref, plan, dest=ROOM_PARLOR, label="escape_climb_any",
-                door_limit=120, accept=accept,
-            )
-        except TimeoutError as error:
-            if accept is not None:
-                print(f"[escape_climb_any] {error}; retrying", flush=True)
-                continue
-            print(f"[escape_climb_any] {error}; trying fallback", flush=True)
+    if session.state.speed_counter >= 2:
+        for plan, accept in (
+            (fast_plan, _has_parlor_left_momentum),
+            (fast_plan, None),
+            (wide_plan, _has_parlor_left_momentum),
+            (wide_plan, None),
+        ):
+            try:
+                return play_tas_room(
+                    session, ref, plan, dest=ROOM_PARLOR, label="escape_climb_any",
+                    door_limit=120, accept=accept,
+                )
+            except TimeoutError as error:
+                if accept is not None:
+                    print(f"[escape_climb_any] {error}; retrying", flush=True)
+                    continue
+                print(f"[escape_climb_any] {error}; trying short-charge handoff", flush=True)
+
+    # Without carried door speed (speed_counter < 2), short-charge up the west column
+    # and hand off after the ceiling crash to the TAS top exit for Parlor left momentum.
+    if _spark_climb_to_ceiling_exit(session):
+        top_plan = (
+            Follow(
+                max_frames=140, width=160, per_cell=18, shifts=_ANY_SHIFTS,
+                door_y=5, chords=_ANY_FOLLOW_CHORDS, retries=((24.0, 220, 22),),
+            ),
+        )
+        for accept in (_has_parlor_left_momentum, None):
+            try:
+                return play_tas_room(
+                    session, ref, top_plan, dest=ROOM_PARLOR, label="escape_climb_any_top",
+                    join=185, door_limit=120, accept=accept,
+                )
+            except TimeoutError as error:
+                print(f"[escape_climb_any_top] {error}; retrying", flush=True)
     _play_escape_climb_spark_reactive(session)
     return None
 
@@ -1159,7 +1261,9 @@ def _escape_parlor_any_steps(*, split_entry: bool) -> tuple:
 
     corr_leg = BeamSpec(
         room=ROOM_PARLOR, chords=_ANY_PARLOR_CORR_CHORDS, chunk=2, width=280, per_cell=26,
-        tube=130.0, max_frames=220, extra_frames=12, energy_weight=3.0, speed_weight=30.0,
+        tube=130.0, max_frames=240, extra_frames=12, energy_weight=3.0, speed_weight=30.0,
+        watch=((0x0B3F, 1), (0x18A8, 4)),
+        reward=((0x0B3F, 1, 2, 80.0), (0x0B3F, 1, 3, 140.0), (0x0B3F, 1, 4, 240.0)),
         guide=(
             (400, 172), (470, 154), (575, 156), (709, 185),
             (827, 90), (925, 106), (1065, 147), (1141, 155), (1265, 140),
@@ -1174,13 +1278,36 @@ def _escape_parlor_any_steps(*, split_entry: bool) -> tuple:
                    shifts=_ANY_SHIFTS, chords=_ANY_FOLLOW_CHORDS, retries=((34.0, 180, 18),)),
             # Six finish seeds: from v11's R201 entry two seeds gave 714+823f (R201+R202), six give
             # 676+836f (-25f); from v9's entry both give 639+845f.
-            Finish((corr_leg,), seeds=6, kept=4),
+            Finish((corr_leg,), seeds=4, kept=12),
         )
     return (
-        Follow(goal=245, near=26.0, chunk=2, max_frames=340, width=100, per_cell=14,
-               shifts=_ANY_SHIFTS, chords=_ANY_FOLLOW_CHORDS, retries=((36.0, 180, 18),)),
-        Finish((corr_leg,), seeds=2, kept=2),
+        Follow(goal=300, near=26.0, chunk=2, max_frames=400, width=120, per_cell=16,
+               shifts=_ANY_SHIFTS, chords=_ANY_FOLLOW_CHORDS,
+               retries=((36.0, 200, 20), (65.0, 200, 20))),
+        Finish((corr_leg,), seeds=4, kept=12),
     )
+
+
+_BAD_LANDING_POSES = frozenset((29, 30, 31, 32, 39, 40, 49, 50, 61, 62, 65))
+
+
+def _parlor_fast_exit(env: Any) -> bool:
+    """True when Parlor exits upright (not crouched/morphed) with carried speed (sc>=1) or clean ifr==0."""
+    ram = getattr(env, "wram", None)
+    if ram is None:
+        ram = env.data.memory.blocks[0x7E0000]
+    pose = int(ram[0x0A1C])
+    sc = int(ram[0x0B3F])
+    ifr = int(ram[0x18A8]) | (int(ram[0x18A9]) << 8)
+    return pose not in _BAD_LANDING_POSES and (sc >= 1 or ifr == 0)
+
+
+def _parlor_upright_exit(env: Any) -> bool:
+    """True when Parlor delivers Samus upright into Landing Site (avoids crouch/morph stall)."""
+    ram = getattr(env, "wram", None)
+    if ram is None:
+        ram = env.data.memory.blocks[0x7E0000]
+    return int(ram[0x0A1C]) not in _BAD_LANDING_POSES
 
 
 def play_escape_parlor_any(session: ControllerSession) -> object:
@@ -1190,17 +1317,23 @@ def play_escape_parlor_any(session: ControllerSession) -> object:
     if session.state.room_id != ROOM_PARLOR or session.state.timer_type not in ACTIVE_ESCAPE_TIMER_STATES:
         raise RuntimeError("escape_parlor_any requires Parlor with the timer running")
     ref = _load_clean_any_room(ROOM_PARLOR)
-    for split_entry in (True, False):
-        try:
-            return play_tas_room(
-                session, ref, _escape_parlor_any_steps(split_entry=split_entry),
-                dest=ROOM_LANDING_SITE, label="escape_parlor_any", gap_weight=0.5, door_limit=96,
-            )
-        except TimeoutError as error:
-            if split_entry:
-                print(f"[escape_parlor_any] {error}; retrying unsplit climb", flush=True)
-                continue
-            print(f"[escape_parlor_any] {error}; falling back", flush=True)
+    modes = (True, False) if session.state.pose in (25, 26) else (False,)
+    for split_entry in modes:
+        for accept in (_parlor_fast_exit, _parlor_upright_exit, None):
+            try:
+                return play_tas_room(
+                    session, ref, _escape_parlor_any_steps(split_entry=split_entry),
+                    dest=ROOM_LANDING_SITE, label="escape_parlor_any", gap_weight=0.5,
+                    door_limit=96, accept=accept,
+                )
+            except TimeoutError as error:
+                if accept is not None:
+                    print(f"[escape_parlor_any] {error}; retrying with looser exit filter", flush=True)
+                    continue
+                if split_entry:
+                    print(f"[escape_parlor_any] {error}; retrying unsplit climb", flush=True)
+                else:
+                    print(f"[escape_parlor_any] {error}; falling back", flush=True)
     return _play_escape_parlor_beam_legs(session)
 
 
@@ -1212,6 +1345,16 @@ _SHIP_GUIDE = (
     (40, 1163), (180, 1210), (420, 1210), (620, 1195), (760, 1205), (900, 1070), (1050, 1040),
     (1152, 1060), (1152, 1091),
 )
+
+
+def _wait_ship_launch_ending(session: ControllerSession) -> SuperMetroidState:
+    """Wait out the ~640f gunship takeoff cutscene until ending/credits."""
+    for _ in range(1800):
+        state = session.state
+        if state.phase is GameplayPhase.ENDING_OR_CREDITS:
+            return state
+        session.step(snes_action(dtype=np.int8), "escape_ship_launch")
+    raise TimeoutError(f"ship launch did not reach the ending: {session.state}")
 
 
 def _play_ship_launch_beam_fallback(session: ControllerSession) -> SuperMetroidState:
@@ -1229,48 +1372,48 @@ def _play_ship_launch_beam_fallback(session: ControllerSession) -> SuperMetroidS
         ),
         label="escape_ship_search",
     )
-    for _ in range(1800):
-        state = session.state
-        if state.phase is GameplayPhase.ENDING_OR_CREDITS:
-            return state
-        session.step(snes_action(dtype=np.int8), "escape_ship_launch")
-    raise TimeoutError(f"ship launch did not reach the ending: {session.state}")
+    return _wait_ship_launch_ending(session)
 
 
-def _play_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
+def _board_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
     """Arm-pumped blue run with steam-dodge/i-frame hop search to x>=805, then short board beam."""
     from super_metroid.routes.skills.beam import BeamSpec, beam_search, chord, smooth_actions
 
     env = session.env
-    # Stand up on a rising UP edge if Parlor delivered Samus crouched/landing-crouched (e.g. pose 62 -> 40).
+    # Stand up on a rising UP edge if Parlor delivered Samus crouched/morphed.
     c_u, c_r = chord("U"), chord("R")
-    for k in range(16):
+    for k in range(20):
         st0 = session.state
-        if st0.pose not in (39, 40, 61, 62):
+        if st0.pose not in _BAD_LANDING_POSES:
             break
-        session.step(c_u if (st0.pose in (39, 40) and (k % 2 == 1)) else c_r, "ship_blue_stand_right")
+        session.step(c_u if (st0.pose in _BAD_LANDING_POSES and (k % 2 == 1)) else c_r, "ship_blue_stand_right")
     root = env.em.get_state()
     c_rb = chord("R+B")
     c_rbl = chord("R+B+l")
     c_rbr = chord("R+B+r")
     c_rba = chord("R+B+A")
-    best: tuple[float, int, int, int, int, int, int, int] | None = None
+    best: tuple[float, int, int, int, int, int, int, int, int] | None = None
     best_spd = 0
     cands = [
-        (p_idx, phase, s, j, -1, 0)
+        (p_idx, phase, pump_min_x, s, j, -1, 0)
         for p_idx in (0, 1)
         for phase in (0, 1)
+        for pump_min_x in (0, 205)
         for s, j in ([(0, 0)] + [(s, j) for s in range(0, 88, 2) for j in (1, 2, 4, 6)])
     ]
     pumps = (c_rbl, c_rbr)
 
-    def _eval_hop(cand: tuple[int, int, int, int, int, int]) -> tuple[float, int, int] | None:
-        p_idx, phase, s1, j1, s2, j2 = cand
+    def _eval_hop(cand: tuple[int, int, int, int, int, int, int]) -> tuple[float, int, int] | None:
+        p_idx, phase, pump_min_x, s1, j1, s2, j2 = cand
         c_p = pumps[p_idx]
         env.em.set_state(root)
         for frame in range(180):
+            ram0 = getattr(env, "wram", None)
+            if ram0 is None:
+                ram0 = env.data.memory.blocks[0x7E0000]
+            x0 = int(ram0[0x0AF6]) | (int(ram0[0x0AF7]) << 8)
             in_j = (s1 <= frame < s1 + j1) or (s2 >= 0 and s2 <= frame < s2 + j2)
-            action = c_rba if in_j else (c_p if ((frame & 1) == phase) else c_rb)
+            action = c_rba if in_j else (c_p if (x0 >= pump_min_x and (frame & 1) == phase) else c_rb)
             env.em.set_button_mask(action, 0)
             env.em.step()
             env.data.update_ram()
@@ -1306,7 +1449,7 @@ def _play_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
                 for s1 in range(2, 44, 4):
                     for s2 in range(s1 + 24, 92, 6):
                         for j1, j2 in ((2, 2), (4, 2), (2, 4), (4, 4)):
-                            cand = (p_idx, 0, s1, j1, s2, j2)
+                            cand = (p_idx, 0, 205, s1, j1, s2, j2)
                             res = _eval_hop(cand)
                             if res is not None and (best is None or res[0] < best[0]):
                                 best = (res[0], res[1], *cand)
@@ -1315,14 +1458,22 @@ def _play_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
         env.data.update_ram()
     if best is None:
         raise TimeoutError("ship blue-hop search did not reach x>=805")
-    _, run_frames, p_idx, phase, s1, j1, s2, j2 = best
+    _, run_frames, p_idx, phase, pump_min_x, s1, j1, s2, j2 = best
     c_p = pumps[p_idx]
-    run_actions = [
-        c_rba if ((s1 <= frame < s1 + j1) or (s2 >= 0 and s2 <= frame < s2 + j2)) else (
-            c_p if ((frame & 1) == phase) else c_rb
-        )
-        for frame in range(run_frames)
-    ]
+    run_actions = []
+    env.em.set_state(root)
+    for frame in range(run_frames):
+        ram0 = getattr(env, "wram", None)
+        if ram0 is None:
+            ram0 = env.data.memory.blocks[0x7E0000]
+        x0 = int(ram0[0x0AF6]) | (int(ram0[0x0AF7]) << 8)
+        in_j = (s1 <= frame < s1 + j1) or (s2 >= 0 and s2 <= frame < s2 + j2)
+        act = c_rba if in_j else (c_p if (x0 >= pump_min_x and (frame & 1) == phase) else c_rb)
+        env.em.set_button_mask(act, 0)
+        env.em.step()
+        run_actions.append(act)
+    env.em.set_state(root)
+    env.data.update_ram()
     # Verify the short boarding beam succeeds from the end of the blue run before committing.
     # If the run overshot the launch ramp (e.g. spd reached 4 past x=840), retry 20f earlier.
     hits = []
@@ -1367,12 +1518,7 @@ def _play_ship_blue_hop(session: ControllerSession) -> SuperMetroidState:
         session.step(action, "escape_ship_blue_run")
     for action in board_actions:
         session.step(action, "escape_ship_board")
-    for _ in range(1800):
-        state = session.state
-        if state.phase is GameplayPhase.ENDING_OR_CREDITS:
-            return state
-        session.step(snes_action(dtype=np.int8), "escape_ship_launch")
-    raise TimeoutError(f"ship launch did not reach the ending: {session.state}")
+    return session.state
 
 
 def play_ship_launch_searched(session: ControllerSession) -> SuperMetroidState:
@@ -1386,7 +1532,8 @@ def play_ship_launch_searched(session: ControllerSession) -> SuperMetroidState:
         and state.samus_x < 500
     ):
         try:
-            return _play_ship_blue_hop(session)
+            _board_ship_blue_hop(session)
+            return _wait_ship_launch_ending(session)
         except TimeoutError as error:
             print(f"[escape_ship_search] blue-hop failed ({error}); falling back", flush=True)
     return _play_ship_launch_beam_fallback(session)
@@ -1396,11 +1543,6 @@ def play_ship_launch_searched(session: ControllerSession) -> SuperMetroidState:
 _SHIP_SLICE = "escape_any_3653M/91F8_ship.json"
 # Hand the movie's run to the boarding search here: airborne, past the last ledge.
 _SHIP_HANDOFF = 110
-
-
-def play_ship_launch_any(session: ControllerSession) -> SuperMetroidState:
-    """Landing Site: arm-pumped blue run and jump onto the gunship deck, then board."""
-    return play_ship_launch_searched(session)
 
 
 def _ship_approach(

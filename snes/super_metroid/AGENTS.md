@@ -53,17 +53,17 @@ the exact exit state. The rules follow from that (owner, 2026-12-16):
    the chained total says so. The skill prints each chosen wait and its
    reason, so a video review can tell intent from a stall.
 3. **Choose by rollout, not by order.** Where a skill has alternatives (clean
-   or damage line, two guides, refill or skip), play each on a rollout from
-   the live snapshot and keep the best by frames plus what it leaves for the
-   rooms after it. Do not hard-code "try A, else B". Restore only rollouts,
-   never the recording session.
+   or damage line, two guides, refill or skip), use `routes/skills/race.py:best_line`
+   to play each on a rollout from the live snapshot, score frames plus economy
+   (`routes/economy.py:gate_cost`), and replay the winner's recorded buttons. Do
+   not hard-code "try A, else B". Restore only rollouts, never the recording session.
 4. **Robust to entry.** Every upstream change re-rolls RNG and shifts
    subpixels. Test a skill from several banks' entries for its row; one that
    clears only its tuned entry stops the next chain.
-5. **Economy thresholds are route data.** E≥100 into R118 (Kzan boost),
-   E≥88 into R172 (crab spark), E≥65 and S≥2 at R178 (ship skip), E<30
-   turning drops to Energy: write them where the rooms that pay for them can
-   see them. Do not bury them as local constants.
+5. **Economy thresholds are route data.** Centralize them in `routes/economy.py`
+   (`PRKD_GATES`, `gate_warnings`, `load_zeni_ledger`): E≥100 into R118 (Kzan
+   boost), E≥88 into R172 (crab spark), E≥65 and S≥2 at R178 (ship skip), E<30
+   turning drops to Energy. Do not bury them as local constants.
 
 Use TAS and human tapes to find techniques and an A/B time; implement the
 movement or fight as a skill driven by live pose, geometry, inventory and
@@ -76,18 +76,23 @@ H="QT_QPA_PLATFORM=offscreen SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy"
 B="uv run python -m super_metroid.splice bank"   # from the repo root
 
 # The work loop on a bank (splice/bank.py)
-$B fork prkd_v11b_rows prkd_v12_rows              # record bank (STATUS); never change it
-env $H $B chain prkd_v12_rows 115 118 --jobs 10   # dry run from the real R115 entry
-env $H $B chain prkd_v12_rows 115 118 --offsets 0,3,7,13   # reuse test
-env $H $B chain prkd_v12_rows 115 202 --write     # land it: re-chain to the end
-env $H $B diff prkd_v12_rows prkd_v11b_rows       # frames + exit E/M/S/PB per row
-env $H $B check prkd_v12_rows --rows 115-202      # each row replays to the next entry
+$B fork prkd_v12_pass3_rows prkd_v13_rows              # record bank (STATUS); never change it
+env $H $B chain prkd_v13_rows 115 118 --jobs 10   # dry run from the real R115 entry
+env $H $B chain prkd_v13_rows 115 118 --offsets 0,3,7,13   # reuse test
+# From a changed entry, try the shortest eligible tapes on rollouts, then solve misses.
+env $H $B chain prkd_v13_rows 127 130 --reuse-from prkd_v8_rows --reuse-from prkd_v8_p1_rows --reuse-from prkd_v12_pass3_rows
+# From a matching entry, replay a solved span. With --write, verify the whole span before storing.
+env $H $B chain prkd_v13_rows 116 126 --replay-from prkd_echo_v2_rows
+env $H $B chain prkd_v13_rows 131 202 --write     # continue from the last verified exit
+env $H $B diff prkd_v13_rows prkd_v12_pass3_rows       # frames + exit E/M/S/PB + !GATE warnings per row
+env $H $B zeni prkd_v12_pass3_rows --top 25            # rank vs WR + 14-VOD Zeni spread, stock & VOD clips
+env $H $B check prkd_v13_rows --rows 115-202      # each row replays to the next entry
 env $H $B status kpdr_v11_rows                    # total, skill rows vs stored buttons
 env $H $B import STEM kpdr_v12_rows --profile P   # cut a proven stem (+ row report) into a bank
 env $H uv run python -m super_metroid.splice chain --replay --stem STEM  # re-prove a stem
-env $H $B assemble prkd_v12_rows prkd_v12_pass1 --against prkd_v11b_rows  # tape + power-on proof
+env $H $B assemble prkd_v13_rows prkd_v13_pass1 --against prkd_v12_pass3_rows  # tape + power-on proof
 Xvfb :97 & DISPLAY=:97 uv run python snes/super_metroid/scripts/tools/audit_master_tape.py \
-  --stem speed_benchmarks/prkd_v12/prkd_v12_pass1_clean           # independent audit
+  --stem speed_benchmarks/prkd_v13/prkd_v13_pass1_clean           # independent audit
 
 # One room from a save state, headed, for looking at a slow row
 uv run python snes/super_metroid/scripts/probe/kpdr.py pure <hop> --source <pin> --headed
@@ -96,6 +101,18 @@ uv run python snes/super_metroid/scripts/probe/kpdr.py pure <hop> --source <pin>
 uv run python -m super_metroid.review trace STEM
 uv run python -m super_metroid.review video STEM --out OUT.mp4   # after `review trace STEM`
 ```
+
+Use verified donor ranges only. `--reuse-from` accepts the first tape by
+length that settles with matching progression and no larger resource deficit
+than at entry. A faster tape can also win if it matches that qualifying
+exit's progression and leaves at least as much of every resource from
+the same live entry. Add `--sync-lag` to also race the original approach
+with its final door retimed, and a version that skips donor lag frames
+and repeats pending inputs during live lag. Both face the same exit and
+RAM checks. RNG, pose and later costs can change. Omit reuse on the row
+whose skill you are testing. `--replay-from` requires matching RAM at entry
+and every successor, including the entry after END. A partial write leaves
+the old suffix unverified. Resume at END+1.
 
 A chain prints every row's frames, its change against the bank, v8 pass 1
 and the WR room, then the exit economy. Long chains run unattended under
@@ -219,5 +236,6 @@ to anything headless.
   change upstream re-rolls it (`botwoon:play_botwoon_stocked`).
 - A build imports skills lazily from the checkout. When another session is
   editing, build from a frozen copy of `retro_harness/` and the package.
-- Soft max ~2000 LOC per file: merge into the owner or delete. Where
-  files go: `docs/ARCHITECTURE.md`.
+- No hard LOC cap: organize by cohesion and single ownership, not line count
+  (`CODING_STANDARDS.md`). Prune dead code or fold into the owner instead of
+  golfing or minting fake siblings. Where files go: `docs/ARCHITECTURE.md`.

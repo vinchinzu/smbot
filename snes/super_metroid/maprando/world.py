@@ -9,8 +9,8 @@ backtracking / boss goals while avoiding softlocks.
 from __future__ import annotations
 
 from collections import Counter, defaultdict, deque
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Sequence
+from dataclasses import dataclass, field
 from heapq import heappop, heappush
 import math
 from typing import Any, Mapping, Protocol
@@ -41,6 +41,69 @@ BOSS_ROOM_FLAGS: dict[int, str] = {
 }
 ROOM_LANDING_SITE = 0x91F8
 SHIP_NODE_ID = 5
+ROOM_MARIDIA_TUBE = 0xCEFB
+MARIDIA_TUBE_NODE_ID = 5
+FLAG_MARIDIA_TUBE_BROKEN = "f_MaridiaTubeBroken"
+
+_KILL_ROOM_CLEAR_FLAGS: dict[int, str] = {
+    0x975C: "f_ClearedPitRoom",
+    0xA521: "f_ClearedBabyKraidRoom",
+    0xB62B: "f_ClearedMetalPiratesRoom",
+    0xD2AA: "f_ClearedPlasmaRoom",
+    0xDAE1: "f_KilledMetroidRoom1",
+    0xDB31: "f_KilledMetroidRoom2",
+    0xDB7D: "f_KilledMetroidRoom3",
+    0xDBCD: "f_KilledMetroidRoom4",
+}
+
+ROOM_SHAKTOOL = 0xD8C5
+_METROID_KILL_ROOM_COUNTS: dict[int, int] = {
+    0xDAE1: 2,
+    0xDB31: 2,
+    0xDB7D: 3,
+    0xDBCD: 3,
+}
+_METROID_KILL_ROOM_FLAGS: dict[int, str] = {
+    0xDB31: "f_KilledMetroidRoom2",
+    0xDB7D: "f_KilledMetroidRoom3",
+    0xDBCD: "f_KilledMetroidRoom4",
+}
+
+
+def _can_auto_clear_kill_room(room_id: int, inv: InventorySnapshotLike) -> bool:
+    """Return False when Samus clearly lacks the weapons/ammo to clear a kill room."""
+    items = getattr(inv, "items", frozenset())
+    missiles = _available_ammo(inv, "Missile")
+    supers = _available_ammo(inv, "Super")
+    if room_id in _METROID_KILL_ROOM_COUNTS:
+        count = _METROID_KILL_ROOM_COUNTS[room_id]
+        if "Ice" in items and (supers * 5 + missiles >= 5 * count):
+            return True
+        effective_energy = int(
+            getattr(
+                inv,
+                "effective_energy",
+                int(getattr(inv, "energy", 99)) + int(getattr(inv, "reserve_energy", 0)),
+            )
+        )
+        if "Morph" in items and _available_ammo(inv, "PowerBomb") >= 3 and effective_energy >= 250:
+            return True
+        return False
+    if room_id == 0xB62B:  # Metal Pirates Room (sm-json-data: Plasma | Charge+(Spazer|Wave) | Spazer+Ice+Wave | 6S | 36M)
+        if "Plasma" in items:
+            return True
+        if "Charge" in items and ("Spazer" in items or "Wave" in items):
+            return True
+        if "Spazer" in items and "Ice" in items and "Wave" in items:
+            return True
+        return missiles >= 36 or supers >= 6
+    if room_id == 0xD2AA:  # Plasma Room (sm-json-data: Plasma | ScrewAttack)
+        return ("Plasma" in items) or ("ScrewAttack" in items)
+    if room_id == 0xA521:  # Baby Kraid Room: Green Pirates are PowerBeam-immune; 670 HP total
+        if any(k in items for k in ("Charge", "Ice", "Wave", "Spazer", "Plasma", "ScrewAttack", "Bombs")):
+            return True
+        return (missiles * 100 + supers * 300 >= 700) or _available_ammo(inv, "PowerBomb") >= 1
+    return True
 ROOM_MOTHER_BRAIN = 0xDD58
 FLAG_MOTHER_BRAIN = "f_DefeatedMotherBrain"
 _MOTHER_BRAIN_DEFEATED_FLAGS: frozenset[str] = frozenset({FLAG_MOTHER_BRAIN, "f_BeatSuperMetroid"})
@@ -415,7 +478,11 @@ def can_open_door_lock(
 
     caps = _inventory_capabilities(inv)
     if lock == "red":
-        if "sm:missiles" in caps or "sm:supers" in caps:
+        missiles = getattr(inv, "missiles", 0)
+        max_missiles = getattr(inv, "max_missiles", 0)
+        if "sm:supers" in caps:
+            return True, ()
+        if missiles >= 5 or (max_missiles == 0 and "sm:missiles" in caps):
             return True, ()
         return False, ("sm:missiles",)
     if lock == "gadora":
@@ -617,6 +684,205 @@ class ExplorationPlan:
     can_return: bool
 
 
+@dataclass
+class EdgeExecutionStat:
+    """Measured live-controller reliability and search-cost stats for one edge or room."""
+
+    attempts: int = 0
+    successes: int = 0
+    failures: int = 0
+    unrecoverable_failures: int = 0
+    total_search_wall_s: float = 0.0
+    total_controller_wall_s: float = 0.0
+
+    @property
+    def success_rate(self) -> float:
+        return (self.successes / self.attempts) if self.attempts > 0 else 1.0
+
+    @property
+    def failure_rate(self) -> float:
+        return (self.failures / self.attempts) if self.attempts > 0 else 0.0
+
+    @property
+    def unrecoverable_rate(self) -> float:
+        return (self.unrecoverable_failures / self.attempts) if self.attempts > 0 else 0.0
+
+    @property
+    def mean_search_wall_s(self) -> float:
+        return (self.total_search_wall_s / self.attempts) if self.attempts > 0 else 0.0
+
+    def record(
+        self,
+        *,
+        success: bool,
+        search_wall_s: float = 0.0,
+        controller_wall_s: float = 0.0,
+        unrecoverable: bool = False,
+    ) -> None:
+        self.attempts += 1
+        if success:
+            self.successes += 1
+        else:
+            self.failures += 1
+            if unrecoverable:
+                self.unrecoverable_failures += 1
+        self.total_search_wall_s += max(0.0, float(search_wall_s))
+        self.total_controller_wall_s += max(0.0, float(controller_wall_s))
+
+    def risk_penalty(self) -> float:
+        """Convert reliability and search latency into an additive Dijkstra edge cost."""
+        if self.attempts <= 0:
+            return 0.0
+        fail_pen = 4.0 * self.failure_rate + 6.0 * self.unrecoverable_rate
+        search_pen = min(6.0, self.mean_search_wall_s / 15.0)
+        return fail_pen + search_pen
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "attempts": self.attempts,
+            "successes": self.successes,
+            "failures": self.failures,
+            "unrecoverable_failures": self.unrecoverable_failures,
+            "total_search_wall_s": round(self.total_search_wall_s, 4),
+            "total_controller_wall_s": round(self.total_controller_wall_s, 4),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> EdgeExecutionStat:
+        return cls(
+            attempts=int(data.get("attempts", 0)),
+            successes=int(data.get("successes", 0)),
+            failures=int(data.get("failures", 0)),
+            unrecoverable_failures=int(data.get("unrecoverable_failures", 0)),
+            total_search_wall_s=float(data.get("total_search_wall_s", 0.0)),
+            total_controller_wall_s=float(data.get("total_controller_wall_s", 0.0)),
+        )
+
+
+@dataclass
+class ExecutionStats:
+    """Per-edge and per-room measured execution reliability used for risk-aware routing."""
+
+    edges: dict[tuple[int, int, int], EdgeExecutionStat] = field(default_factory=dict)
+    rooms: dict[int, EdgeExecutionStat] = field(default_factory=dict)
+
+    def record_step(
+        self,
+        room_id: int,
+        from_node: int | None,
+        to_node: int | None,
+        *,
+        success: bool,
+        search_wall_s: float = 0.0,
+        controller_wall_s: float = 0.0,
+        unrecoverable: bool | None = None,
+    ) -> None:
+        rid = int(room_id)
+        is_unrec = (not success) if unrecoverable is None else bool(unrecoverable)
+        room_stat = self.rooms.setdefault(rid, EdgeExecutionStat())
+        room_stat.record(
+            success=success,
+            search_wall_s=search_wall_s,
+            controller_wall_s=controller_wall_s,
+            unrecoverable=is_unrec,
+        )
+        if from_node is not None and to_node is not None:
+            ekey = (rid, int(from_node), int(to_node))
+            edge_stat = self.edges.setdefault(ekey, EdgeExecutionStat())
+            edge_stat.record(
+                success=success,
+                search_wall_s=search_wall_s,
+                controller_wall_s=controller_wall_s,
+                unrecoverable=is_unrec,
+            )
+
+    @classmethod
+    def from_steps(cls, steps: Sequence[Mapping[str, Any]]) -> ExecutionStats:
+        """Build an :class:`ExecutionStats` table from recorded runner/progress step dicts."""
+        stats = cls()
+        for s in steps:
+            if not isinstance(s, Mapping):
+                continue
+            if s.get("interrupted") or str(s.get("detail") or "") in ("interrupted", "deadline_reached"):
+                continue
+            room_raw = s.get("room_id")
+            if room_raw is None:
+                continue
+            success = bool(s.get("success", False))
+            diag = s.get("failure_diagnostic") if isinstance(s.get("failure_diagnostic"), Mapping) else None
+            srch = float(s.get("search_wall_s", 0.0) or 0.0)
+            if srch == 0.0 and diag is not None:
+                srch = float(diag.get("search_wall_s", 0.0) or 0.0)
+            if srch == 0.0 and not success:
+                detail = str(s.get("detail") or "")
+                if "no_hit" in detail or "leg_" in detail:
+                    srch = float(s.get("wall_s", 0.0) or 0.0)
+            ctrl = float(s.get("controller_wall_s", 0.0) or 0.0)
+            rec_ok = bool(s.get("recovery_succeeded", False))
+            if diag is not None and diag.get("recovery_succeeded"):
+                rec_ok = True
+            stats.record_step(
+                int(room_raw),
+                int(s["from_node"]) if s.get("from_node") is not None else None,
+                int(s["to_node"]) if s.get("to_node") is not None else None,
+                success=success,
+                search_wall_s=srch,
+                controller_wall_s=ctrl,
+                unrecoverable=(not success) and (not rec_ok),
+            )
+        return stats
+
+    def edge_risk_penalty(self, room_id: int, from_node: int, to_node: int) -> float:
+        """Return additive routing penalty for ``(room_id, from_node, to_node)`` (0.0 if unseen)."""
+        edge_stat = self.edges.get((room_id, from_node, to_node))
+        room_stat = self.rooms.get(room_id)
+        if edge_stat is not None and edge_stat.attempts > 0:
+            pen = edge_stat.risk_penalty()
+            if room_stat is not None and room_stat.attempts > edge_stat.attempts:
+                pen = max(pen, 0.5 * room_stat.risk_penalty())
+            return pen
+        if room_stat is not None and room_stat.attempts > 0:
+            return 0.5 * room_stat.risk_penalty()
+        return 0.0
+
+    def room_risk_penalty(self, room_id: int) -> float:
+        room_stat = self.rooms.get(room_id)
+        return room_stat.risk_penalty() if room_stat is not None else 0.0
+
+    def overall_risk_level(self) -> float:
+        """Return normalized aggregate execution risk in ``[0.0, 1.0]`` across observed runs."""
+        total_attempts = sum(s.attempts for s in self.rooms.values())
+        if total_attempts <= 0:
+            return 0.0
+        total_fails = sum(s.failures for s in self.rooms.values())
+        total_unrec = sum(s.unrecoverable_failures for s in self.rooms.values())
+        total_srch = sum(s.total_search_wall_s for s in self.rooms.values())
+        fail_term = total_fails / total_attempts
+        unrec_term = total_unrec / total_attempts
+        search_term = min(1.0, (total_srch / total_attempts) / 30.0)
+        return min(1.0, max(0.0, 0.5 * fail_term + 0.75 * unrec_term + 0.35 * search_term))
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "edges": [
+                {"room_id": r, "from_node": u, "to_node": v, **stat.to_dict()}
+                for (r, u, v), stat in sorted(self.edges.items())
+            ],
+            "rooms": {f"0x{r:04X}": stat.to_dict() for r, stat in sorted(self.rooms.items())},
+        }
+
+    @classmethod
+    def from_dict(cls, data: Mapping[str, Any]) -> ExecutionStats:
+        stats = cls()
+        for entry in data.get("edges", ()):
+            key = (int(entry["room_id"]), int(entry["from_node"]), int(entry["to_node"]))
+            stats.edges[key] = EdgeExecutionStat.from_dict(entry)
+        for r_key, raw in (data.get("rooms") or {}).items():
+            rid = int(r_key, 16) if isinstance(r_key, str) else int(r_key)
+            stats.rooms[rid] = EdgeExecutionStat.from_dict(raw)
+        return stats
+
+
 class BlindWorldGraph:
     """Online discovered Map Rando world graph with zero spoiler knowledge."""
 
@@ -625,9 +891,11 @@ class BlindWorldGraph:
         logic: RoomLogicIndexLike,
         *,
         objectives: tuple[str, ...] = DEFAULT_OBJECTIVES,
+        execution_stats: ExecutionStats | None = None,
     ) -> None:
         self.logic = logic
         self.objectives: tuple[str, ...] = tuple(objectives)
+        self.execution_stats: ExecutionStats | None = execution_stats
         self.visited_rooms: set[int] = set()
         self.door_links: dict[tuple[int, int], tuple[int, int]] = {}
         self.one_way_links: set[tuple[int, int]] = set()
@@ -641,7 +909,10 @@ class BlindWorldGraph:
         self.blockers: dict[tuple[int, int], tuple[str, ...]] = {}
         self.known_refills: dict[tuple[int, int], str] = {}
         self._refill_used_since_move: set[tuple[int, int]] = set()
+        self._refill_last_progress: dict[tuple[int, int], tuple[int, int]] = {}
+        self._refill_no_progress_streak: dict[tuple[int, int], int] = {}
         self._visited_entries: dict[int, set[int]] = defaultdict(set)
+        self._last_room_entry: dict[int, int] = {}
         self._start_room: int | None = None
         self._start_node: int | None = None
 
@@ -672,6 +943,11 @@ class BlindWorldGraph:
             self._start_node = entry_node_id
         self.visited_rooms.add(room_id)
         self._visited_entries[room_id].add(entry_node_id)
+        rm_obs = self.logic.by_snes_room_id(room_id)
+        if rm_obs is not None:
+            nd_obs = rm_obs.nodes.get(entry_node_id)
+            if nd_obs is not None and _is_traversable_door_node(nd_obs):
+                self._last_room_entry[room_id] = entry_node_id
         self._record_room_refills(room_id)
         if (room_id, entry_node_id) not in self._refill_used_since_move:
             self._refill_used_since_move.clear()
@@ -722,9 +998,16 @@ class BlindWorldGraph:
         self.visited_rooms.add(dst_room)
         self._visited_entries[src_room].add(src_node)
         self._visited_entries[dst_room].add(dst_node)
+        self._last_room_entry[dst_room] = dst_node
         self._record_room_refills(src_room)
         self._record_room_refills(dst_room)
         self._refill_used_since_move.clear()
+        existing_dst = self.door_links.get(src)
+        if existing_dst is not None and existing_dst != dst:
+            # Never overwrite an already-verified door link or mark it one-way on a mis-attributed exit.
+            return
+        if src not in self.door_links:
+            self._refill_no_progress_streak.clear()
 
         self.door_links[src] = dst
         self.opened_doors.add(src)
@@ -754,13 +1037,21 @@ class BlindWorldGraph:
         self.visited_rooms.add(room_id)
         self.collected_items.add(key)
         self._refill_used_since_move.clear()
+        self._refill_no_progress_streak.clear()
         if item_name is not None:
             self.seen_items[key] = str(item_name)
         self.blockers.pop(key, None)
 
     def observe_refill_used(self, room_id: int, node_id: int) -> None:
         """Record that Samus just used a refill station to prevent refill loops."""
-        self._refill_used_since_move.add((room_id, node_id))
+        key = (room_id, node_id)
+        self._refill_used_since_move.add(key)
+        cur_sig = (len(self.collected_items), len(self.door_links))
+        if self._refill_last_progress.get(key) == cur_sig:
+            self._refill_no_progress_streak[key] = self._refill_no_progress_streak.get(key, 0) + 1
+        else:
+            self._refill_last_progress[key] = cur_sig
+            self._refill_no_progress_streak[key] = 0
 
     def observe_execution_failure(
         self,
@@ -868,6 +1159,97 @@ class BlindWorldGraph:
             return True, ()
         return can_open_door_lock(self._door_lock_for(room_id, node_id), inv)
 
+    def _optimistic_inv_for_room(
+        self,
+        room_id: int,
+        inv: InventorySnapshotLike,
+        *,
+        entry_node: int | None = None,
+    ) -> InventorySnapshotLike:
+        """Return ``inv`` with optimistic clear flags for Metroid kill rooms when clearable."""
+        flag = _METROID_KILL_ROOM_FLAGS.get(room_id)
+        if not flag or flag in getattr(inv, "flags", frozenset()):
+            return inv
+        if entry_node is not None and self.failed_attempts.get((room_id, entry_node, entry_node), 0) > 0:
+            return inv
+        if _can_auto_clear_kill_room(room_id, inv) and hasattr(inv, "with_flag"):
+            return inv.with_flag(flag)
+        return inv
+
+    def _cleared_obstacles_for_room(
+        self,
+        room_id: int,
+        room: RoomLogicModelLike,
+        inv: InventorySnapshotLike,
+        *,
+        allow_auto_clear: bool = False,
+        entry_node: int | None = None,
+        carry_entry_obstacles: bool = False,
+    ) -> frozenset[str]:
+        obs: set[str] = set()
+        flag = _KILL_ROOM_CLEAR_FLAGS.get(room_id)
+        if flag:
+            flag_set = flag in getattr(inv, "flags", frozenset())
+            optimistic = (
+                allow_auto_clear
+                and entry_node is not None
+                and self.failed_attempts.get((room_id, entry_node, entry_node), 0) == 0
+                and _can_auto_clear_kill_room(room_id, inv)
+            )
+            if flag_set or optimistic:
+                for nd in room.nodes.values():
+                    for lk in (getattr(nd, "locks", None) or ()):
+                        if not isinstance(lk, Mapping) or lk.get("lockType") != "killEnemies":
+                            continue
+                        for strat in (lk.get("unlockStrats") or ()):
+                            if not isinstance(strat, Mapping):
+                                continue
+                            for req in (strat.get("requires") or ()):
+                                if isinstance(req, Mapping) and "obstaclesCleared" in req:
+                                    obs.update(str(o) for o in (req.get("obstaclesCleared") or ()))
+
+        # Shaktool Room (0xD8C5) supports Basic "Reverse" dig from n2 -> n1 with Morph + 1 PB.
+        if (
+            room_id == ROOM_SHAKTOOL
+            and (allow_auto_clear or entry_node == 2)
+            and (entry_node is None or self.failed_attempts.get((room_id, entry_node, entry_node), 0) == 0)
+            and "Morph" in getattr(inv, "items", frozenset())
+            and _available_ammo(inv, "PowerBomb") >= 1
+        ):
+            obs.update(("A", "B"))
+
+        # When standing at a non-door node (e.g. Waterway item 0xA0D2:n2), carry forward
+        # obstacles that had to be cleared to enter from a door and reach ``entry_node``.
+        if carry_entry_obstacles and entry_node is not None and room is not None:
+            nd = room.nodes.get(entry_node)
+            if nd is not None and not _is_traversable_door_node(nd):
+                last_door = self._last_room_entry.get(room_id)
+                carried: set[str] | None = None
+                if last_door is not None:
+                    ld_nd = room.nodes.get(last_door)
+                    if ld_nd is not None and _is_traversable_door_node(ld_nd):
+                        r_ld = self.logic.reachable_in_room(room_id, last_door, inv)
+                        nr_ld = r_ld.reachable_nodes.get(entry_node)
+                        if nr_ld is not None:
+                            carried = {str(o) for o in (getattr(nr_ld, "obstacles_cleared", ()) or ())}
+                if carried is None:
+                    door_obs_sets: list[set[str]] = []
+                    for d_id, d_nd in room.nodes.items():
+                        if not _is_traversable_door_node(d_nd):
+                            continue
+                        r_d = self.logic.reachable_in_room(room_id, d_id, inv)
+                        nr_d = r_d.reachable_nodes.get(entry_node)
+                        if nr_d is not None:
+                            door_obs_sets.append(
+                                {str(o) for o in (getattr(nr_d, "obstacles_cleared", ()) or ())}
+                            )
+                    if door_obs_sets:
+                        carried = set.intersection(*door_obs_sets)
+                if carried:
+                    obs.update(carried)
+
+        return frozenset(obs)
+
     def _room_entry_candidates(self, room_id: int, room: RoomLogicModelLike) -> list[int]:
         """Nodes in a visited room to expand for intra-room reachability."""
         nodes = set(room.nodes.keys())
@@ -894,11 +1276,15 @@ class BlindWorldGraph:
                 continue
             room_locks = self._effective_room_locks(room_id)
             for entry_id in self._room_entry_candidates(room_id, room):
+                cleared_obs = self._cleared_obstacles_for_room(room_id, room, inv)
+                reach_kw: dict[str, Any] = {"door_locks": room_locks}
+                if cleared_obs:
+                    reach_kw["cleared_obstacles"] = cleared_obs
                 reach = self.logic.reachable_in_room(
                     room_id,
                     entry_id,
                     inv,
-                    door_locks=room_locks,
+                    **reach_kw,
                 )
                 src_key = node_key(room_id, entry_id)
 
@@ -1143,6 +1529,8 @@ class BlindWorldGraph:
         max_retries: int = 3,
         low_energy_threshold: int = 40,
         need_ammo_refill: bool = False,
+        escape_active: bool = False,
+        execution_stats: ExecutionStats | None = None,
     ) -> ExplorationPlan | None:
         """Select the highest-priority reachable next goal using Dijkstra over discovered rooms.
 
@@ -1165,9 +1553,14 @@ class BlindWorldGraph:
         if self._start_room is None:
             self._start_room = current_room
             self._start_node = current_node
+        if escape_active:
+            require_safe_return = False
         self.visited_rooms.add(current_room)
         self._visited_entries[current_room].add(current_node)
         self._record_room_refills(current_room)
+
+        active_stats = execution_stats if execution_stats is not None else self.execution_stats
+        overall_risk = active_stats.overall_risk_level() if active_stats is not None else 0.0
 
         reach_cache: dict[tuple[int, int], RoomReachabilityLike | None] = {}
 
@@ -1178,11 +1571,23 @@ class BlindWorldGraph:
                 if room is None:
                     reach_cache[key] = None
                 else:
+                    eff_inv = self._optimistic_inv_for_room(room_id, inv, entry_node=entry_node)
+                    cleared_obs = self._cleared_obstacles_for_room(
+                        room_id,
+                        room,
+                        eff_inv,
+                        allow_auto_clear=(room_id != current_room),
+                        entry_node=entry_node,
+                        carry_entry_obstacles=(room_id == current_room and entry_node == current_node),
+                    )
+                    reach_kw: dict[str, Any] = {"door_locks": self._effective_room_locks(room_id)}
+                    if cleared_obs:
+                        reach_kw["cleared_obstacles"] = cleared_obs
                     reach_cache[key] = self.logic.reachable_in_room(
                         room_id,
                         entry_node,
-                        inv,
-                        door_locks=self._effective_room_locks(room_id),
+                        eff_inv,
+                        **reach_kw,
                     )
             return reach_cache[key]
 
@@ -1312,12 +1717,18 @@ class BlindWorldGraph:
                         continue
 
                     ammo = _ammo_cost(node_reach.min_ammo)
+                    risk_pen = (
+                        active_stats.edge_risk_penalty(room_id, node_id, target_id)
+                        if active_stats is not None
+                        else 0.0
+                    )
                     step_cost = (
                         1.0
                         + 0.001 * step_heat
                         + 0.005 * step_dmg
                         + 0.05 * ammo
                         + 2.0 * effective_fails
+                        + risk_pen
                     )
                     next_cost = cost + step_cost
 
@@ -1395,7 +1806,12 @@ class BlindWorldGraph:
                         and self.door_links.get((dst_room, dst_node)) == (room_id, node_id)
                         and self._can_cross_door(dst_room, dst_node, inv)[0]
                     )
-                    next_cost = cost + CROSS_DOOR_COST + 2.0 * cross_fails
+                    cross_risk_pen = (
+                        active_stats.edge_risk_penalty(room_id, node_id, node_id)
+                        if active_stats is not None
+                        else 0.0
+                    )
+                    next_cost = cost + CROSS_DOOR_COST + 2.0 * cross_fails + cross_risk_pen
                     if (dst_room, dst_node) in can_reach_safe or (tier == 0 and door_returnable):
                         next_tier = 0
                     elif tier <= 1 and door_returnable:
@@ -1510,24 +1926,71 @@ class BlindWorldGraph:
                 is_safe = safety_tier == 0
                 base_steps = reconstruct_steps(state)
 
-                # Utility Refill / Ship Healing goals.
+                # Utility Refill / Ship Healing / Escape-to-Ship goals.
                 rkind = _refill_kind_for(r, n, node)
                 if rkind is not None:
                     self.known_refills[(r, n)] = rkind
+                    if escape_active and rkind == "ship" and self_fails < max_retries:
+                        steps = base_steps
+                        if not steps:
+                            steps = (
+                                GoalStep(
+                                    room_id=r,
+                                    from_node=n,
+                                    to_node=n,
+                                    kind="escape_ship",
+                                    node_sub_type="ship",
+                                ),
+                            )
+                        elif steps[-1].room_id == r and steps[-1].kind != "cross_door":
+                            last = steps[-1]
+                            steps = steps[:-1] + (
+                                GoalStep(
+                                    room_id=last.room_id,
+                                    from_node=last.from_node,
+                                    to_node=last.to_node,
+                                    kind="escape_ship",
+                                    strat_names=last.strat_names,
+                                    node_sub_type="ship",
+                                ),
+                            )
+                        else:
+                            steps = steps + (
+                                GoalStep(
+                                    room_id=r,
+                                    from_node=n,
+                                    to_node=n,
+                                    kind="escape_ship",
+                                    node_sub_type="ship",
+                                ),
+                            )
+                        total_cost = node_cost + 2.0 * self_fails
+                        score_cost = max(0.0, total_cost - local_bonus)
+                        plan_obj = ExplorationPlan(
+                            goal_kind="escape",
+                            target_room=r,
+                            target_node=n,
+                            steps=steps,
+                            cost=total_cost,
+                            reason=f"escape to ship {node.name} in {room.name} ({node_key(r, n)})",
+                            can_return=is_safe,
+                        )
+                        candidates.append(((0, -2, score_cost, r, n), plan_obj))
+
                     refill_useful = False
                     refill_critical = False
                     if rkind == "ship":
-                        if needs_energy or (need_ammo_refill and any_ammo_below):
+                        if not escape_active and (needs_energy or (need_ammo_refill and any_ammo_below)):
                             refill_useful = True
-                        if critically_low_energy:
+                        if not escape_active and critically_low_energy:
                             refill_critical = True
                     elif rkind == "energy":
-                        if needs_energy:
+                        if (not escape_active and needs_energy) or (escape_active and critically_low_energy):
                             refill_useful = True
                         if critically_low_energy:
                             refill_critical = True
                     elif rkind == "missile":
-                        if need_ammo_refill and missiles_below:
+                        if not escape_active and need_ammo_refill and missiles_below:
                             refill_useful = True
 
                     if (
@@ -1568,7 +2031,10 @@ class BlindWorldGraph:
                                     node_sub_type=rkind,
                                 ),
                             )
-                        refill_tier = -1 if refill_critical else 1
+                        if self._refill_no_progress_streak.get((r, n), 0) >= 1 and not escape_active:
+                            refill_tier = 3
+                        else:
+                            refill_tier = -1 if refill_critical else 1
                         total_cost = node_cost + 2.0 * self_fails
                         score_cost = max(0.0, total_cost - local_bonus)
                         plan_obj = ExplorationPlan(
@@ -1582,9 +2048,10 @@ class BlindWorldGraph:
                         )
                         candidates.append(((safety_tier, refill_tier, score_cost, r, n), plan_obj))
 
-                # Tier 0: Uncollected reachable items.
+                # Tier 0: Uncollected reachable items (skipped during escape).
                 if (
-                    _is_item_node(node)
+                    not escape_active
+                    and _is_item_node(node)
                     and (r, n) not in self.collected_items
                     and self_fails < max_retries
                 ):
@@ -1613,8 +2080,15 @@ class BlindWorldGraph:
                             ),
                         )
                     item_label = self.seen_items.get((r, n)) or node.vanilla_item or node.name
+                    item_risk_bonus = 0.0
+                    if overall_risk > 0.0:
+                        norm_lbl = _normalize_cap_token(item_label)
+                        if norm_lbl == "sm:space_jump" and "SpaceJump" not in getattr(inv, "items", frozenset()):
+                            item_risk_bonus = 3.0 * overall_risk
+                        elif norm_lbl in ("sm:etank", "sm:reserve_tank"):
+                            item_risk_bonus = 2.0 * overall_risk
                     total_cost = node_cost + 2.0 * self_fails
-                    score_cost = max(0.0, total_cost - local_bonus)
+                    score_cost = max(0.0, total_cost - local_bonus - item_risk_bonus)
                     plan_obj = ExplorationPlan(
                         goal_kind="item",
                         target_room=r,
@@ -1625,6 +2099,61 @@ class BlindWorldGraph:
                         can_return=is_safe,
                     )
                     candidates.append(((safety_tier, 0, score_cost, r, n), plan_obj))
+
+                # Tier 1: Break Maridia Tube glass with 1 Power Bomb to unlock n2/n4.
+                if (
+                    not escape_active
+                    and r == ROOM_MARIDIA_TUBE
+                    and n == MARIDIA_TUBE_NODE_ID
+                    and FLAG_MARIDIA_TUBE_BROKEN not in getattr(inv, "flags", frozenset())
+                    and "Morph" in getattr(inv, "items", frozenset())
+                    and power_bombs >= 1
+                    and self_fails < max_retries
+                ):
+                    if not base_steps:
+                        steps = (
+                            GoalStep(
+                                room_id=r,
+                                from_node=n,
+                                to_node=n,
+                                kind="break_tube",
+                                node_sub_type="power_bomb",
+                            ),
+                        )
+                    elif base_steps[-1].room_id == r and base_steps[-1].kind != "cross_door":
+                        last = base_steps[-1]
+                        steps = base_steps[:-1] + (
+                            GoalStep(
+                                room_id=last.room_id,
+                                from_node=last.from_node,
+                                to_node=last.to_node,
+                                kind="break_tube",
+                                strat_names=last.strat_names,
+                                node_sub_type="power_bomb",
+                            ),
+                        )
+                    else:
+                        steps = base_steps + (
+                            GoalStep(
+                                room_id=r,
+                                from_node=n,
+                                to_node=n,
+                                kind="break_tube",
+                                node_sub_type="power_bomb",
+                            ),
+                        )
+                    total_cost = node_cost + 2.0 * self_fails
+                    score_cost = max(0.0, total_cost - local_bonus)
+                    plan_obj = ExplorationPlan(
+                        goal_kind="event",
+                        target_room=r,
+                        target_node=n,
+                        steps=steps,
+                        cost=total_cost,
+                        reason=f"break Maridia Tube with Power Bomb ({node_key(r, n)})",
+                        can_return=is_safe,
+                    )
+                    candidates.append(((safety_tier, 1, score_cost, r, n), plan_obj))
 
                 # Tier 2: Unexplored reachable openable doors.
                 if _is_traversable_door_node(node) and (r, n) not in self.door_links:
@@ -1655,8 +2184,13 @@ class BlindWorldGraph:
                         )
                         candidates.append(((safety_tier, 2, score_cost, r, n), plan_obj))
 
-                # Tier 3: Reachable active boss rooms.
-                if self._is_boss_room_active(r, inv, boss_ready_rooms) and self_fails < max_retries:
+                # Tier 3: Reachable active boss rooms (skipped during escape).
+                # Promote objective-ready Mother Brain ahead of unexplored doors once stocked.
+                if (
+                    not escape_active
+                    and self._is_boss_room_active(r, inv, boss_ready_rooms)
+                    and self_fails < max_retries
+                ):
                     room_has_boss_node = any(_is_boss_node(nd) for nd in room.nodes.values())
                     if (room_has_boss_node and _is_boss_node(node)) or (not room_has_boss_node):
                         boss_sub_type = _node_sub_type_for(r, n, node)
@@ -1704,7 +2238,12 @@ class BlindWorldGraph:
                             reason=f"defeat boss in {room.name} ({node_key(r, n)})",
                             can_return=is_safe,
                         )
-                        candidates.append(((safety_tier, 3, score_cost, r, n), plan_obj))
+                        boss_tier = (
+                            1
+                            if r == ROOM_MOTHER_BRAIN and not needs_energy and not need_ammo_refill
+                            else 3
+                        )
+                        candidates.append(((safety_tier, boss_tier, score_cost, r, n), plan_obj))
 
         if not candidates:
             return None
@@ -1885,6 +2424,12 @@ class BlindWorldGraph:
             "opened_doors": [node_key(r, n) for r, n in sorted(self.opened_doors)],
             "opened_from_this_side": [node_key(r, n) for r, n in sorted(self._opened_from_this_side)],
             "refill_used_since_move": [node_key(r, n) for r, n in sorted(self._refill_used_since_move)],
+            "refill_last_progress": {
+                node_key(r, n): list(sig) for (r, n), sig in sorted(self._refill_last_progress.items())
+            },
+            "refill_no_progress_streak": {
+                node_key(r, n): count for (r, n), count in sorted(self._refill_no_progress_streak.items())
+            },
             "collected_items": [node_key(r, n) for r, n in sorted(self.collected_items)],
             "seen_items": {
                 node_key(r, n): name for (r, n), name in sorted(self.seen_items.items())
@@ -1902,6 +2447,9 @@ class BlindWorldGraph:
             "blockers": {
                 node_key(r, n): list(reqs)
                 for (r, n), reqs in sorted(self.blockers.items())
+            },
+            "last_room_entry": {
+                f"0x{r:04X}": n for r, n in sorted(self._last_room_entry.items())
             },
             "start_room": self._start_room,
             "start_node": self._start_node,
@@ -1930,6 +2478,11 @@ class BlindWorldGraph:
             parse_node_key(k) for k in data.get("opened_from_this_side", data.get("opened_doors", ()))
         }
         graph._refill_used_since_move = {parse_node_key(k) for k in data.get("refill_used_since_move", ())}
+        for k, sig in data.get("refill_last_progress", {}).items():
+            if isinstance(sig, (list, tuple)) and len(sig) == 2:
+                graph._refill_last_progress[parse_node_key(k)] = (int(sig[0]), int(sig[1]))
+        for k, count in data.get("refill_no_progress_streak", {}).items():
+            graph._refill_no_progress_streak[parse_node_key(k)] = int(count)
         graph.collected_items = {parse_node_key(k) for k in data.get("collected_items", ())}
         for k, name in data.get("seen_items", {}).items():
             graph.seen_items[parse_node_key(k)] = str(name)
@@ -1952,6 +2505,9 @@ class BlindWorldGraph:
             graph._record_room_refills(room_id)
         for k, reqs in data.get("blockers", {}).items():
             graph.blockers[parse_node_key(k)] = tuple(str(r) for r in reqs)
+        for r_key, entry_n in (data.get("last_room_entry") or {}).items():
+            room_id = int(r_key, 16) if isinstance(r_key, str) else int(r_key)
+            graph._last_room_entry[room_id] = int(entry_n)
         if data.get("start_room") is not None:
             graph._start_room = int(data["start_room"])
         if data.get("start_node") is not None:
@@ -1964,6 +2520,8 @@ __all__ = [
     "BlindWorldGraph",
     "CROSS_DOOR_COST",
     "DEFAULT_OBJECTIVES",
+    "EdgeExecutionStat",
+    "ExecutionStats",
     "ExplorationPlan",
     "FLAG_MOTHER_BRAIN",
     "GoalStep",
@@ -1972,6 +2530,7 @@ __all__ = [
     "REFILL_SUB_TYPES",
     "ROOM_LANDING_SITE",
     "ROOM_MOTHER_BRAIN",
+    "ROOM_SHAKTOOL",
     "SHIP_NODE_ID",
     "can_open_door_lock",
     "door_lock_requirement",

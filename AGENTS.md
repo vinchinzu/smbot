@@ -18,8 +18,9 @@ Structure review ("gut"): [`CODING_STANDARDS.md`](CODING_STANDARDS.md).
 
 ## Working Norms
 
-- Soft max ~2000 LOC per source file. Merge into the Composer or delete; no
-  sibling extract.
+- No hard LOC cap: keep one cohesive owner per file (`CODING_STANDARDS.md`).
+  Prune dead code or merge into the Composer/shared skill; never split fake
+  siblings (`foo_2.py`) or golf code to hit a line count.
 - Save states under `snes/super_metroid/custom_integrations/<GameId>/`, never
   the repo root. Artifacts (`models/`, `logs/`, `recordings/`, `debug_*`,
   `maps/`) stay in the game tree.

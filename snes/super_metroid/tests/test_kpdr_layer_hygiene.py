@@ -13,7 +13,7 @@ import super_metroid.combat as combat_pkg
 _COMBAT_ROOT = Path(combat_pkg.__file__).resolve().parent
 _ALLOWED_KPDR_FROM_COMBAT = frozenset(
     {
-        "super_metroid.routes.kpdr.room_ids",
+        "super_metroid.routes.rooms.room_ids",
     }
 )
 

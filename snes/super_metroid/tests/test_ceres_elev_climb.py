@@ -14,12 +14,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-import super_metroid.routes.kpdr.ceres.magnet as magnet
+import super_metroid.routes.rooms.ceres.magnet as magnet
 from super_metroid.generalist.solid import editor_rooms_dir
 from super_metroid.paths import GAME_DIR, INTEGRATION_DIR
 from super_metroid.ram import FACING_LEFT, FACING_RIGHT, GameplayPhase, parse_state
 from super_metroid.routes.controller_common import POSE_WALL_LATCH
-from super_metroid.routes.kpdr.ceres.magnet import (
+from super_metroid.routes.rooms.ceres.magnet import (
     CERES_ELEV_BENCH_FRAMES,
     CERES_ELEV_MAX_FRAMES,
     _ceres_elev_entry_action,
@@ -30,7 +30,7 @@ from super_metroid.routes.kpdr.ceres.magnet import (
     _ceres_planted_at,
     ship_pad_action,
 )
-from super_metroid.routes.kpdr.ceres.geometry import (
+from super_metroid.routes.rooms.ceres.geometry import (
     _CERES_ELEV_171_LAUNCH_X,
     _CERES_ELEV_267_LAUNCH_X,
     _CERES_ELEV_363_LAUNCH_X,
@@ -40,8 +40,8 @@ from super_metroid.routes.kpdr.ceres.geometry import (
     _CERES_ELEV_TOP_Y,
     _CERES_ELEV_WJ_RELEASE_FRAMES,
 )
-from super_metroid.routes.kpdr.ceres.spine import tas_hop_clock
-from super_metroid.routes.kpdr.room_ids import ROOM_CERES_ELEVATOR
+from super_metroid.routes.rooms.ceres.spine import tas_hop_clock
+from super_metroid.routes.rooms.room_ids import ROOM_CERES_ELEVATOR
 from super_metroid.routes.skills.geometry import FACE_LEFT_POSES, FACE_RIGHT_POSES
 
 _TAS_CERES_HOPS = GAME_DIR / "tas" / "bodies" / "sniq_100_ceres_lsnes_hops.json"

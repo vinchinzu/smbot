@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Callable, Mapping, Sequence
 
 from super_metroid.paths import GAME_DIR, RECORDINGS_DIR
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BLUE_BRINSTAR_ELEVATOR,
     ROOM_CERES_ELEVATOR,
     ROOM_CERES_FALLING,

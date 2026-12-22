@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_CERES_ELEVATOR,
     ROOM_CERES_FALLING,
     ROOM_CERES_FLAT,

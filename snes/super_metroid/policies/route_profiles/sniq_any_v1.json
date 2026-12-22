@@ -22,7 +22,7 @@
       "from_room": "0xDF45",
       "to_room": "0xDF8D",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_elevator_out",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_elevator_out",
       "enabled": false,
       "notes": "Verified live skill banked in pinned power-on prefix; enable to re-solve."
     },
@@ -34,7 +34,7 @@
       "from_room": "0xDF8D",
       "to_room": "0xDFD7",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_falling_out",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_falling_out",
       "enabled": false
     },
     {
@@ -45,7 +45,7 @@
       "from_room": "0xDFD7",
       "to_room": "0xE021",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_magnet_out",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_magnet_out",
       "enabled": false
     },
     {
@@ -56,7 +56,7 @@
       "from_room": "0xE021",
       "to_room": "0xE06B",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_scientist_out",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_scientist_out",
       "enabled": false
     },
     {
@@ -67,7 +67,7 @@
       "from_room": "0xE06B",
       "to_room": "0xE0B5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_flat_out",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_flat_out",
       "enabled": false
     },
     {
@@ -78,7 +78,7 @@
       "from_room": "0xE0B5",
       "to_room": "0xE06B",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_ridley",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_ridley",
       "enabled": false
     },
     {
@@ -89,7 +89,7 @@
       "from_room": "0xE06B",
       "to_room": "0xE021",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_flat_return",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_flat_return",
       "enabled": false
     },
     {
@@ -100,7 +100,7 @@
       "from_room": "0xE021",
       "to_room": "0xDFD7",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_scientist_return",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_scientist_return",
       "enabled": false
     },
     {
@@ -111,7 +111,7 @@
       "from_room": "0xDFD7",
       "to_room": "0xDF8D",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_magnet_return",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_magnet_return",
       "enabled": false
     },
     {
@@ -122,7 +122,7 @@
       "from_room": "0xDF8D",
       "to_room": "0xDF45",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_falling_return",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_falling_return",
       "enabled": false
     },
     {
@@ -133,7 +133,7 @@
       "from_room": "0xDF45",
       "to_room": "0x91F8",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_elevator_return",
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_elevator_return",
       "enabled": false
     },
     {
@@ -155,7 +155,7 @@
       "from_room": "0x92FD",
       "to_room": "0x96BA",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.parlor_descent:play_parlor_descent_searched",
+      "target": "super_metroid.routes.rooms.crateria.parlor_descent:play_parlor_descent_searched",
       "enabled": false
     },
     {
@@ -166,7 +166,7 @@
       "from_room": "0x96BA",
       "to_room": "0x975C",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.climb_descent:play_climb_descent_searched",
+      "target": "super_metroid.routes.rooms.crateria.climb_descent:play_climb_descent_searched",
       "enabled": false
     },
     {
@@ -177,7 +177,7 @@
       "from_room": "0x975C",
       "to_room": "0x97B5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.pit_room:play_pit_to_elevator",
+      "target": "super_metroid.routes.rooms.crateria.pit_room:play_pit_to_elevator",
       "enabled": false
     },
     {
@@ -188,7 +188,7 @@
       "from_room": "0x97B5",
       "to_room": "0x9E9F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_elevator_to_morph",
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_elevator_to_morph",
       "enabled": false
     },
     {
@@ -199,7 +199,7 @@
       "from_room": "0x9E9F",
       "to_room": "0x9F11",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_morph_pickup",
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_morph_pickup",
       "enabled": false
     },
     {
@@ -210,7 +210,7 @@
       "from_room": "0x9F11",
       "to_room": "0xA107",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_cz_to_first_missile",
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_cz_to_first_missile",
       "enabled": false
     },
     {
@@ -221,7 +221,7 @@
       "from_room": "0xA107",
       "to_room": "0x9F11",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_first_missile",
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_first_missile",
       "enabled": false
     },
     {
@@ -232,7 +232,7 @@
       "from_room": "0x9F11",
       "to_room": "0x9E9F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_cz_return",
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_cz_return",
       "enabled": false
     },
     {
@@ -243,7 +243,7 @@
       "from_room": "0x9E9F",
       "to_room": "0x97B5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_morph_return",
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_morph_return",
       "enabled": false
     },
     {
@@ -254,7 +254,7 @@
       "from_room": "0x97B5",
       "to_room": "0x975C",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_elevator_to_pit",
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_elevator_to_pit",
       "enabled": false
     },
     {
@@ -349,7 +349,7 @@
       "from_room": "0x990D",
       "to_room": "0x99BD",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_terminator_tas",
+      "target": "super_metroid.routes.rooms.crateria.terminator_descent:play_prkd_terminator_tas",
       "enabled": false
     },
     {
@@ -360,7 +360,7 @@
       "from_room": "0x99BD",
       "to_room": "0x9969",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_green_pirates_tas",
+      "target": "super_metroid.routes.rooms.crateria.terminator_descent:play_prkd_green_pirates_tas",
       "enabled": false
     },
     {
@@ -371,7 +371,7 @@
       "from_room": "0x9969",
       "to_room": "0x9938",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_lower_mushrooms_tas",
+      "target": "super_metroid.routes.rooms.crateria.terminator_descent:play_prkd_lower_mushrooms_tas",
       "enabled": false
     },
     {
@@ -382,7 +382,7 @@
       "from_room": "0x9938",
       "to_room": "0x9AD9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_green_elevator_tas",
+      "target": "super_metroid.routes.rooms.crateria.terminator_descent:play_prkd_green_elevator_tas",
       "enabled": false
     },
     {

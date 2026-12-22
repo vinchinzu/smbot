@@ -331,7 +331,7 @@
       "from_room": "0xDF45",
       "to_room": "0xDF8D",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_elevator_out"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_elevator_out"
     },
     {
       "rule_id": "ceres_falling_out",
@@ -341,7 +341,7 @@
       "from_room": "0xDF8D",
       "to_room": "0xDFD7",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_falling_out"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_falling_out"
     },
     {
       "rule_id": "ceres_magnet_out",
@@ -351,7 +351,7 @@
       "from_room": "0xDFD7",
       "to_room": "0xE021",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_magnet_out"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_magnet_out"
     },
     {
       "rule_id": "ceres_scientist_out",
@@ -361,7 +361,7 @@
       "from_room": "0xE021",
       "to_room": "0xE06B",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_scientist_out"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_scientist_out"
     },
     {
       "rule_id": "ceres_flat_out",
@@ -371,7 +371,7 @@
       "from_room": "0xE06B",
       "to_room": "0xE0B5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_flat_out"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_flat_out"
     },
     {
       "rule_id": "ceres_ridley_fast",
@@ -381,7 +381,7 @@
       "from_room": "0xE0B5",
       "to_room": "0xE06B",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_ridley"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_ridley"
     },
     {
       "rule_id": "ceres_flat_return",
@@ -391,7 +391,7 @@
       "from_room": "0xE06B",
       "to_room": "0xE021",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_flat_return"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_flat_return"
     },
     {
       "rule_id": "ceres_scientist_return",
@@ -401,7 +401,7 @@
       "from_room": "0xE021",
       "to_room": "0xDFD7",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_scientist_return"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_scientist_return"
     },
     {
       "rule_id": "ceres_magnet_return",
@@ -411,7 +411,7 @@
       "from_room": "0xDFD7",
       "to_room": "0xDF8D",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_magnet_return"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_magnet_return"
     },
     {
       "rule_id": "ceres_falling_return",
@@ -421,7 +421,7 @@
       "from_room": "0xDF8D",
       "to_room": "0xDF45",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_falling_return"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_falling_return"
     },
     {
       "rule_id": "ceres_elevator_return",
@@ -431,7 +431,7 @@
       "from_room": "0xDF45",
       "to_room": "0x91F8",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ceres.searched:play_ceres_elevator_return"
+      "target": "super_metroid.routes.rooms.ceres.searched:play_ceres_elevator_return"
     },
     {
       "rule_id": "prkd_landing_to_parlor",
@@ -451,7 +451,7 @@
       "from_room": "0x92FD",
       "to_room": "0x96BA",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.parlor_descent:play_parlor_descent_tas"
+      "target": "super_metroid.routes.rooms.crateria.parlor_descent:play_parlor_descent_tas"
     },
     {
       "rule_id": "prkd_climb_descent",
@@ -461,7 +461,7 @@
       "from_room": "0x96BA",
       "to_room": "0x975C",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.climb_descent:play_climb_descent_tas"
+      "target": "super_metroid.routes.rooms.crateria.climb_descent:play_climb_descent_tas"
     },
     {
       "rule_id": "prkd_pit_to_elevator",
@@ -471,7 +471,7 @@
       "from_room": "0x975C",
       "to_room": "0x97B5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.pit_room:play_pit_to_elevator"
+      "target": "super_metroid.routes.rooms.crateria.pit_room:play_pit_to_elevator"
     },
     {
       "rule_id": "prkd_elevator_to_morph",
@@ -481,7 +481,7 @@
       "from_room": "0x97B5",
       "to_room": "0x9E9F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_elevator_to_morph"
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_elevator_to_morph"
     },
     {
       "rule_id": "prkd_morph_pickup",
@@ -491,7 +491,7 @@
       "from_room": "0x9E9F",
       "to_room": "0x9F11",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_morph_pickup"
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_morph_pickup"
     },
     {
       "rule_id": "prkd_cz_to_first_missile",
@@ -501,7 +501,7 @@
       "from_room": "0x9F11",
       "to_room": "0xA107",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_cz_to_first_missile"
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_cz_to_first_missile"
     },
     {
       "rule_id": "prkd_first_missile",
@@ -511,7 +511,7 @@
       "from_room": "0xA107",
       "to_room": "0x9F11",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_first_missile"
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_first_missile"
     },
     {
       "rule_id": "prkd_cz_return",
@@ -521,7 +521,7 @@
       "from_room": "0x9F11",
       "to_room": "0x9E9F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_cz_return"
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_cz_return"
     },
     {
       "rule_id": "prkd_morph_return",
@@ -531,7 +531,7 @@
       "from_room": "0x9E9F",
       "to_room": "0x97B5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_morph_return"
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_morph_return"
     },
     {
       "rule_id": "prkd_elevator_to_pit",
@@ -541,7 +541,7 @@
       "from_room": "0x97B5",
       "to_room": "0x975C",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.morph_loop:play_prkd_elevator_to_pit"
+      "target": "super_metroid.routes.rooms.brinstar.morph_loop:play_prkd_elevator_to_pit"
     },
     {
       "rule_id": "prkd_pit_return_tas",
@@ -628,7 +628,7 @@
       "from_room": "0x990D",
       "to_room": "0x99BD",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_terminator_tas"
+      "target": "super_metroid.routes.rooms.crateria.terminator_descent:play_prkd_terminator_tas"
     },
     {
       "rule_id": "prkd_green_pirates_tas",
@@ -638,7 +638,7 @@
       "from_room": "0x99BD",
       "to_room": "0x9969",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_green_pirates_tas"
+      "target": "super_metroid.routes.rooms.crateria.terminator_descent:play_prkd_green_pirates_tas"
     },
     {
       "rule_id": "prkd_lower_mushrooms_tas",
@@ -648,7 +648,7 @@
       "from_room": "0x9969",
       "to_room": "0x9938",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_lower_mushrooms_tas"
+      "target": "super_metroid.routes.rooms.crateria.terminator_descent:play_prkd_lower_mushrooms_tas"
     },
     {
       "rule_id": "prkd_green_elevator_tas",
@@ -658,7 +658,7 @@
       "from_room": "0x9938",
       "to_room": "0x9AD9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.crateria.terminator_descent:play_prkd_green_elevator_tas"
+      "target": "super_metroid.routes.rooms.crateria.terminator_descent:play_prkd_green_elevator_tas"
     },
     {
       "rule_id": "v11_opening_to_early_supers",
@@ -668,7 +668,7 @@
       "from_room": "0x9AD9",
       "to_room": "0x9BC8",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.early_supers:play_main_shaft_to_early_supers"
+      "target": "super_metroid.routes.rooms.brinstar.early_supers:play_main_shaft_to_early_supers"
     },
     {
       "rule_id": "early_supers_only",
@@ -678,7 +678,7 @@
       "from_room": "0x9BC8",
       "to_room": "0x9AD9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.early_supers:play_supers_only_to_main_shaft"
+      "target": "super_metroid.routes.rooms.brinstar.early_supers:play_supers_only_to_main_shaft"
     },
     {
       "rule_id": "dachora_super_door",
@@ -688,7 +688,7 @@
       "from_room": "0x9AD9",
       "to_room": "0x9CB3",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.early_supers:play_main_shaft_to_dachora_with_super"
+      "target": "super_metroid.routes.rooms.brinstar.early_supers:play_main_shaft_to_dachora_with_super"
     },
     {
       "rule_id": "v11_dachora_fast",
@@ -708,7 +708,7 @@
       "from_room": "0x9D19",
       "to_room": "0x9E52",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.pink_to_ghz:play_dachora_entry_missile_charge_v5"
+      "target": "super_metroid.routes.rooms.brinstar.pink_to_ghz:play_dachora_entry_missile_charge_v5"
     },
     {
       "rule_id": "green_hill_zone_to_noob_bridge",
@@ -718,7 +718,7 @@
       "from_room": "0x9E52",
       "to_room": "0x9FBA",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.early_brinstar:play_ghz_to_noob_v5"
+      "target": "super_metroid.routes.rooms.brinstar.early_brinstar:play_ghz_to_noob_v5"
     },
     {
       "rule_id": "noob_bridge_drops",
@@ -728,7 +728,7 @@
       "from_room": "0x9FBA",
       "to_room": "0xA253",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.brinstar.ghz_to_red:play_noob_drops_search"
+      "target": "super_metroid.routes.rooms.brinstar.ghz_to_red:play_noob_drops_search"
     },
     {
       "rule_id": "red_tower_climb",
@@ -738,7 +738,7 @@
       "from_room": "0xA253",
       "to_room": "0xA2F7",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.beam_climb:play_prkd_red_ascent"
+      "target": "super_metroid.routes.rooms.red_tower.beam_climb:play_prkd_red_ascent"
     },
     {
       "rule_id": "hellway_east",
@@ -758,7 +758,7 @@
       "from_room": "0xA322",
       "to_room": "0xA3AE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.caterpillar_to_alpha_pb:play_caterpillar_descent"
+      "target": "super_metroid.routes.rooms.red_tower.caterpillar_to_alpha_pb:play_caterpillar_descent"
     },
     {
       "rule_id": "alpha_pb_collect_and_return",
@@ -768,7 +768,7 @@
       "from_room": "0xA3AE",
       "to_room": "0xA322",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_alpha_pb_collect_and_return"
+      "target": "super_metroid.routes.rooms.wrecked_ship.alpha_pb_escape:play_alpha_pb_collect_and_return"
     },
     {
       "rule_id": "v11_caterpillar_to_elevator",
@@ -778,7 +778,7 @@
       "from_room": "0xA322",
       "to_room": "0x962A",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_caterpillar_to_elevator_searched"
+      "target": "super_metroid.routes.rooms.wrecked_ship.alpha_pb_escape:play_caterpillar_to_elevator_searched"
     },
     {
       "rule_id": "elevator_to_kihunter",
@@ -788,7 +788,7 @@
       "from_room": "0x962A",
       "to_room": "0x948C",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed"
+      "target": "super_metroid.routes.rooms.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed"
     },
     {
       "rule_id": "kihunter_to_moat",
@@ -798,7 +798,7 @@
       "from_room": "0x948C",
       "to_room": "0x95FF",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_prkd_kihunter_to_moat"
+      "target": "super_metroid.routes.rooms.wrecked_ship.alpha_pb_escape:play_prkd_kihunter_to_moat"
     },
     {
       "rule_id": "moat_missile_cwj",
@@ -808,7 +808,7 @@
       "from_room": "0x95FF",
       "to_room": "0x93FE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.moat:play_prkd_moat_to_west_ocean"
+      "target": "super_metroid.routes.rooms.wrecked_ship.moat:play_prkd_moat_to_west_ocean"
     },
     {
       "rule_id": "west_ocean_floor_run",
@@ -818,7 +818,7 @@
       "from_room": "0x93FE",
       "to_room": "0xCA08",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.west_ocean:play_west_ocean_floor_run"
+      "target": "super_metroid.routes.rooms.wrecked_ship.west_ocean:play_west_ocean_floor_run"
     },
     {
       "rule_id": "ws_entrance_to_main",
@@ -828,7 +828,7 @@
       "from_room": "0xCA08",
       "to_room": "0xCAF6",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.ws_entrance:play_ws_entrance_to_main"
+      "target": "super_metroid.routes.rooms.wrecked_ship.ws_entrance:play_ws_entrance_to_main"
     },
     {
       "rule_id": "ws_main_to_basement",
@@ -838,7 +838,7 @@
       "from_room": "0xCAF6",
       "to_room": "0xCC6F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.ws_main:play_ws_main_to_basement"
+      "target": "super_metroid.routes.rooms.wrecked_ship.ws_main:play_ws_main_to_basement"
     },
     {
       "rule_id": "basement_to_phantoon",
@@ -848,7 +848,7 @@
       "from_room": "0xCC6F",
       "to_room": "0xCD13",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.ws_basement:play_ws_basement_fast_entry"
+      "target": "super_metroid.routes.rooms.wrecked_ship.ws_basement:play_ws_basement_fast_entry"
     },
     {
       "rule_id": "phantoon_search",
@@ -868,7 +868,7 @@
       "from_room": "0xCC6F",
       "to_room": "0xCAF6",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_basement_to_main"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_basement_to_main"
     },
     {
       "rule_id": "shaft_to_west_super",
@@ -878,7 +878,7 @@
       "from_room": "0xCAF6",
       "to_room": "0xCDA8",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_main_to_west_super"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_prkd_main_to_west_super"
     },
     {
       "rule_id": "west_super",
@@ -888,7 +888,7 @@
       "from_room": "0xCDA8",
       "to_room": "0xCAF6",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_west_super"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_prkd_west_super"
     },
     {
       "rule_id": "shaft_to_attic",
@@ -898,7 +898,7 @@
       "from_room": "0xCAF6",
       "to_room": "0xCA52",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_west_super_to_attic"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_prkd_west_super_to_attic"
     },
     {
       "rule_id": "prkd_attic_to_ocean",
@@ -908,7 +908,7 @@
       "from_room": "0xCA52",
       "to_room": "0x93FE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_attic_to_ocean"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_prkd_attic_to_ocean"
     },
     {
       "rule_id": "ocean_to_pancakes",
@@ -918,7 +918,7 @@
       "from_room": "0x93FE",
       "to_room": "0x9461",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_ocean_to_pancakes"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_ocean_to_pancakes"
     },
     {
       "rule_id": "pancakes_to_geemer",
@@ -928,7 +928,7 @@
       "from_room": "0x9461",
       "to_room": "0x968F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_pancakes_to_geemer"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_pancakes_to_geemer"
     },
     {
       "rule_id": "geemer_to_bowling",
@@ -938,7 +938,7 @@
       "from_room": "0x968F",
       "to_room": "0xC98E",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_geemer_to_bowling"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_geemer_to_bowling"
     },
     {
       "rule_id": "prkd_bowling",
@@ -948,7 +948,7 @@
       "from_room": "0xC98E",
       "to_room": "0xCE40",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_bowling_to_gravity"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_prkd_bowling_to_gravity"
     },
     {
       "rule_id": "gravity_to_ocean",
@@ -958,7 +958,7 @@
       "from_room": "0xCE40",
       "to_room": "0x93FE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.gravity_run:play_prkd_gravity_to_ocean"
+      "target": "super_metroid.routes.rooms.wrecked_ship.gravity_run:play_prkd_gravity_to_ocean"
     },
     {
       "rule_id": "ocean_to_moat",
@@ -968,7 +968,7 @@
       "from_room": "0x93FE",
       "to_room": "0x95FF",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_west_ocean_to_moat"
+      "target": "super_metroid.routes.rooms.wrecked_ship.ocean_return:play_west_ocean_to_moat"
     },
     {
       "rule_id": "moat_to_kihunter",
@@ -978,7 +978,7 @@
       "from_room": "0x95FF",
       "to_room": "0x948C",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_moat_to_kihunter"
+      "target": "super_metroid.routes.rooms.wrecked_ship.ocean_return:play_moat_to_kihunter"
     },
     {
       "rule_id": "prkd_kihunter_to_elevator",
@@ -988,7 +988,7 @@
       "from_room": "0x948C",
       "to_room": "0x962A",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_prkd_kihunter_to_elevator"
+      "target": "super_metroid.routes.rooms.wrecked_ship.ocean_return:play_prkd_kihunter_to_elevator"
     },
     {
       "rule_id": "elevator_to_caterpillar",
@@ -998,7 +998,7 @@
       "from_room": "0x962A",
       "to_room": "0xA322",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_elevator_to_caterpillar"
+      "target": "super_metroid.routes.rooms.wrecked_ship.ocean_return:play_elevator_to_caterpillar"
     },
     {
       "rule_id": "caterpillar_to_hellway",
@@ -1008,7 +1008,7 @@
       "from_room": "0xA322",
       "to_room": "0xA2F7",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.ocean_return:play_caterpillar_to_hellway"
+      "target": "super_metroid.routes.rooms.wrecked_ship.ocean_return:play_caterpillar_to_hellway"
     },
     {
       "rule_id": "hellway_to_red_tower",
@@ -1028,7 +1028,7 @@
       "from_room": "0xA253",
       "to_room": "0xA3DD",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.red_stack:play_prkd_red_tower_to_skree"
+      "target": "super_metroid.routes.rooms.red_tower.red_stack:play_prkd_red_tower_to_skree"
     },
     {
       "rule_id": "prkd_skree_to_below_spazer",
@@ -1038,7 +1038,7 @@
       "from_room": "0xA3DD",
       "to_room": "0xA408",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.below_spazer_west:play_prkd_skree_to_below_spazer"
+      "target": "super_metroid.routes.rooms.red_tower.below_spazer_west:play_prkd_skree_to_below_spazer"
     },
     {
       "rule_id": "v2_below_spazer_to_spazer",
@@ -1048,7 +1048,7 @@
       "from_room": "0xA408",
       "to_room": "0xA447",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.spazer.approach:play_prkd_below_spazer_to_spazer"
+      "target": "super_metroid.routes.rooms.spazer.approach:play_prkd_below_spazer_to_spazer"
     },
     {
       "rule_id": "spazer_collect_return",
@@ -1058,7 +1058,7 @@
       "from_room": "0xA447",
       "to_room": "0xA408",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.spazer.collect:play_prkd_spazer_collect_return"
+      "target": "super_metroid.routes.rooms.spazer.collect:play_prkd_spazer_collect_return"
     },
     {
       "rule_id": "spazer_top_to_west_tube",
@@ -1068,7 +1068,7 @@
       "from_room": "0xA408",
       "to_room": "0xCF54",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.spazer.drop:play_spazer_top_to_west_fast"
+      "target": "super_metroid.routes.rooms.spazer.drop:play_spazer_top_to_west_fast"
     },
     {
       "rule_id": "west_tube_to_maridia_tube",
@@ -1078,7 +1078,7 @@
       "from_room": "0xCF54",
       "to_room": "0xCEFB",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.red_stack:play_west_to_glass"
+      "target": "super_metroid.routes.rooms.red_tower.red_stack:play_west_to_glass"
     },
     {
       "rule_id": "prkd_tube_break_east",
@@ -1088,7 +1088,7 @@
       "from_room": "0xCEFB",
       "to_room": "0xCF80",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_tube_break_east"
+      "target": "super_metroid.routes.rooms.maridia.entry:play_prkd_tube_break_east"
     },
     {
       "rule_id": "boyon_to_warehouse",
@@ -1098,7 +1098,7 @@
       "from_room": "0xCF80",
       "to_room": "0xA6A1",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.red_tower.red_stack:play_east_to_warehouse"
+      "target": "super_metroid.routes.rooms.red_tower.red_stack:play_east_to_warehouse"
     },
     {
       "rule_id": "warehouse_down_to_business",
@@ -1108,7 +1108,7 @@
       "from_room": "0xA6A1",
       "to_room": "0xA7DE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_warehouse_down_to_business"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_approach:play_warehouse_down_to_business"
     },
     {
       "rule_id": "business_to_hj_shaft",
@@ -1118,7 +1118,7 @@
       "from_room": "0xA7DE",
       "to_room": "0xAA41",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.collect_hijump:play_business_to_hj_shaft_fast"
+      "target": "super_metroid.routes.rooms.kraid.collect_hijump:play_business_to_hj_shaft_fast"
     },
     {
       "rule_id": "hj_shaft_to_hj_room",
@@ -1128,7 +1128,7 @@
       "from_room": "0xAA41",
       "to_room": "0xA9E5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.collect_hijump:play_hj_shaft_to_hj_room_outbound_etank"
+      "target": "super_metroid.routes.rooms.kraid.collect_hijump:play_hj_shaft_to_hj_room_outbound_etank"
     },
     {
       "rule_id": "prkd_hj_room_to_shaft",
@@ -1138,7 +1138,7 @@
       "from_room": "0xA9E5",
       "to_room": "0xAA41",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.return_hijump:play_prkd_hj_room_to_shaft"
+      "target": "super_metroid.routes.rooms.kraid.return_hijump:play_prkd_hj_room_to_shaft"
     },
     {
       "rule_id": "hj_shaft_to_business",
@@ -1148,7 +1148,7 @@
       "from_room": "0xAA41",
       "to_room": "0xA7DE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.return_hijump:play_hj_shaft_to_business_fast"
+      "target": "super_metroid.routes.rooms.kraid.return_hijump:play_hj_shaft_to_business_fast"
     },
     {
       "rule_id": "prkd_business_to_ice_gate",
@@ -1158,7 +1158,7 @@
       "from_room": "0xA7DE",
       "to_room": "0xA815",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ice.business_to_gate:play_prkd_business_to_ice_gate"
+      "target": "super_metroid.routes.rooms.ice.business_to_gate:play_prkd_business_to_ice_gate"
     },
     {
       "rule_id": "prkd_ice_gate_to_acid",
@@ -1168,7 +1168,7 @@
       "from_room": "0xA815",
       "to_room": "0xA75D",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ice.gate_to_acid:play_prkd_ice_gate_to_acid"
+      "target": "super_metroid.routes.rooms.ice.gate_to_acid:play_prkd_ice_gate_to_acid"
     },
     {
       "rule_id": "ice_acid_to_snake",
@@ -1178,7 +1178,7 @@
       "from_room": "0xA75D",
       "to_room": "0xA8B9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ice.acid_to_snake:play_ice_acid_to_snake_fast"
+      "target": "super_metroid.routes.rooms.ice.acid_to_snake:play_ice_acid_to_snake_fast"
     },
     {
       "rule_id": "ice_snake_to_ice",
@@ -1188,7 +1188,7 @@
       "from_room": "0xA8B9",
       "to_room": "0xA890",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_snake_to_ice_fast"
+      "target": "super_metroid.routes.rooms.ice.fast_route:play_ice_snake_to_ice_fast"
     },
     {
       "rule_id": "ice_to_snake",
@@ -1198,7 +1198,7 @@
       "from_room": "0xA890",
       "to_room": "0xA8B9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_to_snake_fast"
+      "target": "super_metroid.routes.rooms.ice.fast_route:play_ice_to_snake_fast"
     },
     {
       "rule_id": "ice_snake_to_acid",
@@ -1208,7 +1208,7 @@
       "from_room": "0xA8B9",
       "to_room": "0xA75D",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_snake_to_acid_fast"
+      "target": "super_metroid.routes.rooms.ice.fast_route:play_ice_snake_to_acid_fast"
     },
     {
       "rule_id": "ice_acid_to_gate_mockball",
@@ -1218,7 +1218,7 @@
       "from_room": "0xA75D",
       "to_room": "0xA815",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_acid_to_gate_mockball"
+      "target": "super_metroid.routes.rooms.ice.fast_route:play_ice_acid_to_gate_mockball"
     },
     {
       "rule_id": "ice_gate_run_to_business",
@@ -1228,7 +1228,7 @@
       "from_room": "0xA815",
       "to_room": "0xA7DE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.ice.fast_route:play_ice_gate_run_to_business"
+      "target": "super_metroid.routes.rooms.ice.fast_route:play_ice_gate_run_to_business"
     },
     {
       "rule_id": "business_ice_lip_to_cathedral",
@@ -1238,7 +1238,7 @@
       "from_room": "0xA7DE",
       "to_room": "0xA7B3",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.cathedral:play_business_ice_lip_to_cathedral_v5"
+      "target": "super_metroid.routes.rooms.norfair.cathedral:play_business_ice_lip_to_cathedral_v5"
     },
     {
       "rule_id": "cathedral_entrance_fast",
@@ -1268,7 +1268,7 @@
       "from_room": "0xAFA3",
       "to_room": "0xACB3",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.rising_tide:play_rising_tide_to_bubble",
+      "target": "super_metroid.routes.rooms.norfair.rising_tide:play_rising_tide_to_bubble",
       "exit_contract": {
         "min_energy": 100
       }
@@ -1281,7 +1281,7 @@
       "from_room": "0xACB3",
       "to_room": "0xB07A",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair._to_bat_cave_mid:play_prkd_bubble_to_bat_cave"
+      "target": "super_metroid.routes.rooms.norfair._to_bat_cave_mid:play_prkd_bubble_to_bat_cave"
     },
     {
       "rule_id": "prkd_bat_cave_to_speed_hall",
@@ -1311,7 +1311,7 @@
       "from_room": "0xAD1B",
       "to_room": "0xACF0",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.speed_return:play_prkd_speed_pickup_to_hall_fast"
+      "target": "super_metroid.routes.rooms.norfair.speed_return:play_prkd_speed_pickup_to_hall_fast"
     },
     {
       "rule_id": "prkd_speed_hall_to_bat_cave",
@@ -1321,7 +1321,7 @@
       "from_room": "0xACF0",
       "to_room": "0xB07A",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.speed_return:play_speed_hall_to_bat_cave"
+      "target": "super_metroid.routes.rooms.norfair.speed_return:play_speed_hall_to_bat_cave"
     },
     {
       "rule_id": "prkd_bat_cave_return",
@@ -1331,7 +1331,7 @@
       "from_room": "0xB07A",
       "to_room": "0xACB3",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.speed_return:play_prkd_bat_cave_return_ridley_stock"
+      "target": "super_metroid.routes.rooms.norfair.speed_return:play_prkd_bat_cave_return_ridley_stock"
     },
     {
       "rule_id": "prkd_bubble_to_single_chamber",
@@ -1361,7 +1361,7 @@
       "from_room": "0xADAD",
       "to_room": "0xADDE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wave.double_to_wave:play_double_chamber_to_wave_skip_pack"
+      "target": "super_metroid.routes.rooms.wave.double_to_wave:play_double_chamber_to_wave_skip_pack"
     },
     {
       "rule_id": "prkd_wave_pickup_to_double_chamber",
@@ -1371,7 +1371,7 @@
       "from_room": "0xADDE",
       "to_room": "0xADAD",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wave.wave_to_double:play_wave_pickup_to_double_chamber"
+      "target": "super_metroid.routes.rooms.wave.wave_to_double:play_wave_pickup_to_double_chamber"
     },
     {
       "rule_id": "prkd_double_chamber_return",
@@ -1391,7 +1391,7 @@
       "from_room": "0xAD5E",
       "to_room": "0xAE07",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_single_chamber_to_spiky"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_approach:play_single_chamber_to_spiky"
     },
     {
       "rule_id": "prkd_spiky_platforms_to_volcano",
@@ -1401,7 +1401,7 @@
       "from_room": "0xAE07",
       "to_room": "0xAE32",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_spiky_platforms_to_volcano"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_approach:play_spiky_platforms_to_volcano"
     },
     {
       "rule_id": "prkd_volcano_to_kronic",
@@ -1411,7 +1411,7 @@
       "from_room": "0xAE32",
       "to_room": "0xAE74",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_volcano_to_kronic"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_approach:play_volcano_to_kronic"
     },
     {
       "rule_id": "prkd_kronic_to_lava_dive",
@@ -1421,7 +1421,7 @@
       "from_room": "0xAE74",
       "to_room": "0xAF14",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_kronic_boost_high_bomb"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_approach:play_prkd_kronic_boost_high_bomb"
     },
     {
       "rule_id": "prkd_lava_dive_to_elevator",
@@ -1431,7 +1431,7 @@
       "from_room": "0xAF14",
       "to_room": "0xAF3F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_lava_dive"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_approach:play_prkd_lava_dive"
     },
     {
       "rule_id": "prkd_lower_norfair_elevator",
@@ -1451,7 +1451,7 @@
       "from_room": "0xB236",
       "to_room": "0xB3A5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_main_hall_east"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_approach:play_prkd_main_hall_east"
     },
     {
       "rule_id": "prkd_fast_pillars_setup",
@@ -1461,7 +1461,7 @@
       "from_room": "0xB3A5",
       "to_room": "0xB457",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_gauntlet:play_prkd_fast_pillars_setup"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_gauntlet:play_prkd_fast_pillars_setup"
     },
     {
       "rule_id": "prkd_pillar_room",
@@ -1471,7 +1471,7 @@
       "from_room": "0xB457",
       "to_room": "0xB4AD",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.lower_norfair_approach:play_prkd_pillar_room"
+      "target": "super_metroid.routes.rooms.norfair.lower_norfair_approach:play_prkd_pillar_room"
     },
     {
       "rule_id": "prkd_worst_room",
@@ -1481,7 +1481,7 @@
       "from_room": "0xB4AD",
       "to_room": "0xB4E5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_worst_room"
+      "target": "super_metroid.routes.rooms.norfair.prkd_gauntlet:play_prkd_worst_room"
     },
     {
       "rule_id": "prkd_amphitheatre",
@@ -1491,7 +1491,7 @@
       "from_room": "0xB4E5",
       "to_room": "0xB585",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_amphitheatre"
+      "target": "super_metroid.routes.rooms.norfair.prkd_gauntlet:play_prkd_amphitheatre"
     },
     {
       "rule_id": "prkd_red_kihunter",
@@ -1501,7 +1501,7 @@
       "from_room": "0xB585",
       "to_room": "0xB5D5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_red_kihunter"
+      "target": "super_metroid.routes.rooms.norfair.prkd_gauntlet:play_prkd_red_kihunter"
     },
     {
       "rule_id": "prkd_wasteland",
@@ -1511,7 +1511,7 @@
       "from_room": "0xB5D5",
       "to_room": "0xB62B",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_wasteland"
+      "target": "super_metroid.routes.rooms.norfair.prkd_gauntlet:play_prkd_wasteland"
     },
     {
       "rule_id": "prkd_metal_pirates",
@@ -1531,7 +1531,7 @@
       "from_room": "0xB482",
       "to_room": "0xB37A",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_plowerhouse"
+      "target": "super_metroid.routes.rooms.norfair.prkd_gauntlet:play_prkd_plowerhouse"
     },
     {
       "rule_id": "prkd_farming_to_ridley",
@@ -1541,7 +1541,7 @@
       "from_room": "0xB37A",
       "to_room": "0xB32E",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_gauntlet:play_prkd_farming_to_ridley"
+      "target": "super_metroid.routes.rooms.norfair.prkd_gauntlet:play_prkd_farming_to_ridley"
     },
     {
       "rule_id": "prkd_ridley",
@@ -1561,7 +1561,7 @@
       "from_room": "0xB37A",
       "to_room": "0xB482",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_ln_farming_return"
+      "target": "super_metroid.routes.rooms.norfair.prkd_escape:play_prkd_ln_farming_return"
     },
     {
       "rule_id": "prkd_plowerhouse_return",
@@ -1571,7 +1571,7 @@
       "from_room": "0xB482",
       "to_room": "0xB62B",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_plowerhouse_return"
+      "target": "super_metroid.routes.rooms.norfair.prkd_escape:play_prkd_plowerhouse_return"
     },
     {
       "rule_id": "prkd_metal_pirates_return",
@@ -1581,7 +1581,7 @@
       "from_room": "0xB62B",
       "to_room": "0xB5D5",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_metal_pirates_return"
+      "target": "super_metroid.routes.rooms.norfair.prkd_escape:play_prkd_metal_pirates_return"
     },
     {
       "rule_id": "prkd_wasteland_return",
@@ -1591,7 +1591,7 @@
       "from_room": "0xB5D5",
       "to_room": "0xB585",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_wasteland_return"
+      "target": "super_metroid.routes.rooms.norfair.prkd_escape:play_prkd_wasteland_return"
     },
     {
       "rule_id": "prkd_red_kihunter_return",
@@ -1601,7 +1601,7 @@
       "from_room": "0xB585",
       "to_room": "0xB6EE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_red_kihunter_return"
+      "target": "super_metroid.routes.rooms.norfair.prkd_escape:play_prkd_red_kihunter_return"
     },
     {
       "rule_id": "prkd_fireflea_return",
@@ -1611,7 +1611,7 @@
       "from_room": "0xB6EE",
       "to_room": "0xB510",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_fireflea_return"
+      "target": "super_metroid.routes.rooms.norfair.prkd_escape:play_prkd_fireflea_return"
     },
     {
       "rule_id": "prkd_spring_ball_maze_return",
@@ -1621,7 +1621,7 @@
       "from_room": "0xB510",
       "to_room": "0xB656",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_spring_ball_maze_return"
+      "target": "super_metroid.routes.rooms.norfair.prkd_escape:play_prkd_spring_ball_maze_return"
     },
     {
       "rule_id": "prkd_three_musketeers_return",
@@ -1631,7 +1631,7 @@
       "from_room": "0xB656",
       "to_room": "0xAD5E",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.prkd_escape:play_prkd_three_musketeers_return"
+      "target": "super_metroid.routes.rooms.norfair.prkd_escape:play_prkd_three_musketeers_return"
     },
     {
       "rule_id": "prkd_single_chamber_return",
@@ -1641,7 +1641,7 @@
       "from_room": "0xAD5E",
       "to_room": "0xACB3",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.business_frog:play_prkd_single_chamber_return"
+      "target": "super_metroid.routes.rooms.norfair.business_frog:play_prkd_single_chamber_return"
     },
     {
       "rule_id": "prkd_bubble_direct_to_farm",
@@ -1651,7 +1651,7 @@
       "from_room": "0xACB3",
       "to_room": "0xAF72",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.business_frog:play_prkd_bubble_direct_to_farm"
+      "target": "super_metroid.routes.rooms.norfair.business_frog:play_prkd_bubble_direct_to_farm"
     },
     {
       "rule_id": "prkd_un_farm_to_frog_speedway",
@@ -1661,7 +1661,7 @@
       "from_room": "0xAF72",
       "to_room": "0xB106",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.business_frog:play_un_farm_to_frog_speedway"
+      "target": "super_metroid.routes.rooms.norfair.business_frog:play_un_farm_to_frog_speedway"
     },
     {
       "rule_id": "prkd_frog_speedway_return",
@@ -1671,7 +1671,7 @@
       "from_room": "0xB106",
       "to_room": "0xB167",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tas_rooms:play_frog_speedway_tas"
+      "target": "super_metroid.routes.rooms.tas_rooms:play_frog_speedway_tas"
     },
     {
       "rule_id": "prkd_frog_save_return",
@@ -1681,7 +1681,7 @@
       "from_room": "0xB167",
       "to_room": "0xA7DE",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tas_rooms:play_frog_save_tas"
+      "target": "super_metroid.routes.rooms.tas_rooms:play_frog_save_tas"
     },
     {
       "rule_id": "prkd_v5_business_frog_climb",
@@ -1691,7 +1691,7 @@
       "from_room": "0xA7DE",
       "to_room": "0xA6A1",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.norfair.business_climb:play_business_frog_to_warehouse_climb"
+      "target": "super_metroid.routes.rooms.norfair.business_climb:play_business_frog_to_warehouse_climb"
     },
     {
       "rule_id": "prkd_warehouse_to_zeela",
@@ -1701,7 +1701,7 @@
       "from_room": "0xA6A1",
       "to_room": "0xA471",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_warehouse_to_zeela"
+      "target": "super_metroid.routes.rooms.kraid.varia_return:play_prkd_warehouse_to_zeela"
     },
     {
       "rule_id": "prkd_zeela_to_kihunter",
@@ -1711,7 +1711,7 @@
       "from_room": "0xA471",
       "to_room": "0xA4DA",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_zeela_to_kihunter"
+      "target": "super_metroid.routes.rooms.kraid.varia_return:play_prkd_zeela_to_kihunter"
     },
     {
       "rule_id": "prkd_kihunter_to_baby_kraid",
@@ -1721,7 +1721,7 @@
       "from_room": "0xA4DA",
       "to_room": "0xA521",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_kihunter_to_baby_kraid"
+      "target": "super_metroid.routes.rooms.kraid.varia_return:play_prkd_kihunter_to_baby_kraid"
     },
     {
       "rule_id": "prkd_baby_kraid_to_eye",
@@ -1731,7 +1731,7 @@
       "from_room": "0xA521",
       "to_room": "0xA56B",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.from_kraid:play_prkd_baby_kraid_to_eye"
+      "target": "super_metroid.routes.rooms.kraid.from_kraid:play_prkd_baby_kraid_to_eye"
     },
     {
       "rule_id": "prkd_eye_to_kraid",
@@ -1741,7 +1741,7 @@
       "from_room": "0xA56B",
       "to_room": "0xA59F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.to_kraid:play_eye_to_kraid_searched"
+      "target": "super_metroid.routes.rooms.kraid.to_kraid:play_eye_to_kraid_searched"
     },
     {
       "rule_id": "prkd_kraid_to_varia",
@@ -1751,7 +1751,7 @@
       "from_room": "0xA59F",
       "to_room": "0xA6E2",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_kraid_to_varia"
+      "target": "super_metroid.routes.rooms.kraid.varia_return:play_prkd_kraid_to_varia"
     },
     {
       "rule_id": "prkd_varia_collect_and_return",
@@ -1761,7 +1761,7 @@
       "from_room": "0xA6E2",
       "to_room": "0xA59F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_varia_collect_and_return"
+      "target": "super_metroid.routes.rooms.kraid.varia_return:play_prkd_varia_collect_and_return"
     },
     {
       "rule_id": "prkd_kraid_to_eye",
@@ -1811,7 +1811,7 @@
       "from_room": "0xA471",
       "to_room": "0xA6A1",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_zeela_return"
+      "target": "super_metroid.routes.rooms.kraid.varia_return:play_prkd_zeela_return"
     },
     {
       "rule_id": "prkd_warehouse_east_to_boyon",
@@ -1821,7 +1821,7 @@
       "from_room": "0xA6A1",
       "to_room": "0xCF80",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.kraid.varia_return:play_prkd_warehouse_east_to_boyon"
+      "target": "super_metroid.routes.rooms.kraid.varia_return:play_prkd_warehouse_east_to_boyon"
     },
     {
       "rule_id": "prkd_boyon_return",
@@ -1841,7 +1841,7 @@
       "from_room": "0xCEFB",
       "to_room": "0xCFC9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_broken_tube_to_main_street"
+      "target": "super_metroid.routes.rooms.maridia.entry:play_prkd_broken_tube_to_main_street"
     },
     {
       "rule_id": "prkd_main_street_to_fish_tank",
@@ -1851,7 +1851,7 @@
       "from_room": "0xCFC9",
       "to_room": "0xD017",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.main_street:play_prkd_main_street_to_fish_tank"
+      "target": "super_metroid.routes.rooms.maridia.main_street:play_prkd_main_street_to_fish_tank"
     },
     {
       "rule_id": "prkd_fish_tank_to_everest",
@@ -1861,7 +1861,7 @@
       "from_room": "0xD017",
       "to_room": "0xD0B9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.main_street:play_prkd_fish_tank_to_everest"
+      "target": "super_metroid.routes.rooms.maridia.main_street:play_prkd_fish_tank_to_everest"
     },
     {
       "rule_id": "prkd_everest_from_fish_tank",
@@ -1871,7 +1871,7 @@
       "from_room": "0xD0B9",
       "to_room": "0xD1A3",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_everest_from_fish_tank"
+      "target": "super_metroid.routes.rooms.maridia.entry:play_prkd_everest_from_fish_tank"
     },
     {
       "rule_id": "prkd_crab_shaft",
@@ -1881,7 +1881,7 @@
       "from_room": "0xD1A3",
       "to_room": "0xD5A7",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_crab_shaft"
+      "target": "super_metroid.routes.rooms.maridia.entry:play_prkd_crab_shaft"
     },
     {
       "rule_id": "prkd_aqueduct_walljump",
@@ -1891,7 +1891,7 @@
       "from_room": "0xD5A7",
       "to_room": "0xD617",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.entry:play_prkd_aqueduct_walljump"
+      "target": "super_metroid.routes.rooms.maridia.entry:play_prkd_aqueduct_walljump"
     },
     {
       "rule_id": "prkd_botwoon_hallway_direct",
@@ -1901,7 +1901,7 @@
       "from_room": "0xD617",
       "to_room": "0xD95E",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.entry:play_botwoon_hallway_direct"
+      "target": "super_metroid.routes.rooms.maridia.entry:play_botwoon_hallway_direct"
     },
     {
       "rule_id": "prkd_botwoon",
@@ -1921,7 +1921,7 @@
       "from_room": "0xD7E4",
       "to_room": "0xD913",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.halfie_climb:play_botwoon_etank_to_halfie"
+      "target": "super_metroid.routes.rooms.maridia.halfie_climb:play_botwoon_etank_to_halfie"
     },
     {
       "rule_id": "prkd_halfie_charge_to_colosseum",
@@ -1931,7 +1931,7 @@
       "from_room": "0xD913",
       "to_room": "0xD72A",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.halfie_climb:play_halfie_charge_to_colosseum"
+      "target": "super_metroid.routes.rooms.maridia.halfie_climb:play_halfie_charge_to_colosseum"
     },
     {
       "rule_id": "prkd_colosseum_spark_to_precious",
@@ -1941,7 +1941,7 @@
       "from_room": "0xD72A",
       "to_room": "0xD78F",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.halfie_climb:play_colosseum_spark_to_precious"
+      "target": "super_metroid.routes.rooms.maridia.halfie_climb:play_colosseum_spark_to_precious"
     },
     {
       "rule_id": "prkd_precious_direct",
@@ -1951,7 +1951,7 @@
       "from_room": "0xD78F",
       "to_room": "0xDA60",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.halfie_climb:play_precious_room_keep_super"
+      "target": "super_metroid.routes.rooms.maridia.halfie_climb:play_precious_room_keep_super"
     },
     {
       "rule_id": "prkd_draygon",
@@ -1971,7 +1971,7 @@
       "from_room": "0xD78F",
       "to_room": "0xD72A",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_precious_return"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_precious_return"
     },
     {
       "rule_id": "prkd_colosseum_return",
@@ -1981,7 +1981,7 @@
       "from_room": "0xD72A",
       "to_room": "0xD913",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_colosseum_return"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_colosseum_return"
     },
     {
       "rule_id": "prkd_halfie_to_botwoon_etank",
@@ -1991,7 +1991,7 @@
       "from_room": "0xD913",
       "to_room": "0xD7E4",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_halfie_to_botwoon_etank"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_halfie_to_botwoon_etank"
     },
     {
       "rule_id": "prkd_botwoon_etank_return",
@@ -2001,7 +2001,7 @@
       "from_room": "0xD7E4",
       "to_room": "0xD95E",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_etank_return"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_botwoon_etank_return"
     },
     {
       "rule_id": "prkd_botwoon_room_return",
@@ -2011,7 +2011,7 @@
       "from_room": "0xD95E",
       "to_room": "0xD617",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_room_return"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_botwoon_room_return"
     },
     {
       "rule_id": "prkd_botwoon_hallway_return",
@@ -2021,7 +2021,7 @@
       "from_room": "0xD617",
       "to_room": "0xD5A7",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_botwoon_hallway_return"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_botwoon_hallway_return"
     },
     {
       "rule_id": "prkd_aqueduct_return",
@@ -2031,7 +2031,7 @@
       "from_room": "0xD5A7",
       "to_room": "0xD1A3",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_aqueduct_return"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_aqueduct_return"
     },
     {
       "rule_id": "prkd_crab_shaft_return",
@@ -2041,7 +2041,7 @@
       "from_room": "0xD1A3",
       "to_room": "0xD0B9",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_crab_shaft_return"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_crab_shaft_return"
     },
     {
       "rule_id": "prkd_everest_to_red_fish",
@@ -2051,7 +2051,7 @@
       "from_room": "0xD0B9",
       "to_room": "0xD104",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_everest_to_red_fish"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_everest_to_red_fish"
     },
     {
       "rule_id": "prkd_red_fish_to_caterpillar",
@@ -2061,7 +2061,7 @@
       "from_room": "0xD104",
       "to_room": "0xA322",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_red_fish_to_caterpillar"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_red_fish_to_caterpillar"
     },
     {
       "rule_id": "prkd_caterpillar_from_red_fish",
@@ -2071,7 +2071,7 @@
       "from_room": "0xA322",
       "to_room": "0x962A",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.maridia.prkd_return:play_prkd_caterpillar_from_red_fish"
+      "target": "super_metroid.routes.rooms.maridia.prkd_return:play_prkd_caterpillar_from_red_fish"
     },
     {
       "rule_id": "prkd_red_elevator_to_crateria",
@@ -2081,7 +2081,7 @@
       "from_room": "0x962A",
       "to_room": "0x948C",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed"
+      "target": "super_metroid.routes.rooms.wrecked_ship.alpha_pb_escape:play_elevator_to_kihunter_bombed"
     },
     {
       "rule_id": "prkd_crateria_kihunter_return",
@@ -2091,7 +2091,7 @@
       "from_room": "0x948C",
       "to_room": "0x95D4",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.entry:play_prkd_crateria_kihunter_return"
+      "target": "super_metroid.routes.rooms.tourian.entry:play_prkd_crateria_kihunter_return"
     },
     {
       "rule_id": "prkd_crateria_tube_return",
@@ -2111,7 +2111,7 @@
       "from_room": "0x91F8",
       "to_room": "0x92FD",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.entry:play_prkd_landing_site_gunship_refill"
+      "target": "super_metroid.routes.rooms.tourian.entry:play_prkd_landing_site_gunship_refill"
     },
     {
       "rule_id": "prkd_parlor_to_terminator",
@@ -2121,7 +2121,7 @@
       "from_room": "0x92FD",
       "to_room": "0x990D",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.entry:play_prkd_parlor_to_terminator"
+      "target": "super_metroid.routes.rooms.tourian.entry:play_prkd_parlor_to_terminator"
     },
     {
       "rule_id": "prkd_terminator_to_green_pirates",
@@ -2181,7 +2181,7 @@
       "from_room": "0xDAE1",
       "to_room": "0xDB31",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_1_searched"
+      "target": "super_metroid.routes.rooms.tourian.metroid_search:play_metroid_room_1_searched"
     },
     {
       "rule_id": "prkd_metroid_room_2",
@@ -2191,7 +2191,7 @@
       "from_room": "0xDB31",
       "to_room": "0xDB7D",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_2_searched"
+      "target": "super_metroid.routes.rooms.tourian.metroid_search:play_metroid_room_2_searched"
     },
     {
       "rule_id": "prkd_metroid_room_3",
@@ -2201,7 +2201,7 @@
       "from_room": "0xDB7D",
       "to_room": "0xDBCD",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_3_searched"
+      "target": "super_metroid.routes.rooms.tourian.metroid_search:play_metroid_room_3_searched"
     },
     {
       "rule_id": "prkd_metroid_room_4",
@@ -2211,7 +2211,7 @@
       "from_room": "0xDBCD",
       "to_room": "0xDC19",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.metroid_search:play_metroid_room_4_searched"
+      "target": "super_metroid.routes.rooms.tourian.metroid_search:play_metroid_room_4_searched"
     },
     {
       "rule_id": "prkd_hopper_room",
@@ -2221,7 +2221,7 @@
       "from_room": "0xDC19",
       "to_room": "0xDC65",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.searched:play_hopper_room_searched"
+      "target": "super_metroid.routes.rooms.tourian.searched:play_hopper_room_searched"
     },
     {
       "rule_id": "prkd_dust_torizo",
@@ -2231,7 +2231,7 @@
       "from_room": "0xDC65",
       "to_room": "0xDCB1",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.searched:play_dust_torizo_searched"
+      "target": "super_metroid.routes.rooms.tourian.searched:play_dust_torizo_searched"
     },
     {
       "rule_id": "prkd_big_boy",
@@ -2241,7 +2241,7 @@
       "from_room": "0xDCB1",
       "to_room": "0xDCFF",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.searched:play_big_boy_skip"
+      "target": "super_metroid.routes.rooms.tourian.searched:play_big_boy_skip"
     },
     {
       "rule_id": "prkd_seaweed_to_eye",
@@ -2251,7 +2251,7 @@
       "from_room": "0xDCFF",
       "to_room": "0xDDC4",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.searched:play_seaweed_to_eye_after_skip"
+      "target": "super_metroid.routes.rooms.tourian.searched:play_seaweed_to_eye_after_skip"
     },
     {
       "rule_id": "prkd_eye_door",
@@ -2261,7 +2261,7 @@
       "from_room": "0xDDC4",
       "to_room": "0xDDF3",
       "mode": "skill",
-      "target": "super_metroid.routes.kpdr.tourian.searched:play_eye_door_searched"
+      "target": "super_metroid.routes.rooms.tourian.searched:play_eye_door_searched"
     },
     {
       "rule_id": "prkd_rinka_shaft",

@@ -446,7 +446,7 @@ def test_store_then_spin_unspin_recipe(
 
 
 def test_west_ocean_late_spark_constants_and_guards() -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import west_ocean as wo
+    from super_metroid.routes.rooms.wrecked_ship import west_ocean as wo
 
     assert wo.ADDR_SAMUS_MOVE_HANDLER == 0x0A58
     assert wo.MVH_SPARK_WINDUP == 0xD068

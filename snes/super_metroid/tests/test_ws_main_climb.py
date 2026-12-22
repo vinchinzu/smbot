@@ -12,12 +12,12 @@ from super_metroid.combat.enemies import Enemy, list_enemies
 from super_metroid.hop_glance import LeaveMiss
 from super_metroid.leave_specs import WS_MAIN_GRATE_SEAT
 from super_metroid.ram import FACING_LEFT, FACING_RIGHT, GameplayPhase, parse_state
-from super_metroid.routes.kpdr.wrecked_ship.ws_main_actions import (
+from super_metroid.routes.rooms.wrecked_ship.ws_main_actions import (
     attic_door_action,
     climb_action,
     wall_up_shot_action,
 )
-from super_metroid.routes.kpdr.wrecked_ship.ws_main_climb import (
+from super_metroid.routes.rooms.wrecked_ship.ws_main_climb import (
     SAVE_COLUMN_WJ,
     climb_until,
     note_upper_wall,
@@ -27,7 +27,7 @@ from super_metroid.routes.kpdr.wrecked_ship.ws_main_climb import (
     upper_wall_open,
     ws_main_attic_settled,
 )
-from super_metroid.routes.kpdr.wrecked_ship.ws_main_geometry import (
+from super_metroid.routes.rooms.wrecked_ship.ws_main_geometry import (
     FIRST_JUMP_LAND_X,
     FIRST_JUMP_LAND_Y,
     GRATE_LAND_X,
@@ -59,11 +59,11 @@ from super_metroid.routes.kpdr.wrecked_ship.ws_main_geometry import (
     classify_ws_main_phase,
     ws_main_phase_index,
 )
-from super_metroid.routes.kpdr.wrecked_ship.ws_main_ice import (
+from super_metroid.routes.rooms.wrecked_ship.ws_main_ice import (
     ATOMIC_ID,
     ice_keepaway_action,
 )
-from super_metroid.routes.kpdr.room_ids import ROOM_WS_ATTIC, ROOM_WS_MAIN
+from super_metroid.routes.rooms.room_ids import ROOM_WS_ATTIC, ROOM_WS_MAIN
 from super_metroid.routes.skills.basic_moves import shoot_up_action
 from super_metroid.routes.skills.charge_shot import CHARGE_FULL
 from super_metroid.routes.skills.geometry import PhaseStop
@@ -822,7 +822,7 @@ def test_climb_until_overlay_save_and_lip() -> None:
 def test_knockback_latches_upper_wall_after_three_spawns(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import ws_main_climb as mod
+    from super_metroid.routes.rooms.wrecked_ship import ws_main_climb as mod
 
     n = {"i": 0}
 
@@ -873,7 +873,7 @@ def test_upper_wall_needs_three_near_spawns() -> None:
 def test_take02_slope_owns_moving_aim_pose(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import ws_main_climb as mod
+    from super_metroid.routes.rooms.wrecked_ship import ws_main_climb as mod
 
     session = _Session(
         _state(
@@ -904,7 +904,7 @@ def test_take02_slope_owns_moving_aim_pose(
 def test_latched_take02_suppresses_save_column_and_ice_keeps_morph_drop(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import ws_main_climb as mod
+    from super_metroid.routes.rooms.wrecked_ship import ws_main_climb as mod
 
     save_column_calls: list[str] = []
     ice_calls: list[tuple[int, int]] = []
@@ -956,7 +956,7 @@ def test_latched_take02_suppresses_save_column_and_ice_keeps_morph_drop(
 
 
 def test_take02_drop_handoff_matches_tape_rle() -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import ws_main_climb as mod
+    from super_metroid.routes.rooms.wrecked_ship import ws_main_climb as mod
 
     actions = [
         mod._take02_drop_handoff_action(frame)
@@ -984,7 +984,7 @@ def test_take02_drop_handoff_matches_tape_rle() -> None:
 
 
 def test_play_shots_climbs_jumps(monkeypatch: pytest.MonkeyPatch) -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import ws_main_climb as mod
+    from super_metroid.routes.rooms.wrecked_ship import ws_main_climb as mod
 
     session = _Session(_state())
     seen: dict[str, object] = {}
@@ -1032,7 +1032,7 @@ def test_play_shots_climbs_jumps(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_grate_seat_phase_waits_for_usable_handoff(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import ws_main_climb as mod
+    from super_metroid.routes.rooms.wrecked_ship import ws_main_climb as mod
 
     session = _Session(_state())
     done_fns: list[object] = []
@@ -1060,7 +1060,7 @@ def test_grate_seat_phase_waits_for_usable_handoff(
 def test_natural_grate_seat_settles_momentum_before_west_super(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import ws_main_climb as mod
+    from super_metroid.routes.rooms.wrecked_ship import ws_main_climb as mod
 
     session = _Session(_state())
     climbs: list[tuple[str, int]] = []
@@ -1099,7 +1099,7 @@ def test_natural_grate_seat_settles_momentum_before_west_super(
 
 
 def test_phased_play_stop_at_pit_shot(monkeypatch: pytest.MonkeyPatch) -> None:
-    from super_metroid.routes.kpdr.wrecked_ship import ws_main_climb as mod
+    from super_metroid.routes.rooms.wrecked_ship import ws_main_climb as mod
 
     session = _Session(_state())
     seen: list[str] = []
@@ -1162,7 +1162,7 @@ def test_never_uses_l_as_hop_side() -> None:
 
 
 def test_ice_overlay() -> None:
-    from super_metroid.routes.kpdr.wrecked_ship.ws_main_ice import (
+    from super_metroid.routes.rooms.wrecked_ship.ws_main_ice import (
         COVERN_ID,
         shelf_covern_ice_action,
     )

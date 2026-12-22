@@ -31,7 +31,7 @@ from super_metroid.policy import (
 from super_metroid.ram import BOMBS_MASK, MORPH_BALL_MASK, GameplayPhase
 from super_metroid.routes.controller_common import select_weapon
 from super_metroid.routes.kpdr.early_spine import play_morph_hops
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_BLUE_BRINSTAR_ELEVATOR,
     ROOM_CONSTRUCTION,
     ROOM_GREEN_MAIN_SHAFT,
@@ -41,7 +41,7 @@ from super_metroid.routes.kpdr.room_ids import (
     ROOM_SUPER,
 )
 from super_metroid.routes.kpdr.spine import SpineHop
-from super_metroid.routes.kpdr.brinstar.super_collect import (
+from super_metroid.routes.rooms.brinstar.super_collect import (
     SuperCollectEvidence,
     play_super_room_collect,
 )
@@ -51,7 +51,7 @@ from super_metroid.routes.runtime import (
     first_progress_event,
     split_for_transition,
 )
-from super_metroid.routes.kpdr.brinstar.spore_spawn import (
+from super_metroid.routes.rooms.brinstar.spore_spawn import (
     SporeSpawnEvidence,
     play_main_shaft_to_spore_spawn,
     play_parlor_to_main_shaft,

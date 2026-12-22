@@ -40,7 +40,7 @@ from super_metroid.ram import (
     read_bank7e_wram,
 )
 from super_metroid.routes.controller_common import select_weapon
-from super_metroid.routes.kpdr.room_ids import ROOM_BOMB_TORIZO, ROOM_FLYWAY
+from super_metroid.routes.rooms.room_ids import ROOM_BOMB_TORIZO, ROOM_FLYWAY
 from super_metroid.routes.runtime import ControllerSession, hold
 
 # Idle statue spritemap (no combat AI) observed on incomplete entry states.
@@ -264,8 +264,7 @@ def play_flyway_to_bomb_torizo(session: ControllerSession) -> None:
     raise TimeoutError(f"Flyway hatch did not lead to Bomb Torizo: {session.state}")
 
 
-def _u16(ram: Any, addr: int) -> int:
-    return int(ram[addr]) | (int(ram[addr + 1]) << 8)
+from super_metroid.ram import ram_u16 as _u16
 
 
 def _active_samus_missiles(ram: Any) -> int:

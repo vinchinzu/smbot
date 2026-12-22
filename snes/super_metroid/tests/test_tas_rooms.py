@@ -7,7 +7,7 @@ import importlib
 import pytest
 
 from super_metroid.paths import TAS_SLICE_DIR
-from super_metroid.routes.kpdr import tas_rooms
+from super_metroid.routes.rooms import tas_rooms
 from super_metroid.routes.skills import tas_follow as tf
 
 LEGS = [

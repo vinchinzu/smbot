@@ -43,12 +43,13 @@ dev/*                                     door-warp topology (developmentOnly)
 Hop ≠ fight. Ticket names (`k4` / `k5` / `k6`) stay in comments and
 residuals. Area packages: `ceres/`, `gauntlet/`, `crateria/`, `brinstar/`,
 `ice/`, `norfair/`, `kraid/`, `red_tower/`, `spazer/`, `wave/`,
-`wrecked_ship/`. Soft max ~2000 LOC: merge into the owner instead of a
-new sibling. Frame-identical moves.
+`wrecked_ship/`. Organize by cohesion and single ownership rather than a
+line-count cap (`CODING_STANDARDS.md`): merge into the owner instead of
+minting a fake sibling. Frame-identical moves.
 
 | New code | Put it here | Not here |
 |----------|-------------|----------|
-| Movement hop | existing `routes/kpdr/<area>/` owner (merge if under 2k) | `combat/`, a `k5/`/`k6/` ticket folder, a barrel re-export |
+| Movement hop | existing `routes/kpdr/<area>/` owner (keep cohesive; split only on a real seam) | `combat/`, a `k5/`/`k6/` ticket folder, a barrel re-export |
 | Boss fight policy | `combat/<boss>.py` (`BossStrategy` / named `play_*_fight`) | `routes/kpdr/` (hop is a thin `require_room` → combat adapter) |
 | Reusable movement | `routes/skills/` | copy-paste pose sets / walljump loops into a hop |
 | Overlay (room enemies) | `combat/enemies/` | a per-room enemy module |

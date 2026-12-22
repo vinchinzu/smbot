@@ -152,6 +152,72 @@ def test_slopes_doors_crumble_and_spikes() -> None:
     assert spike_path is not None and any(x == 4 for x, _y in spike_path)
 
 
+def test_crumble_blocks_are_downward_only() -> None:
+    clip, bts = _open_box(8, 8)
+    # Horizontal solid floor at y=4 with a single crumble block (0xB) + vertical extension (0xD) at x=3.
+    clip[4, 1:7] = 0x8
+    clip[4, 3] = 0xB
+    bts[4, 3] = 0x02
+    clip[5, 3] = 0xD
+    bts[5, 3] = 0xFF
+    clip[5, 1:3] = 0x8
+    clip[5, 4:7] = 0x8
+
+    # Downward from top chamber (3, 2) to bottom chamber (3, 6) succeeds through crumble.
+    down = grid_path_inventory(clip, (3, 2), (3, 6), bts=bts, caps=InventoryCaps(space_jump=True))
+    assert down is not None and (3, 4) in down and (3, 5) in down
+
+    # Upward from bottom chamber (3, 6) to top chamber (3, 2) is blocked!
+    assert grid_path_inventory(clip, (3, 6), (3, 2), bts=bts, caps=InventoryCaps(space_jump=True)) is None
+
+    # Distance field agrees: (3, 6) cannot reach (3, 2), while (3, 2) can reach (3, 6).
+    dist_top, _tr, _req = compute_distance_field(clip, (3, 2), bts=bts, caps=InventoryCaps(space_jump=True))
+    dist_bot, _tr2, _req2 = compute_distance_field(clip, (3, 6), bts=bts, caps=InventoryCaps(space_jump=True))
+    assert np.isinf(dist_top[6, 3])
+    assert np.isfinite(dist_bot[2, 3])
+
+    # Horizontal entry sideways into a crumble wall is also blocked.
+    clip_wall, bts_wall = _open_box(8, 6)
+    clip_wall[1:5, 4] = 0x8
+    clip_wall[3, 4] = 0xB
+    assert grid_path_inventory(clip_wall, (2, 3), (6, 3), bts=bts_wall, caps=InventoryCaps(space_jump=True)) is None
+
+
+def test_under_crumble_pillar_above_quicksand_flags_needs_morph() -> None:
+    clip = np.zeros((16, 60), dtype=np.uint8)
+    bts = np.zeros((16, 60), dtype=np.uint8)
+    clip[0:8, :] = 0x8
+    clip[12:16, :] = 0x3
+    bts[12:16, :] = 0x81
+    for x in (50, 51, 56, 57):
+        clip[8:11, x] = 0xB
+        bts[8:11, x] = 0x0F
+    caps = InventoryCaps(morph=True, gravity=True, space_jump=True)
+    legs = build_guide_legs(clip, (46 * 16 + 8, 9 * 16 + 8), (59 * 16 + 8, 9 * 16 + 8), bts=bts, caps=caps)
+    assert legs
+    assert legs[0].needs_morph is True
+    assert any(y == 11 * 16 + 8 for (_x, y) in legs[0].guide)
+
+
+def test_morph_chimney_up_flags_bomb_or_power_bomb() -> None:
+    clip, bts = _open_box(10, 8)
+    # Build a Botwoon-ETank-style 1-tile morph maze with a 1-tile vertical chimney at x=6, y=3..5.
+    clip[2:7, 1:9] = 0x8
+    clip[5, 2:8] = 0x0  # lower morph tunnel
+    clip[3:5, 6] = 0x0  # 1-tile vertical chimney up
+    clip[3, 2:7] = 0x0  # upper morph tunnel
+    pb_legs = build_guide_legs(
+        clip, (7 * 16 + 8, 5 * 16 + 8), (2 * 16 + 8, 3 * 16 + 8),
+        bts=bts, caps=InventoryCaps(morph=True, bombs=False, power_bombs=True, space_jump=True),
+    )
+    assert pb_legs and any(leg.needs_morph and leg.needs_power_bomb and not leg.needs_bomb for leg in pb_legs)
+    bomb_legs = build_guide_legs(
+        clip, (7 * 16 + 8, 5 * 16 + 8), (2 * 16 + 8, 3 * 16 + 8),
+        bts=bts, caps=InventoryCaps(morph=True, bombs=True, power_bombs=True, space_jump=True),
+    )
+    assert bomb_legs and any(leg.needs_morph and leg.needs_bomb and not leg.needs_power_bomb for leg in bomb_legs)
+
+
 def test_extensions_5_and_d_inherit_anchor_traversability() -> None:
     clip, bts = _open_box(10, 7)
     # Vertical wall at x=5, rows 1..5
@@ -198,6 +264,7 @@ def test_extensions_5_and_d_inherit_anchor_traversability() -> None:
     [
         (0xC, 0x08, InventoryCaps(power_bombs=True), InventoryCaps(bombs=True, supers=True)),
         (0xC, 0x0A, InventoryCaps(supers=True), InventoryCaps(missiles=True, power_bombs=True)),
+        (0xC, 0x10, InventoryCaps(supers=True), InventoryCaps(missiles=True, power_bombs=True)),
         (0xC, 0x0C, InventoryCaps(speed_booster=True), InventoryCaps(screw_attack=True)),
         (0xC, 0x0E, InventoryCaps(screw_attack=True), InventoryCaps()),
         (0xC, 0x0F, InventoryCaps(speed_booster=True), InventoryCaps()),

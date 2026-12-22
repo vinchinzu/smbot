@@ -352,7 +352,7 @@ def test_clean_botwoon_step_action_reactive_states() -> None:
 
 
 def test_botwoon_clean_guards_and_boss_bit() -> None:
-    from super_metroid.routes.kpdr.maridia.entry import play_botwoon_clean_room
+    from super_metroid.routes.rooms.maridia.entry import play_botwoon_clean_room
 
     bits = (0, 0, 0, 0, BOTWOON_BOSS_BIT, 0, 0, 0)
     assert botwoon_boss_bit_set(_Session(_state(boss_bits=bits)))

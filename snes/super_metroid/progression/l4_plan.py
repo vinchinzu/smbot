@@ -17,7 +17,7 @@ from retro_harness.adventure.planner import (
 )
 from retro_harness.adventure.graph import normalize_capability
 from super_metroid.progression.stages.morph import MORPH_GRAPH
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.room_ids import (
     ROOM_CERES_ELEVATOR,
     ROOM_LANDING_SITE,
     ROOM_MORPH,

@@ -453,27 +453,38 @@ _wait_ordinary_room = wait_ordinary_room
 _STATE_HANDLER, _HANDLER_NORMAL = 0x0A42, 0xE695
 
 
-def wait_item_box(session: ControllerSession, *, label: str) -> int:
+def wait_item_box(
+    session: ControllerSession,
+    *,
+    label: str,
+    buttons: Sequence[str] = ("A",),
+    suit_buttons: Sequence[str] = (),
+) -> int:
     """Close a suit's message box as soon as the game allows and wait out the suit.
 
-    Both waits are forced: the box ignores buttons while the jingle plays, then
-    the suit sequence holds Samus. Tapping A finds the first accepted frame.
+    Both waits are forced: the box runs an unconditional 360f loop ($85:8490)
+    then checks raw JOY1 ($4218/$4219), so holding any button closes on the
+    exact first accepted frame without missing odd frames. Passing
+    ``suit_buttons`` (e.g. ``("LEFT", "B")``) starts Samus facing the exit
+    direction on the first frame after the 165f suit animation ends.
     Call on the frame the item is collected; returns the frame the box closed.
     """
     def normal() -> bool:
         return read_wram_u16(session.env, _STATE_HANDLER) == _HANDLER_NORMAL
 
-    for frame in range(720):
+    box_btns = tuple(buttons) or ("A",)
+    for _ in range(720):
         if not normal():
             break
-        hold(session, 1, *(("A",) if frame % 2 == 0 else ()), reason=f"{label}_box")
+        hold(session, 1, *box_btns, reason=f"{label}_box")
     else:
         raise TimeoutError(f"{label}: message box never closed: {session.state}")
     closed = session.frame
+    suit_btns = tuple(suit_buttons)
     for _ in range(360):
         if normal():
             return closed
-        hold(session, 1, reason=f"{label}_suit")
+        hold(session, 1, *suit_btns, reason=f"{label}_suit")
     raise TimeoutError(f"{label}: suit sequence never ended: {session.state}")
 
 
@@ -949,7 +960,112 @@ def place_power_bomb(session: ControllerSession, *, label: str, cancel_beam: boo
     return session.state
 
 
+# Pause Equipment screen beam column (category $0755 == 1): fixed row index -> beam bit.
+BEAM_MENU_ROWS: tuple[tuple[int, int], ...] = (
+    (0, 0x1000),  # Charge
+    (1, 0x0002),  # Ice
+    (2, 0x0001),  # Wave
+    (3, 0x0004),  # Spazer
+    (4, 0x0008),  # Plasma
+)
+
+
+def set_pause_beams(
+    env: Any,
+    step_fn: Callable[..., Any],
+    desired: int,
+    *,
+    exact: bool = False,
+    extra_wait: int = 0,
+) -> None:
+    """Open Pause -> Equipment screen, set beam bits per ``desired``, and unpause to gs=8.
+
+    When ``exact=False`` (default), only enables missing bits from ``desired``.
+    When ``exact=True``, toggles every collected beam to match ``desired`` exactly.
+    Optional ``extra_wait`` idles on the pause screen before unpausing (for RNG/fade alignment).
+    """
+    collected = read_wram_u16(env, 0x09A8)
+    step_fn("START")
+    for _ in range(90):
+        if read_wram_u16(env, 0x0998) == 15:
+            break
+        step_fn("R")
+    for _ in range(80):
+        if read_wram_u16(env, 0x0727) == 1:
+            break
+        step_fn("R")
+    for _ in range(40):
+        col = read_wram_u16(env, 0x0755) & 0xFF
+        if col == 1:
+            break
+        step_fn("RIGHT" if col < 1 else "LEFT")
+        step_fn()
+    prev_btn: str | None = None
+    for row_idx, bit in BEAM_MENU_ROWS:
+        want_on = bool(desired & bit)
+        is_on = bool(read_wram_u16(env, 0x09A6) & bit)
+        skip = (not want_on or is_on) if not exact else (not (collected & bit) or is_on == want_on)
+        if skip:
+            continue
+        for _ in range(40):
+            row = read_wram_u16(env, 0x0756) & 0xFF
+            if row == row_idx:
+                break
+            btn = "DOWN" if row < row_idx else "UP"
+            if prev_btn == btn:
+                step_fn()
+            step_fn(btn)
+            prev_btn = btn
+        for _ in range(20):
+            if bool(read_wram_u16(env, 0x09A6) & bit) == want_on:
+                break
+            if prev_btn == "A":
+                step_fn()
+            step_fn("A")
+            prev_btn = "A"
+    for _ in range(max(0, extra_wait)):
+        step_fn()
+    for _ in range(30):
+        if read_wram_u16(env, 0x0998) != 15:
+            break
+        step_fn("START")
+    for _ in range(120):
+        if read_wram_u16(env, 0x0998) == 8:
+            break
+        step_fn()
+
+
+def equip_beams_via_pause(
+    session: ControllerSession,
+    desired: int,
+    *,
+    exact: bool = False,
+    extra_wait: int = 0,
+    label: str = "pause_beams",
+) -> int:
+    """Cleanly configure equipped beams via Pause Equipment screen; returns elapsed frames (0 if no-op)."""
+    env = session.env
+    collected = read_wram_u16(env, 0x09A8)
+    equipped = read_wram_u16(env, 0x09A6)
+    target = collected & desired
+    if exact:
+        if equipped == target:
+            return 0
+    elif (equipped & target) == target:
+        return 0
+    f0 = session.frame
+    set_pause_beams(
+        env,
+        lambda *b: hold(session, 1, *b, reason=label),
+        target,
+        exact=exact,
+        extra_wait=extra_wait,
+    )
+    return session.frame - f0
+
+
 __all__ = [
+    "BEAM_MENU_ROWS",
     "CROUCH_POSES",
     "DEFAULT_MORPH_POLICY",
     "ITEM_SCREW_ATTACK",
@@ -972,6 +1088,7 @@ __all__ = [
     "consecutive_walljumps",
     "ensure_beam_ready",
     "ensure_morph",
+    "equip_beams_via_pause",
     "fast_select_weapon",
     "fly_gates",
     "hold",
@@ -986,6 +1103,7 @@ __all__ = [
     "require_room",
     "require_state",
     "run_corridor_to_door",
+    "set_pause_beams",
     "settle_hold",
     "select_weapon",
     "short_hop",

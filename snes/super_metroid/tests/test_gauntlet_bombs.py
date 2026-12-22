@@ -11,8 +11,8 @@ from retro_harness.controls import pressed_snes_buttons
 from super_metroid.hop_glance import grade_final
 from super_metroid.ram import FACING_LEFT, GameplayPhase, parse_state
 from super_metroid.routes.controller_common import POSE_WALL_LATCH
-from super_metroid.routes.kpdr.gauntlet import play_parlor_to_gauntlet
-from super_metroid.routes.kpdr.gauntlet.geometry import (
+from super_metroid.routes.rooms.gauntlet import play_parlor_to_gauntlet
+from super_metroid.routes.rooms.gauntlet.geometry import (
     IBJ_CENTER_X,
     IBJ_FIRST_WAIT,
     IBJ_WAIT2,
@@ -29,13 +29,13 @@ from super_metroid.routes.kpdr.gauntlet.geometry import (
     in_parlor_shaft,
     is_wall_latch,
 )
-from super_metroid.routes.kpdr.gauntlet.landing_to_gauntlet import (
+from super_metroid.routes.rooms.gauntlet.landing_to_gauntlet import (
     drift_to_bomb_wall,
     ibj_cycle,
     ibj_first_bomb,
 )
-from super_metroid.routes.kpdr.gauntlet.parlor_to_landing import play_parlor_to_landing
-from super_metroid.routes.kpdr.room_ids import (
+from super_metroid.routes.rooms.gauntlet.parlor_to_landing import play_parlor_to_landing
+from super_metroid.routes.rooms.room_ids import (
     ROOM_GAUNTLET_ENTRANCE,
     ROOM_GAUNTLET_ETANK,
     ROOM_LANDING_SITE,

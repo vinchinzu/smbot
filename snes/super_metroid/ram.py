@@ -182,8 +182,12 @@ def _u8(ram: np.ndarray, address: int) -> int:
     return int(ram[address])
 
 
-def _u16(ram: np.ndarray, address: int) -> int:
+def ram_u16(ram: Any, address: int) -> int:
+    """Read an unsigned 16-bit little-endian integer from a WRAM buffer."""
     return int(ram[address]) | (int(ram[address + 1]) << 8)
+
+
+_u16 = ram_u16
 
 
 def _i16(ram: np.ndarray, address: int) -> int:

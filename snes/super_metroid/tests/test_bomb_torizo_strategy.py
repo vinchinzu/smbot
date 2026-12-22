@@ -249,7 +249,7 @@ def test_play_bomb_torizo_room_beats_baseline_with_full_exit_missiles() -> None:
     from super_metroid.dev.common import make_dev_env
     from super_metroid.paths import SCRATCH_STATE_DIR
     from super_metroid.ram import BOMBS_MASK, parse_env_state
-    from super_metroid.routes.kpdr.room_ids import ROOM_FLYWAY
+    from super_metroid.routes.rooms.room_ids import ROOM_FLYWAY
     from super_metroid.routes.skills.race import RolloutSession
 
     source = SCRATCH_STATE_DIR / "prkd_v4_rows" / "v4_row_027_entry.state"
