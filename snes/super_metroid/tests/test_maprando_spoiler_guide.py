@@ -232,8 +232,8 @@ def _simulate_spoiler_to_credits(
     }
 
 
-@pytest.mark.parametrize("seed_idx", [1, 2, 3, 4, 5])
-def test_spoiler_guide_clears_all_five_seeds_to_credits(
+@pytest.mark.parametrize("seed_idx", list(range(1, 11)))
+def test_spoiler_guide_clears_all_seeds_to_credits(
     seed_idx: int,
     logic: RoomLogicIndex,
 ) -> None:
@@ -505,7 +505,18 @@ def test_yellow_door_debits_pb_in_forward_dijkstra() -> None:
     )
     world = BlindWorldGraph(logic)
     guide.seed_world(world)
-    inv_1pb = InventorySnapshot(
+    inv_1pb_cap1 = InventorySnapshot(
+        items=frozenset({"Morph", "Bombs", "SpaceJump", "Varia", "Gravity", "PowerBomb"}),
+        flags=frozenset(),
+        energy=199,
+        max_energy=199,
+        power_bombs=1,
+        max_power_bombs=1,
+    )
+    # Only 1 PB capacity (Ship refill cannot grant 2) -> cannot cross two unopened yellow doors.
+    assert guide.choose_next_goal(world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv_1pb_cap1, require_safe_return=False) is None
+
+    inv_1pb_refill = InventorySnapshot(
         items=frozenset({"Morph", "Bombs", "SpaceJump", "Varia", "Gravity", "PowerBomb"}),
         flags=frozenset(),
         energy=199,
@@ -513,8 +524,11 @@ def test_yellow_door_debits_pb_in_forward_dijkstra() -> None:
         power_bombs=1,
         max_power_bombs=5,
     )
-    # Only 1 PB available -> cannot cross two unopened yellow doors in one trip.
-    assert guide.choose_next_goal(world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv_1pb, require_safe_return=False) is None
+    # G4 refill-then-cross: 1/5 PB at Ship plans Ship refill first, then crosses both yellow doors.
+    plan_refill = guide.choose_next_goal(world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv_1pb_refill, require_safe_return=False)
+    assert plan_refill is not None
+    assert plan_refill.target_room == r_item
+    assert plan_refill.steps[0].kind == "intra_refill"
 
     inv_2pb = InventorySnapshot(
         items=frozenset({"Morph", "Bombs", "SpaceJump", "Varia", "Gravity", "PowerBomb"}),
@@ -528,5 +542,259 @@ def test_yellow_door_debits_pb_in_forward_dijkstra() -> None:
     assert plan is not None
     assert plan.target_room == r_item
     assert plan.target_node == 4
+    assert plan.steps[0].kind != "intra_refill"
+
+
+def test_pb_farm_goal_credits_post_farm_return_safety() -> None:
+    """With 0 PB behind a yellow return door, Viola Farm (0xAB07:n3) is chosen directly, not chained to another farm."""
+    logic = RoomLogicIndex.load_default()
+    r_shaft = 0xAB07  # Post Crocomire Shaft (n3 = Viola Farm, 99.6% PB drop)
+    r_boa = 0xD7E4    # Botwoon Energy Tank Room (n4 = Zoa Farm)
+    door_links = {
+        (ROOM_LANDING_SITE, 2): (r_shaft, 2),
+        (r_shaft, 2): (ROOM_LANDING_SITE, 2),
+        (r_shaft, 1): (r_boa, 1),
+        (r_boa, 1): (r_shaft, 1),
+    }
+    guide = SpoilerGuide(
+        logic,
+        door_links=door_links,
+        one_way_links=frozenset(),
+        door_locks={(r_shaft, 2): "yellow"},
+        item_locations={},
+        item_spheres={},
+        objectives=("f_DefeatedKraid",),
+        escape_rooms=(),
+        refills={(ROOM_LANDING_SITE, SHIP_NODE_ID): "ship"},
+    )
+    world = BlindWorldGraph(logic)
+    guide.seed_world(world)
+    inv_0pb = InventorySnapshot(
+        items=frozenset({"Morph", "Gravity", "HiJump", "SpaceJump", "Varia", "PowerBomb", "Super", "Missile"}),
+        flags=frozenset(),
+        energy=250,
+        max_energy=299,
+        missiles=30,
+        max_missiles=35,
+        supers=2,
+        max_supers=5,
+        power_bombs=0,
+        max_power_bombs=5,
+    )
+    plan = guide.choose_next_goal(world, r_shaft, 2, inv_0pb, need_ammo_refill=True, require_safe_return=True)
+    assert plan is not None
+    assert plan.goal_kind == "farm"
+    assert plan.target_room == r_shaft
+    assert plan.target_node == 3
+    assert plan.can_return is True
+    assert plan.steps[-1].kind == "farm"
+    assert plan.steps[-1].node_sub_type == "PowerBomb"
+
+
+def test_farm_spot_overhead_penalizes_tanky_lethal_and_low_odds_farms() -> None:
+    """High-HP/lethal/Skree/4%-PB farm spots must be priced well above safe fast farms (Viola)."""
+    from super_metroid.maprando.logic import FarmSpot
+
+    logic = RoomLogicIndex.load_default()
+    guide = SpoilerGuide(
+        logic,
+        door_links={},
+        one_way_links=frozenset(),
+        door_locks={},
+        item_locations={},
+        item_spheres={},
+        objectives=("f_DefeatedKraid",),
+        escape_rooms=(),
+        refills={},
+    )
+    inv_low_power = InventorySnapshot(
+        items=frozenset({"Morph", "Bombs", "Varia", "PowerBomb"}),
+        energy=28,
+        max_energy=99,
+        power_bombs=0,
+        max_power_bombs=5,
+    )
+    inv_plasma = InventorySnapshot(
+        items=frozenset({"Morph", "Bombs", "Varia", "Plasma", "PowerBomb"}),
+        energy=299,
+        max_energy=299,
+        power_bombs=0,
+        max_power_bombs=5,
+    )
+    viola = FarmSpot(0xAB07, 3, 3, "Viola Farm", "PowerBomb", (("Viola", 4),), 1.016, 0)
+    sciser = FarmSpot(0xD21C, 1, 1, "Sciser Farm", "PowerBomb", (("Sciser", 3),), 1.812, 0)
+    geruta = FarmSpot(0xAC83, 1, 1, "Geruta Farm", "Energy", (("Geruta", 1),), 5.882, 320)
+    zoa_pb = FarmSpot(0xD5EC, 1, 1, "Zoa Farm", "PowerBomb", (("Zoa", 3),), 0.118, 0)
+    skree = FarmSpot(0xA3DD, 2, 2, "Skree Farm", "Missile", (("Skree", 2),), 1.333, 0)
+
+    c_viola = guide._farm_spot_overhead(viola, 2.0, "PowerBomb", inv=inv_low_power)
+    c_sciser_pb = guide._farm_spot_overhead(sciser, 2.0, "PowerBomb", inv=inv_low_power)
+    c_sciser_plasma = guide._farm_spot_overhead(sciser, 2.0, "PowerBomb", inv=inv_plasma)
+    c_geruta = guide._farm_spot_overhead(geruta, 4.0, "Energy", inv=inv_low_power)
+    c_zoa_pb = guide._farm_spot_overhead(zoa_pb, 2.0, "PowerBomb", inv=inv_low_power)
+    c_skree = guide._farm_spot_overhead(skree, 4.0, "Missile", inv=inv_low_power)
+
+    # Viola (30 HP, 15 contact, 101% PB) has zero penalty; Sciser (200 HP, 120 lethal contact) is penalized heavily.
+    assert c_viola == pytest.approx(2.0)
+    assert c_sciser_pb > c_viola + 30.0
+    # With Plasma + 299 HP, Sciser is no longer tanky or lethal.
+    assert c_sciser_plasma < c_sciser_pb - 25.0
+    # Lethal Geruta (60 dmg at 28 E), 4% Zoa PB, and self-destructing Skree all carry steep penalties.
+    assert c_geruta > 28.0
+    assert c_zoa_pb > 20.0
+    assert c_skree > 14.0
+
+
+def test_boss_ammo_only_refill_does_not_detour_to_energy_recharge(logic: RoomLogicIndex) -> None:
+    """When a reachable boss only needs ammo (not HP), 494/499 HP must go to Ship, not an Energy Recharge."""
+    r_hub = 0x9D19     # Big Pink (doors n1, n2, n9)
+    r_erefill = 0xB026 # Nutella Refill (energy-only refill n3, door n1)
+    r_kraid = 0xA59F   # Kraid's Room (door n1)
+    r_mid = 0x9879     # Flyway (adds 1 extra hop to Ship so Energy Recharge is strictly closer!)
+    door_links = {
+        (r_hub, 1): (r_erefill, 1),
+        (r_erefill, 1): (r_hub, 1),
+        (r_hub, 2): (r_mid, 1),
+        (r_mid, 1): (r_hub, 2),
+        (r_mid, 2): (ROOM_LANDING_SITE, 2),
+        (ROOM_LANDING_SITE, 2): (r_mid, 2),
+        (r_hub, 9): (r_kraid, 1),
+        (r_kraid, 1): (r_hub, 9),
+    }
+    guide = SpoilerGuide(
+        logic,
+        door_links=door_links,
+        one_way_links=frozenset(),
+        door_locks={},
+        item_locations={(r_hub, 10): "Nothing", (r_hub, 11): "Nothing", (r_hub, 12): "Nothing"},
+        item_spheres={},
+        objectives=("f_DefeatedKraid",),
+        escape_rooms=(),
+        refills={(ROOM_LANDING_SITE, SHIP_NODE_ID): "ship", (r_erefill, 3): "energy"},
+    )
+    world = BlindWorldGraph(logic)
+    guide.seed_world(world)
+    # 494/499 HP (plenty for Kraid!), 0/10 Missiles, 2/5 Supers (needs ammo only; no Charge).
+    inv = InventorySnapshot(
+        items=frozenset({"Morph", "Bombs", "SpaceJump", "Gravity", "Varia", "Missile", "Super"}),
+        flags=frozenset(),
+        energy=494,
+        max_energy=499,
+        missiles=0,
+        max_missiles=10,
+        supers=2,
+        max_supers=5,
+    )
+    assert guide._boss_refill_needs(r_kraid, inv) == (False, True)
+    plan = guide.choose_next_goal(world, r_hub, 2, inv, need_ammo_refill=True)
+    assert plan is not None
+    assert plan.goal_kind == "utility"
+    assert plan.target_room == ROOM_LANDING_SITE
+    assert plan.target_node == SHIP_NODE_ID
+
+
+def test_in_search_energy_and_pb_farm_escapes_high_damage_pb_bottleneck(
+    logic: RoomLogicIndex,
+) -> None:
+    """Low HP + 0 PB behind Red Kihunter Shaft (150 dmg, 3 PB) plans farm Energy+PB to reach Ship/item."""
+    r_farm = 0xA7B3  # Cathedral Entrance (n2 = Sova & Dessgeega Energy + PB farm)
+    r_rks = 0xB585   # Red Kihunter Shaft (n2 -> n4 requires 3 PB + 150 dmg)
+    r_dest = 0x9E9F  # Morph Ball Room (item n4)
+    door_links = {
+        (r_farm, 2): (r_rks, 2),
+        (r_rks, 2): (r_farm, 2),
+        (r_rks, 4): (ROOM_LANDING_SITE, 2),
+        (ROOM_LANDING_SITE, 2): (r_rks, 4),
+        (ROOM_LANDING_SITE, 4): (r_dest, 3),
+        (r_dest, 3): (ROOM_LANDING_SITE, 4),
+    }
+    guide = SpoilerGuide(
+        logic,
+        door_links=door_links,
+        one_way_links=frozenset(),
+        door_locks={},
+        item_locations={(r_dest, 4): "Bombs", (r_dest, 5): "Nothing"},
+        item_spheres={(r_dest, 4): 1},
+        objectives=("f_DefeatedKraid",),
+        escape_rooms=(),
+        refills={(ROOM_LANDING_SITE, SHIP_NODE_ID): "ship"},
+    )
+    world = BlindWorldGraph(logic)
+    guide.seed_world(world)
+    # 113/299 HP (<150 dmg) and 0/5 PB (<3 PB), no Bombs -> must farm Energy + PB at 0xA7B3:n2 first!
+    inv = InventorySnapshot(
+        items=frozenset({"Morph", "SpaceJump", "Gravity", "Varia", "Charge", "Spazer", "PowerBomb", "Missile", "Super"}),
+        flags=frozenset(),
+        energy=113,
+        max_energy=299,
+        missiles=7,
+        max_missiles=10,
+        supers=4,
+        max_supers=10,
+        power_bombs=0,
+        max_power_bombs=5,
+    )
+    plan = guide.choose_next_goal(world, r_farm, 2, inv, need_ammo_refill=True, require_safe_return=True)
+    assert plan is not None
+    assert plan.can_return is True
+    assert any(st.room_id == r_farm and st.kind == "farm" for st in plan.steps)
+    assert plan.target_room in (r_dest, ROOM_LANDING_SITE)
+
+
+def test_shinespark_route_requires_main_energy_not_reserve(logic: RoomLogicIndex) -> None:
+    """Aqueduct n2->n7 shinespark (40 dmg) cannot run at 45 main HP even with 100 reserve HP."""
+    r_aq = 0xD5A7  # Aqueduct (n2 -> n7 Shinespark, frames=40)
+    door_links = {
+        (ROOM_LANDING_SITE, 2): (r_aq, 2),
+        (r_aq, 2): (ROOM_LANDING_SITE, 2),
+    }
+    guide = SpoilerGuide(
+        logic,
+        door_links=door_links,
+        one_way_links=frozenset(),
+        door_locks={},
+        item_locations={(r_aq, 7): "Wave", (r_aq, 8): "Nothing"},
+        item_spheres={(r_aq, 7): 1},
+        objectives=("f_DefeatedKraid",),
+        escape_rooms=(),
+        refills={(ROOM_LANDING_SITE, SHIP_NODE_ID): "ship"},
+    )
+    world = BlindWorldGraph(logic)
+    guide.seed_world(world)
+
+    # 45 main HP + 100 reserve HP: cannot directly shinespark n2->n7; must refill at Ship first!
+    inv_low_main = InventorySnapshot(
+        items=frozenset({"Morph", "Bombs", "Gravity", "Varia", "SpeedBooster", "SpaceJump"}),
+        flags=frozenset(),
+        energy=45,
+        max_energy=99,
+        reserve_energy=100,
+    )
+    plan_low = guide.choose_next_goal(world, r_aq, 2, inv_low_main)
+    assert plan_low is not None
+    assert not (
+        plan_low.steps[0].room_id == r_aq
+        and plan_low.steps[0].from_node == 2
+        and plan_low.steps[0].to_node == 7
+    )
+    assert any(st.kind == "intra_refill" and st.room_id == ROOM_LANDING_SITE for st in plan_low.steps)
+
+    # 75 main HP (0 reserve): directly shinesparks n2->n7 without leaving Aqueduct!
+    inv_ok_main = InventorySnapshot(
+        items=frozenset({"Morph", "Bombs", "Gravity", "Varia", "SpeedBooster", "SpaceJump"}),
+        flags=frozenset(),
+        energy=75,
+        max_energy=99,
+        reserve_energy=0,
+    )
+    plan_ok = guide.choose_next_goal(world, r_aq, 2, inv_ok_main)
+    assert plan_ok is not None
+    assert plan_ok.target_room == r_aq
+    assert plan_ok.target_node == 7
+    assert plan_ok.steps[0].room_id == r_aq
+    assert plan_ok.steps[0].to_node == 7
+
+
+
 
 

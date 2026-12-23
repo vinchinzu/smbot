@@ -84,6 +84,8 @@ env $H $B chain prkd_v13_rows 127 130 --reuse-from prkd_v8_rows --reuse-from prk
 # From a matching entry, replay a solved span. With --write, verify the whole span before storing.
 env $H $B chain prkd_v13_rows 116 126 --replay-from prkd_echo_v2_rows
 env $H $B chain prkd_v13_rows 131 202 --write     # continue from the last verified exit
+# Re-chain and take frames off every row from its real entry. Fork first; resumes per row. Uses 28 workers.
+env $H $B squeeze prkd_v16_sq_rows 65 202 --reuse-from prkd_v15_pass3_rows
 env $H $B diff prkd_v13_rows prkd_v12_pass3_rows       # frames + exit E/M/S/PB + !GATE warnings per row
 env $H $B zeni prkd_v12_pass3_rows --top 25            # rank vs WR + 14-VOD Zeni spread, stock & VOD clips
 env $H $B check prkd_v13_rows --rows 115-202      # each row replays to the next entry
@@ -93,6 +95,14 @@ env $H uv run python -m super_metroid.splice chain --replay --stem STEM  # re-pr
 env $H $B assemble prkd_v13_rows prkd_v13_pass1 --against prkd_v12_pass3_rows  # tape + power-on proof
 Xvfb :97 & DISPLAY=:97 uv run python snes/super_metroid/scripts/tools/audit_master_tape.py \
   --stem speed_benchmarks/prkd_v13/prkd_v13_pass1_clean           # independent audit
+
+# Map Rando: practise any room, bank what clears, reuse it on any seed (docs/tasks/MAPRANDO_STREAM_PLAN.md)
+G="uv run python -m super_metroid.maprando.gym"
+env $H $G sweep --tier bank --jobs 18 --out A.jsonl    # regression sweep, ~3 min; tiers: controller, bank, search
+env $H $G report B.jsonl --baseline A.jsonl            # worst rooms, fixed and broken edges
+env $H $G sweep --tier search --failed-in A.jsonl      # pre-solve failures into the bank (hours)
+env $H $G transfer TAPE.npz ...                        # share of real slow steps the bank clears
+env $H uv run python -m super_metroid.maprando --rom R --spoiler S --record T --bank --step-seconds 120
 
 # One room from a save state, headed, for looking at a slow row
 uv run python snes/super_metroid/scripts/probe/kpdr.py pure <hop> --source <pin> --headed
@@ -158,6 +168,9 @@ to anything headless.
 
 ## Traps
 
+- The room gym writes RAM (`$078D`, items, door and boss bits), so its states are never a
+  tape. The fast core has no `assign`; only `RoomGym` adds one. Keep it that way.
+- Copy the live solution bank with sqlite's `backup()`, not `cp`: recent rows sit in the WAL.
 - A tape slice ends on the frame the room id changes. Hold the last press
   through the door or the replay stops one frame short.
 - Door settle: wait for game state 8. State 11 can last 50-100+ frames.

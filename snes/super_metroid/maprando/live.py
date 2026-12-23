@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+import gc
 import math
 import time
 from typing import Any, Protocol, runtime_checkable
@@ -150,11 +151,34 @@ class _LiveGuardEmulator:
         return getattr(self._em, name)
 
 
+def _stall_bucket(ms: float) -> str:
+    if ms <= 8.0:
+        return "le_8ms"
+    if ms <= REALTIME_FRAME_MS:
+        return "8_to_16_67ms"
+    if ms <= 50.0:
+        return "16_67_to_50ms"
+    if ms <= 200.0:
+        return "50_to_200ms"
+    return "gt_200ms"
+
+
+def _empty_stall_histogram() -> dict[str, int]:
+    return {
+        "le_8ms": 0,
+        "8_to_16_67ms": 0,
+        "16_67_to_50ms": 0,
+        "50_to_200ms": 0,
+        "gt_200ms": 0,
+    }
+
+
 class LiveGuardEnv:
     """Strict live-mode emulator wrapper forbidding state restores and RAM writes.
 
-    Counts committed ``step()`` calls and tracks per-frame wall-clock latency
-    (``max_frame_stall_ms`` and ``dropped_realtime_frames`` where frame wall > 16.67 ms).
+    Counts committed ``step()`` calls, tracks per-frame wall-clock latency
+    (``max_frame_stall_ms``, ``dropped_realtime_frames``, ``stall_histogram``),
+    and optionally paces frames to true 60 Hz (``pace_realtime=True``).
     """
 
     def __init__(
@@ -162,18 +186,25 @@ class LiveGuardEnv:
         env: Any,
         *,
         clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], None] | None = None,
+        pace_realtime: bool = False,
         realtime_frame_ms: float = REALTIME_FRAME_MS,
     ) -> None:
         if isinstance(env, LiveGuardEnv):
             env = env._env
         self._env = env
         self._clock: Callable[[], float] = clock if clock is not None else time.perf_counter
+        self._sleep: Callable[[float], None] = sleep if sleep is not None else time.sleep
+        self.pace_realtime: bool = bool(pace_realtime)
         self.realtime_frame_ms: float = float(realtime_frame_ms)
         self.committed_frames: int = 0
         self.state_restores_blocked: int = 0
         self.max_frame_stall_ms: float = 0.0
         self.dropped_realtime_frames: int = 0
         self.last_frame_ms: float = 0.0
+        self.stall_histogram: dict[str, int] = _empty_stall_histogram()
+        self.stall_overruns: list[dict[str, Any]] = []
+        self.paced_sleep_s: float = 0.0
         self._last_frame_ts: float | None = None
         self._step_max_frame_stall_ms: float = 0.0
         self._step_dropped_realtime_frames: int = 0
@@ -183,6 +214,21 @@ class LiveGuardEnv:
         self.suspended_wall_s: float = 0.0
         self._em_proxy = _LiveGuardEmulator(env.em, self) if hasattr(env, "em") else None
         self._data_proxy = _LiveGuardData(env.data, self) if hasattr(env, "data") else None
+        self.gc_frozen_objects: int = 0
+        self._post_setup_heap_frozen: bool = False
+        if self.pace_realtime:
+            self.freeze_heap()
+
+    def freeze_heap(self) -> int:
+        """Move setup-time objects (logic index, ROM data) out of cyclic GC before the frame loop.
+
+        A full gen-2 collection over ~280k tracked setup objects takes ~175 ms, which would drop
+        ~10 frames whenever it fires mid-run. Freezing them keeps later collections small.
+        """
+        gc.collect()
+        gc.freeze()
+        self.gc_frozen_objects = gc.get_freeze_count()
+        return self.gc_frozen_objects
 
     def _violation(self, op: str) -> None:
         self.state_restores_blocked += 1
@@ -227,9 +273,9 @@ class LiveGuardEnv:
             else:
                 frame_ms = step_ms
             per_frame_ms = frame_ms / frames if frames > 1 else frame_ms
-            self._last_frame_ts = t1
             self.committed_frames += frames
             self.last_frame_ms = frame_ms
+            self.stall_histogram[_stall_bucket(per_frame_ms)] += frames
             if frame_ms > self.max_frame_stall_ms:
                 self.max_frame_stall_ms = frame_ms
             if frame_ms > self._step_max_frame_stall_ms:
@@ -237,10 +283,56 @@ class LiveGuardEnv:
             if per_frame_ms > self.realtime_frame_ms:
                 self.dropped_realtime_frames += frames
                 self._step_dropped_realtime_frames += frames
+                if len(self.stall_overruns) < 16:
+                    self.stall_overruns.append(
+                        {
+                            "frame": self.committed_frames,
+                            "frame_ms": round(frame_ms, 3),
+                            "step_ms": round(step_ms, 3),
+                        }
+                    )
+
+            if self.pace_realtime and self._timing_suspended_depth == 0:
+                target_period_s = frames / FPS_NOMINAL
+                base_ts = self._last_frame_ts if self._last_frame_ts is not None else t0
+                due_ts = base_ts + target_period_s
+                rem_s = due_ts - t1
+                if rem_s > 0.0:
+                    self._sleep(rem_s)
+                    self.paced_sleep_s += rem_s
+                    self._last_frame_ts = due_ts
+                else:
+                    self._last_frame_ts = t1
+            else:
+                self._last_frame_ts = t1
         return out
+
+    def realtime_report(self) -> dict[str, Any]:
+        """Return a structured real-time cadence report (T4)."""
+        return {
+            "committed_frames": self.committed_frames,
+            "dropped_realtime_frames": self.dropped_realtime_frames,
+            "max_frame_stall_ms": round(self.max_frame_stall_ms, 3),
+            "pace_realtime": self.pace_realtime,
+            "paced_sleep_s": round(self.paced_sleep_s, 4),
+            "stall_histogram": dict(self.stall_histogram),
+            "stall_overruns": list(self.stall_overruns),
+            "gc_frozen_objects": self.gc_frozen_objects,
+        }
 
     def begin_step_metrics(self) -> None:
         """Reset per-step latency counters while keeping continuous frame cadence."""
+        # Freeze setup-time objects (e.g. RoomLogicIndex + SpoilerGuide allocated after
+        # LiveGuardEnv construction) right before the very first live frame so gen-2 GC
+        # cannot stall the frame loop mid-run (both paced and unpaced --live modes).
+        if (
+            not self._post_setup_heap_frozen
+            and self.committed_frames == 0
+            and self._last_frame_ts is None
+            and self._clock is time.perf_counter
+        ):
+            self.freeze_heap()
+            self._post_setup_heap_frozen = True
         self._step_max_frame_stall_ms = 0.0
         self._step_dropped_realtime_frames = 0
         self._step_start_frames = self.committed_frames
@@ -350,6 +442,9 @@ class FailureDiagnostic:
     recovery_attempted: bool = False
     recovery_succeeded: bool = False
     detail: str = ""
+    seed: str = ""
+    frame: int | None = None
+    tape_boundary: int | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -437,6 +532,9 @@ def build_failure_diagnostic(
     search_wall_s: float = 0.0,
     recovery_attempted: bool = False,
     recovery_succeeded: bool = False,
+    seed: str = "",
+    frame: int | None = None,
+    tape_boundary: int | None = None,
 ) -> FailureDiagnostic:
     """Create a populated :class:`FailureDiagnostic` for a failed step."""
     return FailureDiagnostic(
@@ -453,6 +551,9 @@ def build_failure_diagnostic(
         recovery_attempted=bool(recovery_attempted),
         recovery_succeeded=bool(recovery_succeeded),
         detail=str(detail),
+        seed=str(seed),
+        frame=int(frame) if frame is not None else None,
+        tape_boundary=int(tape_boundary) if tape_boundary is not None else None,
     )
 
 
@@ -503,6 +604,9 @@ def summarize_execution_costs(
     total_wall_s = 0.0
     max_step_wall_s = 0.0
     max_frame_stall_ms = 0.0
+    dropped_realtime_frames = 0
+    stalled_steps = 0
+    step_stall_histogram = _empty_stall_histogram()
     recovery_attempts = 0
     recovery_succeeded = 0
     unrecoverable_failures = 0
@@ -526,6 +630,7 @@ def summarize_execution_costs(
         rec_att = max(0, int(_field(step, "recovery_attempts", 0) or 0))
         rec_ok = bool(_field(step, "recovery_succeeded", False))
         stall_ms = max(0.0, float(_field(step, "max_frame_stall_ms", 0.0) or 0.0))
+        step_dropped = max(0, int(_field(step, "dropped_realtime_frames", 0) or 0))
         success = _field(step, "success", True)
 
         explicit_committed = _field(step, "committed_frames", None)
@@ -548,6 +653,10 @@ def summarize_execution_costs(
             max_step_wall_s = step_wall
         if stall_ms > max_frame_stall_ms:
             max_frame_stall_ms = stall_ms
+        if stall_ms > REALTIME_FRAME_MS:
+            stalled_steps += 1
+        step_stall_histogram[_stall_bucket(stall_ms)] += 1
+        dropped_realtime_frames += step_dropped
         recovery_attempts += rec_att
         if rec_ok:
             recovery_succeeded += 1
@@ -567,7 +676,9 @@ def summarize_execution_costs(
         and state_restores == 0
         and search_wall_s == 0.0
         and simulated_frames == 0
-        and (committed_frames == 0 or realtime_ratio >= 1.0)
+        and dropped_realtime_frames == 0
+        and max_frame_stall_ms <= REALTIME_FRAME_MS
+        and (committed_frames == 0 or realtime_ratio >= 0.95)
     )
 
     return {
@@ -581,6 +692,9 @@ def summarize_execution_costs(
         "realtime_ratio": round(realtime_ratio, 4),
         "max_step_wall_s": round(max_step_wall_s, 4),
         "max_frame_stall_ms": round(max_frame_stall_ms, 3),
+        "dropped_realtime_frames": int(dropped_realtime_frames),
+        "stalled_steps": int(stalled_steps),
+        "step_stall_histogram": step_stall_histogram,
         "recovery_attempts": int(recovery_attempts),
         "recovery_succeeded": int(recovery_succeeded),
         "unrecoverable_failures": int(unrecoverable_failures),
@@ -622,13 +736,16 @@ def _is_low_state(st: Any) -> bool:
 
 
 def _probe_local_geometry(
-    env: Any, samus_px: tuple[int, int]
+    env: Any, samus_px: tuple[int, int], *, clipdata: Any | None = None
 ) -> tuple[bool, bool, bool, bool]:
     """Return ``(solid_left, solid_right, solid_above, breakable_adj)`` from live clipdata."""
-    try:
-        cd = ram.read_room_clipdata(env)
-    except Exception:
-        return False, False, False, False
+    if clipdata is not None:
+        cd = clipdata
+    else:
+        try:
+            cd = ram.read_room_clipdata(env)
+        except Exception:
+            return False, False, False, False
     if cd.clip.size == 0 or cd.width <= 0 or cd.height <= 0:
         return False, False, False, False
     bx = max(0, min(cd.width - 1, int(samus_px[0]) // 16))
@@ -794,9 +911,20 @@ def run_live_recovery_maneuver(
     elif mode in ("morphed_stuck", "morphed_tunnel"):
         # If overhead is blocked, roll out toward open space (or bomb adjacent 0xF) before unmorphing.
         if mode == "morphed_tunnel":
+            try:
+                tunnel_cd = ram.read_room_clipdata(env)
+            except Exception:
+                tunnel_cd = None
             for i in range(min(42, max_frames)):
                 cur = session.state
-                _, _, ceil_blocked, brk = _probe_local_geometry(env, (int(cur.samus_x), int(cur.samus_y)))
+                if i > 0 and has_bombs and i % 12 == 0:
+                    try:
+                        tunnel_cd = ram.read_room_clipdata(env)
+                    except Exception:
+                        pass
+                _, _, ceil_blocked, brk = _probe_local_geometry(
+                    env, (int(cur.samus_x), int(cur.samus_y)), clipdata=tunnel_cd
+                )
                 if not ceil_blocked:
                     break
                 if brk and has_bombs and i % 18 == 0:

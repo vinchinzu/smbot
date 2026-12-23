@@ -2154,7 +2154,7 @@ def test_cleared_kill_room_flag_unblocks_obstacles_in_baby_kraid() -> None:
         items=frozenset(
             {"Morph", "Missile", "Super", "PowerBomb", "Varia", "Gravity", "SpaceJump", "HiJump", "SpringBall"}
         ),
-        energy=277, max_energy=299, missiles=3, max_missiles=30,
+        energy=277, max_energy=299, missiles=2, max_missiles=30,
         supers=0, max_supers=5, power_bombs=0, max_power_bombs=10,
     )
     assert world.choose_next_goal(r_bk, 1, inv_dry) is None
@@ -2390,3 +2390,17 @@ def test_metroid_kill_rooms_and_waterway_entry_obstacles() -> None:
         energy=399, max_energy=399, power_bombs=5, max_power_bombs=10,
     )
     assert _can_auto_clear_kill_room(0xDB7D, inv_pb) is True
+
+
+def test_shinespark_route_ok_enforces_main_energy_floor() -> None:
+    from super_metroid.maprando.world import _shinespark_route_ok
+
+    # Non-shinespark damage uses normal effective energy (reserve allowed).
+    assert _shinespark_route_ok(145, reserve_energy=100, strat_names=("Base",), energy_damage=40) is True
+    # Shinespark drains main HP down to 29 and cannot consume reserve energy.
+    assert _shinespark_route_ok(145, reserve_energy=100, strat_names=("Shinespark",), energy_damage=40) is False
+    assert _shinespark_route_ok(168, reserve_energy=100, strat_names=("Shinespark",), energy_damage=40) is False
+    assert _shinespark_route_ok(169, reserve_energy=100, strat_names=("Shinespark",), energy_damage=40) is True
+    assert _shinespark_route_ok(69, reserve_energy=0, strat_names=("Diagonal Shinespark to the Top",), energy_damage=40) is True
+    assert _shinespark_route_ok(49, reserve_energy=0, strat_names=("Shinespark",), energy_damage=40) is False
+

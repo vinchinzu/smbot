@@ -11,7 +11,9 @@ from typing import Sequence
 from retro_harness.headed import add_headed_flag, attach_headed
 from super_metroid.dev.common import make_maprando_env
 from super_metroid.maprando.runner import run_blind_maprando
+from super_metroid.maprando.solution_bank import DEFAULT_BANK_PATH
 from super_metroid.maprando.tape import RouteTape
+from super_metroid.maprando.world import parse_edge_spec
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -69,6 +71,82 @@ def build_parser() -> argparse.ArgumentParser:
         help="Strict real-time live mode (forbids live state restores, RAM writes, and offline beam search).",
     )
     parser.add_argument(
+        "--pace-60hz",
+        action="store_true",
+        help="Pace live-mode emulation to true 60 Hz (16.67 ms/frame) for real-time compliance checks.",
+    )
+    parser.add_argument(
+        "--bg-planner",
+        action="store_true",
+        help="Run route planning in a separate background worker process (T8) to avoid frame stalls.",
+    )
+    parser.add_argument(
+        "--fork-step",
+        type=int,
+        default=None,
+        help="Fork the --resume tape at this step count (writes a new tape) before continuing (or exiting if --steps 0).",
+    )
+    parser.add_argument(
+        "--fork-out",
+        type=Path,
+        default=None,
+        help="Destination path for --fork-step (default: <tape>_fork_s<N>.npz beside the source tape).",
+    )
+    parser.add_argument(
+        "--ban-edge",
+        action="append",
+        default=[],
+        metavar="ROOM:FROM:TO",
+        help="Ban an edge from planning (repeatable; e.g. 0x9D19:10:8 or 0x9D19:n10->n8).",
+    )
+    parser.add_argument(
+        "--stats-from",
+        action="append",
+        default=[],
+        type=Path,
+        metavar="PATH",
+        help="Pool ExecutionStats (risk + damage model) from .npz tapes, progress JSONs, or stats JSONs (repeatable).",
+    )
+    parser.add_argument(
+        "--repro-step",
+        type=int,
+        default=None,
+        help="With --replay TAPE, dump entry .state and a 1-edge repro command for step N (-1 = last failed step).",
+    )
+    parser.add_argument(
+        "--repro-out",
+        type=Path,
+        default=None,
+        help="Output directory for --repro-step artifacts (default: parent directory of the tape).",
+    )
+    parser.add_argument(
+        "--bank",
+        nargs="?",
+        const=DEFAULT_BANK_PATH,
+        default=None,
+        type=Path,
+        metavar="PATH",
+        help="Try stored room solutions before searching, and store new ones (default file: %(const)s).",
+    )
+    parser.add_argument(
+        "--step-seconds",
+        type=float,
+        default=0.0,
+        help="Cap one step's wall time so the planner tries another route (0 = no cap; try 120).",
+    )
+    parser.add_argument(
+        "--auto-backtrack",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Automatically rewind to an earlier checkpoint on dead ends/stalls (default: enabled for non-live runs).",
+    )
+    parser.add_argument(
+        "--max-backtracks",
+        type=int,
+        default=12,
+        help="Maximum automatic whole-seed backtracks per run (default: 12).",
+    )
+    parser.add_argument(
         "--save-graph",
         default=None,
         type=Path,
@@ -93,14 +171,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(list(argv) if argv is not None else None)
     if args.state is not None and (args.record or args.resume or args.replay):
         parser.error("Tape modes require power-on. Remove --state.")
+    if args.live and args.bank is not None:
+        parser.error("--bank needs rollback, which --live forbids")
+    if args.live and args.auto_backtrack is True:
+        parser.error("--auto-backtrack needs rollback, which --live forbids")
     if args.headed and args.replay is None:
         parser.error("--headed requires --replay")
+    if args.fork_step is not None and args.resume is None:
+        parser.error("--fork-step requires --resume TAPE")
+    if args.repro_step is not None and args.replay is None:
+        parser.error("--repro-step requires --replay TAPE")
     if args.replay is not None:
         tape = RouteTape(args.replay, args.rom)
         tape.load()
         env = make_maprando_env(args.rom, skip_dsp=True, render=args.headed)
         viewer = None
         try:
+            if args.repro_step is not None:
+                out_dir = args.repro_out if args.repro_out is not None else args.replay.parent
+                info = tape.extract_step_repro(
+                    env,
+                    args.repro_step,
+                    out_dir,
+                    rom_path=args.rom,
+                    spoiler_path=args.spoiler,
+                )
+                if args.json:
+                    print(json.dumps(info, indent=2))
+                else:
+                    print(
+                        f"[maprando] repro step {info['step_index']} "
+                        f"({info['room_hex']} {info['room_name']} n{info['from_node']}->n{info['to_node']}, "
+                        f"detail={info['detail']})"
+                    )
+                    print(f"[maprando] state: {info['state_path']}")
+                    print(f"[maprando] cmd:   {info['command']}")
+                return 0
             if args.headed:
                 if hasattr(env, "enable_video"):
                     env.enable_video()
@@ -114,7 +220,29 @@ def main(argv: Sequence[str] | None = None) -> int:
             env.close()
         print(f"[maprando] replay verified {len(tape.frames)} frames at {len(tape.boundaries)} boundaries")
         return 0
+
+    active_tape_path = args.resume or args.record
+    if args.fork_step is not None and args.resume is not None:
+        src_tape = RouteTape(args.resume, args.rom)
+        src_tape.load()
+        boundary_idx = src_tape.find_boundary_for_step(args.fork_step)
+        fork_dest = (
+            args.fork_out
+            if args.fork_out is not None
+            else args.resume.with_name(f"{args.resume.stem}_fork_s{args.fork_step}.npz")
+        )
+        forked = src_tape.fork(fork_dest, boundary_index=boundary_idx)
+        active_tape_path = forked.path
+        if args.steps <= 0:
+            print(
+                f"[maprando] forked {args.resume} at step {args.fork_step} "
+                f"(boundary {boundary_idx}, {len(forked.frames)} frames) -> {forked.path}"
+            )
+            return 0
+
+    parsed_bans = [parse_edge_spec(spec) for spec in args.ban_edge]
     log_fn = None if args.json else (lambda line: print(line, flush=True))
+    auto_backtrack = (not args.live) if args.auto_backtrack is None else bool(args.auto_backtrack)
 
     report = run_blind_maprando(
         args.rom,
@@ -126,12 +254,20 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_seconds=args.max_seconds,
         save_graph_path=args.save_graph,
         progress_file=args.progress_file,
-        tape_path=args.resume or args.record,
+        tape_path=active_tape_path,
         resume=args.resume is not None,
         low_energy_threshold=args.low_energy_threshold,
         max_retries=args.max_retries,
         spoiler_path=args.spoiler,
         live_mode=args.live,
+        stats_paths=args.stats_from or None,
+        banned_edges=parsed_bans or None,
+        pace_realtime=args.pace_60hz,
+        use_background_planner=args.bg_planner,
+        bank_path=args.bank,
+        step_seconds=args.step_seconds,
+        auto_backtrack=auto_backtrack,
+        max_backtracks=max(0, int(args.max_backtracks)),
         log=log_fn,
     )
 

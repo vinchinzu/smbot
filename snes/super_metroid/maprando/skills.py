@@ -20,6 +20,7 @@ from retro_harness.actions import buttons, idle_action
 from super_metroid import plm, ram
 from super_metroid.combat.enemies.scan import enemies_from_ram
 from super_metroid.dev import common
+from super_metroid.rooms import pathfind
 from super_metroid.rooms.pathfind import InventoryCaps
 from super_metroid.routes.controller_common import CROUCH_POSES, POSE_ELEVATOR, is_morph
 from super_metroid.routes.skills import beam
@@ -33,12 +34,19 @@ WEAPON_GRAPPLE = 4
 WEAPON_XRAY = 5
 
 ADDR_PROJECTILE_COUNT = 0x0CCE
+ADDR_BOMB_COUNTER = 0x0CD2
 _ADDR_SAMUS_INPUT_HANDLER = 0x0A42
 _SAMUS_INPUT_NORMAL = 0xE695
 _SAMUS_INPUT_CARRIED = 0xE713
 _ADDR_MESSAGE_BOX_INDEX = 0x1C1F
 _ADDR_ROOM_KILL_TARGET = 0x0E52
+_ADDR_ELEVATOR_PROPERTIES = 0x0E16
+_ADDR_ELEVATOR_STATUS = 0x0E18
 _ENEMY_ELEVATOR = 0xD73F
+_LANDING_POSES: frozenset[int] = frozenset({0xA4, 0xA5})
+_RESPAWN_SHOT_BLOCK_PLM_IDS: frozenset[int] = frozenset({0xD064, 0xD068, 0xD06C, 0xD070})
+_NON_FARMABLE_ENEMY_IDS: frozenset[int] = frozenset({_ENEMY_ELEVATOR, 0xD53F})
+_CORRIDOR_BLOCKER_ENEMY_IDS: frozenset[int] = frozenset({0xE6FF, 0xE73F})  # Fune, Namihe
 
 _ROOM_LANDING_SITE = 0x91F8
 _ROOM_CRAB_HOLE = 0xD21C
@@ -739,13 +747,28 @@ def elevator_boarding_position(env: Any, door_px: tuple[int, int]) -> tuple[int,
     return platform.x, platform.y - 16
 
 
-def _elevator_started(st: ram.SuperMetroidState, start_room_id: int) -> bool:
-    return (
+def _elevator_started(
+    st: ram.SuperMetroidState,
+    start_room_id: int,
+    session: Any | None = None,
+) -> bool:
+    if (
         int(st.room_id) != start_room_id
-        or int(st.pose) == POSE_ELEVATOR
         or int(st.door_transition) != 0
         or int(st.game_state) != ram.GS_ORDINARY
+    ):
+        return True
+    env = getattr(session, "env", None) if session is not None else None
+    has_wram = env is not None and (
+        getattr(env, "wram", None) is not None or callable(getattr(env, "get_ram", None))
     )
+    if has_wram:
+        # $0E18 (elevator_status): 0=idle, 1=departing, 2=transition/riding, 3=arriving/settling.
+        # On arrival at an elevator, Samus still has pose=0x9B/$0A60=0xE913/$0E18=3 until
+        # the platform finishes settling; only status 1 or 2 means we started leaving.
+        elev_status = _read_u16(session, _ADDR_ELEVATOR_STATUS, 0)
+        return elev_status in (1, 2)
+    return int(st.pose) == POSE_ELEVATOR
 
 
 def board_and_ride_elevator(
@@ -755,13 +778,72 @@ def board_and_ride_elevator(
     *,
     direction: str | None = None,
     max_align_frames: int = 120,
-    max_ride_frames: int = 640,
+    max_ride_frames: int = 900,
     deadline: float | None = None,
 ) -> tuple[bool, int, str]:
     """Align onto an elevator pad, press DOWN/UP from full rest, and ride to the destination room."""
     frames = align_used = 0
-    pad_x, tol, triggered = int(pad_px[0]), 4, False
+    # If Samus is still being carried onto the platform from an incoming elevator ride
+    # ($0E18 == 3), let the arrival finish before trying to board/depart.
+    if _read_u16(session, _ADDR_ELEVATOR_STATUS, 0) == 3:
+        frames += _step_for(
+            session,
+            240,
+            stop=lambda: (
+                _read_u16(session, _ADDR_ELEVATOR_STATUS, 0) != 3
+                or int(session.state.room_id) != start_room_id
+                or _deadline_exceeded(deadline)
+            ),
+            reason="skill_elev_arrival_settle",
+        )
+        if _deadline_exceeded(deadline):
+            return False, frames, "deadline_exceeded"
+    # After arriving on an elevator, Samus remains in POSE_ELEVATOR (0x9B) with
+    # elevator_properties ($0E16) == 0 until she taps Left/Right to step onto
+    # the platform in a normal standing pose.
+    if (
+        int(session.state.pose) == POSE_ELEVATOR
+        and _read_u16(session, _ADDR_ELEVATOR_STATUS, 0) == 0
+    ):
+        frames += _step_for(
+            session,
+            3,
+            "RIGHT",
+            stop=lambda: int(session.state.pose) != POSE_ELEVATOR,
+            reason="skill_elev_unfreeze_pose",
+        )
+        frames += _step_for(
+            session,
+            10,
+            stop=lambda: (
+                _read_u16(session, _ADDR_ELEVATOR_PROPERTIES, 0) != 0
+                or int(session.state.room_id) != start_room_id
+            ),
+            reason="skill_elev_unfreeze_settle",
+        )
+    pad_x, pad_y = int(pad_px[0]), int(pad_px[1])
+    has_live_elev = False
+    elev_stand_y = pad_y
+    env = getattr(session, "env", None)
+    ram_init = _ram_bytes(session)
+    if ram_init is not None:
+        try:
+            elevs = [e for e in enemies_from_ram(ram_init) if e.enemy_id == _ENEMY_ELEVATOR]
+            if elevs:
+                plat = min(elevs, key=lambda e: math.hypot(int(e.x) - pad_x, int(e.y) - pad_y))
+                pad_x = int(plat.x)
+                # Standing Samus rests ~26 px above the elevator enemy center (e.g. 680 on 706).
+                elev_stand_y = int(plat.y) - 26
+                has_live_elev = True
+        except Exception:
+            pass
+
+    tol, triggered = 4, False
     try_order = ("UP", "DOWN") if (direction or "").strip().upper() == "UP" else ("DOWN", "UP")
+    prev_x = int(session.state.samus_x)
+    same_x_frames = 0
+    reapproaches = 0
+    trigger_cycles = 0
 
     while align_used < max_align_frames and not triggered:
         if _deadline_exceeded(deadline):
@@ -769,74 +851,208 @@ def board_and_ride_elevator(
         st = session.state
         if int(st.health) <= 0 or bool(getattr(st, "dead", False)):
             return False, frames, "dead"
-        if _elevator_started(st, start_room_id):
+        if _elevator_started(st, start_room_id, session):
             triggered = True
             break
         if _is_low_state(st):
             _, u = _stand_up(session, max_frames=min(24, max_align_frames - align_used))
             frames += u
             align_used += u
+            prev_x = int(session.state.samus_x)
+            same_x_frames = 0
             continue
-        dx = pad_x - int(st.samus_x)
+
+        cur_x, cur_y = int(st.samus_x), int(st.samus_y)
+        dx = pad_x - cur_x
+        below_pad = has_live_elev and cur_y > elev_stand_y + 12
+
+        # If Samus arrived beside/below a floating elevator pedestal (e.g. Business Center n7
+        # or Green Brinstar Main Shaft n1), use reactive nav to climb back onto the pedestal top.
+        if (
+            has_live_elev
+            and env is not None
+            and reapproaches < 2
+            and int(st.vertical_direction) == 0
+            and (cur_y > elev_stand_y + 44 or (below_pad and abs(dx) > 48))
+        ):
+            reapproaches += 1
+            try:
+                from super_metroid.maprando import reactive_nav
+
+                r_el = reactive_nav.run_reactive_nav(
+                    session,
+                    (pad_x, elev_stand_y),
+                    goal_kind="region",
+                    goal_radius_px=16.0,
+                    max_frames=min(240, max(90, max_align_frames)),
+                    stall_frames=100,
+                    restore_on_fail=False,
+                    capture_best_snapshot=False,
+                    deadline=deadline,
+                )
+                frames += int(r_el.frames)
+                if r_el.reason == "deadline_exceeded":
+                    return False, frames, "deadline_exceeded"
+                prev_x = int(session.state.samus_x)
+                same_x_frames = 0
+                continue
+            except Exception:
+                pass
+
+        # Hop over a 1-tile pedestal curb or climb a small vertical lip onto the elevator pad.
+        if (
+            int(st.vertical_direction) == 0
+            and int(st.velocity_y) == 0
+            and (below_pad or (abs(dx) > tol and same_x_frames >= 3))
+        ):
+            hop_dir = "RIGHT" if dx >= 0 else "LEFT"
+            hop_used = _step_for(
+                session,
+                min(14, max_align_frames - align_used),
+                hop_dir,
+                "A",
+                stop=lambda: (
+                    _elevator_started(session.state, start_room_id, session)
+                    or (
+                        int(session.state.samus_y) <= elev_stand_y - 2
+                        and abs(pad_x - int(session.state.samus_x)) <= tol + 6
+                    )
+                ),
+                reason="skill_elev_hop",
+            )
+            frames += hop_used
+            align_used += hop_used
+            if _elevator_started(session.state, start_room_id, session):
+                triggered = True
+                break
+            steer_used = _step_for(
+                session,
+                min(18, max_align_frames - align_used),
+                hop_dir,
+                stop=lambda: (
+                    _elevator_started(session.state, start_room_id, session)
+                    or (
+                        int(session.state.vertical_direction) == 0
+                        and int(session.state.velocity_y) == 0
+                    )
+                    or abs(pad_x - int(session.state.samus_x)) <= tol
+                ),
+                reason="skill_elev_hop_land",
+            )
+            frames += steer_used
+            align_used += steer_used
+            prev_x = int(session.state.samus_x)
+            same_x_frames = 0
+            continue
+
         if abs(dx) > tol:
             _step(session, "RIGHT" if dx > 0 else "LEFT", reason="skill_elev_align")
             frames += 1
             align_used += 1
+            new_x = int(session.state.samus_x)
+            same_x_frames = same_x_frames + 1 if new_x == prev_x else 0
+            prev_x = new_x
             if abs(dx) <= 14 and align_used < max_align_frames:
                 _step(session, reason="skill_elev_brake")
                 frames += 1
                 align_used += 1
+                prev_x = int(session.state.samus_x)
             continue
-        if not _is_standing_at_rest(st):
+        same_x_frames = 0
+        if not _is_standing_at_rest(st) or int(st.pose) in _LANDING_POSES:
             _step(session, reason="skill_elev_rest")
             frames += 1
             align_used += 1
+            prev_x = int(session.state.samus_x)
             continue
+        # On real ROMs, wait for the elevator enemy's contact flag ($0E16 != 0) before sending
+        # the newly-pressed UP/DOWN edge; holding UP while $0E16 is still 0 wastes the edge.
+        if has_live_elev and _read_u16(session, _ADDR_ELEVATOR_PROPERTIES, 1) == 0:
+            wait_e = _step_for(
+                session,
+                min(10, max_align_frames - align_used),
+                stop=lambda: (
+                    _elevator_started(session.state, start_room_id, session)
+                    or _read_u16(session, _ADDR_ELEVATOR_PROPERTIES, 1) != 0
+                ),
+                reason="skill_elev_contact_wait",
+            )
+            frames += wait_e
+            align_used += wait_e
+            if _elevator_started(session.state, start_room_id, session):
+                triggered = True
+                break
 
         for trig in try_order:
             if align_used >= max_align_frames or _deadline_exceeded(deadline):
                 break
-            if not _is_standing_at_rest(session.state):
+            if not _is_standing_at_rest(session.state) or int(session.state.pose) in _LANDING_POSES:
                 _, u = _stand_up(session, max_frames=min(12, max_align_frames - align_used))
                 frames += u
                 align_used += u
                 u2 = _step_for(
-                    session, max_align_frames - align_used, stop=lambda: _is_standing_at_rest(session.state), reason="skill_elev_rest2"
+                    session,
+                    max_align_frames - align_used,
+                    stop=lambda: (
+                        _is_standing_at_rest(session.state)
+                        and int(session.state.pose) not in _LANDING_POSES
+                    ),
+                    reason="skill_elev_rest2",
                 )
                 frames += u2
                 align_used += u2
             if align_used >= max_align_frames:
                 break
-            # The elevator sees the standing pose on the next frame.
-            _step(session, reason="skill_elev_register_rest")
-            frames += 1
-            align_used += 1
-            u3 = _step_for(
-                session,
-                min(10, max_align_frames - align_used),
-                trig,
-                stop=lambda: _elevator_started(session.state, start_room_id),
-                reason=f"skill_elev_{trig.lower()}",
-            )
-            frames += u3
-            align_used += u3
-            if _elevator_started(session.state, start_room_id):
-                triggered = True
-                break
-            u4 = _step_for(
-                session,
-                min(4, max_align_frames - align_used),
-                stop=lambda: _elevator_started(session.state, start_room_id),
-                reason="skill_elev_check",
-            )
-            frames += u4
-            align_used += u4
-            if _elevator_started(session.state, start_room_id):
-                triggered = True
+            # The elevator checks newly-pressed UP/DOWN from rest: send two distinct pulses
+            # separated by an idle gap so a missed landing/contact edge always gets a fresh edge.
+            for _pulse_i in range(2):
+                if align_used >= max_align_frames or _deadline_exceeded(deadline):
+                    break
+                _step(session, reason="skill_elev_register_rest")
+                frames += 1
+                align_used += 1
+                u3 = _step_for(
+                    session,
+                    min(5, max_align_frames - align_used),
+                    trig,
+                    stop=lambda: _elevator_started(session.state, start_room_id, session),
+                    reason=f"skill_elev_{trig.lower()}",
+                )
+                frames += u3
+                align_used += u3
+                if _elevator_started(session.state, start_room_id, session):
+                    triggered = True
+                    break
+                u4 = _step_for(
+                    session,
+                    min(3, max_align_frames - align_used),
+                    stop=lambda: _elevator_started(session.state, start_room_id, session),
+                    reason="skill_elev_check",
+                )
+                frames += u4
+                align_used += u4
+                if _elevator_started(session.state, start_room_id, session):
+                    triggered = True
+                    break
+                if trig == "DOWN" and _is_low_state(session.state):
+                    # DOWN crouched Samus instead of starting an elevator -> don't repeat DOWN;
+                    # stand back up cleanly and try the opposite direction.
+                    _, u5 = _stand_up(session, max_frames=min(12, max_align_frames - align_used))
+                    frames += u5
+                    align_used += u5
+                    break
+            if triggered:
                 break
 
-        if not triggered and abs(pad_x - int(session.state.samus_x)) <= tol:
-            break
+        if not triggered:
+            trigger_cycles += 1
+            if has_live_elev and abs(int(session.state.samus_y) - elev_stand_y) > 12 and trigger_cycles < 3:
+                continue
+            if trigger_cycles == 1 and abs(pad_x - int(session.state.samus_x)) > 1:
+                tol = 1
+                continue
+            if abs(pad_x - int(session.state.samus_x)) <= tol:
+                break
 
     if _deadline_exceeded(deadline):
         return False, frames, "deadline_exceeded"
@@ -878,14 +1094,79 @@ def board_and_ride_elevator(
 # ---------------------------------------------------------------------------
 
 
-def build_wall_jump_chords(*, include_shoot: bool = False, include_morph: bool = False) -> tuple[str, ...]:
+def build_wall_jump_chords(
+    *,
+    include_shoot: bool = False,
+    include_air_shoot: bool = False,
+    include_morph: bool = False,
+) -> tuple[str, ...]:
     """Return a wall-jump-friendly chord palette for :class:`beam.BeamSpec`."""
     chords = list(WALL_JUMP_CHORDS)
     if include_shoot:
         chords.extend(("L+X", "R+X", "L+B+X", "R+B+X"))
+    if include_air_shoot:
+        chords.extend(("L+A+X", "R+A+X", "U+X"))
     if include_morph:
         chords.extend(("D/-/-", "D+A", "U/-/-"))
     return tuple(dict.fromkeys(chords))
+
+
+def _detect_overhead_shot_blocks(
+    session: Any,
+    clipdata: ram.RoomClipdata | None,
+    guide: Sequence[tuple[int, int]],
+) -> tuple[int, ...]:
+    """Detect live or respawning overhead shot blocks along ascending segments of ``guide``.
+
+    Catches both intact ``0xC`` shootable tiles and temporarily broken regenerating shot blocks
+    that currently host an active respawn PLM (``0xD064/0xD068/0xD06C/0xD070``), which can
+    re-solidify overhead mid-climb (e.g. Bubble Mountain n8->n3).
+    """
+    if clipdata is None or clipdata.clip.size == 0 or len(guide) < 2:
+        return ()
+    h, w = int(clipdata.height), int(clipdata.width)
+    respawn_tiles: set[tuple[int, int]] = set()
+    wram = _ram_bytes(session)
+    if wram is not None and len(wram) >= plm.ADDR_PLM_BLOCK + 2 * plm.N_PLMS:
+        for slot in range(plm.N_PLMS):
+            pid_a = plm.ADDR_PLM_ID + 2 * slot
+            pid = int(wram[pid_a]) | (int(wram[pid_a + 1]) << 8)
+            if pid in _RESPAWN_SHOT_BLOCK_PLM_IDS:
+                blk_a = plm.ADDR_PLM_BLOCK + 2 * slot
+                bi = (int(wram[blk_a]) | (int(wram[blk_a + 1]) << 8)) // 2
+                bx_p, by_p = bi % w, bi // w
+                if 0 <= bx_p < w and 0 <= by_p < h:
+                    respawn_tiles.add((bx_p, by_p))
+
+    found_addrs: list[int] = []
+    seen: set[tuple[int, int]] = set()
+
+    def _check(bx: int, by: int) -> None:
+        if not (0 <= bx < w and 0 <= by < h) or (bx, by) in seen:
+            return
+        seen.add((bx, by))
+        is_respawn = (bx, by) in respawn_tiles
+        c = int(clipdata.clip[by, bx])
+        b = int(clipdata.bts[by, bx]) if clipdata.bts.size > 0 else 0
+        is_live_shot = c == 0xC and (b <= 7 or 0x40 <= b <= 0x43)
+        if is_respawn or is_live_shot:
+            found_addrs.append(ram.ADDR_LEVEL_DATA + 2 * (by * w + bx))
+
+    for (ax, ay), (bx_px, by_px) in zip(guide, guide[1:]):
+        x0, y0 = int(ax) // 16, int(ay) // 16
+        x1, y1 = int(bx_px) // 16, int(by_px) // 16
+        if y1 >= y0:
+            continue
+        steps = max(abs(x1 - x0), abs(y1 - y0), 1)
+        for s in range(steps + 1):
+            bx = int(round(x0 + (x1 - x0) * (s / steps)))
+            by = int(round(y0 + (y1 - y0) * (s / steps)))
+            _check(bx, by)
+            _check(bx - 1, by)
+            _check(bx + 1, by)
+            if len(found_addrs) >= 8:
+                return tuple(found_addrs[:8])
+    return tuple(found_addrs[:8])
 
 
 def _is_obstacle_tile(clip: np.ndarray, bts: np.ndarray | None, bx: int, by: int) -> bool:
@@ -1156,7 +1437,13 @@ def _try_closed_loop_walljump_climb(
                 if no_climb_frames >= 110 and cur_y > tgt_y + 28:
                     break
             if cur_y <= tgt_y + 28:
-                if goal_kind == "region" and abs(cur_x - tgt_x) <= 44 and abs(cur_y - tgt_y) <= 44:
+                if (
+                    goal_kind == "region"
+                    and (
+                        (int(st.vertical_direction) == 0 and abs(cur_x - tgt_x) <= 32 and abs(cur_y - tgt_y) <= 32)
+                        or (abs(cur_x - tgt_x) <= 16 and abs(cur_y - tgt_y) <= 24)
+                    )
+                ):
                     if nav_meta is not None and last_in_room_px is not None:
                         nav_meta["last_in_room_px"] = list(last_in_room_px)
                         nav_meta["wj_tier"] = "closed_loop"
@@ -1331,6 +1618,7 @@ def climb_wall_jump_leg(
     goal_items: int = 0,
     goal_words: tuple[tuple[int, int, int], ...] = (),
     include_shoot: bool = False,
+    strat_names: Sequence[str] = (),
     rom_path: str | None = None,
     width: int = 180,
     max_frames: int = 600,
@@ -1363,13 +1651,29 @@ def climb_wall_jump_leg(
     except Exception:
         clipdata = None
 
-    narrow_tall_shaft = (
+    auto_overhead = _detect_overhead_shot_blocks(session, clipdata, guide)
+    eff_overhead = tuple(dict.fromkeys((*overhead_blocks, *auto_overhead)))[:8]
+
+    # Only tighten simplification for genuine multi-turn zigzag shafts (not open cliff walls
+    # like Landing Site where tiny step kinks trap lookahead on a single sheer wall).
+    x_reversals = 0
+    prev_dx_sign = 0
+    for (ax, _ay), (bx, _by) in zip(guide, guide[1:]):
+        dx_g = int(bx) - int(ax)
+        if abs(dx_g) >= 24:
+            sgn = 1 if dx_g > 0 else -1
+            if prev_dx_sign != 0 and sgn != prev_dx_sign:
+                x_reversals += 1
+            prev_dx_sign = sgn
+    multi_turn_climb = (
         clipdata is not None
-        and clipdata.width <= 24
-        and (int(st.samus_y) - int(tgt_px[1])) >= 400
+        and clipdata.width <= 48
+        and (int(st.samus_y) - int(tgt_px[1])) >= 160
+        and len(guide) >= 6
+        and x_reversals >= 1
     )
-    eff_simplify_eps = min(simplify_eps, 20.0) if narrow_tall_shaft else simplify_eps
-    use_obs_clip = clipdata is not None and narrow_tall_shaft
+    eff_simplify_eps = min(simplify_eps, 24.0) if multi_turn_climb else simplify_eps
+    use_obs_clip = clipdata is not None and (multi_turn_climb or clipdata.width <= 24)
     anchored = _anchor_guide(
         guide,
         (int(st.samus_x), int(st.samus_y)),
@@ -1379,12 +1683,35 @@ def climb_wall_jump_leg(
         bts=clipdata.bts if use_obs_clip else None,
     )
 
+    near_foes: list[Any] = []
+    wram_e = _ram_bytes(session)
+    if wram_e is not None and anchored:
+        g_xs = [int(p[0]) for p in anchored]
+        g_ys = [int(p[1]) for p in anchored]
+        x_lo, x_hi = min(g_xs) - 64, max(g_xs) + 64
+        y_lo, y_hi = min(g_ys) - 64, max(g_ys) + 64
+        near_foes = [
+            e for e in enemies_from_ram(wram_e)
+            if 0 < int(e.hp) <= 120
+            and int(e.enemy_id) not in _NON_FARMABLE_ENEMY_IDS
+            and x_lo <= int(e.x) <= x_hi
+            and y_lo <= int(e.y) <= y_hi
+        ]
+        near_foes.sort(key=lambda e: math.hypot(int(e.x) - int(st.samus_x), int(e.y) - int(st.samus_y)))
+
+    has_kill_strat = any("kill" in str(s).lower() for s in strat_names)
+    eff_include_shoot = bool(
+        include_shoot
+        or has_kill_strat
+        or (near_foes and (width >= 200 or int(st.health) <= 30))
+    )
+
     if (
         clipdata is not None
-        and not overhead_blocks
+        and not eff_overhead
         and goal_kind in ("door", "region")
         and goal is None
-        and not include_shoot
+        and not eff_include_shoot
         and int(st.samus_y) - int(tgt_px[1]) >= 48
     ):
         cl_ok, cl_frames, cl_detail = _try_closed_loop_walljump_climb(
@@ -1405,8 +1732,11 @@ def climb_wall_jump_leg(
 
     use_rom = rom_path if rom_path is not None else common.env_rom_path(env)
 
-    if include_shoot:
-        chords = build_wall_jump_chords(include_shoot=True)
+    want_air_shoot = bool(
+        eff_include_shoot and not eff_overhead and (has_kill_strat or bool(near_foes))
+    )
+    if eff_include_shoot:
+        chords = build_wall_jump_chords(include_shoot=True, include_air_shoot=want_air_shoot)
     elif goal_kind == "door":
         chords = build_wall_jump_chords(include_shoot=False)
         ref_x = anchored[-2][0] if len(anchored) >= 2 else int(st.samus_x)
@@ -1419,9 +1749,9 @@ def climb_wall_jump_leg(
         chords = tuple(dict.fromkeys((*chords, *door_shoots)))
     else:
         chords = build_wall_jump_chords(include_shoot=False)
-    if include_shoot and goal_kind == "item" and "X" not in chords:
+    if eff_include_shoot and goal_kind == "item" and "X" not in chords:
         chords += ("X",)
-    if overhead_blocks and "U+X" not in chords:
+    if eff_overhead and "U+X" not in chords:
         chords += ("U+X",)
 
     complex_shaft = len(anchored) >= 7 and (
@@ -1433,19 +1763,46 @@ def climb_wall_jump_leg(
     eff_footing_quota = 0.45 if complex_shaft else 0.25
     eff_tube = max(tube, 112.0) if complex_shaft else tube
     eff_stall_depths = max(stall_depths, 65) if complex_shaft else stall_depths
+    # On narrow multi-turn zigzag shafts, cap lookahead and tube so _progress cannot
+    # skip ahead across a switchback ceiling and stall underneath a future segment.
+    if multi_turn_climb:
+        eff_lookahead = 2
+        if not complex_shaft:
+            eff_tube = min(eff_tube, 64.0)
+    else:
+        eff_lookahead = 6
 
-    pad = 56 if goal_kind == "door" else (48 if goal_kind == "item" else 40)
     spec_goal = goal if goal is not None else ("door" if goal_kind == "door" else "region")
-    watch = ((ADDR_PROJECTILE_COUNT, 1),) if (overhead_blocks or (include_shoot and goal_kind == "item")) else ()
+    region_grounded = bool(
+        spec_goal == "region"
+        and clipdata is not None
+        and clipdata.clip.size > 0
+        and 0 <= tgt_px[0] // 16 < clipdata.width
+        and 0 <= tgt_px[1] // 16 < clipdata.height
+        and pathfind.is_grounded_tile(
+            clipdata.clip,
+            clipdata.bts,
+            tgt_px[0] // 16,
+            tgt_px[1] // 16,
+            caps=pathfind.inventory_caps_from_state(st),
+        )
+    )
+    pad = 56 if goal_kind == "door" else (48 if goal_kind == "item" else (24 if region_grounded else 36))
+    watch = ((ADDR_PROJECTILE_COUNT, 1),) if (eff_overhead or eff_include_shoot) else ()
+    rewards: list[tuple[int, int, int, float]] = [(addr, 4096, 0, 120.0) for addr in eff_overhead]
+    if eff_include_shoot and not eff_overhead and near_foes:
+        for foe in near_foes[:4]:
+            rewards.append((0x0F78 + int(foe.slot) * 0x40 + 0x14, 1, 0, 40.0))
     spec = beam.BeamSpec(
         room=start_room_id,
         guide=anchored,
         chords=chords,
         watch=watch,
-        reward=tuple((addr, 4096, 0, 120.0) for addr in overhead_blocks),
+        reward=tuple(rewards),
         goal_x=(tgt_px[0] - pad, tgt_px[0] + pad),
         goal_y=(tgt_px[1] - pad, tgt_px[1] + pad),
         goal=spec_goal,
+        goal_grounded=region_grounded,
         goal_items=goal_items,
         goal_words=goal_words,
         chunk=3,
@@ -1453,42 +1810,88 @@ def climb_wall_jump_leg(
         tube=eff_tube,
         max_damage=max(1, int(st.health) - 20) if int(st.health) > 20 else max(1, int(st.health) - 1),
         max_frames=max_frames,
-        extra_frames=0,
+        extra_frames=6 if (goal_kind in ("region", "door") and int(st.health) <= 40) else 0,
         jobs=jobs,
         max_drop=eff_max_drop,
         miss_cost=eff_miss_cost,
         footing_quota=eff_footing_quota,
         segment_climbing=True,
-        lookahead_segs=6,
+        lookahead_segs=eff_lookahead,
         rom_path=use_rom,
         stall_depths=eff_stall_depths,
     )
 
     pre_snap = env.em.get_state()
     pre_frame = int(getattr(session, "frame", 0))
+    want_keep = 6 if goal_kind in ("region", "door") else 1
     hits = beam.beam_search(
-        pre_snap, spec, keep=1, rom_path=use_rom, log=log, **_deadline_kwargs(beam.beam_search, deadline)
+        pre_snap, spec, keep=want_keep, rom_path=use_rom, log=log, **_deadline_kwargs(beam.beam_search, deadline)
     )
     if not hits:
         _restore_snapshot(session, pre_snap, pre_frame)
         return False, 0, "deadline_exceeded" if _deadline_exceeded(deadline) else "wall_jump_no_hit"
 
+    if goal_kind == "door":
+        for h_i, hit in enumerate(hits):
+            if h_i > 0:
+                _restore_snapshot(session, pre_snap, pre_frame)
+            total_frames = 0
+            last_px: tuple[int, int] | None = None
+            for row in hit.actions:
+                st_cur = session.step(row, "skill_wall_jump")
+                total_frames += 1
+                if int(st_cur.room_id) == start_room_id and int(st_cur.game_state) == ram.GS_ORDINARY:
+                    last_px = (int(st_cur.samus_x), int(st_cur.samus_y))
+            if nav_meta is not None and last_px is not None:
+                nav_meta["last_in_room_px"] = list(last_px)
+            ok_door, wait_frames = _wait_door_transition(session, start_room_id, deadline=deadline)
+            total_frames += wait_frames
+            if ok_door:
+                return True, total_frames, "ok"
+            if _deadline_exceeded(deadline):
+                _restore_snapshot(session, pre_snap, pre_frame)
+                return False, 0, "deadline_exceeded"
+        _restore_snapshot(session, pre_snap, pre_frame)
+        return False, 0, "wall_jump_door_timeout"
+
+    chosen_hit = hits[0]
+    if goal_kind == "region" and len(hits) > 1:
+        # Verify the handoff perch does not get hit/killed immediately on the next few frames.
+        idle_act = idle_action()
+        best_rank: tuple[int, int, int] = (-1, -1, 0)
+        for h_i, hit in enumerate(hits):
+            _restore_snapshot(session, pre_snap, pre_frame)
+            for row in hit.actions:
+                session.step(row, "skill_wj_probe")
+            hp_at_hit = int(session.state.health)
+            alive = True
+            min_hp = hp_at_hit
+            for _ in range(6):
+                st_p = session.step(idle_act, "skill_wj_probe_idle")
+                cur_hp = int(st_p.health)
+                if cur_hp <= 0 or bool(getattr(st_p, "dead", False)) or int(st_p.game_state) != ram.GS_ORDINARY:
+                    alive = False
+                    min_hp = 0
+                    break
+                if cur_hp < min_hp:
+                    min_hp = cur_hp
+            rank = (1 if alive else 0, min_hp, -h_i)
+            if rank > best_rank:
+                best_rank = rank
+                chosen_hit = hit
+            if alive and min_hp >= hp_at_hit:
+                break
+        _restore_snapshot(session, pre_snap, pre_frame)
+
     total_frames = 0
-    last_px: tuple[int, int] | None = None
-    for row in hits[0].actions:
+    last_px = None
+    for row in chosen_hit.actions:
         st_cur = session.step(row, "skill_wall_jump")
         total_frames += 1
         if int(st_cur.room_id) == start_room_id and int(st_cur.game_state) == ram.GS_ORDINARY:
             last_px = (int(st_cur.samus_x), int(st_cur.samus_y))
     if nav_meta is not None and last_px is not None:
         nav_meta["last_in_room_px"] = list(last_px)
-
-    if goal_kind == "door":
-        ok_door, wait_frames = _wait_door_transition(session, start_room_id, deadline=deadline)
-        total_frames += wait_frames
-        if not ok_door:
-            _restore_snapshot(session, pre_snap, pre_frame)
-            return False, 0, "deadline_exceeded" if _deadline_exceeded(deadline) else "wall_jump_door_timeout"
 
     return True, total_frames, "ok"
 
@@ -1925,7 +2328,7 @@ def enter_elevated_bomb_tunnel(
         _step(session, "DOWN", "A", reason="skill_ebt_da1")
         _step(session, "A", reason="skill_ebt_gap1")
         _step(session, "DOWN", "A", reason="skill_ebt_da2")
-        if not is_morph(int(session.state.pose)):
+        if not _is_morphed_state(session.state):
             _step(session, "A", reason="skill_ebt_gap2")
             _step(session, "DOWN", "A", reason="skill_ebt_da3")
         stop_col = bx if enter_col is None else enter_col
@@ -1936,7 +2339,7 @@ def enter_elevated_bomb_tunnel(
             btns: list[str] = [push]
             if int(cur.vertical_direction) == 1:
                 btns.append("A")
-            if lay_bomb and t < 10 and is_morph(int(cur.pose)) and int(cur.samus_y) <= tunnel_y + 10 and t % 2 == 0:
+            if lay_bomb and t < 10 and _is_morphed_state(cur) and int(cur.samus_y) <= tunnel_y + 10 and t % 2 == 0:
                 btns.append("X")
             _step(session, *btns, reason="skill_ebt_coast")
             cur = session.state
@@ -2044,6 +2447,140 @@ def enter_elevated_bomb_tunnel(
     return False, 0, "tunnel_entry_missed"
 
 
+def _clear_landing_site_bomb_wall_sj(
+    session: Any,
+    *,
+    westbound: bool,
+    deadline: float | None = None,
+) -> int:
+    """Spring-Ball- and Space-Jump-safe Landing Site bomb wall breach using ``_is_morphed_state``."""
+    from super_metroid.maprando import reactive_nav
+
+    snapshot, frame = session.env.em.get_state(), int(getattr(session, "frame", 0))
+
+    def _aborted() -> bool:
+        cur = session.state
+        return (
+            _deadline_exceeded(deadline)
+            or int(cur.room_id) != _ROOM_LANDING_SITE
+            or int(cur.health) <= 0
+            or bool(getattr(cur, "dead", False))
+        )
+
+    def _midair_morph() -> None:
+        for btn_seq in (("DOWN",), (), ("DOWN",)):
+            if _aborted() or _is_morphed_state(session.state):
+                return
+            _step(session, *btn_seq, reason="landing_sj_morph")
+        if not _aborted() and not _is_morphed_state(session.state):
+            _step(session, reason="landing_sj_morph_gap")
+            if not _aborted() and not _is_morphed_state(session.state):
+                _step(session, "DOWN", reason="landing_sj_morph2")
+
+    try:
+        if not westbound:
+            # Eastbound: morph on solid floor and pulse RIGHT + X until past the cliff lip.
+            ok_m, _ = _morph_down(session, max_frames=36)
+            if not ok_m or _aborted():
+                _restore_snapshot(session, snapshot, frame)
+                return 0
+            for i in range(420):
+                if _aborted():
+                    _restore_snapshot(session, snapshot, frame)
+                    return 0
+                cur = session.state
+                if int(cur.samus_x) >= 640:
+                    _stand_up(session, max_frames=24)
+                    return max(0, int(getattr(session, "frame", frame)) - frame)
+                if not _is_morphed_state(cur):
+                    _morph_down(session, max_frames=24)
+                if i % 28 in (0, 1):
+                    _step(session, "RIGHT", "X", reason="landing_sj_east_bomb")
+                else:
+                    _step(session, "RIGHT", reason="landing_sj_east_roll")
+            _restore_snapshot(session, snapshot, frame)
+            return 0
+
+        # Westbound with Space Jump: approach wall face, mid-air bomb outer 2x2 column,
+        # re-approach and mid-air morph into the opened 2-tile alcove, then bomb west.
+        if int(session.state.samus_x) > 1300:
+            reactive_nav.run_reactive_nav(
+                session, (1152, 1088), goal_kind="region", goal_radius_px=96.0,
+                max_frames=1200, stall_frames=300, restore_on_fail=False,
+                capture_best_snapshot=False, deadline=deadline,
+            )
+            if _aborted():
+                _restore_snapshot(session, snapshot, frame)
+                return 0
+        # Open the outer bomb block column (bx=38, by=39..40) via hovering mid-air bomb if still solid.
+        if _read_cap_clip(session, (38 * 16 + 8, 40 * 16 + 8)) not in _PASSABLE_CAP_CLIPS:
+            r1 = reactive_nav.run_reactive_nav(
+                session, (612, 616), goal_kind="region", goal_radius_px=24.0,
+                max_frames=900, stall_frames=300, restore_on_fail=False,
+                capture_best_snapshot=False, deadline=deadline,
+            )
+            if not r1.reached or _aborted():
+                _restore_snapshot(session, snapshot, frame)
+                return 0
+            _midair_morph()
+            for t in range(6):
+                if _aborted():
+                    _restore_snapshot(session, snapshot, frame)
+                    return 0
+                if _is_morphed_state(session.state) and t % 2 == 0:
+                    _step(session, "LEFT", "X", reason="landing_sj_outer_bomb")
+                else:
+                    _step(session, "LEFT", reason="landing_sj_outer_hug")
+            _stand_up(session, max_frames=12)
+            reactive_nav.run_reactive_nav(
+                session, (612, 616), goal_kind="region", goal_radius_px=24.0,
+                max_frames=260, stall_frames=120, restore_on_fail=False,
+                capture_best_snapshot=False, deadline=deadline,
+            )
+            for _ in range(70):
+                if _aborted():
+                    _restore_snapshot(session, snapshot, frame)
+                    return 0
+                if _read_cap_clip(session, (38 * 16 + 8, 40 * 16 + 8)) in _PASSABLE_CAP_CLIPS:
+                    break
+                _step(session, reason="landing_sj_outer_wait")
+            if _read_cap_clip(session, (38 * 16 + 8, 40 * 16 + 8)) not in _PASSABLE_CAP_CLIPS:
+                _restore_snapshot(session, snapshot, frame)
+                return 0
+        # Fly to the opened 2-tile mouth, mid-air morph onto solid floor, and bomb straight west.
+        if int(session.state.samus_y) > 638 or int(session.state.samus_x) > 645:
+            reactive_nav.run_reactive_nav(
+                session, (612, 616), goal_kind="region", goal_radius_px=24.0,
+                max_frames=260, stall_frames=120, restore_on_fail=False,
+                capture_best_snapshot=False, deadline=deadline,
+            )
+            if _aborted():
+                _restore_snapshot(session, snapshot, frame)
+                return 0
+        _midair_morph()
+        for i in range(420):
+            if _aborted():
+                _restore_snapshot(session, snapshot, frame)
+                return 0
+            cur = session.state
+            if int(cur.samus_x) <= 450 and 580 <= int(cur.samus_y) <= 740:
+                _stand_up(session, max_frames=24)
+                return max(0, int(getattr(session, "frame", frame)) - frame)
+            if int(cur.samus_y) > 740:
+                # Fell off the cliff before entering the alcove -> abort cleanly.
+                break
+            if not _is_morphed_state(cur):
+                _morph_down(session, max_frames=24)
+            if i >= 18 and i % 28 in (0, 1):
+                _step(session, "LEFT", "X", reason="landing_sj_west_bomb")
+            else:
+                _step(session, "LEFT", reason="landing_sj_west_roll")
+    except (RuntimeError, TimeoutError):
+        pass
+    _restore_snapshot(session, snapshot, frame)
+    return 0
+
+
 def clear_landing_site_bomb_wall(
     session: Any, target_px: tuple[int, int], *, deadline: float | None = None,
 ) -> int:
@@ -2062,11 +2599,20 @@ def clear_landing_site_bomb_wall(
     eastbound = state.samus_x <= 100 and 600 <= state.samus_y <= 700 and target_px[0] > 657
     if state.room_id != _ROOM_LANDING_SITE or not (westbound or eastbound):
         return 0
-    if not (int(state.equipped_items) & ram.BOMBS_MASK) and int(state.power_bombs) > 0 and bool(state.morph_ball):
-        if westbound and not upper_east:
+    has_bombs = bool(int(state.equipped_items) & ram.BOMBS_MASK)
+    has_sj = bool(int(state.equipped_items) & ram.SPACE_JUMP_MASK)
+    has_spring = bool(int(state.equipped_items) & ram.SPRING_BALL_MASK)
+    if not has_bombs and int(state.power_bombs) > 0 and bool(state.morph_ball):
+        if westbound:
             return clear_pb_wall_nearby(
                 session, (600, 600), approach_px=(632, 600), wall_check_blk=(37, 37), deadline=deadline,
             )
+    if has_bombs and bool(state.morph_ball) and ((westbound and has_sj) or (eastbound and has_spring)):
+        used_sj = _clear_landing_site_bomb_wall_sj(session, westbound=westbound, deadline=deadline)
+        if used_sj > 0:
+            return used_sj
+        if has_spring or _deadline_exceeded(deadline):
+            return 0
     snapshot, frame = session.env.em.get_state(), session.frame
     try:
         if westbound:
@@ -2132,18 +2678,22 @@ def _climb_crab_hole_chute(
             if not r_stage.reached or int(session.state.room_id) != _ROOM_CRAB_HOLE or _deadline_exceeded(deadline):
                 _restore_snapshot(session, snapshot, frame)
                 return 0
-        # Center the spin jump before rising. Start the morph while still
-        # ascending so the ball fits between the roof and the right ledge.
+        # Center the spin jump before rising, then bias toward the right wall of the chute
+        # (x~134) and morph in the 214<=y<=228 window so standing Samus does not head-bonk
+        # the y=192 ceiling before the ball finishes forming.
         fly_gates(
             session, [(129, 322)], label="crab_hole_chute", fall_speed=1, cut_vy=2,
             timeout=190, x_tol=1, allowed_rooms=(_ROOM_CRAB_HOLE,),
             stop_when=lambda st: _deadline_exceeded(deadline),
         )
         fly_gates(
-            session, [(129, 206)], label="crab_hole_chute", fall_speed=1, cut_vy=2,
+            session, [(134, 206)], label="crab_hole_chute", fall_speed=1, cut_vy=2,
             timeout=190, x_tol=1, allowed_rooms=(_ROOM_CRAB_HOLE,),
             stop_when=lambda st: (
-                st.samus_y <= 228 and st.vertical_direction == 1 and st.velocity_y >= 2 and st.samus_x >= 126
+                214 <= st.samus_y <= 228
+                and st.vertical_direction == 1
+                and st.velocity_y >= 2
+                and st.samus_x >= 129
             ) or _deadline_exceeded(deadline),
         )
         if not _deadline_exceeded(deadline):
@@ -2559,12 +3109,22 @@ def spark_up_runway(
     top_y: int,
     deadline: float | None,
     live_mode: bool = False,
+    min_health: int | None = None,
 ) -> int:
     """Commit a vertical shinespark from a rightward Speed Booster runway."""
     from super_metroid.routes.skills.shinespark import activate_shinespark, crouch_store
 
     env = session.env
-    entry_frame, room_id = int(session.frame), int(session.state.room_id)
+    st0 = session.state
+    # Shinesparks stop draining at 29 main HP and never trigger Auto-Reserve.
+    req_hp = (
+        int(min_health)
+        if min_health is not None
+        else 29 + max(1, (max(0, int(st0.samus_y) - int(top_y)) + 15) // 14)
+    )
+    if int(st0.health) < req_hp:
+        return 0
+    entry_frame, room_id = int(session.frame), int(st0.room_id)
     entry = None if live_mode else env.em.get_state()
     for _ in range(240):
         st = session.state
@@ -3521,12 +4081,172 @@ def break_grapple_block_overhead(
     return broke, used, ("ok" if broke else "grapple_block_unbroken")
 
 
+def _point_to_segment_dist(px: float, py: float, ax: float, ay: float, bx: float, by: float) -> float:
+    dx, dy = bx - ax, by - ay
+    denom = dx * dx + dy * dy
+    if denom <= 1e-6:
+        return math.hypot(px - ax, py - ay)
+    t = max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / denom))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _find_corridor_blocker_enemy(
+    session: Any,
+    legs: Sequence[Any],
+    target_px: tuple[int, int],
+) -> tuple[int, int] | None:
+    """Locate a live stationary corridor-blocking enemy (Fune/Namihe) lying on ``legs``."""
+    ram_buf = _ram_bytes(session)
+    if ram_buf is None or not legs:
+        return None
+    st = session.state
+    sx, sy = int(st.samus_x), int(st.samus_y)
+    tx, ty = int(target_px[0]), int(target_px[1])
+    blockers = [
+        e for e in enemies_from_ram(ram_buf)
+        if int(e.enemy_id) in _CORRIDOR_BLOCKER_ENEMY_IDS and int(e.hp) > 0
+    ]
+    if not blockers:
+        return None
+    best: tuple[float, int, int] | None = None
+    for e in blockers:
+        ex, ey = int(e.x), int(e.y)
+        if math.hypot(ex - tx, ey - ty) <= 24.0:
+            continue
+        on_leg = False
+        for leg in legs:
+            pts = getattr(leg, "guide", ())
+            for (ax, ay), (bx, by) in zip(pts, pts[1:]):
+                if _point_to_segment_dist(ex, ey, ax, ay, bx, by) <= 32.0:
+                    on_leg = True
+                    break
+            if on_leg:
+                break
+        if not on_leg:
+            continue
+        dist_start = math.hypot(ex - sx, ey - sy)
+        if best is None or dist_start < best[0]:
+            best = (dist_start, ex, ey)
+    return None if best is None else (best[1], best[2])
+
+
+def clear_corridor_blocker_enemy(
+    session: Any,
+    enemy_px: tuple[int, int],
+    *,
+    caps: InventoryCaps,
+    max_frames: int = 720,
+    deadline: float | None = None,
+) -> tuple[bool, int, str]:
+    """Approach and destroy a stationary corridor blocker (Fune/Namihe) with Supers or Power Bomb."""
+    from super_metroid.maprando import reactive_nav
+
+    st = session.state
+    can_super = bool(caps.supers) and int(st.super_missiles) >= 2
+    can_pb = bool(caps.morph) and bool(caps.power_bombs) and int(st.power_bombs) >= 1
+    if not (can_super or can_pb) or _deadline_exceeded(deadline):
+        return False, 0, "no_blocker_weapon"
+
+    ex, ey = int(enemy_px[0]), int(enemy_px[1])
+    start_room = int(st.room_id)
+    snapshot, frame = session.env.em.get_state(), int(getattr(session, "frame", 0))
+
+    def _blocker_alive() -> bool:
+        buf = _ram_bytes(session)
+        if buf is None:
+            return False
+        return any(
+            int(e.enemy_id) in _CORRIDOR_BLOCKER_ENEMY_IDS
+            and int(e.hp) > 0
+            and math.hypot(int(e.x) - ex, int(e.y) - ey) <= 28.0
+            for e in enemies_from_ram(buf)
+        )
+
+    def _aborted() -> bool:
+        cur = session.state
+        return (
+            _deadline_exceeded(deadline)
+            or int(cur.room_id) != start_room
+            or int(cur.health) <= 0
+            or bool(getattr(cur, "dead", False))
+        )
+
+    if not _blocker_alive():
+        return True, 0, "already_clear"
+
+    approach_x = (ex - 48) if int(st.samus_x) < ex else (ex + 48)
+    approach_px = (max(16, approach_x), ey)
+    try:
+        r_app = reactive_nav.run_reactive_nav(
+            session, approach_px, goal_kind="region", goal_radius_px=36.0,
+            max_frames=min(max_frames, 480), stall_frames=160, restore_on_fail=False,
+            capture_best_snapshot=False, deadline=deadline,
+        )
+        if _aborted():
+            _restore_snapshot(session, snapshot, frame)
+            return False, 0, "aborted"
+        if not r_app.reached and math.hypot(int(session.state.samus_x) - ex, int(session.state.samus_y) - ey) > 96.0:
+            _restore_snapshot(session, snapshot, frame)
+            return False, 0, "approach_failed"
+
+        if can_super and int(session.state.super_missiles) >= 2:
+            _stand_up(session, max_frames=20)
+            ok_sel, _ = ensure_weapon_selected(session, WEAPON_SUPER, max_frames=40)
+            if ok_sel and not _aborted():
+                face = "RIGHT" if ex >= int(session.state.samus_x) else "LEFT"
+                for _shot in range(3):
+                    if not _blocker_alive() or _aborted() or int(session.state.super_missiles) <= 0:
+                        break
+                    _step_for(session, 3, face, "X", stop=lambda: not _blocker_alive() or _aborted(), reason="skill_blocker_super")
+                    _step_for(session, 24, face, stop=lambda: not _blocker_alive() or _aborted(), reason="skill_blocker_super_wait")
+                ensure_weapon_selected(session, WEAPON_BEAM, max_frames=20)
+                if not _blocker_alive() and not _aborted():
+                    used = max(0, int(getattr(session, "frame", frame)) - frame)
+                    return True, used, "cleared_super"
+
+        if can_pb and int(session.state.power_bombs) >= 1 and not _aborted():
+            ok_sel, _ = ensure_weapon_selected(session, WEAPON_POWER_BOMB, max_frames=40)
+            ok_m, _ = _morph_down(session, max_frames=36) if ok_sel else (False, 0)
+            if ok_sel and ok_m and not _aborted():
+                pb0 = int(session.state.power_bombs)
+                for t in range(8):
+                    if int(session.state.power_bombs) < pb0 or _aborted():
+                        break
+                    _step(session, *(() if t % 2 else ("X",)), reason="skill_blocker_pb")
+                if int(session.state.power_bombs) < pb0:
+                    for _ in range(150):
+                        if not _blocker_alive() or _aborted():
+                            break
+                        _step(session, reason="skill_blocker_pb_wait")
+                    ensure_weapon_selected(session, WEAPON_BEAM, max_frames=20)
+                    _stand_up(session, max_frames=24)
+                    if not _blocker_alive() and not _aborted():
+                        used = max(0, int(getattr(session, "frame", frame)) - frame)
+                        return True, used, "cleared_pb"
+    except (RuntimeError, TimeoutError):
+        pass
+    _restore_snapshot(session, snapshot, frame)
+    return False, 0, "blocker_not_cleared"
+
+
 def prepare_room_approach(
     session: Any, target_px: tuple[int, int], *, goal_kind: str,
     caps: InventoryCaps, needs_bomb: bool, deadline: float | None,
+    legs: Sequence[Any] = (),
 ) -> tuple[str, int]:
     """Apply proven obstacle approaches before planning from the resulting pose."""
     st = session.state
+    if legs and (
+        (caps.supers and int(st.super_missiles) >= 2)
+        or (caps.morph and caps.power_bombs and int(st.power_bombs) >= 1)
+    ):
+        blocker_px = _find_corridor_blocker_enemy(session, legs, target_px)
+        if blocker_px is not None:
+            ok_cb, used_cb, _ = clear_corridor_blocker_enemy(
+                session, blocker_px, caps=caps, deadline=deadline,
+            )
+            if ok_cb and used_cb > 0:
+                return "corridor_blocker_enemy", used_cb
     if (
         st.room_id == _ROOM_MISSION_IMPOSSIBLE and goal_kind == "door"
         and target_px[0] >= 460 and target_px[1] >= 320
@@ -3759,6 +4479,471 @@ def clear_gray_door_room(
     return True, used, "ok"
 
 
+def _resource_value(st: Any, resource: str) -> int:
+    norm = (resource or "any").strip().lower()
+    if norm in ("energy", "hp"):
+        return int(getattr(st, "health", 0))
+    if norm in ("missile", "missiles"):
+        return int(getattr(st, "missiles", 0))
+    if norm in ("super", "supers", "supermissile"):
+        return int(getattr(st, "super_missiles", 0))
+    if norm in ("powerbomb", "power_bomb", "pb"):
+        return int(getattr(st, "power_bombs", 0))
+    return (
+        int(getattr(st, "health", 0))
+        + 5 * int(getattr(st, "missiles", 0))
+        + 15 * int(getattr(st, "super_missiles", 0))
+        + 25 * int(getattr(st, "power_bombs", 0))
+    )
+
+
+def _resource_gained(before: Any, after: Any, resource: str) -> int:
+    norm = (resource or "any").strip().lower()
+    if norm != "any":
+        return max(0, _resource_value(after, norm) - _resource_value(before, norm))
+    gains = (
+        max(0, int(getattr(after, "health", 0)) - int(getattr(before, "health", 0))),
+        max(0, int(getattr(after, "missiles", 0)) - int(getattr(before, "missiles", 0))),
+        max(0, int(getattr(after, "super_missiles", 0)) - int(getattr(before, "super_missiles", 0))),
+        max(0, int(getattr(after, "power_bombs", 0)) - int(getattr(before, "power_bombs", 0))),
+    )
+    return sum(gains)
+
+
+def _aim_shoot_chord(
+    dx: int,
+    dy: int,
+    *,
+    fire: bool,
+    jump: bool = False,
+    hold_dir: bool = True,
+) -> np.ndarray:
+    """Build a closed-loop facing + aim + shoot SNES-12 chord toward ``(dx, dy)``."""
+    names: list[str] = []
+    if hold_dir:
+        if dx > 8:
+            names.append("RIGHT")
+        elif dx < -8:
+            names.append("LEFT")
+    if dy < -24 and abs(dx) <= 24:
+        names.append("UP")
+    elif dy < -18:
+        names.append("R")  # diagonal aim up
+    elif dy >= 8 and abs(dx) >= 12:
+        names.append("L")  # diagonal aim down (hits low floor enemies like Puyo/Zoa/Choot)
+    if jump:
+        names.append("A")
+    if fire:
+        names.append("X")
+    return buttons(*names) if names else idle_action()
+
+
+def _live_drops_all(wram: Any) -> list[tuple[int, int, int]]:
+    if wram is None:
+        return []
+    try:
+        return beam.live_drops(wram, include_enemy_drops=True)
+    except TypeError:
+        return beam.live_drops(wram)
+
+
+def farm_kill(
+    session: Any,
+    *,
+    resource: str = "any",
+    target_gain: int = 1,
+    max_cycles: int = 4,
+    target_px: tuple[int, int] | None = None,
+    rom_path: str | None = None,
+    width: int = 96,
+    max_frames_per_cycle: int = 360,
+    jobs: int = 0,
+    live_mode: bool = False,
+    label: str = "maprando_farm_kill",
+    deadline: float | None = None,
+) -> tuple[bool, int, str]:
+    """Actively kill room enemies with beam/combat and collect their drops (T1).
+
+    Works in both offline mode (using ``beam.sweep_drops`` for drop pickup and
+    Clean RNG-delay rollouts on snapshot rollback when kills drop another item)
+    and strict ``live_mode`` (zero restores, reactive drop pickup).
+    """
+    if _deadline_exceeded(deadline):
+        return False, 0, "deadline_exceeded"
+    env = getattr(session, "env", None)
+    if env is None or not hasattr(env, "em"):
+        return False, 0, "missing_env"
+
+    st0 = _sync_session(session)
+    start_room = int(st0.room_id)
+    use_rom = rom_path if rom_path is not None else common.env_rom_path(env)
+    pre_snap = None if live_mode else env.em.get_state()
+    frame0 = int(getattr(session, "frame", 0))
+    if resource != "Energy" and int(st0.health) >= 150:
+        hp_floor = max(50, int(st0.health) // 2)
+    else:
+        hp_floor = max(10, int(st0.health) - 45) if int(st0.health) > 25 else max(6, int(st0.health) - 12)
+
+    def _abort(reason: str) -> tuple[bool, int, str]:
+        used = max(0, int(getattr(session, "frame", frame0)) - frame0)
+        if not live_mode and pre_snap is not None:
+            _restore_snapshot(session, pre_snap, frame0)
+            return False, 0, reason
+        return False, used, reason
+
+    try:
+        farm_cd: ram.RoomClipdata | None = ram.read_room_clipdata(env)
+    except Exception:
+        farm_cd = None
+
+    def _is_burrowed_tile(bx: int, by: int) -> bool:
+        if farm_cd is None or farm_cd.clip.size == 0:
+            return False
+        if not (0 <= bx < farm_cd.width and 0 <= by < farm_cd.height):
+            return False
+        return int(farm_cd.clip[by, bx]) in (0x8, 0xA)
+
+    def _reachable_foe(e: Any) -> bool:
+        """Drop non-farmable/hidden slots while keeping sand-burrowed enemies (e.g. Butterfly Zoas)."""
+        eid = int(getattr(e, "enemy_id", 0))
+        hp_v = int(getattr(e, "hp", 0))
+        if eid in _NON_FARMABLE_ENEMY_IDS or hp_v <= 0 or hp_v >= 10000:
+            return False
+        if farm_cd is None or farm_cd.clip.size == 0:
+            return True
+        bx, by = int(e.x) // 16, int(e.y) // 16
+        if not (0 <= bx < farm_cd.width and 0 <= by < farm_cd.height):
+            return False
+        if int(farm_cd.clip[by, bx]) not in (0x8, 0xA):
+            return True
+        # Keep burrowed sand/floor enemies (e.g. Zoa in Butterfly Room) if open air sits directly above.
+        return any(
+            0 <= by - dy < farm_cd.height and int(farm_cd.clip[by - dy, bx]) not in (0x8, 0xA)
+            for dy in (1, 2)
+        )
+
+    def _live_foes(wram: Any) -> list[Any]:
+        return [
+            e for e in (enemies_from_ram(wram) if wram is not None else ())
+            if getattr(e, "hp", 0) > 0 and _reachable_foe(e)
+        ]
+
+    def _pick_target(cur_st: ram.SuperMetroidState, enemies: Sequence[Any]) -> Any:
+        sx, sy = int(cur_st.samus_x), int(cur_st.samus_y)
+
+        def _cost(e: Any) -> tuple[int, int, float]:
+            bx, by = int(e.x) // 16, int(e.y) // 16
+            burrowed = 1 if _is_burrowed_tile(bx, by) else 0
+            d_samus = math.hypot(int(e.x) - sx, int(e.y) - sy)
+            d_tgt = math.hypot(int(e.x) - int(target_px[0]), int(e.y) - int(target_px[1])) if target_px is not None else 0.0
+            return (burrowed, 0 if int(getattr(e, "hp", 0)) <= 120 else 1, d_samus + 0.5 * d_tgt)
+
+        return min(enemies, key=_cost)
+
+    def _run_attempt(delay_frames: int) -> tuple[int, bool, str | None]:
+        """Run up to ``max_cycles`` kill+collect cycles after ``delay_frames`` idle wait.
+
+        Returns ``(gained, dealt_or_killed, abort_reason)``.
+        """
+        if delay_frames > 0:
+            idle_act = idle_action()
+            for _ in range(delay_frames):
+                if _deadline_exceeded(deadline):
+                    return 0, False, "deadline_exceeded"
+                cur_d = session.step(idle_act, "farm_kill_rng_wait")
+                if int(cur_d.room_id) != start_room or int(cur_d.health) <= hp_floor:
+                    return 0, False, None
+
+        cur0 = _sync_session(session)
+        # Ensure Beam is selected so farming does not burn the ammo we are trying to gain.
+        if _is_low_state(cur0):
+            _stand_up(session, max_frames=20)
+        ensure_weapon_selected(session, WEAPON_BEAM, max_frames=20)
+
+        attempt_gained = 0
+        any_combat_progress = False
+        want_idx = {"Energy": 0, "Missile": 1, "Super": 2, "PowerBomb": 3}.get(resource)
+
+        for _cycle in range(max(1, int(max_cycles))):
+            if _deadline_exceeded(deadline):
+                return attempt_gained, any_combat_progress, "deadline_exceeded"
+            cur_st = _sync_session(session)
+            if int(cur_st.room_id) != start_room or int(cur_st.health) <= hp_floor:
+                break
+
+            ram_buf = _ram_bytes(session)
+            live_enemies = _live_foes(ram_buf)
+            if not live_enemies and target_px is not None:
+                if math.hypot(int(target_px[0]) - int(cur_st.samus_x), int(target_px[1]) - int(cur_st.samus_y)) > 120.0:
+                    from super_metroid.maprando import reactive_nav
+
+                    r_far = reactive_nav.run_reactive_nav(
+                        session,
+                        (int(target_px[0]), int(target_px[1])),
+                        goal_kind="region",
+                        goal_radius_px=64.0,
+                        max_frames=min(360, max(160, max_frames_per_cycle)),
+                        stall_frames=140,
+                        restore_on_fail=False,
+                        capture_best_snapshot=False,
+                        deadline=deadline,
+                    )
+                    if getattr(r_far, "reason", None) == "deadline_exceeded":
+                        return attempt_gained, any_combat_progress, "deadline_exceeded"
+                    cur_st = _sync_session(session)
+                    if int(cur_st.room_id) != start_room or int(cur_st.health) <= hp_floor:
+                        break
+                    live_enemies = _live_foes(_ram_bytes(session))
+            if not live_enemies:
+                break
+
+            target_e = _pick_target(cur_st, live_enemies)
+            dist = math.hypot(int(target_e.x) - int(cur_st.samus_x), int(target_e.y) - int(cur_st.samus_y))
+            vert_sep = abs(int(target_e.y) - int(cur_st.samus_y))
+            if dist > 110.0 or vert_sep > 56:
+                from super_metroid.maprando import reactive_nav
+
+                r_nav = reactive_nav.run_reactive_nav(
+                    session,
+                    (int(target_e.x), max(16, int(target_e.y) - 16)),
+                    goal_kind="region",
+                    goal_radius_px=48.0,
+                    max_frames=min(420, max(200, max_frames_per_cycle)),
+                    stall_frames=160,
+                    restore_on_fail=False,
+                    capture_best_snapshot=False,
+                    deadline=deadline,
+                )
+                if getattr(r_nav, "reason", None) == "deadline_exceeded":
+                    return attempt_gained, any_combat_progress, "deadline_exceeded"
+                cur_st = _sync_session(session)
+                if int(cur_st.room_id) != start_room or int(cur_st.health) <= hp_floor:
+                    break
+
+            # Active kill loop: close to effective angle-down distance for low floor enemies
+            # (Puyo/Sciser/Zoa), bait burrowed enemies out of sand, and hold stance to avoid contact.
+            wram0 = _ram_bytes(session)
+            enemies_start = _live_foes(wram0)
+            if not enemies_start:
+                break
+            init_count = len(enemies_start)
+            init_hp_sum = sum(int(getattr(e, "hp", 0)) for e in enemies_start)
+            max_foe_hp = max(int(getattr(e, "hp", 0)) for e in enemies_start)
+            kill_budget = (
+                min(280, max(120, (int(max_frames_per_cycle) * 3) // 4))
+                if max_foe_hp >= 100
+                else min(220, max(80, int(max_frames_per_cycle) // 2))
+            )
+            killed_or_dropped = False
+            repositioned = False
+            for f_idx in range(kill_budget):
+                if _deadline_exceeded(deadline):
+                    return attempt_gained, any_combat_progress, "deadline_exceeded"
+                cur_st = _sync_session(session)
+                if int(cur_st.room_id) != start_room or int(cur_st.health) <= hp_floor:
+                    break
+                if _resource_gained(st0, cur_st, resource) >= max(1, int(target_gain)):
+                    return _resource_gained(st0, cur_st, resource), True, None
+                wram = _ram_bytes(session)
+                drops_now = _live_drops_all(wram)
+                if drops_now and (
+                    want_idx is None or any(int(d[0]) == want_idx for d in drops_now)
+                ):
+                    killed_or_dropped = True
+                    any_combat_progress = True
+                    break
+                cur_enemies = _live_foes(wram)
+                cur_hp_sum = sum(int(getattr(e, "hp", 0)) for e in cur_enemies)
+                if cur_hp_sum < init_hp_sum:
+                    any_combat_progress = True
+                if len(cur_enemies) < init_count or not cur_enemies:
+                    killed_or_dropped = True
+                    any_combat_progress = True
+                    break
+                nearest = _pick_target(cur_st, cur_enemies)
+                if (
+                    f_idx == 56
+                    and not repositioned
+                    and cur_hp_sum >= init_hp_sum
+                ):
+                    repositioned = True
+                    from super_metroid.maprando import reactive_nav
+
+                    r_rep = reactive_nav.run_reactive_nav(
+                        session,
+                        (int(nearest.x), max(16, int(nearest.y) - 16)),
+                        goal_kind="region",
+                        goal_radius_px=36.0,
+                        max_frames=160,
+                        stall_frames=80,
+                        restore_on_fail=False,
+                        capture_best_snapshot=False,
+                        deadline=deadline,
+                    )
+                    if getattr(r_rep, "reason", None) == "deadline_exceeded":
+                        return attempt_gained, any_combat_progress, "deadline_exceeded"
+                    continue
+                dx = int(nearest.x) - int(cur_st.samus_x)
+                dy = int(nearest.y) - int(cur_st.samus_y)
+                is_burrowed = _is_burrowed_tile(int(nearest.x) // 16, int(nearest.y) // 16)
+                is_crouched = int(cur_st.pose) in CROUCH_POSES
+                # Low floor enemies (Puyo, Sciser, Viola) sit at y = samus_y + 10..24:
+                # crouching fires horizontally straight through their hitbox from any X distance
+                # without walking into contact damage or hitting the floor short with 45° L-aim.
+                want_crouch_lane = (
+                    not is_burrowed
+                    and int(cur_st.vertical_direction) == 0
+                    and 8 <= dy <= 26
+                    and 22 <= abs(dx) <= 110
+                )
+                close_x = 32 if dy >= 8 else (24 if dy < -32 else 52)
+                if is_burrowed:
+                    if is_crouched:
+                        act = buttons("UP")
+                    else:
+                        bait_dir = "RIGHT" if dx >= 0 else "LEFT"
+                        act = buttons(bait_dir, "X") if (f_idx % 8 < 2) else buttons(bait_dir)
+                elif abs(dx) < 18 and abs(dy) < 28:
+                    # Back away slightly to avoid contact damage and create a clean firing lane.
+                    move_dir = "LEFT" if dx >= 0 else "RIGHT"
+                    act = buttons(move_dir, "X") if (f_idx % 4 < 2) else buttons(move_dir)
+                elif want_crouch_lane:
+                    want_right = dx >= 0
+                    # Facing check: odd poses generally face right (0x01, 0x27), even face left (0x02, 0x28).
+                    pose_now = int(cur_st.pose)
+                    facing_ok = (pose_now in (0x01, 0x27, 0x3B) if want_right else pose_now in (0x02, 0x28, 0x3C))
+                    if not facing_ok:
+                        act = buttons("RIGHT" if want_right else "LEFT")
+                    elif not is_crouched:
+                        act = buttons("DOWN")
+                    else:
+                        act = buttons("X") if (f_idx % 4 < 2) else idle_action()
+                elif abs(dx) > close_x:
+                    if is_crouched:
+                        act = buttons("UP")
+                    else:
+                        want_jump = dy < -40 and (f_idx % 24) < 10
+                        want_fire = (f_idx % 4) < 2
+                        act = _aim_shoot_chord(dx, dy, fire=want_fire, jump=want_jump, hold_dir=True)
+                else:
+                    if is_crouched:
+                        act = buttons("UP")
+                    else:
+                        want_jump = dy < -40 and (f_idx % 24) < 10
+                        want_fire = (f_idx % 4) < 2
+                        act = _aim_shoot_chord(
+                            dx, dy, fire=want_fire, jump=want_jump, hold_dir=(f_idx % 8 == 0),
+                        )
+                session.step(act, "farm_kill_shoot")
+
+            if _is_low_state(session.state):
+                _stand_up(session, max_frames=16)
+
+            # Wait for enemy death explosion ($F345, ~35-45f) to materialize into a collectible drop.
+            drops_live: list[Any] = []
+            if killed_or_dropped:
+                for wait_i in range(64):
+                    wram = _ram_bytes(session)
+                    drops_live = _live_drops_all(wram)
+                    if drops_live:
+                        break
+                    if wait_i >= 18 and wram is not None and not beam.has_pending_enemy_drop(wram):
+                        break
+                    session.step(idle_action(), "farm_kill_drop_wait")
+
+            # Collect drops: use fast reactive drop-chasing first (zero beam overhead),
+            # falling back to beam.sweep_drops offline only when a matching drop wasn't reached.
+            if drops_live:
+                matching = [d for d in drops_live if want_idx is None or int(d[0]) == want_idx]
+                if matching:
+                    for col_i in range(120):
+                        if _deadline_exceeded(deadline):
+                            break
+                        cur_st = _sync_session(session)
+                        if int(cur_st.room_id) != start_room or int(cur_st.health) <= 0:
+                            break
+                        if _resource_gained(st0, cur_st, resource) >= max(1, int(target_gain)):
+                            break
+                        wram = _ram_bytes(session)
+                        cur_drops = _live_drops_all(wram)
+                        if not cur_drops:
+                            break
+                        _rk, dx_p, dy_p = min(
+                            cur_drops,
+                            key=lambda d: (
+                                0 if (want_idx is None or int(d[0]) == want_idx) else 1,
+                                math.hypot(int(d[1]) - int(cur_st.samus_x), int(d[2]) - int(cur_st.samus_y)),
+                            ),
+                        )
+                        btns: list[str] = []
+                        if int(dx_p) > int(cur_st.samus_x) + 4:
+                            btns.append("RIGHT")
+                        elif int(dx_p) < int(cur_st.samus_x) - 4:
+                            btns.append("LEFT")
+                        if int(dy_p) < int(cur_st.samus_y) - 10 and (col_i % 16) < 12:
+                            btns.append("A")
+                        session.step(buttons(*btns) if btns else idle_action(), "farm_kill_collect")
+                    cur_st = _sync_session(session)
+                    if (
+                        not live_mode
+                        and _resource_gained(st0, cur_st, resource) < max(1, int(target_gain))
+                        and _live_drops_all(_ram_bytes(session))
+                    ):
+                        try:
+                            beam.sweep_drops(
+                                session,
+                                label=label,
+                                exit_x=int(session.state.samus_x),
+                                width=int(width),
+                                spawn_wait=20,
+                                max_frames=min(240, max(120, int(max_frames_per_cycle))),
+                                jobs=int(jobs),
+                                rom_path=use_rom,
+                                include_enemy_drops=True,
+                                **_deadline_kwargs(beam.sweep_drops, deadline),
+                            )
+                        except Exception:
+                            pass
+
+            cur_st = _sync_session(session)
+            attempt_gained = _resource_gained(st0, cur_st, resource)
+            if attempt_gained >= max(1, int(target_gain)):
+                return attempt_gained, any_combat_progress, None
+
+        return attempt_gained, any_combat_progress, None
+
+    if live_mode:
+        delay_schedule: tuple[int, ...] = (0,)
+    elif resource in ("PowerBomb", "Super"):
+        delay_schedule = (0, 5, 11, 17, 23, 31, 41, 53, 67, 79, 97, 113, 131, 149, 173, 199)
+    else:
+        delay_schedule = (0, 5, 11, 17, 23, 31, 41, 53)
+
+    total_gained = 0
+    for idx_d, delay_f in enumerate(delay_schedule):
+        if idx_d > 0 and pre_snap is not None:
+            _restore_snapshot(session, pre_snap, frame0)
+        gained, progress, abort_reason = _run_attempt(delay_f)
+        if abort_reason is not None:
+            return _abort(abort_reason)
+        total_gained = gained
+        if total_gained >= max(1, int(target_gain)):
+            used = max(0, int(getattr(session, "frame", frame0)) - frame0)
+            return True, used, f"farm_kill:{resource}+{total_gained}"
+        if total_gained > 0:
+            used = max(0, int(getattr(session, "frame", frame0)) - frame0)
+            return True, used, f"farm_kill:{resource}+{total_gained}"
+        # If the first attempt dealt zero damage and killed nothing, RNG delays won't help.
+        if idx_d == 0 and not progress:
+            break
+
+    used = max(0, int(getattr(session, "frame", frame0)) - frame0)
+    if not live_mode and pre_snap is not None:
+        _restore_snapshot(session, pre_snap, frame0)
+        return False, 0, "no_resource_gained"
+    return False, used, "no_resource_gained"
+
+
 def farm_health_or_ammo(
     session: Any,
     exit_x: int | None = None,
@@ -3813,6 +4998,7 @@ def farm_health_or_ammo(
                 max_frames=int(max_frames),
                 jobs=int(jobs),
                 rom_path=use_rom,
+                include_enemy_drops=True,
                 **_deadline_kwargs(beam.sweep_drops, deadline),
             )
         )
@@ -3831,8 +5017,8 @@ def farm_health_or_ammo(
 __all__ = [
     "WALL_JUMP_CHORDS", "WEAPON_BEAM", "WEAPON_GRAPPLE", "WEAPON_MISSILE", "WEAPON_POWER_BOMB",
     "WEAPON_SUPER", "WEAPON_XRAY", "board_and_ride_elevator", "boosted_run_to", "build_wall_jump_chords",
-    "clear_gray_door_room", "clear_landing_site_bomb_wall", "clear_pb_wall_nearby", "climb_pb_morph_chimney", "climb_wall_jump_leg", "cross_big_boy_room",
+    "clear_corridor_blocker_enemy", "clear_gray_door_room", "clear_landing_site_bomb_wall", "clear_pb_wall_nearby", "climb_pb_morph_chimney", "climb_wall_jump_leg", "cross_big_boy_room",
     "elevator_boarding_position", "elevator_direction_for_node", "enter_elevated_bomb_tunnel",
-    "ensure_weapon_selected", "farm_health_or_ammo", "is_elevator_node", "is_refill_node", "open_green_gate_switch",
+    "ensure_weapon_selected", "farm_health_or_ammo", "farm_kill", "is_elevator_node", "is_refill_node", "open_green_gate_switch",
     "open_locked_door_at_cap", "shoot_floor_hatch", "spark_up_runway", "use_refill_station",
 ]

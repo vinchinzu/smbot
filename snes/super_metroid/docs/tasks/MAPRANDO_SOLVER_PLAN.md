@@ -3,6 +3,8 @@
 Written 2026-12-21 from the banked runs of Seeds 1-5 and live v7-v9. Milestones
 (M0-M7), the live contract and checkpoints stay in [`../plan.md`](../plan.md);
 this file says what to build next and why.
+Throughput, the room gym, the solution bank and the 24/7 stream:
+[`MAPRANDO_STREAM_PLAN.md`](MAPRANDO_STREAM_PLAN.md).
 
 ## Diagnosis
 
@@ -201,18 +203,46 @@ hand-fork their tapes. Seeds 1-5 stay the debugging set.
 - [x] Move `verify_poweron.py`, our proof tool, from gitignored `recordings/` to
       `maprando/verify_poweron.py`. A local symlink keeps the old path working.
 - [ ] Add Seeds 6-10 (see above) and record a baseline run of each.
+  - **2026-12-22:** Generated and registered **Seed 6** (`random_seed="1006"`, exact Basic preset, `q5wNsCWdP`, no Space Jump until Sphere 4) in `roms/maprando/manifest.json` + `roms/maprando/seed_6/`. End-to-end `SpoilerGuide` simulation clears Seed 6 to Credits (`29 goals, 575 steps, 99 rooms, 27 items`). Live baseline reached `28 steps (23 ok), 13 rooms, 4 upgrades (Gravity, Super, PowerBomb, Morph)` without Space Jump (`seed6_run6.npz`), exposing 7 general bugs carried back to Seeds 1–5. Seeds 7–10 still to generate.
 
 ### Phase 1: resources (Seeds 1-4)
-1. [ ] T2 audit, with a test on each banked tape.
-2. [ ] Tank as refill: when energy is low, rank a reachable tank against refill
-       stations by route cost. Take any safe tank or needed pack in the current
-       room when the detour is small.
-3. [ ] T3: record energy loss in `ExecutionStats`; use it in route cost, the
-       safety check and the refill trigger (replacing the fixed 40 E).
-4. [ ] T1 `farm_kill`, offline first, then as a planned goal instead of a last
-       resort. First case: get 1 PB at the Seed 3 tip.
-5. [ ] T5 and T6, plus a no-progress detector (same room, N failures, no state
-       change -> replan or fork).
+1. [x] T2 audit (`maprando/audit.py`), with a test on each banked tape (`tests/test_maprando_audit.py`).
+2. [x] Tank as refill (`spoiler_guide.py`, `world.py`): when energy is low, rank a reachable
+       ETank against refill stations by route cost; take any safe tank or low-stock pack
+       in the current room when the detour is a single hop. Verified on Seed 1 step 71,
+       Seed 2 step 105, Seed 4 step 101 (Big Pink n10 -> n11 at 63 E), and Seed 5 step 80.
+3. [x] T3 (`world.py`, `spoiler_guide.py`, `runner.py`): record energy loss in
+       `ExecutionStats` (mean, p80, pooling via `merge`/`from_files`); use it in route
+       cost, the safety check and the dynamic refill trigger (`recommended_refill_threshold`).
+4. [x] T1 `farm_kill` infra (`logic.py` `farmCycleDrops` + enemy drop tables, `skills.py`
+       active shoot+collect `farm_kill`, planned `goal_kind="farm"` in `spoiler_guide.py`
+       and `world.py`, and `runner.py` dispatch). **2026-12-22 live ROM verifications:**
+       - Seed 1 fork from step 102 (`seed1_verify.npz`): `Post Crocomire Farming Room`
+         gained live HP via `farm_kill:Energy+2` (step 112, then `E:7->57` on step 115),
+         unblocking Seed 1 from `E=6` to step 118 with zero `door_transition_timeout`.
+       - Seed 3 fork from step 112 (`seed3_pb_verify.npz`): **T1 live PB farm verified!**
+         Fixed `0xF345` enemy-drop visibility + 64f spawn-explosion wait (`beam.py`,
+         `skills.py`) and post-farm return-safety evaluation (`spoiler_guide.py`): Seed 3
+         planned `Viola Farm` (`0xAB07:n3`) directly, gained **`farm_kill:PowerBomb+2` in
+         95f with 0 damage (`PB: 0 -> 2`, `E: 254 -> 254`)**, cleared `Green Pirates Shaft`
+         (`0x99BD n2->n4`) directly on reactive nav (solid-floor vertical enemy-dodge LOS
+         fix), and collected **Bombs** (146f) + **Super** (338f) in `Hi Jump Energy Tank Room`
+         (step 125, 18 items, 28 rooms, `<50 E: 4/125 = 3.2%`).
+       - Seed 4 fork from step 100 (`seed4_g2_verify.npz`): G2 `tank-refill` + `local-detour`
+         collected **both** Big Pink ETanks (`n11` + `n12`), raising HP `63/199 -> 399/399`,
+         cutting passed tanks `4 -> 1`, and advancing to step 105 (`Double Chamber`, 10 items).
+       - Power-on v2 runs with G4 + T1 + T3 (`--stats-from`, strictly <= 4 cores):
+         - Seed 1 (`seed1_v2.npz`): 31/31 ok (0 fail), **0/31 (0.0%) `<50 E`** (down from 50.5%),
+           7 upgrades (`SpaceJump, Varia, Morph, Bombs, 2x Missile, Gravity`), 0 tanks passed,
+           71.4% damage predicted.
+         - Seed 2 (`seed2_v2.npz`): 45 steps (44 ok), **1/45 (2.2%) `<50 E`** (down from 35.9%),
+           10 upgrades (incl. `PowerBomb, Gravity, Super, Varia`), live G4 in-search Ship refill
+           before `Mission Impossible Room`.
+         - Seed 4 (`seed4_v2.npz`): 34 steps (32 ok), 6 upgrades (cleared `Botwoon Energy Tank Room`
+           `Super` unlocking green exit `n1`), 0 tanks passed, Refills 2/2.
+         - Aggregate new Seeds 1–4 runs: **15/235 (6.4%) `<50 E`** (down from 144/470 = 30.6%).
+5. [x] T5 and T6 (`--fork-step` / `--fork-out`, `--ban-edge`, `--stats-from`, `--repro-step`,
+       enriched `FailureDiagnostic`), plus a no-progress detector in `runner.py`.
 - **Done when** a run from power-on, using the new planner, takes each tank in
   the G2 table or logs why not; T1 gains a PB from the Seed 3 tip; and fewer than
   10% of steps on Seeds 1-4 start below 50 E.
@@ -220,17 +250,39 @@ hand-fork their tapes. Seeds 1-5 stay the debugging set.
   from power-on or an early fork than nursed onward from 6 and 19 E.
 
 ### Phase 2: finish M1
-- [ ] G4: keep several non-dominated resource outcomes per node (small cap), with
-      refills and pickups as transitions. Delete the duplicate PB round-trip code.
+- [x] G4 (`spoiler_guide.py`, `logic.py`): capped multi-resource Pareto Dijkstra (`_MAX_LABELS = 3`)
+      tracking `(rem_e, rem_m, rem_s, rem_pb)` with push-time domination pruning, in-search
+      replenishment transitions (refill stations, uncollected resource pickups, and yield-priced
+      `farmCycleDrops` PB spots), unified `_select_best_label` (duplicate PB round-trip checks
+      deleted), `_can_return_with_inv` post-item/boss return safety, and `_eval_and` ammo
+      monotonicity fix in `logic.py`. Verified **6/6 seeds (Seeds 1–6)** reach Credits in offline
+      simulation (`test_maprando_spoiler_guide.py`).
 - [ ] Clear Seeds 1-4, each verified with `verify_poweron.py --require-clear`.
 - **Done when** 5 of 5 are verified and no tape needed a hand-made fork.
 
 ### Phase 3: honest M2 (can run beside Phase 1)
-- [ ] T4, then make `live_compliant` require it: 60 Hz pacing, no gap over one frame.
-- [ ] T8 background planner, in this order: warm-up, worker process, arrival plans,
-      alternative plans, prebuilt nav fields. Then re-measure the 117 stalls.
-- [ ] Live farming and the open boss items (Kraid across entry RNG, Mother Brain
-      glass: 16 of 18 shots).
+- [x] T4 (`live.py`, `--pace-60hz`): 60 Hz pacing, stall histogram, `dropped_realtime_frames`,
+      and strict `live_compliant` gate requiring zero drops and `max_frame_stall_ms <= 16.67`.
+- [x] T8 background planner (`maprando/planner_worker.py`, `--bg-planner`): warm-up,
+      spawned worker process + dedicated `_nav_worker_main` nav-field worker (2026-12-23),
+      versioned speculative arrival/alternative/wrong-door/low-E ready plan table (12 scenarios),
+      safe-hold idle frame fallback, `bg_planner` wired through `live_ceiling_hatch`, and cache
+      invalidation on `[no-progress]` edge bans.
+- [ ] Live farming and the open boss items:
+      - **60 Hz real-time compliance — ACHIEVED (2026-12-23):** Paced 60 Hz (`seed5_live_m2_pace60`)
+        hit **`max_frame_stall_ms=5.95 ms`**, **`dropped_realtime_frames=0`**, **`live_compliant=True`**
+        (3x faster flat-list reverse-Dijkstra, async nav-field wait, post-setup GC freeze, post-boss
+        speculative planning). Full unpaced live runs hit `25.9–31.5x` RT with `max_stall=6.97–16.57 ms`,
+        `0` drops, `0` restores, `live_compliant=True`.
+      - **Bosses (live & offline) — HARDENED (2026-12-23):** Live Boss Gym jumped `29/45 -> 33/45 (73%)`
+        and offline reached `34/45 (76%)` with **100% (3/3) `strong` across all 5 endgame bosses**
+        (`kraid 9/9 0 dE`, `phantoon 9/9`, `draygon 9/9` incl. `weak 3/3` at 4 dE, `ridley strong 3/3`
+        dE 710->463 & 7x faster, `mother_brain strong 3/3` in 2.1s/fight).
+      - **Remaining for Seed 5 Live M2 clear:** `Green Pirates Shaft n6`, same-room doors (`GBMS n7<->n9`),
+        `Metroid Room 1` (0-dmg verified), and `Aqueduct` main-HP shinespark guard are all fixed. Next
+        blocker on `seed5_live_m2_v32` (`--low-energy-threshold 75`, step 95, 14 items) is jumping out of
+        the rightmost quicksand basin in `Botwoon Energy Tank Room` (`0xD7E4`, `x=1349..1402, y=195..210`),
+        plus improving live Super-farming reliability.
 - **Done when** Seed 5 reaches credits live, paced at 60 Hz.
 
 ### Phase 4: generalize (M4/M5)
@@ -252,7 +304,34 @@ hand-fork their tapes. Seeds 1-5 stay the debugging set.
 | Steps started below 50 E, Seeds 1-4 | 144 of 470 (31%) | under 10% | under 5% |
 | Farm attempts that gain the target | 1 recorded success ever | over 70% | over 85% |
 | Live steps with a gap over one frame | 117 of 140 | not gated | 0 (Phase 3) |
-| Check seeds 6-10: steps before stalling | not run | baseline | improving each phase |
+| Check seeds 6-10: steps before stalling | Seed 6 baseline: 28 steps (4 upgrades, no early SJ); 7-10 pending | baseline | improving each phase |
+
+### 2026-12-22 Seed 6 Generalization & Carry-Back Notes
+
+Working Seed 6 (no Space Jump until Sphere 4) exposed 7 general fixes that carry directly to Seeds 1–5:
+1. `rooms/pathfind.py`: physical jump-arc reachability (`gap_jump_air`, `max_gap_v = max(3, max_jump_tiles - 1)`) so shaft climbs prefer stepping platforms over overhangs (unblocked `Main Street n3->n4` without Hi-Jump/Space Jump).
+2. `maprando/logic.py`: `_eval_and` now debits ammo across conjuncts so multiple `enemyKill` clauses stay monotonic (fixes `Lower Norfair Fireflea Room n2->n3` unreachable at `S=1, PB=5` vs reachable at `S=0, PB=5`).
+3. `maprando/spoiler_guide.py`: G4 Pareto Dijkstra + yield-aware `_farm_spot_overhead` (prevents 2% `Skultera Farm` beating Ship refill) + `_can_return_with_inv` (fixes Seed 4 Goal 6 `Botwoon ETank Room` where picking up `Super` unlocks green exit `n1`) + `_compute_ship_return_set` door-lock guard.
+4. `maprando/reactive_nav.py`: 75f Super-door cooldown, live `0xC` door-cap presence check, and mid-room special-weapon cancel (fixes spending 2 Supers on 1 red/green door).
+5. `maprando/runner.py`: door-transition survival verification across `keep=6` final-door beam hits, handoff fallback on `door_transition_timeout` and fast wall-jump depth-1 fails (fixes `Main Street` `door_transition_timeout` on Seed 6 Step 10 & Seed 1 Steps 103–104), local per-leg wall-jump escalation, and shared `_unlock_and_enter_door` for wall-jump final legs.
+6. `maprando/skills.py`: grounded/tight landing guard in `_try_closed_loop_walljump_climb`, `goal_grounded=True` on grounded wall-jump region perches (`Hi Jump Boots Room n2->n1` 52f), 6-frame post-hit survival probe across `keep=6` wall-jump hits, and live clip obstacle check on multi-turn wall-jump guide simplification.
+7. `maprando/world.py`: added missing `from pathlib import Path` (`ExecutionStats.from_files` / `--stats-from`).
+
+### 2026-12-22 Seed 6 Generalization & Carry-Back Notes (Pass 2)
+
+Six additional general root-cause fixes landed and verified across Seeds 1–6 (all runs `<= 4` cores):
+1. `routes/skills/beam.py` + `maprando/skills.py`: added `include_enemy_drops` flag to `sweep_drops` / `_sweep_features` / `_sweep_expand` plus `has_pending_enemy_drop` so regular enemy drops (`$F345`) are detected after their ~35–45f death-explosion animation (`0xED6D..0xED8C`); updated `farm_kill` to wait up to 64f (early-breaking if no pending drop), reposition if 60f of firing deals zero damage, pass `include_enemy_drops=True` to `sweep_drops`, and chase matching drops reactively. Unblocked Seed 3 live PB farm (`farm_kill:PowerBomb+2` in 95f, 0 damage in `Post Crocomire Shaft`).
+2. `maprando/spoiler_guide.py`:
+   - Evaluated `goal_kind="farm"` against post-farm replenished return safety (using only unreplenished labels), fixing the Seed 3 bug where `Viola Farm` (`0xAB07:n3`, 99.6% PB) failed pre-farm safety and chained onto a distant 4% `Zoa Farm`.
+   - Kept `local-detour` ammo packs at `gtier = min(gtier, 1)` (reserving `gtier = 0` for `ETank`/`ReserveTank`) so local ammo packs never preempt core progression upgrades in the same room (Seed 3 `Hi Jump Energy Tank Room` now takes `Bombs` first, then `Super`).
+   - Switched `recommended_refill_threshold` call in `choose_next_goal` to `current_room=None` (consistent global threshold while G4 Dijkstra handles per-edge damage), eliminating room-boundary refill ping-pong (`Crab Hole` <-> `Lower Norfair Spring Ball Maze` on Seed 1).
+3. `rooms/pathfind.py` + `maprando/runner.py`: added `avoid_px` / `avoid_radius_px=48.0` enemy-avoidance to `snap_split_point_to_ground` and `split_long_guide_legs`, wired live enemy coordinates from `_live_enemy_positions(session)`, and raised the near-fatal (`<=25 HP`) heavy-damage race cap to `45s`. Unblocked Seed 6 `Lower Norfair Fireflea Room n2->n3` leg 0 past the first Fireflea (`(392, 504)`, `85` goal hits, 0 depth-1 deaths).
+4. `maprando/reactive_nav.py`: added vertical solid-floor/ceiling LOS checks to `sj_enemy_dodge` and `# 2b` descending enemy-dodge so Samus stops dodging enemies through solid floors/ceilings (unblocked Seed 3 `Green Pirates Shaft n2->n4` directly on Tier-0 reactive nav).
+5. `maprando/skills.py`: gated `multi_turn_climb` tighter wall-jump guide simplification (`eff_simplify_eps=24`, clip obstacle preservation) on narrow zigzag shafts (`clipdata.width <= 48` and `x_reversals >= 1`), restoring 1-pass `Landing Site n5->n4` wall-jump clears on Seeds 1 & 2 (0 failures on Seed 1 `seed1_v2`).
+
+Remaining next bottlenecks observed on live ROM:
+- Seed 6 (`Lower Norfair Fireflea Room n2->n3` leg 1): at `E=19` (zero hits allowed), leg 1 stalls near `(408, 396)` because wall-jump chords omit shoot buttons even when `strat_names` includes `'Kill Enemies'` (enable shoot chords on wall-jump escalation when enemies sit along the climb or `Kill` is in `strat_names`).
+- Seed 1 `seed1_v2` (step 32, `Crab Hole n4->n2`), Seed 2 `seed2_v2` (step 46, `The Worst Room In The Game n1->n2`), Seed 3 `seed3_pb_verify` (step 126, `Red Tower n2->n5` bottom-left morph-bomb tunnel), and Seed 4 `seed4_v2` (step 35, `East Sand Hall n1->n2`): continue extending the v2 power-on tapes with G4 + `--stats-from` toward M1 full clears.
 
 Targets are proposals, not measurements.
 

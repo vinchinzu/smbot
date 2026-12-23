@@ -16,10 +16,12 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from heapq import heappop, heappush
 import json
+import math
 from pathlib import Path
 from typing import Any, Mapping
 
 from super_metroid.maprando import combat_adapter
+from super_metroid.maprando.logic import InventorySnapshot
 from super_metroid.maprando.world import (
     BASIC_HEAT_MARGIN_HP,
     BOSS_ROOM_FLAGS,
@@ -48,6 +50,7 @@ from super_metroid.maprando.world import (
     _is_traversable_door_node,
     _node_sub_type_for,
     _refill_kind_for,
+    _shinespark_route_ok,
     can_open_door_lock,
     node_key,
     normalize_door_lock,
@@ -175,6 +178,7 @@ class SpoilerGuide:
         self.spoiler_path = spoiler_path
         self.execution_stats: ExecutionStats | None = execution_stats
         self._reach_cache: dict[tuple[Any, ...], Any] = {}
+        self._spec_reach_cache: dict[tuple[Any, ...], Any] = {}
 
     @classmethod
     def from_file(
@@ -217,12 +221,15 @@ class SpoilerGuide:
             val = mr_to_snes[mr_room_id]
             return None if val < 0 else val
 
-        # 1. Physical cross-room door links (prefer Toilet Bowl 0xD408 over virtual shortcuts).
+        # 1. Physical door links, including same-room door transitions such as
+        # Green Brinstar Main Shaft n7 <-> n9 (prefer Toilet Bowl 0xD408 over virtual shortcuts).
         door_links: dict[tuple[int, int], tuple[int, int]] = {}
         for lk in raw_links:
             vu = vertices[int(lk["from_vertex_id"])]
             vv = vertices[int(lk["to_vertex_id"])]
-            if vu["room_id"] == vv["room_id"]:
+            if vu["room_id"] == vv["room_id"] and (
+                lk.get("strat_name") != "Base (Cross Room)" or vu["node_id"] == vv["node_id"]
+            ):
                 continue
             sr = _to_snes(int(vu["room_id"]))
             dr = _to_snes(int(vv["room_id"]))
@@ -529,24 +536,63 @@ class SpoilerGuide:
                 locks[nid] = c
         return locks
 
+    def _boss_refill_needs(
+        self,
+        boss_room: int,
+        inv: InventorySnapshotLike,
+    ) -> tuple[bool, bool]:
+        """Return ``(needs_energy, needs_ammo)`` when max capacity satisfies ``boss_room`` but current stock does not."""
+        cur_r = combat_adapter.boss_readiness(boss_room, inv)
+        if cur_r.ready:
+            return False, False
+        items = getattr(inv, "items", frozenset())
+        cur_e = int(getattr(inv, "energy", 99))
+        max_e = int(getattr(inv, "max_energy", 99))
+        res_e = int(getattr(inv, "reserve_energy", 0))
+        cur_m = int(getattr(inv, "missiles", 0))
+        max_m = int(getattr(inv, "max_missiles", 0))
+        cur_s = int(getattr(inv, "supers", 0))
+        max_s = int(getattr(inv, "max_supers", 0))
+        cur_pb = int(getattr(inv, "power_bombs", 0))
+        max_pb = int(getattr(inv, "max_power_bombs", 0))
+        full_probe = {
+            "items": items,
+            "energy": max_e,
+            "reserve_energy": res_e,
+            "missiles": max_m,
+            "supers": max_s,
+            "power_bombs": max_pb,
+        }
+        if not combat_adapter.boss_readiness(boss_room, full_probe).ready:
+            return False, False
+        ammo_only_probe = {
+            "items": items,
+            "energy": cur_e,
+            "reserve_energy": res_e,
+            "missiles": max_m,
+            "supers": max_s,
+            "power_bombs": max_pb,
+        }
+        energy_only_probe = {
+            "items": items,
+            "energy": max_e,
+            "reserve_energy": res_e,
+            "missiles": cur_m,
+            "supers": cur_s,
+            "power_bombs": cur_pb,
+        }
+        need_e = not combat_adapter.boss_readiness(boss_room, ammo_only_probe).ready
+        need_a = not combat_adapter.boss_readiness(boss_room, energy_only_probe).ready
+        return need_e, need_a
+
     def _boss_needs_refill_only(
         self,
         boss_room: int,
         inv: InventorySnapshotLike,
     ) -> bool:
         """True when max capacity/items satisfy ``boss_room`` but current HP/ammo is too low."""
-        cur_r = combat_adapter.boss_readiness(boss_room, inv)
-        if cur_r.ready:
-            return False
-        full_probe = {
-            "items": getattr(inv, "items", frozenset()),
-            "energy": int(getattr(inv, "max_energy", 99)),
-            "reserve_energy": int(getattr(inv, "reserve_energy", 0)),
-            "missiles": int(getattr(inv, "max_missiles", 0)),
-            "supers": int(getattr(inv, "max_supers", 0)),
-            "power_bombs": int(getattr(inv, "max_power_bombs", 0)),
-        }
-        return combat_adapter.boss_readiness(boss_room, full_probe).ready
+        need_e, need_a = self._boss_refill_needs(boss_room, inv)
+        return need_e or need_a
 
     # ------------------------------------------------------------------
     # Guided goal selection over the full spoiler graph
@@ -586,25 +632,85 @@ class SpoilerGuide:
 
         inv_items_key = frozenset(getattr(inv, "items", frozenset()))
         inv_flags_key = frozenset(getattr(inv, "flags", frozenset()))
-        inv_ammo_key = (
-            min(10, _available_ammo(inv, "Missile")),
-            min(5, _available_ammo(inv, "Super")),
-            min(5, _available_ammo(inv, "PowerBomb")),
-            min(500, int(getattr(inv, "effective_energy", int(getattr(inv, "energy", 99)) + int(getattr(inv, "reserve_energy", 0))))) // 10,
+        has_varia = "Varia" in inv_items_key
+        energy = int(getattr(inv, "energy", 99))
+        max_energy = int(getattr(inv, "max_energy", 99))
+        reserve_energy = int(getattr(inv, "reserve_energy", 0))
+        effective_energy = int(
+            getattr(inv, "effective_energy", energy + reserve_energy)
         )
-        local_reach_cache: dict[tuple[int, int], Any] = {}
+        max_eff_energy = max(effective_energy, max_energy + reserve_energy)
+        avail_m = _available_ammo(inv, "Missile")
+        avail_s = _available_ammo(inv, "Super")
+        avail_pb = _available_ammo(inv, "PowerBomb")
+        max_missiles = max(avail_m, int(getattr(inv, "max_missiles", avail_m)))
+        max_supers = max(avail_s, int(getattr(inv, "max_supers", avail_s)))
+        max_power_bombs = max(avail_pb, int(getattr(inv, "max_power_bombs", avail_pb)))
 
-        def get_reach(room_id: int, entry_node: int) -> Any:
-            key = (room_id, entry_node)
+        def _energy_bucket(e_val: int) -> int:
+            clamped = min(500, max(0, int(e_val)))
+            return (clamped // 10) if clamped < 160 else (16 + clamped // 50)
+
+        inv_ammo_key = (
+            min(10, avail_m),
+            min(5, avail_s),
+            min(5, avail_pb),
+            _energy_bucket(effective_energy),
+        )
+        local_reach_cache: dict[tuple[int, int, tuple[int, int, int, int]], Any] = {}
+        refreshed_inv_cache: dict[tuple[int, int, int, int], InventorySnapshotLike] = {}
+
+        def _inv_for_rem(
+            rem_e: int, rem_m: int, rem_s: int, rem_pb: int
+        ) -> tuple[InventorySnapshotLike, tuple[int, int, int, int]]:
+            if (
+                rem_e <= effective_energy
+                and rem_m <= avail_m
+                and rem_s <= avail_s
+                and rem_pb <= avail_pb
+            ):
+                return inv, inv_ammo_key
+            rkey = (
+                min(10, max(avail_m, rem_m)),
+                min(5, max(avail_s, rem_s)),
+                min(5, max(avail_pb, rem_pb)),
+                _energy_bucket(max(effective_energy, rem_e)),
+            )
+            cached_inv = refreshed_inv_cache.get(rkey)
+            if cached_inv is None:
+                cached_inv = InventorySnapshot(
+                    items=inv_items_key,
+                    flags=inv_flags_key,
+                    energy=max(energy, rem_e - reserve_energy),
+                    max_energy=max(max_energy, rem_e - reserve_energy),
+                    reserve_energy=reserve_energy,
+                    missiles=max(avail_m, rem_m),
+                    max_missiles=max(max_missiles, rem_m),
+                    supers=max(avail_s, rem_s),
+                    max_supers=max(max_supers, rem_s),
+                    power_bombs=max(avail_pb, rem_pb),
+                    max_power_bombs=max(max_power_bombs, rem_pb),
+                )
+                refreshed_inv_cache[rkey] = cached_inv
+            return cached_inv, rkey
+
+        def get_reach(
+            room_id: int,
+            entry_node: int,
+            *,
+            use_inv: InventorySnapshotLike = inv,
+            ammo_key: tuple[int, int, int, int] = inv_ammo_key,
+        ) -> Any:
+            key = (room_id, entry_node, ammo_key)
             if key not in local_reach_cache:
                 room = self.logic.by_snes_room_id(room_id)
                 if room is None:
                     local_reach_cache[key] = None
                 else:
-                    eff_inv = world._optimistic_inv_for_room(room_id, inv, entry_node=entry_node)
+                    eff_inv = world._optimistic_inv_for_room(room_id, use_inv, entry_node=entry_node)
                     eff_flags_key = (
                         inv_flags_key
-                        if eff_inv is inv
+                        if eff_inv is use_inv
                         else frozenset(getattr(eff_inv, "flags", frozenset()))
                     )
                     cleared_obs = world._cleared_obstacles_for_room(
@@ -621,7 +727,7 @@ class SpoilerGuide:
                         entry_node,
                         inv_items_key,
                         eff_flags_key,
-                        inv_ammo_key,
+                        ammo_key,
                         tuple(sorted(locks_map.items())),
                         cleared_obs,
                     )
@@ -637,41 +743,319 @@ class SpoilerGuide:
                     local_reach_cache[key] = cached
             return local_reach_cache[key]
 
-        # Full-graph Dijkstra from (current_room, current_node).
-        has_varia = "Varia" in getattr(inv, "items", frozenset())
-        effective_energy = int(
-            getattr(
-                inv,
-                "effective_energy",
-                int(getattr(inv, "energy", 99)) + int(getattr(inv, "reserve_energy", 0)),
-            )
-        )
-        avail_m = _available_ammo(inv, "Missile")
-        avail_s = _available_ammo(inv, "Super")
-        avail_pb = _available_ammo(inv, "PowerBomb")
-
+        # Multi-resource Pareto Dijkstra (G4): retain up to MAX_LABELS non-dominated
+        # remaining-resource outcomes (rem_e, rem_m, rem_s, rem_pb) per state, with
+        # refills, resource pickups, and Energy/PB/empty-Missile farms modeled as
+        # in-search transitions.
+        _MAX_LABELS = 4
+        _REFILL_TRANSITION_COST = 1.5
+        _REPL_E = 1
+        _REPL_MS = 2
+        _REPL_PB1 = 4
+        _REPL_PB2 = 8
         start_state = (current_room, current_node, current_node)
-        best_cost: dict[tuple[int, int, int], float] = {start_state: 0.0}
-        state_res: dict[tuple[int, int, int], tuple[int, int, int, int, int]] = {
-            start_state: (0, 0, 0, 0, 0)
-        }
-        parents: dict[tuple[int, int, int], tuple[tuple[int, int, int], GoalStep]] = {}
-        heap: list[tuple[float, int, int, int]] = [(0.0, current_room, current_node, current_node)]
+        start_rem = (effective_energy, avail_m, avail_s, avail_pb)
 
+        label_state: list[tuple[int, int, int]] = [start_state]
+        label_cost: list[float] = [0.0]
+        label_rem: list[tuple[int, int, int, int]] = [start_rem]
+        label_dmg: list[int] = [0]
+        label_parent: list[tuple[int, GoalStep] | None] = [None]
+        label_is_replenish: list[bool] = [False]
+        label_replenish_mask: list[int] = [0]
+        accepted: dict[tuple[int, int, int], list[int]] = defaultdict(list)
+        # Track queued/accepted (cost, rem) pairs per state so dominated pushes never bloat the heap.
+        queued_best: dict[tuple[int, int, int], list[tuple[float, tuple[int, int, int, int]]]] = defaultdict(list)
+        queued_best[start_state].append((0.0, start_rem))
+
+        def _is_dominated(state_key: tuple[int, int, int], rem: tuple[int, int, int, int]) -> bool:
+            existing = accepted.get(state_key)
+            if not existing:
+                return False
+            re, rm, rs, rpb = rem
+            for lid in existing:
+                ae, am, as_, apb = label_rem[lid]
+                if ae >= re and am >= rm and as_ >= rs and apb >= rpb:
+                    return True
+            return len(existing) >= _MAX_LABELS
+
+        def _push_label(
+            nxt_state: tuple[int, int, int],
+            nxt_cost: float,
+            nxt_rem: tuple[int, int, int, int],
+            nxt_dmg: int,
+            parent_lid: int,
+            step: GoalStep,
+            *,
+            is_replenish: bool = False,
+            replenish_bits: int = 0,
+        ) -> None:
+            if _is_dominated(nxt_state, nxt_rem):
+                return
+            re, rm, rs, rpb = nxt_rem
+            qlist = queued_best[nxt_state]
+            for qc, (qe, qm, qs, qpb) in qlist:
+                if qc <= nxt_cost and qe >= re and qm >= rm and qs >= rs and qpb >= rpb:
+                    return
+            # Evict any queued entries strictly dominated by this cheaper/richer label.
+            qlist[:] = [
+                entry
+                for entry in qlist
+                if not (
+                    nxt_cost <= entry[0]
+                    and re >= entry[1][0]
+                    and rm >= entry[1][1]
+                    and rs >= entry[1][2]
+                    and rpb >= entry[1][3]
+                )
+            ]
+            qlist.append((nxt_cost, nxt_rem))
+            lid = len(label_state)
+            label_state.append(nxt_state)
+            label_cost.append(nxt_cost)
+            label_rem.append(nxt_rem)
+            label_dmg.append(nxt_dmg)
+            label_parent.append((parent_lid, step))
+            label_is_replenish.append(is_replenish)
+            label_replenish_mask.append(label_replenish_mask[parent_lid] | replenish_bits)
+            heappush(heap, (nxt_cost, lid))
+
+        heap: list[tuple[float, int]] = [(0.0, 0)]
         escape_room_set = frozenset(self.escape_rooms)
         blocked_boss_rooms_reached: set[int] = set()
 
         while heap:
-            cost, room_id, node_id, entry_node = heappop(heap)
-            state = (room_id, node_id, entry_node)
-            if cost > best_cost.get(state, float("inf")):
+            cost, lid = heappop(heap)
+            state = label_state[lid]
+            rem = label_rem[lid]
+            if _is_dominated(state, rem):
                 continue
-            cur_heat, cur_dmg, cur_m, cur_s, cur_pb = state_res[state]
+            accepted[state].append(lid)
+
+            room_id, node_id, entry_node = state
+            rem_e, rem_m, rem_s, rem_pb = rem
+            cur_dmg = label_dmg[lid]
+            cur_inv, cur_ammo_key = _inv_for_rem(rem_e, rem_m, rem_s, rem_pb)
 
             room = self.logic.by_snes_room_id(room_id)
+            cur_node_model = room.nodes.get(node_id) if room is not None else None
+
+            # In-search resource replenishment transitions (at most once for Energy/Missile
+            # and up to twice for PB when depleted across multi-room bomb-block gauntlets).
+            cur_rmask = label_replenish_mask[lid]
+            pb_next_bit = (
+                _REPL_PB1
+                if not (cur_rmask & _REPL_PB1)
+                else (_REPL_PB2 if (not (cur_rmask & _REPL_PB2) and rem_pb <= max(1, max_power_bombs - 2)) else 0)
+            )
+            if not escape_active and cur_node_model is not None:
+                self_f = world.failed_attempts.get((room_id, node_id, node_id), 0)
+                if self_f < max_retries:
+                    rk = _refill_kind_for(room_id, node_id, cur_node_model)
+                    if rk is not None and (room_id, node_id) not in world._refill_used_since_move:
+                        if rk == "ship":
+                            new_rem = (
+                                max(rem_e, max_eff_energy),
+                                max(rem_m, max_missiles),
+                                max(rem_s, max_supers),
+                                max(rem_pb, max_power_bombs),
+                            )
+                            can_gain = (
+                                (new_rem[0] > rem_e and not (cur_rmask & _REPL_E))
+                                or ((new_rem[1] > rem_m or new_rem[2] > rem_s) and not (cur_rmask & _REPL_MS))
+                                or (new_rem[3] > rem_pb and pb_next_bit != 0)
+                            )
+                            set_bits = _REPL_E | _REPL_MS | (pb_next_bit if new_rem[3] > rem_pb else 0)
+                        elif rk == "energy":
+                            new_rem = (max(rem_e, max_eff_energy), rem_m, rem_s, rem_pb)
+                            can_gain = new_rem[0] > rem_e and not (cur_rmask & _REPL_E)
+                            set_bits = _REPL_E
+                        elif rk == "missile":
+                            new_rem = (rem_e, max(rem_m, max_missiles), rem_s, rem_pb)
+                            can_gain = new_rem[1] > rem_m and not (cur_rmask & _REPL_MS)
+                            set_bits = _REPL_MS
+                        else:
+                            new_rem = rem
+                            can_gain = False
+                            set_bits = 0
+                        if new_rem != rem and can_gain:
+                            _push_label(
+                                (room_id, node_id, node_id),
+                                cost + _REFILL_TRANSITION_COST + 2.5 * self_f,
+                                new_rem,
+                                0 if rk in ("ship", "energy") else cur_dmg,
+                                lid,
+                                GoalStep(
+                                    room_id=room_id,
+                                    from_node=node_id,
+                                    to_node=node_id,
+                                    kind="intra_refill",
+                                    node_sub_type=rk,
+                                ),
+                                is_replenish=True,
+                                replenish_bits=set_bits,
+                            )
+                    elif (
+                        _is_item_node(cur_node_model)
+                        and (room_id, node_id) not in world.collected_items
+                    ):
+                        iname = self.item_locations.get((room_id, node_id))
+                        need_etank = iname == "ETank" and rem_e < max_eff_energy and not (cur_rmask & _REPL_E)
+                        need_pb = iname == "PowerBomb" and rem_pb < max_power_bombs and pb_next_bit != 0
+                        need_s = iname == "Super" and rem_s < max_supers and rem_s < 3 and not (cur_rmask & _REPL_MS)
+                        need_m = iname == "Missile" and rem_m < max_missiles and rem_m < 10 and not (cur_rmask & _REPL_MS)
+                        if need_etank or need_pb or need_s or need_m:
+                            if iname == "ETank":
+                                new_rem = (max(rem_e, max_eff_energy + 100), rem_m, rem_s, rem_pb)
+                                set_bits = _REPL_E
+                            elif iname == "PowerBomb":
+                                new_rem = (rem_e, rem_m, rem_s, max(rem_pb, max_power_bombs) + 5)
+                                set_bits = pb_next_bit
+                            elif iname == "Super":
+                                new_rem = (rem_e, rem_m, max(rem_s, max_supers) + 5, rem_pb)
+                                set_bits = _REPL_MS
+                            else:
+                                new_rem = (rem_e, max(rem_m, max_missiles) + 5, rem_s, rem_pb)
+                                set_bits = _REPL_MS
+                            if new_rem != rem:
+                                _push_label(
+                                    (room_id, node_id, node_id),
+                                    cost + _REFILL_TRANSITION_COST + 2.5 * self_f,
+                                    new_rem,
+                                    0 if iname == "ETank" else cur_dmg,
+                                    lid,
+                                    GoalStep(
+                                        room_id=room_id,
+                                        from_node=node_id,
+                                        to_node=node_id,
+                                        kind="intra_item",
+                                        node_sub_type=_node_sub_type_for(room_id, node_id, cur_node_model),
+                                    ),
+                                    is_replenish=True,
+                                    replenish_bits=set_bits,
+                                )
+                    elif callable(getattr(self.logic, "farm_spots_in_room", None)) and (
+                        not getattr(room, "basic_strats", None)
+                        or any(getattr(st, "farm_cycle_drops", ()) for st in room.basic_strats)
+                    ):
+                        farm_f = world.farm_failures(room_id, node_id)
+                        if farm_f < max_retries:
+                            room_locks_f = None
+                            if rem_pb < max_power_bombs and pb_next_bit != 0:
+                                room_locks_f = self._room_locks_map(world, room_id, escape_active=False)
+                                pb_spots = self.logic.farm_spots_in_room(
+                                    room_id,
+                                    node_id,
+                                    cur_inv,
+                                    resource="PowerBomb",
+                                    door_locks=room_locks_f,
+                                )
+                                if pb_spots:
+                                    best_pb_spot = min(
+                                        pb_spots,
+                                        key=lambda sp: self._farm_spot_overhead(
+                                            sp, 2.0, "PowerBomb", inv=cur_inv
+                                        ),
+                                    )
+                                    pb_farm_overhead = self._farm_spot_overhead(
+                                        best_pb_spot, 2.0, "PowerBomb", inv=cur_inv
+                                    )
+                                    _push_label(
+                                        (room_id, node_id, node_id),
+                                        cost + _REFILL_TRANSITION_COST + pb_farm_overhead + 2.5 * farm_f,
+                                        (rem_e, rem_m, rem_s, max_power_bombs),
+                                        cur_dmg,
+                                        lid,
+                                        GoalStep(
+                                            room_id=room_id,
+                                            from_node=node_id,
+                                            to_node=node_id,
+                                            kind="farm",
+                                            node_sub_type="PowerBomb",
+                                        ),
+                                        is_replenish=True,
+                                        replenish_bits=pb_next_bit,
+                                    )
+                            if (
+                                max_eff_energy - rem_e >= 40
+                                and rem_e < min(max_eff_energy, 250)
+                                and not (cur_rmask & _REPL_E)
+                            ):
+                                if room_locks_f is None:
+                                    room_locks_f = self._room_locks_map(world, room_id, escape_active=False)
+                                e_spots = self.logic.farm_spots_in_room(
+                                    room_id,
+                                    node_id,
+                                    cur_inv,
+                                    resource="Energy",
+                                    door_locks=room_locks_f,
+                                )
+                                if e_spots:
+                                    best_e_spot = min(
+                                        e_spots,
+                                        key=lambda sp: self._farm_spot_overhead(
+                                            sp, 4.0, "Energy", inv=cur_inv
+                                        ),
+                                    )
+                                    e_farm_overhead = self._farm_spot_overhead(
+                                        best_e_spot, 4.0, "Energy", inv=cur_inv
+                                    )
+                                    _push_label(
+                                        (room_id, node_id, node_id),
+                                        cost + _REFILL_TRANSITION_COST + e_farm_overhead + 2.5 * farm_f,
+                                        (max_eff_energy, rem_m, rem_s, rem_pb),
+                                        0,
+                                        lid,
+                                        GoalStep(
+                                            room_id=room_id,
+                                            from_node=node_id,
+                                            to_node=node_id,
+                                            kind="farm",
+                                            node_sub_type="Energy",
+                                        ),
+                                        is_replenish=True,
+                                        replenish_bits=_REPL_E,
+                                    )
+                            if rem_m == 0 and max_missiles > 0 and not (cur_rmask & _REPL_MS):
+                                if room_locks_f is None:
+                                    room_locks_f = self._room_locks_map(world, room_id, escape_active=False)
+                                m_spots = self.logic.farm_spots_in_room(
+                                    room_id,
+                                    node_id,
+                                    cur_inv,
+                                    resource="Missile",
+                                    door_locks=room_locks_f,
+                                )
+                                if m_spots:
+                                    best_m_spot = min(
+                                        m_spots,
+                                        key=lambda sp: self._farm_spot_overhead(
+                                            sp, 4.0, "Missile", inv=cur_inv
+                                        ),
+                                    )
+                                    m_farm_overhead = self._farm_spot_overhead(
+                                        best_m_spot, 4.0, "Missile", inv=cur_inv
+                                    )
+                                    _push_label(
+                                        (room_id, node_id, node_id),
+                                        cost + _REFILL_TRANSITION_COST + m_farm_overhead + 2.5 * farm_f,
+                                        (rem_e, max_missiles, rem_s, rem_pb),
+                                        cur_dmg,
+                                        lid,
+                                        GoalStep(
+                                            room_id=room_id,
+                                            from_node=node_id,
+                                            to_node=node_id,
+                                            kind="farm",
+                                            node_sub_type="Missile",
+                                        ),
+                                        is_replenish=True,
+                                        replenish_bits=_REPL_MS,
+                                    )
+
             has_transitive = bool(getattr(room, "basic_strats", ())) if room is not None else False
             expand_intra = (node_id == entry_node) or (not has_transitive)
-            reach = get_reach(room_id, node_id) if expand_intra else None
+            reach = get_reach(room_id, node_id, use_inv=cur_inv, ammo_key=cur_ammo_key) if expand_intra else None
 
             if reach is not None:
                 for target_id, node_reach in sorted(reach.reachable_nodes.items()):
@@ -685,23 +1069,40 @@ class SpoilerGuide:
                         continue
 
                     step_heat = max(0, int(getattr(node_reach, "min_heat_frames", 0) or 0))
-                    step_dmg = max(0, int(getattr(node_reach, "min_energy_damage", 0) or 0))
+                    logic_dmg = max(0, int(getattr(node_reach, "min_energy_damage", 0) or 0))
+                    obs_mean_dmg = (
+                        active_stats.edge_expected_damage(room_id, node_id, target_id)
+                        if active_stats is not None
+                        else 0.0
+                    )
+                    obs_high_dmg = (
+                        active_stats.edge_high_damage(room_id, node_id, target_id)
+                        if active_stats is not None
+                        else 0
+                    )
+                    step_dmg = max(logic_dmg, obs_high_dmg)
                     step_m, step_s, step_pb = _ammo_breakdown(getattr(node_reach, "min_ammo", None))
-                    next_heat = cur_heat + step_heat
-                    next_dmg = cur_dmg + step_dmg
-                    next_m = cur_m + step_m
-                    next_s = cur_s + step_s
-                    next_pb = cur_pb + step_pb
-
-                    if next_m > avail_m or next_s > avail_s or next_pb > avail_pb:
+                    next_m = rem_m - step_m
+                    next_s = rem_s - step_s
+                    next_pb = rem_pb - step_pb
+                    if next_m < 0 or next_s < 0 or next_pb < 0:
                         continue
                     if not _energy_route_ok(
-                        effective_energy,
+                        rem_e,
                         has_varia=has_varia,
-                        heat_frames=next_heat,
-                        energy_damage=next_dmg,
+                        heat_frames=step_heat,
+                        energy_damage=step_dmg,
                     ):
                         continue
+                    if not _shinespark_route_ok(
+                        rem_e,
+                        reserve_energy=reserve_energy,
+                        strat_names=getattr(node_reach, "strat_names", ()) or (),
+                        energy_damage=logic_dmg,
+                    ):
+                        continue
+                    heat_hp = 0 if (step_heat <= 0 or has_varia) else math.ceil(step_heat * 0.25)
+                    next_e = rem_e - heat_hp - step_dmg
 
                     ammo = _ammo_cost(node_reach.min_ammo)
                     pb_weight = 6.0 if "Bombs" not in inv_items_key else 2.0
@@ -710,10 +1111,12 @@ class SpoilerGuide:
                         if active_stats is not None
                         else 0.0
                     )
+                    obs_dmg_cost = 0.02 * obs_mean_dmg + 0.01 * obs_high_dmg
                     step_cost = (
                         1.0
                         + 0.001 * step_heat
-                        + 0.005 * step_dmg
+                        + 0.005 * logic_dmg
+                        + obs_dmg_cost
                         + 0.05 * ammo
                         + pb_weight * step_pb
                         + 2.5 * fails
@@ -723,34 +1126,34 @@ class SpoilerGuide:
                         step_cost *= 0.85
                     next_cost = cost + step_cost
                     next_state = (room_id, target_id, entry_node)
-                    if next_cost < best_cost.get(next_state, float("inf")):
-                        best_cost[next_state] = next_cost
-                        state_res[next_state] = (next_heat, next_dmg, next_m, next_s, next_pb)
-                        target_node_model = room.nodes.get(target_id) if room is not None else None
-                        target_lock = (
-                            self._effective_door_lock(world, room_id, target_id, escape_active=escape_active)
-                            if (target_node_model is not None and _is_traversable_door_node(target_node_model))
-                            else None
-                        )
-                        parents[next_state] = (
-                            state,
-                            GoalStep(
-                                room_id=room_id,
-                                from_node=node_id,
-                                to_node=target_id,
-                                kind=world._intra_step_kind(target_node_model),
-                                strat_names=tuple(
-                                    str(s) for s in (getattr(node_reach, "strat_names", ()) or ())
-                                ),
-                                node_sub_type=_node_sub_type_for(
-                                    room_id, target_id, target_node_model, live_lock=target_lock
-                                ),
+                    target_node_model = room.nodes.get(target_id) if room is not None else None
+                    target_lock = (
+                        self._effective_door_lock(world, room_id, target_id, escape_active=escape_active)
+                        if (target_node_model is not None and _is_traversable_door_node(target_node_model))
+                        else None
+                    )
+                    _push_label(
+                        next_state,
+                        next_cost,
+                        (next_e, next_m, next_s, next_pb),
+                        cur_dmg + step_dmg,
+                        lid,
+                        GoalStep(
+                            room_id=room_id,
+                            from_node=node_id,
+                            to_node=target_id,
+                            kind=world._intra_step_kind(target_node_model),
+                            strat_names=tuple(
+                                str(s) for s in (getattr(node_reach, "strat_names", ()) or ())
                             ),
-                        )
-                        heappush(heap, (next_cost, room_id, target_id, entry_node))
+                            node_sub_type=_node_sub_type_for(
+                                room_id, target_id, target_node_model, live_lock=target_lock
+                            ),
+                        ),
+                    )
 
             # Expand inter-room door link.
-            src_node_model = room.nodes.get(node_id) if room is not None else None
+            src_node_model = cur_node_model
             can_originate = (
                 src_node_model is not None and _is_traversable_door_node(src_node_model)
             ) if room is not None else True
@@ -759,7 +1162,7 @@ class SpoilerGuide:
                 cross_fails = world.failed_attempts.get((room_id, node_id, node_id), 0)
                 if cross_fails >= max_retries:
                     continue
-                if not self._can_cross_door(world, room_id, node_id, inv, escape_active=escape_active)[0]:
+                if not self._can_cross_door(world, room_id, node_id, cur_inv, escape_active=escape_active)[0]:
                     continue
                 dst_room, dst_node = dest
                 # Avoid walking blindly into an unready boss room unless we're escaping.
@@ -773,7 +1176,6 @@ class SpoilerGuide:
                     and combat_adapter.BOSS_ROOM_MAP[dst_room].flag_name not in getattr(inv, "flags", frozenset())
                     and dst_room not in boss_ready_rooms
                 ):
-                    # Allow entering if it's only a refill away? No, refill before entering!
                     blocked_boss_rooms_reached.add(dst_room)
                     continue
 
@@ -785,8 +1187,6 @@ class SpoilerGuide:
                 eff_door_lock = self._effective_door_lock(
                     world, room_id, node_id, escape_active=escape_active
                 )
-                # Intra-room reachability already accounts for the door lock's ammo cost
-                # on the approach edge (entry -> door); only apply cross-door routing cost here.
                 next_cost = (
                     cost
                     + CROSS_DOOR_COST
@@ -796,46 +1196,70 @@ class SpoilerGuide:
                 if escape_active and dst_room in escape_room_set:
                     next_cost -= 0.15
                 next_state = (dst_room, dst_node, dst_node)
-                if next_cost < best_cost.get(next_state, float("inf")):
-                    best_cost[next_state] = next_cost
-                    state_res[next_state] = (cur_heat, cur_dmg, cur_m, cur_s, cur_pb)
-                    src_sub_type = _node_sub_type_for(
-                        room_id,
-                        node_id,
-                        src_node_model,
-                        live_lock=eff_door_lock,
-                    )
-                    parents[next_state] = (
-                        state,
-                        GoalStep(
-                            room_id=room_id,
-                            from_node=node_id,
-                            to_node=node_id,
-                            kind="cross_door",
-                            target_room=dst_room,
-                            target_node=dst_node,
-                            node_sub_type=src_sub_type,
-                        ),
-                    )
-                    heappush(heap, (next_cost, dst_room, dst_node, dst_node))
+                src_sub_type = _node_sub_type_for(
+                    room_id,
+                    node_id,
+                    src_node_model,
+                    live_lock=eff_door_lock,
+                )
+                _push_label(
+                    next_state,
+                    next_cost,
+                    rem,
+                    cur_dmg,
+                    lid,
+                    GoalStep(
+                        room_id=room_id,
+                        from_node=node_id,
+                        to_node=node_id,
+                        kind="cross_door",
+                        target_room=dst_room,
+                        target_node=dst_node,
+                        node_sub_type=src_sub_type,
+                    ),
+                )
 
-        # Best reached state per (room_id, node_id).
-        reached: dict[tuple[int, int], tuple[float, tuple[int, int, int]]] = {}
-        for st, c in best_cost.items():
-            key = (st[0], st[1])
-            prev = reached.get(key)
-            if prev is None or c < prev[0]:
-                reached[key] = (c, st)
+        # Collect accepted Pareto labels per (room_id, node_id), ordered by ascending cost.
+        node_labels: dict[tuple[int, int], list[int]] = defaultdict(list)
+        for st_key, lids in accepted.items():
+            node_labels[(st_key[0], st_key[1])].extend(lids)
+        for lids in node_labels.values():
+            lids.sort(key=lambda idx: label_cost[idx])
 
-        def _reconstruct(st: tuple[int, int, int]) -> tuple[GoalStep, ...]:
-            steps: list[GoalStep] = []
-            cur = st
-            while cur in parents:
-                prev_st, step = parents[cur]
-                steps.append(step)
-                cur = prev_st
-            steps.reverse()
-            return tuple(steps)
+        def _reconstruct(lid: int) -> tuple[GoalStep, ...]:
+            raw_steps: list[GoalStep] = []
+            cur: int | None = lid
+            while cur is not None:
+                par = label_parent[cur]
+                if par is None:
+                    break
+                prev_lid, step = par
+                raw_steps.append(step)
+                cur = prev_lid
+            raw_steps.reverse()
+            # Collapse an intra-room move immediately followed by an in-place refill/pickup/farm at the same node.
+            merged: list[GoalStep] = []
+            for stp in raw_steps:
+                if (
+                    merged
+                    and stp.kind in ("intra_refill", "intra_item", "farm")
+                    and stp.from_node == stp.to_node
+                    and merged[-1].room_id == stp.room_id
+                    and merged[-1].to_node == stp.to_node
+                    and merged[-1].kind not in ("cross_door", "intra_refill", "intra_item", "farm")
+                ):
+                    prev = merged[-1]
+                    merged[-1] = GoalStep(
+                        room_id=prev.room_id,
+                        from_node=prev.from_node,
+                        to_node=prev.to_node,
+                        kind=stp.kind,
+                        strat_names=prev.strat_names,
+                        node_sub_type=stp.node_sub_type,
+                    )
+                else:
+                    merged.append(stp)
+            return tuple(merged)
 
         def _with_terminal_step(
             base_steps: tuple[GoalStep, ...],
@@ -846,8 +1270,10 @@ class SpoilerGuide:
         ) -> tuple[GoalStep, ...]:
             if not base_steps:
                 return (GoalStep(room_id=r, from_node=n, to_node=n, kind=kind, node_sub_type=sub_type),)
-            if base_steps[-1].room_id == r and base_steps[-1].kind != "cross_door":
-                last = base_steps[-1]
+            last = base_steps[-1]
+            if last.room_id == r and last.to_node == n and last.kind == kind:
+                return base_steps
+            if last.room_id == r and last.kind not in ("cross_door", "intra_refill", "intra_item"):
                 return base_steps[:-1] + (
                     GoalStep(
                         room_id=last.room_id,
@@ -863,48 +1289,139 @@ class SpoilerGuide:
             )
 
         # Compute reverse reachability back to Ship (0x91F8:n5) for safe-return check.
+        # When forward search explored replenished states (e.g. Energy/PB farm or refill),
+        # evaluate reverse return reachability at max capacity so _select_best_label can
+        # accurately validate each forward label's actual remaining resources.
+        has_any_replenished = any(label_replenish_mask)
+        if has_any_replenished and (
+            max_eff_energy > effective_energy
+            or max_missiles > avail_m
+            or max_supers > avail_s
+            or max_power_bombs > avail_pb
+        ):
+            ret_inv, ret_ammo_key = _inv_for_rem(
+                max_eff_energy, max_missiles, max_supers, max_power_bombs
+            )
+            ret_get_reach = lambda rr, nn: get_reach(
+                rr, nn, use_inv=ret_inv, ammo_key=ret_ammo_key
+            )
+            base_local_reach: dict[tuple[int, int], Any] = {
+                (r, n): val
+                for (r, n, ak), val in local_reach_cache.items()
+                if ak == ret_ammo_key
+            }
+        else:
+            ret_inv = inv
+            ret_get_reach = get_reach
+            base_local_reach = {
+                (r, n): val
+                for (r, n, ak), val in local_reach_cache.items()
+                if ak == inv_ammo_key
+            }
         can_return_to_ship: set[tuple[int, int]] = set()
         ship_return_res: dict[tuple[int, int], tuple[int, int, int, int, int]] = {}
         if not escape_active and require_safe_return:
             can_return_to_ship = self._compute_ship_return_set(
                 world,
-                inv,
+                ret_inv,
                 max_retries,
-                get_reach,
-                reached_nodes=frozenset(reached.keys()),
-                local_reach_cache=local_reach_cache,
+                ret_get_reach,
+                reached_nodes=frozenset(node_labels.keys()),
+                local_reach_cache=base_local_reach,
                 current_pos=(current_room, current_node),
                 out_return_res=ship_return_res,
             )
+
+        def _select_best_label(
+            r: int,
+            n: int,
+            *,
+            item_at_node: str | None = None,
+            rkind: str | None = None,
+            extra_pb: int = 0,
+            require_safe: bool = require_safe_return,
+            skip_self_replenish: bool = False,
+        ) -> tuple[int | None, bool]:
+            """Pick the cheapest Pareto label at ``(r, n)`` that satisfies return safety."""
+            lids = node_labels.get((r, n))
+            if not lids:
+                return None, False
+            candidates_lids = [
+                idx for idx in lids if not (skip_self_replenish and label_is_replenish[idx])
+            ]
+            if not candidates_lids:
+                return None, False
+            if not require_safe:
+                return candidates_lids[0], True
+            if (r, n) not in can_return_to_ship:
+                return candidates_lids[0], False
+            ret_res = ship_return_res.get((r, n))
+            if ret_res is None or rkind == "ship":
+                return candidates_lids[0], True
+            ret_heat, ret_dmg, ret_m, ret_s, ret_pb = ret_res
+            pb_covered = item_at_node in ("PowerBomb", "Bombs")
+            exact_fallback_lid: int | None = None
+            for idx in candidates_lids:
+                re, rm, rs, rpb = label_rem[idx]
+                eff_re = max(re, max_eff_energy + (100 if item_at_node == "ETank" else 0)) if (
+                    item_at_node == "ETank" or rkind == "energy"
+                ) else re
+                if not _energy_route_ok(
+                    eff_re,
+                    has_varia=has_varia,
+                    heat_frames=ret_heat,
+                    energy_damage=ret_dmg,
+                ):
+                    continue
+                if not pb_covered:
+                    pb_need = extra_pb + ret_pb
+                    if rpb < pb_need:
+                        continue
+                    spent_pb = max(0, avail_pb - rpb)
+                    pb_margin = (
+                        1
+                        if (
+                            "Bombs" not in inv_items_key
+                            and spent_pb > 0
+                            and ret_pb > 0
+                            and max_power_bombs >= pb_need + 1
+                        )
+                        else 0
+                    )
+                    if rpb < pb_need + pb_margin:
+                        if exact_fallback_lid is None:
+                            exact_fallback_lid = idx
+                        continue
+                return idx, True
+            if exact_fallback_lid is not None:
+                return exact_fallback_lid, True
+            return candidates_lids[0], False
 
         # ------------------------------------------------------------------
         # 1. ESCAPE MODE: shortest path straight to Landing Site Ship n5.
         # ------------------------------------------------------------------
         if escape_active:
-            ship_hit = reached.get((ROOM_LANDING_SITE, SHIP_NODE_ID))
-            if ship_hit is not None:
-                c, st = ship_hit
-                steps = _with_terminal_step(_reconstruct(st), ROOM_LANDING_SITE, SHIP_NODE_ID, "escape_ship", "ship")
+            ship_lids = node_labels.get((ROOM_LANDING_SITE, SHIP_NODE_ID))
+            if ship_lids:
+                best_lid = ship_lids[0]
+                steps = _with_terminal_step(
+                    _reconstruct(best_lid), ROOM_LANDING_SITE, SHIP_NODE_ID, "escape_ship", "ship"
+                )
                 return ExplorationPlan(
                     goal_kind="escape",
                     target_room=ROOM_LANDING_SITE,
                     target_node=SHIP_NODE_ID,
                     steps=steps,
-                    cost=c,
+                    cost=label_cost[best_lid],
                     reason="spoiler-guided escape to Landing Site Ship (0x91F8:n5)",
                     can_return=True,
                 )
             return None
 
-        flags = getattr(inv, "flags", frozenset())
-        energy = int(getattr(inv, "energy", 99))
-        max_energy = int(getattr(inv, "max_energy", 99))
+        flags = inv_flags_key
         missiles = int(getattr(inv, "missiles", 0))
-        max_missiles = int(getattr(inv, "max_missiles", 0))
         supers = int(getattr(inv, "supers", 0))
-        max_supers = int(getattr(inv, "max_supers", 0))
         power_bombs = int(getattr(inv, "power_bombs", 0))
-        max_power_bombs = int(getattr(inv, "max_power_bombs", 0))
 
         all_objs_done = all(obj in flags for obj in self.objectives)
         mb_done = bool(flags & _MOTHER_BRAIN_DEFEATED_FLAGS)
@@ -915,28 +1432,40 @@ class SpoilerGuide:
         ]
 
         # Check if any REACHABLE undefeated objective boss (or MB when ready) only needs a refill.
-        boss_refill_needed = False
+        boss_energy_refill_needed = False
+        boss_ammo_refill_needed = False
         target_boss_rooms = [ROOM_MOTHER_BRAIN] if (all_objs_done and not mb_done) else undefeated_obj_rooms
         for br in target_boss_rooms:
-            if (br in blocked_boss_rooms_reached or any(r == br for (r, _n) in reached)) and self._boss_needs_refill_only(br, inv):
-                boss_refill_needed = True
-                break
+            if br in blocked_boss_rooms_reached or any(r == br for (r, _n) in node_labels):
+                b_need_e, b_need_a = self._boss_refill_needs(br, inv)
+                boss_energy_refill_needed = boss_energy_refill_needed or b_need_e
+                boss_ammo_refill_needed = boss_ammo_refill_needed or b_need_a
         # Also top up HP before entering a ready boss if currently below 75% max HP and < 350.
         ready_obj_boss_exists = any(
-            br in boss_ready_rooms and any(r == br for (r, _n) in reached)
+            br in boss_ready_rooms and any(r == br for (r, _n) in node_labels)
             for br in target_boss_rooms
         )
         if ready_obj_boss_exists and energy < min(max_energy, 350) and energy < int(max_energy * 0.75):
-            boss_refill_needed = True
+            boss_energy_refill_needed = True
 
-        needs_energy = (energy <= low_energy_threshold and energy < max_energy) or boss_refill_needed
+        eff_low_energy_threshold = (
+            active_stats.recommended_refill_threshold(
+                low_energy_threshold,
+                current_room=None,
+                max_energy=max_energy,
+            )
+            if active_stats is not None
+            else low_energy_threshold
+        )
+        needs_energy = (energy <= eff_low_energy_threshold and energy < max_energy) or boss_energy_refill_needed
         crit_energy = energy <= CRITICAL_ENERGY_THRESHOLD and energy < max_energy
+        low_energy_noncrit = energy <= eff_low_energy_threshold and energy < max_energy
         any_ammo_below = (
             (max_missiles > 0 and missiles < max_missiles)
             or (max_supers > 0 and supers < max_supers)
             or (max_power_bombs > 0 and power_bombs < max_power_bombs)
         )
-        wants_refill = needs_energy or ((need_ammo_refill or boss_refill_needed) and any_ammo_below)
+        wants_refill = needs_energy or ((need_ammo_refill or boss_ammo_refill_needed) and any_ammo_below)
 
         # Priority tuple: (safety_tier, goal_tier, score_cost, room_id, node_id)
         #   goal_tier:
@@ -949,7 +1478,21 @@ class SpoilerGuide:
         #     5 = optional item / fallback uncollected item
         candidates: list[tuple[tuple[int, int, float, int, int], ExplorationPlan]] = []
 
-        for (r, n), (node_cost, st) in sorted(reached.items()):
+        # Planned farming candidates (T1): when out of Power Bombs/Supers/Missiles or low
+        # energy, consider sm-json-data farmCycleDrops spots as explicit goals (not last resort).
+        farm_fn = getattr(self.logic, "farm_spots_in_room", None)
+        wanted_farm_resource: str | None = None
+        if not escape_active and callable(farm_fn):
+            if max_power_bombs > 0 and power_bombs == 0:
+                wanted_farm_resource = "PowerBomb"
+            elif need_ammo_refill and max_supers > 0 and supers == 0:
+                wanted_farm_resource = "Super"
+            elif need_ammo_refill and max_missiles > 0 and missiles == 0:
+                wanted_farm_resource = "Missile"
+            elif crit_energy:
+                wanted_farm_resource = "Energy"
+
+        for (r, n) in sorted(node_labels.keys()):
             room = self.logic.by_snes_room_id(r)
             if room is None:
                 continue
@@ -960,47 +1503,39 @@ class SpoilerGuide:
             if self_fails >= max_retries:
                 continue
 
-            fwd_res = state_res.get(st, (0, 0, 0, 0, 0))
-            ret_res = ship_return_res.get((r, n))
             rkind = _refill_kind_for(r, n, node)
             item_at_node = (
                 self.item_locations.get((r, n))
                 if (r, n) not in world.collected_items
                 else None
             )
-            roundtrip_pb_ok = True
-            if (
-                require_safe_return
-                and ret_res is not None
-                and rkind != "ship"
-                and item_at_node not in ("PowerBomb", "Bombs")
-            ):
-                extra_pb = (
-                    1
-                    if (
-                        r == ROOM_MARIDIA_TUBE
-                        and n == MARIDIA_TUBE_NODE_ID
-                        and FLAG_MARIDIA_TUBE_BROKEN not in flags
-                    )
-                    else 0
+            extra_pb = (
+                1
+                if (
+                    r == ROOM_MARIDIA_TUBE
+                    and n == MARIDIA_TUBE_NODE_ID
+                    and FLAG_MARIDIA_TUBE_BROKEN not in flags
                 )
-                pb_need = fwd_res[4] + extra_pb + ret_res[4]
-                pb_margin = (
-                    1
-                    if (
-                        "Bombs" not in inv_items_key
-                        and fwd_res[4] > 0
-                        and ret_res[4] > 0
-                        and max_power_bombs >= pb_need + 1
-                    )
-                    else 0
-                )
-                if pb_need + pb_margin > power_bombs:
-                    roundtrip_pb_ok = False
-
-            is_safe = (not require_safe_return) or (
-                (r, n) in can_return_to_ship and roundtrip_pb_ok
+                else 0
             )
+            best_lid, is_safe = _select_best_label(
+                r,
+                n,
+                item_at_node=item_at_node,
+                rkind=rkind,
+                extra_pb=extra_pb,
+                require_safe=require_safe_return,
+                skip_self_replenish=True,
+            )
+            if best_lid is None:
+                continue
+            node_cost = label_cost[best_lid]
+            rem_e_at, rem_m_at, rem_s_at, rem_pb_at = label_rem[best_lid]
+            dmg_at = label_dmg[best_lid]
+            spent_m_at = max(0, avail_m - rem_m_at)
+            spent_s_at = max(0, avail_s - rem_s_at)
+            spent_pb_at = max(0, avail_pb - rem_pb_at)
+
             is_active_boss = (
                 r in combat_adapter.BOSS_ROOM_MAP
                 and r in boss_ready_rooms
@@ -1023,6 +1558,181 @@ class SpoilerGuide:
                     ship_return_res=ship_return_res,
                 ):
                     is_safe = True
+            if (
+                require_safe_return
+                and not is_safe
+                and item_at_node is not None
+                and item_at_node not in _SKIP_ITEMS
+                and hasattr(inv, "with_item")
+                and (
+                    item_at_node == "ETank"
+                    or self._classify_item_priority(
+                        item_at_node, self.item_spheres.get((r, n), 12), inv, risk_level=risk_level
+                    )
+                    is not None
+                )
+                and (
+                    item_at_node not in inv_items_key
+                    or item_at_node == "ETank"
+                    or (item_at_node == "PowerBomb" and rem_pb_at < 3)
+                    or (item_at_node == "Super" and rem_s_at < 3)
+                    or (item_at_node == "Missile" and rem_m_at < 5 and rem_s_at == 0)
+                )
+            ):
+                # Collecting the item itself may unlock a safe return path (e.g. Super opening
+                # a green exit door in Botwoon ETank Room, or Morph/SpaceJump unlocking an exit).
+                inv_at_node = InventorySnapshot(
+                    items=inv_items_key,
+                    flags=inv_flags_key,
+                    energy=min(max_energy, max(1, rem_e_at)),
+                    max_energy=max_energy,
+                    reserve_energy=max(0, rem_e_at - min(max_energy, max(1, rem_e_at))),
+                    missiles=rem_m_at,
+                    max_missiles=max_missiles,
+                    supers=rem_s_at,
+                    max_supers=max_supers,
+                    power_bombs=rem_pb_at,
+                    max_power_bombs=max_power_bombs,
+                )
+                inv_after_item = inv_at_node.with_item(item_at_node)
+                if self._can_return_with_inv(
+                    world,
+                    r,
+                    n,
+                    inv_after_item,
+                    max_retries,
+                    can_return_to_ship,
+                    ship_return_res=ship_return_res,
+                ):
+                    is_safe = True
+            # E. Planned enemy farmCycleDrops goal (T1) when ammo/energy is needed.
+            # Evaluate before the pre-replenish safety gate because farming replenishes the
+            # needed resource (e.g. PB=0 -> Viola Farm in 0xAB07:n3 -> safe return with PB=5),
+            # and never chain an earlier in-search replenish onto another farm goal.
+            farm_fails = world.farm_failures(r, n)
+            if wanted_farm_resource is not None and callable(farm_fn) and farm_fails < max_retries:
+                unreplenished_lids = [
+                    idx for idx in node_labels.get((r, n), ()) if label_replenish_mask[idx] == 0
+                ]
+                if unreplenished_lids:
+                    farm_lid = unreplenished_lids[0]
+                    farm_spots = farm_fn(
+                        r,
+                        n,
+                        inv,
+                        resource=wanted_farm_resource,
+                        door_locks=self._room_locks_map(world, r, escape_active=False),
+                    )
+                    if farm_spots:
+                        f_re, f_rm, f_rs, f_rpb = label_rem[farm_lid]
+                        if wanted_farm_resource == "PowerBomb":
+                            pf_re, pf_rm, pf_rs, pf_rpb = f_re, f_rm, f_rs, max(f_rpb, max_power_bombs)
+                        elif wanted_farm_resource == "Energy":
+                            pf_re, pf_rm, pf_rs, pf_rpb = max(f_re, max_eff_energy), f_rm, f_rs, f_rpb
+                        elif wanted_farm_resource == "Super":
+                            pf_re, pf_rm, pf_rs, pf_rpb = f_re, f_rm, max(f_rs, max_supers), f_rpb
+                        elif wanted_farm_resource == "Missile":
+                            pf_re, pf_rm, pf_rs, pf_rpb = f_re, max(f_rm, max_missiles), f_rs, f_rpb
+                        else:
+                            pf_re, pf_rm, pf_rs, pf_rpb = f_re, f_rm, f_rs, f_rpb
+                        farm_safe = not require_safe_return
+                        if require_safe_return:
+                            if (r, n) in can_return_to_ship:
+                                ret_res_f = ship_return_res.get((r, n))
+                                if ret_res_f is None or (
+                                    _energy_route_ok(
+                                        pf_re,
+                                        has_varia=has_varia,
+                                        heat_frames=ret_res_f[0],
+                                        energy_damage=ret_res_f[1],
+                                    )
+                                    and pf_rpb >= ret_res_f[4]
+                                ):
+                                    farm_safe = True
+                            if not farm_safe and ret_inv is inv:
+                                inv_after_farm = InventorySnapshot(
+                                    items=inv_items_key,
+                                    flags=inv_flags_key,
+                                    energy=min(max_energy, max(1, pf_re)),
+                                    max_energy=max_energy,
+                                    reserve_energy=max(0, pf_re - min(max_energy, max(1, pf_re))),
+                                    missiles=pf_rm,
+                                    max_missiles=max_missiles,
+                                    supers=pf_rs,
+                                    max_supers=max_supers,
+                                    power_bombs=pf_rpb,
+                                    max_power_bombs=max_power_bombs,
+                                )
+                                farm_safe = self._can_return_with_inv(
+                                    world,
+                                    r,
+                                    n,
+                                    inv_after_farm,
+                                    max_retries,
+                                    can_return_to_ship,
+                                    ship_return_res=ship_return_res,
+                                )
+                        if farm_safe or not require_safe_return:
+                            if wanted_farm_resource == "PowerBomb":
+                                # When low on HP too, Ship/ETank refill (gtier <= 0) fixes both
+                                # energy and PBs; keep ammo-only PB farm behind it at tier 1.
+                                if needs_energy:
+                                    farm_gtier = 1
+                                else:
+                                    farm_gtier = 0 if need_ammo_refill else 3
+                                base_overhead = 2.0
+                            elif crit_energy and wanted_farm_resource == "Energy":
+                                farm_gtier = -1
+                                base_overhead = 4.0
+                            elif wanted_farm_resource == "Missile" and supers >= 2:
+                                # Supers already open red doors: don't preempt items, Missile
+                                # packs, or Ship refill with enemy Missile farming.
+                                farm_gtier = 4
+                                base_overhead = 4.0
+                            else:
+                                farm_gtier = 3
+                                base_overhead = 4.0
+                            best_spot = min(
+                                farm_spots,
+                                key=lambda sp: self._farm_spot_overhead(
+                                    sp, base_overhead, wanted_farm_resource, inv=inv
+                                ),
+                            )
+                            spot_rate = self._effective_farm_rate(best_spot, wanted_farm_resource)
+                            if wanted_farm_resource in ("PowerBomb", "Super") and spot_rate < 0.2:
+                                # Keep low-odds (<20%/cycle, e.g. 4% Zoa/Choot PB) farms behind
+                                # real refills, ETanks, and high-yield farms (Viola/Puyo/Sciser).
+                                farm_gtier = max(farm_gtier, 2)
+                            farm_overhead = self._farm_spot_overhead(
+                                best_spot, base_overhead, wanted_farm_resource, inv=inv
+                            )
+                            yield_bonus = min(2.0, 0.4 * spot_rate)
+                            # Award local-room bonus only when farming at Samus's current node;
+                            # cross-room farm nodes (e.g. 2->1) must beat in-place spots honestly.
+                            farm_local_bonus = (
+                                LOCAL_ROOM_BONUS if (r == current_room and n == current_node) else 0.0
+                            )
+                            farm_steps = _with_terminal_step(_reconstruct(farm_lid), r, n, "farm", wanted_farm_resource)
+                            farm_total_cost = label_cost[farm_lid] + farm_overhead + 2.5 * farm_fails
+                            farm_score = max(0.0, farm_total_cost - farm_local_bonus - yield_bonus)
+                            candidates.append(
+                                (
+                                    (0 if farm_safe else 1, farm_gtier, farm_score, r, n),
+                                    ExplorationPlan(
+                                        goal_kind="farm",
+                                        target_room=r,
+                                        target_node=n,
+                                        steps=farm_steps,
+                                        cost=farm_total_cost,
+                                        reason=(
+                                            f"guided farm {wanted_farm_resource} ({best_spot.strat_name}, "
+                                            f"yield={best_spot.expected_yield:.2f}) in {room.name} ({node_key(r, n)})"
+                                        ),
+                                        can_return=farm_safe,
+                                    ),
+                                )
+                            )
+
             safety_tier = 0 if is_safe else 1
             if require_safe_return and safety_tier != 0:
                 # Allow Mother Brain even if left exit is one-way (escape handles return!).
@@ -1030,7 +1740,7 @@ class SpoilerGuide:
                     continue
 
             local_bonus = LOCAL_ROOM_BONUS if r == current_room else 0.0
-            base_steps = _reconstruct(st)
+            base_steps = _reconstruct(best_lid)
 
             # A. Refills (critical, boss-prep, or low-energy/ammo).
             if rkind is not None and (r, n) not in world._refill_used_since_move:
@@ -1039,18 +1749,25 @@ class SpoilerGuide:
                     use_refill = True
                 elif rkind == "energy" and needs_energy:
                     use_refill = True
-                elif rkind == "missile" and (need_ammo_refill or boss_refill_needed) and max_missiles > 0 and missiles < max_missiles:
+                elif rkind == "missile" and (need_ammo_refill or boss_ammo_refill_needed) and max_missiles > 0 and missiles < max_missiles:
                     use_refill = True
                 if use_refill:
                     streak = world._refill_no_progress_streak.get((r, n), 0)
-                    refill_dmg = state_res.get(st, (0, 0, 0, 0, 0))[1]
+                    refill_dmg = dmg_at
                     allow_streak = streak == 0 or (
                         streak == 1 and refill_dmg == 0 and needs_energy and energy <= max_energy - 25
                     )
                     if allow_streak:
                         if crit_energy and rkind in ("ship", "energy"):
                             gtier = -1
-                        elif boss_refill_needed and (rkind == "ship" or (rkind == "energy" and energy < max_energy)):
+                        elif (
+                            (boss_energy_refill_needed and (rkind == "ship" or (rkind == "energy" and energy < max_energy)))
+                            or (boss_ammo_refill_needed and rkind in ("ship", "missile"))
+                        ):
+                            gtier = 0
+                        elif low_energy_noncrit and rkind in ("ship", "energy"):
+                            gtier = 0
+                        elif rkind == "ship" and need_ammo_refill and max_power_bombs > 0 and power_bombs == 0:
                             gtier = 0
                         else:
                             gtier = 3
@@ -1059,10 +1776,11 @@ class SpoilerGuide:
                             100.0 if (refill_dmg > 0 and energy - refill_dmg < 20) else 0.0
                         )
                         streak_pen = 6.0 * streak
+                        dual_bonus = 3.0 if (rkind == "ship" and needs_energy and max_power_bombs > 0 and power_bombs == 0) else 0.0
                         total_cost = node_cost + 2.5 * self_fails + dmg_pen + streak_pen
                         candidates.append(
                             (
-                                (safety_tier, gtier, max(0.0, total_cost - local_bonus), r, n),
+                                (safety_tier, gtier, max(0.0, total_cost - local_bonus - dual_bonus), r, n),
                                 ExplorationPlan(
                                     goal_kind="utility",
                                     target_room=r,
@@ -1128,11 +1846,61 @@ class SpoilerGuide:
                 classified = self._classify_item_priority(
                     item_name, sphere, inv, risk_level=risk_level
                 )
-                if classified is not None:
-                    gtier, bonus = classified
+                # Tank as refill: an Energy Tank refills HP to full (+100 max HP), so even
+                # if above target_hp, treat it as an energy refill when low on HP.
+                item_as_refill = (
+                    item_name == "ETank"
+                    and is_safe
+                    and (crit_energy or low_energy_noncrit or boss_energy_refill_needed)
+                )
+                if classified is not None or item_as_refill:
+                    gtier, bonus = classified if classified is not None else (3, 2.0)
+                    refill_dmg = dmg_at
+                    dmg_pen = 0.0
+                    reason_tag = f"S{sphere}"
+                    if item_as_refill:
+                        refill_gtier = -1 if crit_energy else 0
+                        if refill_gtier < gtier:
+                            gtier = refill_gtier
+                            # Compare directly by route cost against refill stations, with a
+                            # modest preference for permanent +100 max HP + full heal.
+                            bonus = 1.5
+                            dmg_pen = 0.4 * refill_dmg + (
+                                100.0 if (refill_dmg > 0 and energy - refill_dmg < 20) else 0.0
+                            )
+                            reason_tag = "tank-refill"
+                    # Opportunistic small-detour pickup in the current room: grab a safe
+                    # Energy/Reserve Tank or low-stock ammo pack right here before leaving.
+                    if (
+                        r == current_room
+                        and is_safe
+                        and gtier > 0
+                        and self_fails == 0
+                        and len(base_steps) <= 1
+                        and dmg_at <= 30
+                    ):
+                        local_etank = (
+                            item_name == "ETank"
+                            and spent_pb_at == 0
+                        )
+                        local_reserve = (
+                            item_name == "ReserveTank"
+                            and spent_m_at == 0
+                            and spent_s_at == 0
+                            and spent_pb_at == 0
+                        )
+                        local_needed_pack = (
+                            (item_name == "PowerBomb" and power_bombs <= 1)
+                            or (item_name == "Super" and spent_pb_at == 0 and supers <= 2)
+                            or (item_name == "Missile" and spent_pb_at == 0 and missiles <= 5)
+                        )
+                        if local_etank or local_reserve or local_needed_pack:
+                            gtier = 0 if (local_etank or local_reserve) else min(gtier, 1)
+                            bonus = max(bonus, 1.5)
+                            reason_tag = "local-detour"
                     item_sub = _node_sub_type_for(r, n, node)
                     steps = _with_terminal_step(base_steps, r, n, "intra_item", item_sub)
-                    total_cost = node_cost + 2.5 * self_fails
+                    total_cost = node_cost + 2.5 * self_fails + dmg_pen
                     score = max(0.0, total_cost - local_bonus - bonus)
                     candidates.append(
                         (
@@ -1143,7 +1911,7 @@ class SpoilerGuide:
                                 target_node=n,
                                 steps=steps,
                                 cost=total_cost,
-                                reason=f"guided collect {item_name} (S{sphere}) in {room.name} ({node_key(r, n)})",
+                                reason=f"guided collect {item_name} ({reason_tag}) in {room.name} ({node_key(r, n)})",
                                 can_return=is_safe,
                             ),
                         )
@@ -1154,8 +1922,8 @@ class SpoilerGuide:
                 r == ROOM_MARIDIA_TUBE
                 and n == MARIDIA_TUBE_NODE_ID
                 and FLAG_MARIDIA_TUBE_BROKEN not in flags
-                and "Morph" in getattr(inv, "items", frozenset())
-                and fwd_res[4] + 1 <= power_bombs
+                and "Morph" in inv_items_key
+                and rem_pb_at >= 1
             ):
                 steps = _with_terminal_step(base_steps, r, n, "break_tube", "power_bomb")
                 total_cost = node_cost + 2.5 * self_fails
@@ -1175,11 +1943,9 @@ class SpoilerGuide:
                 )
 
         if not candidates:
-            # Fallback: allow any safe reachable non-Nothing item so we never deadlock on edge cases,
-            # while still refusing one-way softlocks and round-trip PB deficits when require_safe_return=True.
-            for (r, n), (node_cost, st) in sorted(reached.items()):
-                if require_safe_return and (r, n) not in can_return_to_ship:
-                    continue
+            # Fallback: allow any safe reachable non-Nothing item using the same unified
+            # Pareto return-safety check (no duplicated PB round-trip patch).
+            for (r, n) in sorted(node_labels.keys()):
                 room = self.logic.by_snes_room_id(r)
                 if room is None:
                     continue
@@ -1191,36 +1957,28 @@ class SpoilerGuide:
                 item_name = self.item_locations.get((r, n)) or "Nothing"
                 if item_name in _SKIP_ITEMS:
                     continue
-                if require_safe_return and power_bombs < max_power_bombs and item_name not in ("PowerBomb", "Bombs"):
-                    fb_fwd = state_res.get(st, (0, 0, 0, 0, 0))
-                    fb_ret = ship_return_res.get((r, n))
-                    if fb_ret is not None:
-                        fb_need = fb_fwd[4] + fb_ret[4]
-                        fb_margin = (
-                            1
-                            if (
-                                "Bombs" not in inv_items_key
-                                and fb_fwd[4] > 0
-                                and fb_ret[4] > 0
-                                and max_power_bombs >= fb_need + 1
-                            )
-                            else 0
-                        )
-                        if fb_need + fb_margin > power_bombs:
-                            continue
-                base_steps = _reconstruct(st)
+                fb_lid, fb_safe = _select_best_label(
+                    r,
+                    n,
+                    item_at_node=item_name,
+                    require_safe=require_safe_return,
+                    skip_self_replenish=True,
+                )
+                if fb_lid is None or (require_safe_return and not fb_safe):
+                    continue
+                base_steps = _reconstruct(fb_lid)
                 steps = _with_terminal_step(base_steps, r, n, "intra_item", _node_sub_type_for(r, n, node))
                 candidates.append(
                     (
-                        (0, 6, node_cost, r, n),
+                        (0, 6, label_cost[fb_lid], r, n),
                         ExplorationPlan(
                             goal_kind="item",
                             target_room=r,
                             target_node=n,
                             steps=steps,
-                            cost=node_cost,
+                            cost=label_cost[fb_lid],
                             reason=f"guided fallback {item_name} in {room.name} ({node_key(r, n)})",
-                            can_return=not require_safe_return or (r, n) in can_return_to_ship,
+                            can_return=fb_safe,
                         ),
                     )
                 )
@@ -1246,6 +2004,87 @@ class SpoilerGuide:
         candidates.sort(key=lambda item: item[0])
         return candidates[0][1]
 
+    @staticmethod
+    def _effective_farm_rate(spot: Any, resource: str) -> float:
+        """Normalize a ``FarmSpot`` to expected drops-per-300f (~5s) cycle units."""
+        raw = max(0.0, float(getattr(spot, "expected_yield", 0.0) or 0.0))
+        cyc = int(getattr(spot, "cycle_frames", 0) or 0)
+        per_300f = raw * (300.0 / max(20, cyc)) if cyc > 0 else raw
+        if resource == "Energy":
+            return per_300f / 10.0
+        if resource == "Missile":
+            return per_300f / 2.0
+        return per_300f
+
+    def _farm_spot_combat_penalty(
+        self,
+        spot: Any,
+        inv: InventorySnapshotLike | None,
+    ) -> float:
+        """Penalize tanky, high-contact-damage, or self-destructing farm enemies."""
+        if inv is None:
+            return 0.0
+        enemies_map = getattr(self.logic, "_enemies", None)
+        spot_enemies = tuple(getattr(spot, "enemies", ()) or ())
+        if not enemies_map or not spot_enemies:
+            return 0.0
+        items = getattr(inv, "items", frozenset())
+        cur_hp = int(getattr(inv, "energy", 99)) + int(getattr(inv, "reserve_energy", 0))
+        if "Plasma" in items or "ScrewAttack" in items:
+            beam_dmg = 150.0
+        elif "Wave" in items and "Spazer" in items:
+            beam_dmg = 70.0
+        elif "Spazer" in items:
+            beam_dmg = 60.0
+        elif "Wave" in items:
+            beam_dmg = 50.0
+        elif "Ice" in items:
+            beam_dmg = 30.0
+        else:
+            beam_dmg = 20.0
+
+        max_hp = 0
+        max_contact = 0
+        enemy_names: list[str] = []
+        for ename, _cnt in spot_enemies:
+            enemy_names.append(str(ename))
+            einfo = enemies_map.get(ename)
+            if einfo is None:
+                continue
+            max_hp = max(max_hp, int(getattr(einfo, "hp", 0) or 0))
+            attacks = getattr(einfo, "attacks", None) or {}
+            max_contact = max(max_contact, int(attacks.get("contact", 0) or 0))
+
+        pen = 0.0
+        shots = max_hp / beam_dmg if max_hp > 0 else 0.0
+        if shots > 4.0:
+            # Tanky enemies (e.g. 200-HP Sciser or 300-HP Skultera with Power Beam) take long cycles.
+            pen += min(18.0, (shots - 4.0) * 2.0)
+        if max_contact > 0 and cur_hp <= max_contact:
+            # One contact hit is fatal (e.g. 60-dmg Geruta at 28 E, 80-dmg Choot at 31 E).
+            pen += 25.0
+        if enemy_names and all(n.lower() == "skree" for n in enemy_names):
+            # Skrees dive and self-destruct into the floor with 55% noDrop.
+            pen += 12.0
+        return pen
+
+    def _farm_spot_overhead(
+        self,
+        spot: Any,
+        base_overhead: float,
+        resource: str,
+        *,
+        inv: InventorySnapshotLike | None = None,
+    ) -> float:
+        """Price low-yield, tanky, or lethal farm spots steeply so safe refills win."""
+        rate = self._effective_farm_rate(spot, resource)
+        combat_pen = self._farm_spot_combat_penalty(spot, inv)
+        if rate >= 0.5:
+            return base_overhead + combat_pen
+        # e.g. rate=0.02 (Skultera 2%) -> +40.0; rate=0.12 (Zoa 12%) -> +20.8; rate=0.25 -> +10.0.
+        low_yield_pen = min(40.0, 2.5 / max(0.01, rate))
+        return base_overhead + low_yield_pen + combat_pen
+
     def _can_return_after_boss(
         self,
         world: BlindWorldGraph,
@@ -1262,7 +2101,30 @@ class SpoilerGuide:
         info = combat_adapter.BOSS_ROOM_MAP.get(boss_room)
         if info is None or not hasattr(inv, "with_flag"):
             return False
-        inv_after = inv.with_flag(info.flag_name)
+        return self._can_return_with_inv(
+            world,
+            boss_room,
+            boss_node,
+            inv.with_flag(info.flag_name),
+            max_retries,
+            can_return_to_ship,
+            ship_return_res=ship_return_res,
+            get_reach_fallback=get_reach,
+        )
+
+    def _can_return_with_inv(
+        self,
+        world: BlindWorldGraph,
+        start_room: int,
+        start_node: int,
+        inv_after: InventorySnapshotLike,
+        max_retries: int,
+        can_return_to_ship: set[tuple[int, int]],
+        *,
+        ship_return_res: Mapping[tuple[int, int], tuple[int, int, int, int, int]] | None = None,
+        get_reach_fallback: Any = None,
+    ) -> bool:
+        """Return True if ``inv_after`` at ``(start_room, start_node)`` has a resource-safe path to Ship."""
         has_varia = "Varia" in getattr(inv_after, "items", frozenset())
         effective_energy = int(
             getattr(
@@ -1274,6 +2136,40 @@ class SpoilerGuide:
         avail_m = _available_ammo(inv_after, "Missile")
         avail_s = _available_ammo(inv_after, "Super")
         avail_pb = _available_ammo(inv_after, "PowerBomb")
+        after_items_key = frozenset(getattr(inv_after, "items", frozenset()))
+        after_flags_key = frozenset(getattr(inv_after, "flags", frozenset()))
+        after_ammo_key = (
+            min(10, avail_m),
+            min(5, avail_s),
+            min(5, avail_pb),
+            min(500, effective_energy) // 10,
+        )
+        after_reach_cache: dict[tuple[int, int], Any] = {}
+
+        def _after_reach(rr: int, nn: int) -> Any:
+            key = (rr, nn)
+            if key in after_reach_cache:
+                return after_reach_cache[key]
+            locks = self._room_locks_map(world, rr, escape_active=False)
+            gkey = (
+                rr,
+                nn,
+                after_items_key,
+                after_flags_key,
+                after_ammo_key,
+                tuple(sorted(locks.items())),
+                frozenset(),
+            )
+            res = self._reach_cache.get(gkey)
+            if res is None:
+                res = self._spec_reach_cache.get(gkey)
+            if res is None:
+                res = self.logic.reachable_in_room(rr, nn, inv_after, door_locks=locks)
+                if len(self._spec_reach_cache) > 16000:
+                    self._spec_reach_cache.clear()
+                self._spec_reach_cache[gkey] = res
+            after_reach_cache[key] = res
+            return res
 
         def _combines_to_ship(
             node: tuple[int, int],
@@ -1300,11 +2196,10 @@ class SpoilerGuide:
                 energy_damage=cd + rd,
             )
 
-        locks_map = self._room_locks_map(world, boss_room, escape_active=False)
-        boss_reach = self.logic.reachable_in_room(boss_room, boss_node, inv_after, door_locks=locks_map)
+        start_reach = _after_reach(start_room, start_node)
         start_nodes: list[tuple[tuple[int, int], int, int, int, int, int]] = []
-        room_model = self.logic.by_snes_room_id(boss_room)
-        for nid, nr in boss_reach.reachable_nodes.items():
+        room_model = self.logic.by_snes_room_id(start_room)
+        for nid, nr in start_reach.reachable_nodes.items():
             sh = max(0, int(getattr(nr, "min_heat_frames", 0) or 0))
             sd = max(0, int(getattr(nr, "min_energy_damage", 0) or 0))
             sm, ss, spb = _ammo_breakdown(getattr(nr, "min_ammo", None))
@@ -1312,18 +2207,18 @@ class SpoilerGuide:
                 continue
             if not _energy_route_ok(effective_energy, has_varia=has_varia, heat_frames=sh, energy_damage=sd):
                 continue
-            if _combines_to_ship((boss_room, nid), sh, sd, sm, ss, spb):
+            if _combines_to_ship((start_room, nid), sh, sd, sm, ss, spb):
                 return True
             if room_model is not None:
                 nd = room_model.nodes.get(nid)
                 if nd is not None and _is_traversable_door_node(nd):
-                    if world.failed_attempts.get((boss_room, nid, nid), 0) < max_retries:
-                        if self._can_cross_door(world, boss_room, nid, inv_after, escape_active=False)[0]:
-                            dst = world.door_links.get((boss_room, nid))
+                    if world.failed_attempts.get((start_room, nid, nid), 0) < max_retries:
+                        if self._can_cross_door(world, start_room, nid, inv_after, escape_active=False)[0]:
+                            dst = world.door_links.get((start_room, nid))
                             if dst is not None:
                                 start_nodes.append((dst, sh, sd, sm, ss, spb))
 
-        visited_cost: dict[tuple[int, int], int] = {(boss_room, boss_node): 0}
+        visited_cost: dict[tuple[int, int], int] = {(start_room, start_node): 0}
         queue: deque[tuple[int, int, int, int, int, int, int]] = deque()
         for sn, sh, sd, sm, ss, spb in start_nodes:
             if _combines_to_ship(sn, sh, sd, sm, ss, spb):
@@ -1340,7 +2235,7 @@ class SpoilerGuide:
             rm = self.logic.by_snes_room_id(r)
             if rm is None:
                 continue
-            r_reach = get_reach(r, n)
+            r_reach = get_reach_fallback(r, n) if get_reach_fallback is not None else _after_reach(r, n)
             if r_reach is None:
                 continue
             for tn, nr in r_reach.reachable_nodes.items():
@@ -1471,7 +2366,11 @@ class SpoilerGuide:
                 step_dmg = 0
                 sm, ss, spb = 0, 0, 0
                 shortcut_ok = False
-                if nb_cached is not None and not is_door:
+                if (
+                    nb_cached is not None
+                    and not is_door
+                    and self._effective_door_lock(world, rb, nb, escape_active=False) == "blue"
+                ):
                     nr_fwd = nb_cached.reachable_nodes.get(u)
                     if (
                         nr_fwd is not None

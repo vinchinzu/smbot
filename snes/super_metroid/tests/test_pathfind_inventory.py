@@ -983,3 +983,122 @@ def test_dash_exit_horizontal_randomized_exit_when_allowed_rooms_none(
             door_exit.HorizontalDoorExitConfig(direction="LEFT", allowed_rooms=(0x91F8, 0x92FD), timeout=20),
             label="strict_exit",
         )
+
+
+def test_shaft_climb_prefers_stepping_platforms_over_overhang_wall() -> None:
+    """Without Hi-Jump/Space Jump, a tall shaft climb uses 4-tile stepping platforms rather than an overhang."""
+    clip, bts = _open_box(16, 22)
+    # Left wall (x=1) has an overhang ceiling jutting out at y=10 (x=1..4) that blocks straight wall-jump.
+    clip[10, 1:5] = 0x8
+    # Center-right stepping platforms spaced 4 tiles apart (within base jump reach = 4 tiles).
+    clip[17, 7:11] = 0x8
+    clip[13, 8:12] = 0x8
+    clip[9, 7:11] = 0x8
+    clip[5, 8:12] = 0x8
+
+    path = grid_path_inventory(clip, (8, 20), (9, 4), bts=bts, caps=InventoryCaps())
+    assert path is not None
+    # Path should step onto the middle platforms (x in 7..11) rather than going under the left overhang (x<=3, y=11).
+    assert any(7 <= x <= 11 and y == 16 for x, y in path)
+    assert any(7 <= x <= 11 and y == 12 for x, y in path)
+    assert not any(x <= 3 and 9 <= y <= 12 for x, y in path)
+
+
+def test_split_long_guide_legs_avoids_enemy_occupied_handoff() -> None:
+    """split_long_guide_legs skips grounded climb bases occupied by a live enemy."""
+    clip, bts = _open_box(40, 14)
+    pts = (
+        (2 * 16 + 8, 12 * 16 + 8),
+        (16 * 16 + 8, 12 * 16 + 8),  # grounded, ~224px
+        (24 * 16 + 8, 12 * 16 + 8),  # grounded, ~352px (safe alternative)
+        (30 * 16 + 8, 12 * 16 + 8),  # grounded climb base, ~448px (enemy directly overhead!)
+        (30 * 16 + 8, 6 * 16 + 8),
+        (30 * 16 + 8, 2 * 16 + 8),
+    )
+    long_leg = GuideLeg(
+        guide=pts,
+        ascending=True,
+        needs_morph=False,
+        needs_bomb=False,
+        needs_shoot=False,
+        needs_power_bomb=False,
+        needs_super=False,
+        goal_x=(30 * 16 - 16, 30 * 16 + 32),
+        goal_y=(2 * 16 - 16, 2 * 16 + 32),
+        needs_wall_jump=True,
+    )
+    enemy_at_base = (30 * 16 + 8, 12 * 16 - 16)  # 24px above climb base
+    split = split_long_guide_legs(
+        clip, bts, [long_leg], max_arc_px=500.0, avoid_px=(enemy_at_base,), avoid_radius_px=48.0
+    )
+    assert len(split) >= 2
+    assert split[0].guide[-1] != pts[3]
+    dx = split[0].guide[-1][0] - enemy_at_base[0]
+    dy = split[0].guide[-1][1] - enemy_at_base[1]
+    assert (dx * dx + dy * dy) ** 0.5 >= 48.0
+
+
+def test_bomb_block_cost_prefers_open_air_detour() -> None:
+    """Open air bypasses a horizontal 0xF bomb ceiling rather than mid-air bombing through it."""
+    clip, bts = _open_box(16, 12)
+    # Horizontal shelf at y=6 with 0xF bomb blocks at x=4..7 and open air at x=12..14 (Red Tower shape).
+    clip[6, 1:12] = 0x8
+    clip[6, 4:8] = 0xF
+    path = grid_path_inventory(
+        clip, (5, 9), (5, 3), bts=bts, caps=InventoryCaps(morph=True, bombs=True, space_jump=True),
+    )
+    assert path is not None
+    # Must fly around the open air at x>=12 instead of bombing through (5, 6).
+    assert any(x >= 12 and y == 6 for x, y in path)
+    assert not any(4 <= x <= 7 and y == 6 for x, y in path)
+
+
+def test_ceiling_slope_tile_incurs_extra_cost_prefers_open_column() -> None:
+    """Ceiling slope tiles (clip=0x1, bts&0x80) incur extra cost so paths use adjacent open columns."""
+    clip, bts = _open_box(12, 12)
+    clip[6, 6:11] = 0x8
+    clip[6, 5] = 0x1
+    bts[6, 5] = 0x80  # ceiling slope at (5, 6); open column is x=4
+    path = grid_path_inventory(clip, (5, 9), (5, 3), bts=bts, caps=InventoryCaps(space_jump=True))
+    assert path is not None
+    assert (5, 6) not in path
+    assert any(x <= 4 and y == 6 for x, y in path)
+
+
+def test_pinched_ceiling_slope_above_solid_excluded_from_physics_grid() -> None:
+    """Ceiling slopes sitting directly atop solid/breakable tiles have <12px clearance and are blocked."""
+    clip, bts = _open_box(10, 8)
+    clip[4, 4] = 0x1
+    bts[4, 4] = 0x80  # ceiling slope directly above solid (4, 5)
+    clip[5, 4] = 0x8
+    clip[2, 4] = 0x1
+    bts[2, 4] = 0x80  # open ceiling slope above air (4, 3)
+
+    grid = _build_physics_grid(clip, bts, InventoryCaps(morph=True), allow_spikes=False)
+    assert bool(grid.traversable[4, 4]) is False
+    assert bool(grid.traversable[2, 4]) is True
+
+
+def test_vertical_climb_maintains_overhang_lateral_clearance() -> None:
+    """Vertical Space-Jump climb around a ceiling/slope overhang keeps >=1-tile lateral margin."""
+    clip, bts = _open_box(24, 24)
+    # Amphitheatre-shaped overhang at y=8, x=11..20 with ceiling slope at lip (11, 8).
+    clip[8, 12:21] = 0x8
+    clip[8, 11] = 0x1
+    bts[8, 11] = 0x80
+    caps = InventoryCaps(space_jump=True)
+    legs = build_guide_legs(
+        clip, (10 * 16 + 8, 20 * 16 + 8), (18 * 16 + 8, 5 * 16 + 8), bts=bts, caps=caps
+    )
+    assert legs
+    # Path climbing past y=8 must shift left to x<=9 (at least 1 full open tile from lip x=11),
+    # never routing straight up at x=10 flush against the overhang corner (11, 8).
+    path = grid_path_inventory(clip, (10, 20), (18, 5), bts=bts, caps=caps)
+    assert path is not None
+    assert (10, 8) not in path
+    assert any(x <= 9 and y == 8 for x, y in path)
+
+
+
+
+

@@ -15,6 +15,7 @@ ordinary** progress snapshot so Tier 1 search/skills can solve only the tail.
 
 from __future__ import annotations
 
+import dataclasses
 from dataclasses import dataclass
 from functools import lru_cache
 import heapq
@@ -144,6 +145,11 @@ class LiveNavField:
     has_breakables_on_grid: bool
     screw_mask: np.ndarray | None = None
     water_y_px: int | None = None
+    step_cost: np.ndarray | None = None
+    fall_cost: np.ndarray | None = None
+    high_air_mask: np.ndarray | None = None
+    res_bts: np.ndarray | None = None
+    crumble_mask: np.ndarray | None = None
 
 
 def _read_live_liquid_y(env: Any, room_height_tiles: int) -> int | None:
@@ -214,62 +220,148 @@ def _reverse_distance_field(
     step_cost: np.ndarray,
     target_blk: tuple[int, int],
     *,
+    fall_cost: np.ndarray | None = None,
     ceil_slope: np.ndarray | None = None,
     floor_slope: np.ndarray | None = None,
     crumble_mask: np.ndarray | None = None,
 ) -> np.ndarray:
-    """Compute weighted 4-connected distance (in tile units) from every tile to ``target_blk``."""
+    """Compute weighted 4-connected directional distance from every tile to ``target_blk``."""
     h, w = traversable.shape
-    dist = np.full((h, w), np.inf, dtype=np.float32)
     if h == 0 or w == 0:
-        return dist
+        return np.zeros((h, w), dtype=np.float32)
 
     tx = max(0, min(w - 1, int(target_blk[0])))
     ty = max(0, min(h - 1, int(target_blk[1])))
 
-    heap: list[tuple[float, int, int]] = []
-    # Seed target tile and immediate walkable neighbors (handles door caps & item pedestals).
-    for dy in range(-2, 3):
-        for dx in range(-2, 3):
+    n = h * w
+    inf = float("inf")
+    tr = traversable.ravel().tolist()
+    sc = step_cost.ravel().tolist()
+    use_fc = fall_cost is not None
+    fc = fall_cost.ravel().tolist() if use_fc else sc
+    has_slopes = ceil_slope is not None and floor_slope is not None
+    cs = ceil_slope.ravel().tolist() if has_slopes else None
+    fs = floor_slope.ravel().tolist() if has_slopes else None
+    cm = crumble_mask.ravel().tolist() if crumble_mask is not None else None
+
+    dist = [inf] * n
+    heap: list[tuple[float, int]] = []
+    heappop = heapq.heappop
+    heappush = heapq.heappush
+
+    # Seed target tile if traversable; otherwise seed immediate 4-neighbors (or nearest
+    # traversable tile). Never seed across a 1-tile solid wall into an unrelated chamber!
+    t_idx = ty * w + tx
+    if tr[t_idx]:
+        dist[t_idx] = 0.0
+        heappush(heap, (0.0, t_idx))
+    else:
+        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             nx, ny = tx + dx, ty + dy
-            if 0 <= nx < w and 0 <= ny < h and traversable[ny, nx]:
-                d0 = float(abs(dx) + abs(dy))
-                if d0 < dist[ny, nx]:
-                    dist[ny, nx] = d0
-                    heapq.heappush(heap, (d0, nx, ny))
+            if 0 <= nx < w and 0 <= ny < h:
+                idx = ny * w + nx
+                if tr[idx]:
+                    dist[idx] = 1.0
+                    heappush(heap, (1.0, idx))
 
     if not heap:
         nearest = pathfind._nearest_traversable(traversable, (tx, ty))
         if nearest is None:
-            return dist
-        nx, ny = nearest
-        dist[ny, nx] = 0.0
-        heapq.heappush(heap, (0.0, nx, ny))
+            return np.full((h, w), np.inf, dtype=np.float32)
+        idx = nearest[1] * w + nearest[0]
+        dist[idx] = 0.0
+        heappush(heap, (0.0, idx))
 
+    wm1 = w - 1
+    nw = n - w
     while heap:
-        d, x, y = heapq.heappop(heap)
-        if d > float(dist[y, x]) + 1e-5:
+        d, u = heappop(heap)
+        if d > dist[u] + 1e-9:
             continue
-        for nx, ny in ((x + 1, y), (x - 1, y), (x, y + 1), (x, y - 1)):
-            if not (0 <= nx < w and 0 <= ny < h):
-                continue
-            if not traversable[ny, nx]:
-                continue
-            if ceil_slope is not None and floor_slope is not None:
-                # Reverse expansion (x, y) -> (nx, ny) corresponds to forward step (nx, ny) -> (x, y).
-                if ny > y and (ceil_slope[ny, nx] or floor_slope[y, x]):
-                    continue
-                if ny < y and (floor_slope[ny, nx] or ceil_slope[y, x]):
-                    continue
-            if crumble_mask is not None and ny >= y and crumble_mask[y, x]:
-                # Forward step (nx, ny) -> (x, y) entering a crumble block from below or sideways is blocked.
-                continue
-            nd = d + float(step_cost[ny, nx])
-            if nd < float(dist[ny, nx]) - 1e-5:
-                dist[ny, nx] = nd
-                heapq.heappush(heap, (nd, nx, ny))
+        x = u % w
+        crumble_u = cm is not None and cm[u]
+        if not crumble_u:
+            # Horizontal neighbors: forward step (x +/- 1, y) -> (x, y)
+            if use_fc:
+                nd_h = d + fc[u]
+                if x < wm1:
+                    v = u + 1
+                    if tr[v] and nd_h < dist[v] - 1e-9:
+                        dist[v] = nd_h
+                        heappush(heap, (nd_h, v))
+                if x:
+                    v = u - 1
+                    if tr[v] and nd_h < dist[v] - 1e-9:
+                        dist[v] = nd_h
+                        heappush(heap, (nd_h, v))
+            else:
+                if x < wm1:
+                    v = u + 1
+                    if tr[v]:
+                        nd_h = d + sc[v]
+                        if nd_h < dist[v] - 1e-9:
+                            dist[v] = nd_h
+                            heappush(heap, (nd_h, v))
+                if x:
+                    v = u - 1
+                    if tr[v]:
+                        nd_h = d + sc[v]
+                        if nd_h < dist[v] - 1e-9:
+                            dist[v] = nd_h
+                            heappush(heap, (nd_h, v))
+            # Lower neighbor v = u + w: forward upward climb (x, y+1) -> (x, y)
+            if u < nw:
+                v = u + w
+                if tr[v] and (not has_slopes or (not cs[v] and not fs[u])):
+                    nd_up = d + (sc[u] if use_fc else sc[v])
+                    if nd_up < dist[v] - 1e-9:
+                        dist[v] = nd_up
+                        heappush(heap, (nd_up, v))
+        # Upper neighbor v = u - w: forward downward drop (x, y-1) -> (x, y)
+        if u >= w:
+            v = u - w
+            if tr[v] and (not has_slopes or (not fs[v] and not cs[u])):
+                nd_dn = d + (fc[u] if use_fc else sc[v])
+                if nd_dn < dist[v] - 1e-9:
+                    dist[v] = nd_dn
+                    heappush(heap, (nd_dn, v))
 
-    return dist
+    return np.asarray(dist, dtype=np.float32).reshape((h, w))
+
+
+def _bg_fetch_nav_field(
+    bg_planner: Any,
+    room_id: int,
+    target_px: tuple[int, int],
+    clipdata: Any,
+    caps: pathfind.InventoryCaps,
+    *,
+    goal_kind: str,
+    allow_spikes: bool,
+    water_y_px: int | None,
+    submit: bool,
+) -> "LiveNavField | None":
+    """Look up a worker-built nav field for live clipdata; optionally queue it on a miss.
+
+    Never raises: any worker error returns ``None`` so callers fall back to a local build.
+    """
+    caps_kwargs = dataclasses.asdict(caps)
+    tgt = (int(target_px[0]), int(target_px[1]))
+    try:
+        nf = bg_planner.lookup_nav_field(
+            int(room_id), tgt, clipdata.clip, bts=clipdata.bts, goal_kind=goal_kind,
+            allow_spikes=allow_spikes, water_y_px=water_y_px, caps_kwargs=caps_kwargs,
+            record_metric=True,
+        )
+        if nf is None and submit:
+            bg_planner.submit_nav_field(
+                room_id=int(room_id), target_px=tgt, clip=clipdata.clip, bts=clipdata.bts,
+                caps_kwargs=caps_kwargs, goal_kind=goal_kind, allow_spikes=allow_spikes,
+                water_y_px=water_y_px,
+            )
+    except Exception:
+        return None
+    return nf if isinstance(nf, LiveNavField) else None
 
 
 def build_live_nav_field(
@@ -309,9 +401,9 @@ def build_live_nav_field(
             has_breakables_on_grid=False,
         )
 
-    traversable, _pf_cost, req_mask = pathfind._build_traversal_grid(
-        clip_arr, bts_arr, caps, allow_spikes
-    )
+    phys = pathfind._build_physics_grid(clip_arr, bts_arr, caps, allow_spikes)
+    traversable = phys.traversable.copy()
+    req_mask = phys.req.copy()
     res_clip, res_bts = _resolve_clip_bts_arrays(clip_arr, bts_arr)
     if res_bts is not None:
         is_slope = res_clip == 0x1
@@ -344,6 +436,9 @@ def build_live_nav_field(
         plm_item_tiles = (res_clip == 0xB) & (res_bts >= 0x40)
         if np.any(plm_item_tiles):
             traversable = traversable | plm_item_tiles
+            req_mask = np.where(
+                plm_item_tiles, req_mask | pathfind._REQ_SHOOT, req_mask
+            ).astype(np.uint8, copy=False)
 
     # DirectWeightReactiveNet cannot shinespark or speed-boost break _REQ_SPEED
     # blocks (e.g. Aqueduct B0E vertical shinespark floor); exclude them so the
@@ -352,13 +447,50 @@ def build_live_nav_field(
     if np.any(speed_only_mask):
         traversable = traversable & (~speed_only_mask)
 
+    tx = max(0, min(w - 1, int(target_px[0]) // TILE_PX))
+    ty = max(0, min(h - 1, int(target_px[1]) // TILE_PX))
+
+    # Exclude non-target EXTERIOR door transitions (0x9 on the room perimeter) and their
+    # immediately adjacent door caps (0xC with bts 0x40..0x43) from traversable space and
+    # door_pad so Samus never shoots open or walks into an unrelated room exit while passing
+    # by it in a shaft. Interior intra-room doors (e.g. Green Brinstar Main Shaft scroll doors)
+    # stay traversable so multi-section rooms never disconnect.
+    yy_idx, xx_idx = np.indices((h, w))
+    near_target_door = (
+        (goal_kind == "door")
+        & (np.abs(xx_idx - tx) <= 4)
+        & (np.abs(yy_idx - ty) <= 4)
+    )
+    on_perimeter = (xx_idx == 0) | (xx_idx == w - 1) | (yy_idx == 0) | (yy_idx == h - 1)
+    non_target_door = (res_clip == 0x9) & on_perimeter & (~near_target_door)
+    adj_ntd = np.zeros((h, w), dtype=bool)
+    if np.any(non_target_door):
+        if w > 1:
+            adj_ntd[:, 1:] |= non_target_door[:, :-1]
+            adj_ntd[:, :-1] |= non_target_door[:, 1:]
+        if h > 1:
+            adj_ntd[1:, :] |= non_target_door[:-1, :]
+            adj_ntd[:-1, :] |= non_target_door[1:, :]
+    if res_bts is not None:
+        non_target_cap = (
+            (res_clip == 0xC)
+            & (res_bts >= 0x40)
+            & (res_bts <= 0x43)
+            & adj_ntd
+        )
+    else:
+        non_target_cap = np.zeros((h, w), dtype=bool)
+    non_target_door_block = non_target_door | non_target_cap
+    if np.any(non_target_door_block):
+        traversable = traversable & (~non_target_door_block)
+
     # Channel 1 (door / shootable / breakable):
-    # - 0xC (shot/super/PB/speed blocks, door caps, Chozo orbs) and 0xF (bomb blocks)
+    # - 0xC (shot/super/PB/speed blocks, target/interior door caps, Chozo orbs) and 0xF (bomb blocks)
     #   when traversable with caps
-    # - 0x9 (door transition tiles) when navigating to a door
-    breakable_mask = ((res_clip == 0xC) | (res_clip == 0xF)) & traversable
+    # - target/interior 0x9 (door transition tiles) when navigating to a door
+    breakable_mask = ((res_clip == 0xC) | (res_clip == 0xF) | plm_item_tiles) & traversable
     if goal_kind == "door":
-        door_mask = (res_clip == 0x9) | breakable_mask
+        door_mask = ((res_clip == 0x9) & (~non_target_door)) | breakable_mask
     else:
         door_mask = breakable_mask
 
@@ -369,6 +501,7 @@ def build_live_nav_field(
         | (res_clip == 0xA)
         | (res_clip == 0xE)
         | speed_only_mask
+        | non_target_door_block
         | (((res_clip == 0xB) | (res_clip == 0xC) | (res_clip == 0xF)) & (~traversable))
     )
 
@@ -380,8 +513,11 @@ def build_live_nav_field(
     else:
         screw_mask = np.zeros((h, w), dtype=bool)
 
-    # Build clean tile-unit costs for the reactive BFS corridor compass
-    # (decoupled from pathfind's A* air-gap penalties so pit-jumps stay direct).
+    # Build tile-unit costs for the reactive corridor compass.
+    # Without Space Jump, add calibrated gravity/jump-reach penalties to upward/horizontal
+    # steps while keeping downward falls cheap so shafts route across stepping platforms
+    # instead of pointing straight up unreachable mid-air (while keeping penalties strictly
+    # below suitless water +12 and spikes +20 so jumpable gaps stay above hazards).
     nav_cost = np.ones((h, w), dtype=np.float32)
     crumble_mask = (res_clip == 0xB) & (~plm_item_tiles)
     nav_cost = np.where(crumble_mask, nav_cost + 0.5, nav_cost)
@@ -395,11 +531,28 @@ def build_live_nav_field(
     nav_cost = np.where(
         (req_mask & pathfind._REQ_MORPH) != 0, nav_cost + 1.5, nav_cost
     )
+    if np.any(adj_ntd):
+        nav_cost = np.where(adj_ntd, nav_cost + 4.0, nav_cost)
     if allow_spikes:
         nav_cost = np.where(res_clip == 0xA, nav_cost + 20.0, nav_cost)
     eff_water_row = water_row if water_row is not None else (water_y_px // TILE_PX if water_y_px is not None else None)
     if not caps.gravity and eff_water_row is not None and 0 <= eff_water_row < h:
         nav_cost[eff_water_row:, :] += 12.0
+
+    fall_cost = nav_cost.copy()
+    if not caps.space_jump:
+        high_air = phys.air_height > phys.max_jump_tiles
+        up_air_pen = np.zeros((h, w), dtype=np.float32)
+        if caps.wall_jump:
+            up_air_pen = np.where(high_air & phys.near_wall, 2.5, up_air_pen)
+            up_air_pen = np.where(high_air & (~phys.near_wall), 12.0, up_air_pen)
+        else:
+            up_air_pen = np.where(high_air, 12.0, up_air_pen)
+        up_cost = (nav_cost + up_air_pen).astype(np.float32, copy=False)
+        high_air_mask: np.ndarray | None = up_air_pen >= 5.0
+    else:
+        up_cost = nav_cost
+        high_air_mask = None
 
     pad = GRID_CENTER
     solid_pad = np.pad(
@@ -409,12 +562,11 @@ def build_live_nav_field(
         door_mask.astype(np.float32), pad, mode="constant", constant_values=0.0
     )
 
-    tx = max(0, min(w - 1, int(target_px[0]) // TILE_PX))
-    ty = max(0, min(h - 1, int(target_px[1]) // TILE_PX))
     dist_grid = _reverse_distance_field(
         traversable,
-        nav_cost,
+        up_cost,
         (tx, ty),
+        fall_cost=fall_cost,
         ceil_slope=ceil_slope,
         floor_slope=floor_slope,
         crumble_mask=crumble_mask,
@@ -438,6 +590,11 @@ def build_live_nav_field(
         has_breakables_on_grid=bool(np.any(breakable_mask)),
         screw_mask=screw_mask,
         water_y_px=water_y_px if water_y_px is not None else (water_row * TILE_PX if water_row is not None else None),
+        step_cost=up_cost,
+        fall_cost=fall_cost,
+        high_air_mask=high_air_mask,
+        res_bts=res_bts,
+        crumble_mask=crumble_mask,
     )
 
 
@@ -450,15 +607,27 @@ def _has_los(
     *,
     ceil_slope: np.ndarray | None = None,
     floor_slope: np.ndarray | None = None,
+    high_air_mask: np.ndarray | None = None,
+    crumble_mask: np.ndarray | None = None,
 ) -> bool:
     h, w = traversable.shape
     steps = max(abs(x1 - x0), abs(y1 - y0))
     if steps <= 1:
+        if not (0 <= x1 < w and 0 <= y1 < h and traversable[y1, x1]):
+            return False
+        if crumble_mask is not None and bool(crumble_mask[y1, x1]) and (y1 <= y0 or x1 != x0):
+            return False
+        if x1 != x0 and y1 > y0 and not bool(traversable[y0, x1]):
+            return False
+        if x1 != x0 and y1 < y0 and not bool(traversable[y1, x0]):
+            return False
         if ceil_slope is not None and floor_slope is not None:
             if y1 < y0 and (ceil_slope[y0, x0] or floor_slope[y1, x1]):
                 return False
             if y1 > y0 and (floor_slope[y0, x0] or ceil_slope[y1, x1]):
                 return False
+        if high_air_mask is not None and y1 < y0 and bool(high_air_mask[y1, x1]):
+            return False
         return True
     px, py = x0, y0
     for i in range(1, steps + 1):
@@ -467,11 +636,19 @@ def _has_los(
         ty = int(round(y0 + (y1 - y0) * t))
         if not (0 <= tx < w and 0 <= ty < h and traversable[ty, tx]):
             return False
+        if crumble_mask is not None and bool(crumble_mask[ty, tx]) and (ty <= py or tx != px):
+            return False
+        if tx != px and ty > py and not bool(traversable[py, tx]):
+            return False
+        if tx != px and ty < py and not bool(traversable[ty, px]):
+            return False
         if ceil_slope is not None and floor_slope is not None:
             if ty < py and (ceil_slope[py, px] or floor_slope[ty, tx]):
                 return False
             if ty > py and (floor_slope[py, px] or ceil_slope[ty, tx]):
                 return False
+        if high_air_mask is not None and ty < py and bool(high_air_mask[ty, tx]):
+            return False
         px, py = tx, ty
     return True
 
@@ -536,19 +713,36 @@ def live_bfs_compass(
     upcoming_req = int(field.req_mask[cur_y, cur_x])
 
     for step in range(lookahead_tiles):
-        best_val = float(field.dist_grid[py, px])
+        cur_val = float(field.dist_grid[py, px])
+        best_score = (float("inf"), float("inf"))
         best_next = (px, py)
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
             nx, ny = px + dx, py + dy
             if 0 <= nx < w and 0 <= ny < h:
-                if dy < 0 and (field.ceil_slope[py, px] or field.floor_slope[ny, nx] or field.res_clip[ny, nx] == 0xB):
+                if dy < 0 and (field.ceil_slope[py, px] or field.floor_slope[ny, nx]):
+                    continue
+                if dy <= 0 and (
+                    bool(field.crumble_mask[ny, nx])
+                    if field.crumble_mask is not None
+                    else (field.res_clip[ny, nx] == 0xB)
+                ):
                     continue
                 if dy > 0 and (field.floor_slope[py, px] or field.ceil_slope[ny, nx]):
                     continue
                 cand = float(field.dist_grid[ny, nx])
-                if cand < best_val - 1e-5:
-                    best_val = cand
-                    best_next = (nx, ny)
+                if cand < cur_val - 1e-5:
+                    if dy < 0 and field.step_cost is not None:
+                        edge_c = float(field.step_cost[ny, nx])
+                    elif field.fall_cost is not None:
+                        edge_c = float(field.fall_cost[ny, nx])
+                    elif field.step_cost is not None:
+                        edge_c = float(field.step_cost[ny, nx])
+                    else:
+                        edge_c = 1.0
+                    score = (edge_c + cand, cand)
+                    if score < best_score:
+                        best_score = score
+                        best_next = (nx, ny)
         if best_next == (px, py):
             break
         px, py = best_next
@@ -560,6 +754,8 @@ def live_bfs_compass(
             py,
             ceil_slope=field.ceil_slope,
             floor_slope=field.floor_slope,
+            high_air_mask=field.high_air_mask,
+            crumble_mask=field.crumble_mask,
         ):
             los_x, los_y = px, py
         else:
@@ -581,6 +777,8 @@ def live_bfs_compass(
             ty,
             ceil_slope=field.ceil_slope,
             floor_slope=field.floor_slope,
+            high_air_mask=field.high_air_mask,
+            crumble_mask=field.crumble_mask,
         )
     )
     if direct_to_target:
@@ -706,7 +904,12 @@ def build_live_observation(
     sc[0, SC["has_bombs"]] = 1.0 if (items_mask & ram.BOMBS_MASK) else 0.0
     sc[0, SC["has_missiles"]] = 1.0 if int(state.missiles) > 0 else 0.0
     sc[0, SC["missile_selected"]] = 1.0 if int(state.selected_item) == _WEAPON_MISSILE else 0.0
-    sc[0, SC["goal_is_elevator"]] = 1.0 if is_elevator else 0.0
+    near_elev_obs = (
+        is_elevator
+        and abs(target_px[0] - sx) <= 48
+        and abs(target_px[1] - sy) <= 48
+    )
+    sc[0, SC["goal_is_elevator"]] = 1.0 if near_elev_obs else 0.0
     sc[0, SC["goal_is_item"]] = goal_is_item_flag
     sc[0, SC["goal_is_boss"]] = 0.0
 
@@ -974,19 +1177,25 @@ def _wait_door_transition_recorded(
     start_room_id: int,
     recorded: list[np.ndarray],
     *,
-    max_frames: int = 320,
+    max_frames: int = 480,
     deadline: float | None = None,
 ) -> tuple[bool, int]:
     idle = np.zeros(N_BUTTONS, dtype=np.int8)
     frames = 0
+    env = getattr(session, "env", None)
+    has_wram = env is not None and (
+        getattr(env, "wram", None) is not None or callable(getattr(env, "get_ram", None))
+    )
     for _ in range(max_frames):
         if deadline is not None and time.monotonic() >= deadline:
             return False, frames
         st = session.state
+        elev_busy = has_wram and ram.read_wram_u16(env, 0x0E18) != 0
         if (
             int(st.room_id) != start_room_id
             and int(st.game_state) == ram.GS_ORDINARY
             and int(st.door_transition) == 0
+            and not elev_busy
         ):
             for _ in range(2):
                 _step_recorded(session, idle, recorded, "reactive_door_settle")
@@ -1013,6 +1222,7 @@ def _wait_door_transition_recorded(
 @dataclass
 class _OverlayState:
     prev_a_held: bool = False
+    prev_up_held: bool = False
     select_cooldown: int = 0
     pb_laid: bool = False
     pb_wait_frames: int = 0
@@ -1028,6 +1238,13 @@ class _OverlayState:
     elev_morph_phase: int = 0
     pit_jump_active: bool = False
     latched_frames: int = 0
+    morphed_bomb_frames: int = 0
+    latch_start_hp: int = 0
+    leech_cooldown: int = 0
+    frozen_shoot_frames: int = 0
+    frozen_shoot_cooldown: int = 0
+    last_supers: int = -1
+    super_door_cooldown: int = 0
 
 
 def _desired_door_weapon(
@@ -1092,6 +1309,7 @@ def _apply_overlays(
     ov: _OverlayState,
     field: LiveNavField | None = None,
     enemy_rel_px: tuple[float, float] | None = None,
+    frozen_enemy_rel_px: tuple[float, float] | None = None,
 ) -> np.ndarray:
     """Apply clean Map Rando overlays on top of DirectWeightReactiveNet's button vector."""
     ordinary = (
@@ -1099,6 +1317,13 @@ def _apply_overlays(
     )
     if not ordinary:
         return action
+
+    cur_supers = int(state.super_missiles)
+    if ov.last_supers >= 0 and cur_supers < ov.last_supers:
+        ov.super_door_cooldown = max(ov.super_door_cooldown, 75)
+    elif ov.super_door_cooldown > 0:
+        ov.super_door_cooldown -= 1
+    ov.last_supers = cur_supers
 
     sx = int(state.samus_x)
     sy = int(state.samus_y)
@@ -1136,9 +1361,10 @@ def _apply_overlays(
         and -76.0 <= enemy_rel_px[1] <= -8.0
     )
     can_space_jump = caps.space_jump and not in_suitless_water
+    near_elevator_pad = is_elevator and abs(dx_t) <= 32 and abs(dy_t) <= 32
     floor_door_below = False
     floor_door_weapon: int | None = None
-    if goal_kind == "door" and not morphed and not is_elevator and 24 < dy_t <= 112 and abs(dx_t) <= 44:
+    if goal_kind == "door" and not morphed and not near_elevator_pad and 24 < dy_t <= 112 and abs(dx_t) <= 44:
         norm_lock_fd = (lock_color or "").strip().lower() or None
         if norm_lock_fd == "red":
             floor_door_weapon = (
@@ -1196,9 +1422,12 @@ def _apply_overlays(
     shot_below_weapon = _WEAPON_BEAM
     shot_aligned_ahead = False
     in_narrow_pit = False
+    in_quicksand = False
     low_tunnel_ahead = False
     elev_tunnel_ty: int | None = None
+    elev_tunnel_step_x = 0
     elev_tunnel_needs_shot = False
+    super_block_blk: tuple[int, int] | None = None
     bomb_target_blk: tuple[int, int] | None = None
     bomb_target_needs_pb = False
     if has_field:
@@ -1217,6 +1446,15 @@ def _apply_overlays(
             (_tile_solid(bx - 1, by) or _tile_solid(bx - 1, by + 1))
             and (_tile_solid(bx + 1, by) or _tile_solid(bx + 1, by + 1))
         )
+        in_quicksand = (
+            field.res_bts is not None
+            and any(
+                0 <= by + qk < fh
+                and int(field.res_clip[by + qk, bx]) == 0x3
+                and int(field.res_bts[by + qk, bx]) == 0x81
+                for qk in ((0,) if morphed else (0, 1, 2))
+            )
+        )
 
         def _tile_floor(tx: int, ty: int) -> bool:
             if not (0 <= tx < fw and 0 <= ty < fh):
@@ -1224,7 +1462,7 @@ def _apply_overlays(
             return (
                 _tile_solid(tx, ty)
                 or bool(field.floor_slope[ty, tx])
-                or int(field.res_clip[ty, tx]) == 0x3
+                or (int(field.res_clip[ty, tx]) == 0x3 and int(field.bts[ty, tx]) >= 0x80)
             )
 
         def _tile_blocks_stand(tx: int, ty: int) -> bool:
@@ -1273,7 +1511,12 @@ def _apply_overlays(
             ax = bx + step_x
             if 0 <= ax < fw:
                 wall_ahead = _tile_solid(ax, by)
-                wall_ahead_body = wall_ahead or (by > 0 and _tile_solid(ax, by - 1))
+                wall_ahead_body = (
+                    wall_ahead
+                    or (by > 0 and _tile_solid(ax, by - 1))
+                    or int(field.res_clip[by, ax]) == 0xF
+                    or (by > 0 and int(field.res_clip[by - 1, ax]) == 0xF)
+                )
                 if wall_ahead_body:
                     # Distinguish an overhang/stalactite (passage opens below) from a step/ledge (climb above).
                     best_above = float("inf")
@@ -1320,7 +1563,7 @@ def _apply_overlays(
                 if (
                     caps.morph
                     and not morphed
-                    and not is_elevator
+                    and not near_elevator_pad
                     and (
                         (dir_y > -0.25 and abs(dir_y) < 0.65)
                         or (dir_y > -0.85 and bool(upcoming_req & pathfind._REQ_MORPH))
@@ -1340,14 +1583,16 @@ def _apply_overlays(
                             and (
                                 _tile_floor(bx, cand_ty + 2)
                                 or (
-                                    can_space_jump
-                                    and not grounded
+                                    not grounded
                                     and (
                                         ov.elev_morph_phase > 0
                                         or (
-                                            int(state.movement_type) in (_SPIN_JUMP_MTYPE, _WALL_JUMP_MTYPE)
-                                            and int(state.vertical_direction) == 1
-                                            and sy <= cand_ty * TILE_PX + 18
+                                            int(state.movement_type) in (2, _SPIN_JUMP_MTYPE, _WALL_JUMP_MTYPE, 23)
+                                            and (
+                                                int(state.vertical_direction) == 1
+                                                or (int(state.vertical_direction) == 2 and int(state.velocity_y) <= 1)
+                                            )
+                                            and sy <= cand_ty * TILE_PX + 14
                                         )
                                     )
                                 )
@@ -1355,6 +1600,7 @@ def _apply_overlays(
                             and float(field.dist_grid[cand_ty, ax]) < cur_d + 1.5
                         ):
                             elev_tunnel_ty = cand_ty
+                            elev_tunnel_step_x = step_x
                             elev_tunnel_needs_shot = (
                                 int(field.res_clip[cand_ty, ax]) == 0xC
                                 and bool(int(field.req_mask[cand_ty, ax]) & pathfind._REQ_SHOOT)
@@ -1421,21 +1667,117 @@ def _apply_overlays(
                 ):
                     low_tunnel_ahead = True
                     break
+        def _is_crumble_tile(tx_c: int, ty_c: int) -> bool:
+            if not (0 <= tx_c < fw and 0 <= ty_c < fh):
+                return False
+            if field.crumble_mask is not None:
+                return bool(field.crumble_mask[ty_c, tx_c])
+            return int(field.res_clip[ty_c, tx_c]) == 0xB
+
         crumble_ahead = (
             step_x != 0
+            and dir_y < 0.35
             and by + 1 < fh
             and (
-                int(field.res_clip[by + 1, bx]) == 0xB
-                or (0 <= bx + step_x < fw and int(field.res_clip[by + 1, bx + step_x]) == 0xB)
+                _is_crumble_tile(bx, by + 1)
+                or (0 <= bx + step_x < fw and _is_crumble_tile(bx + step_x, by + 1))
             )
         )
 
+        # Top of a vertical chimney capped by a 1-tile horizontal morph tunnel
+        # (compass points straight up so step_x may be 0; check both left and right exits).
+        if (
+            elev_tunnel_ty is None
+            and caps.morph
+            and not morphed
+            and not near_elevator_pad
+            and can_space_jump
+            and not grounded
+            and bool(upcoming_req & pathfind._REQ_MORPH)
+            and by >= 2
+            and (
+                ov.elev_morph_phase > 0
+                or (
+                    int(state.movement_type) in (_SPIN_JUMP_MTYPE, _WALL_JUMP_MTYPE)
+                    and int(state.vertical_direction) == 1
+                )
+            )
+        ):
+            cur_d_top = float(field.dist_grid[by, bx])
+            for cand_ty in (by - 1, by, by - 2):
+                if not (1 <= cand_ty < fh - 1) or _tile_solid(bx, cand_ty):
+                    continue
+                max_elev_sy = cand_ty * TILE_PX + (22 if _tile_solid(bx, cand_ty - 1) else 14)
+                if sy > max_elev_sy:
+                    continue
+                for cd_x in (-1, 1):
+                    nx_e = bx + cd_x
+                    if (
+                        0 <= nx_e < fw
+                        and not _tile_solid(nx_e, cand_ty)
+                        and bool(field.traversable[cand_ty, nx_e])
+                        and _tile_solid(nx_e, cand_ty - 1)
+                        and _tile_solid(nx_e, cand_ty + 1)
+                        and float(field.dist_grid[cand_ty, nx_e]) < cur_d_top + 1.5
+                    ):
+                        elev_tunnel_ty = cand_ty
+                        elev_tunnel_step_x = cd_x
+                        elev_tunnel_needs_shot = (
+                            int(field.res_clip[cand_ty, nx_e]) == 0xC
+                            and bool(int(field.req_mask[cand_ty, nx_e]) & pathfind._REQ_SHOOT)
+                        )
+                        break
+                if elev_tunnel_ty is not None:
+                    break
+
+        if (
+            step_x != 0
+            and not near_elevator_pad
+            and int(state.super_missiles) > 0
+            and field.res_bts is not None
+            and field.res_bts.shape == (fh, fw)
+        ):
+            foot_by_sb = min(fh - 1, (sy + (12 if morphed else 24)) // TILE_PX)
+            sb_rows = tuple(dict.fromkeys((max(0, foot_by_sb - 1), by, max(0, by - 1))))
+            for ddx in (1, 2, 3, 4):
+                xx = bx + step_x * ddx
+                if not (0 <= xx < fw):
+                    break
+                found_row_solid = True
+                for yy in sb_rows:
+                    if (
+                        int(field.res_clip[yy, xx]) == 0xC
+                        and bool(field.traversable[yy, xx])
+                        and (int(field.req_mask[yy, xx]) & pathfind._REQ_SUPER)
+                        and int(field.res_bts[yy, xx]) in (0x0A, 0x0B)
+                        and not any(_tile_solid(bx + step_x * k, yy) for k in range(1, ddx))
+                    ):
+                        # Require vertical alignment at the block's floor level (never fire
+                        # from a lower ledge into a solid step face).
+                        sb_cy = yy * TILE_PX + 8
+                        at_sb_level = (
+                            morphed
+                            or (grounded and foot_by_sb == yy + 1)
+                            or abs(sb_cy - (sy - 8)) <= 8
+                        )
+                        if at_sb_level:
+                            super_block_blk = (xx, yy)
+                            break
+                    if not _tile_solid(xx, yy):
+                        found_row_solid = False
+                if super_block_blk is not None or found_row_solid:
+                    break
+            if super_block_blk is not None:
+                low_tunnel_ahead = False
+                elev_tunnel_ty = None
+
         if dir_y < -0.3:
-            for ddy in (1, 2, 3):
+            for ddy in (1, 2, 3, 4, 5):
                 yy = by - ddy
+                if yy < 0 or _tile_solid(bx, yy):
+                    break
                 if (
-                    0 <= yy < fh
-                    and field.res_clip[yy, bx] == 0xC
+                    field.res_clip[yy, bx] == 0xC
                     and bool(field.traversable[yy, bx])
                     and (int(field.req_mask[yy, bx]) & pathfind._REQ_SHOOT)
                 ):
@@ -1455,6 +1797,8 @@ def _apply_overlays(
         if dir_y > 0.3:
             foot_by_s = min(fh - 1, (sy + (12 if morphed else 24)) // TILE_PX)
             for yy in range(foot_by_s, min(fh, foot_by_s + 2)):
+                if _tile_solid(bx, yy):
+                    break
                 if field.res_clip[yy, bx] == 0xC and bool(field.traversable[yy, bx]):
                     req_b = int(field.req_mask[yy, bx])
                     if req_b & pathfind._REQ_SHOOT:
@@ -1483,19 +1827,51 @@ def _apply_overlays(
                 if shot_aligned_ahead:
                     break
 
+        has_pb_ammo = caps.power_bombs and int(state.power_bombs) > 0
+        direct_horiz_bp = (
+            step_x != 0
+            and any(
+                0 <= bx + step_x * ddx < fw
+                and 0 <= by + ddy < fh
+                and int(field.res_clip[by + ddy, bx + step_x * ddx]) in (0xF, 0xC)
+                and bool(int(field.req_mask[by + ddy, bx + step_x * ddx]) & (pathfind._REQ_BOMB | pathfind._REQ_PB))
+                for ddx in (1, 2)
+                for ddy in (0, -1)
+            )
+        )
+        safe_floor_by: int | None = None
+        if grounded:
+            safe_floor_by = min(fh - 1, (sy + (12 if morphed else 24)) // TILE_PX)
+        else:
+            for fk in range(1, 14):
+                fy = by + fk
+                if fy >= fh:
+                    break
+                if _tile_floor(bx, fy):
+                    if int(field.res_clip[fy, bx]) != 0xA:
+                        safe_floor_by = fy
+                    break
+        cur_d_bp = float(field.dist_grid[by, bx])
         if (
             caps.morph
-            and (caps.bombs or caps.power_bombs)
-            and (upcoming_req & (pathfind._REQ_BOMB | pathfind._REQ_PB))
+            and (caps.bombs or has_pb_ammo)
+            and ((upcoming_req & (pathfind._REQ_BOMB | pathfind._REQ_PB)) or direct_horiz_bp)
         ):
             best_bdist = float("inf")
             cand_offsets: list[tuple[int, int]] = []
-            # Only trigger horizontal bomb clearing when Samus is at the block's floor level
-            # (or already morphed), so she can jump/Space-Jump onto elevated ledges first.
+            # Trigger horizontal bomb clearing when Samus is at the block's floor level
+            # (or already morphed), OR when flying toward a bomb/PB wall with a safe
+            # non-spike floor below so she drops down to land and bomb/PB through it.
             at_floor = morphed or grounded or _tile_floor(bx, by + 1) or _tile_floor(bx, by + 2)
-            if step_x != 0 and at_floor:
-                for ddx in (1, 2, 3):
-                    for ddy in (0, -1, 1):
+            aerial_bomb_wall = (
+                not at_floor
+                and step_x != 0
+                and dir_y < 0.4
+                and safe_floor_by is not None
+            )
+            if step_x != 0 and (at_floor or aerial_bomb_wall or (has_pb_ammo and safe_floor_by is not None)):
+                for ddx in ((1, 2) if aerial_bomb_wall else (1, 2, 3)):
+                    for ddy in ((0, -1, -2, -3, 1) if has_pb_ammo else ((0, 1) if aerial_bomb_wall else (0, -1, 1))):
                         cand_offsets.append((step_x * ddx, ddy))
             if dir_y > 0.2 and (morphed or grounded):
                 cand_offsets.extend(((0, 1), (0, 2), (-1, 1), (1, 1)))
@@ -1513,30 +1889,37 @@ def _apply_overlays(
                 rc_b = int(field.res_clip[yy, xx])
                 if rc_b not in (0xF, 0xC):
                     continue
-                if ddx != 0 and abs((yy * TILE_PX + 8) - sy) > (40 if morphed else 28):
+                elevated_pb_wall = (
+                    ddx != 0
+                    and has_pb_ammo
+                    and safe_floor_by is not None
+                    and (safe_floor_by - yy) >= 2
+                    and (safe_floor_by - yy) <= 8
+                    and float(field.dist_grid[yy, xx]) < cur_d_bp
+                )
+                if ddx != 0 and not elevated_pb_wall and abs((yy * TILE_PX + 8) - sy) > (40 if morphed else 28):
                     continue
                 foot_by = min(fh - 1, (sy + (12 if morphed else 24)) // TILE_PX)
-                if ddx != 0 and not morphed and not (grounded and _tile_floor(bx, foot_by)):
+                if ddx != 0 and not morphed and not aerial_bomb_wall and not elevated_pb_wall and not (grounded and _tile_floor(bx, foot_by)):
                     continue
                 # Require horizontal proximity when standing so we walk up to the tunnel mouth first.
-                if ddx != 0 and abs(ddx) > 2 and not morphed:
+                if ddx != 0 and abs(ddx) > 2 and not morphed and not elevated_pb_wall:
                     continue
                 d_b = math.hypot((xx * TILE_PX + 8) - sx, (yy * TILE_PX + 8) - sy)
                 if d_b < best_bdist:
                     best_bdist = d_b
                     bomb_target_blk = (xx, yy)
-                    bomb_target_needs_pb = bool(rm_b & pathfind._REQ_PB) and not bool(
-                        rm_b & pathfind._REQ_BOMB
+                    bomb_target_needs_pb = elevated_pb_wall or (
+                        bool(rm_b & pathfind._REQ_PB) and not bool(rm_b & pathfind._REQ_BOMB)
                     )
-        # Power Bombs clear 0xC/0x08..0x09 blocks up to ~10 tiles overhead even before
-        # upcoming_req reaches them or Samus morphs, once regular shot blocks below are clear.
+        # Power Bombs clear both 0xC/0x08..0x09 PB blocks and 0xF bomb ceilings up to ~8 tiles
+        # overhead from a safe floor below, or via mid-air morph + PB when Space-Jumping right
+        # beneath a high shaft ceiling with no nearby floor.
         if (
             bomb_target_blk is None
-            and grounded
             and not shot_above
             and caps.morph
-            and caps.power_bombs
-            and int(state.power_bombs) > 0
+            and has_pb_ammo
             and dir_y < -0.2
             and not any(
                 0 <= by - k < fh
@@ -1546,11 +1929,31 @@ def _apply_overlays(
             )
         ):
             for ddy in range(-1, -10, -1):
+                yy = by + ddy
+                if yy < 0:
+                    continue
+                floor_in_pb_range = safe_floor_by is not None and (safe_floor_by - yy) <= 8
+                midair_in_pb_range = (
+                    not floor_in_pb_range
+                    and not grounded
+                    and (by - yy) <= (8 if morphed else 4)
+                    and abs(dir_x) <= 0.55
+                )
+                if not (floor_in_pb_range or midair_in_pb_range):
+                    continue
                 for ddx in (0, -1, 1, -2, 2):
-                    xx, yy = bx + ddx, by + ddy
-                    if not (0 <= xx < fw and 0 <= yy < fh):
+                    xx = bx + ddx
+                    if not (0 <= xx < fw):
                         continue
-                    if (int(field.req_mask[yy, xx]) & pathfind._REQ_PB) and int(field.res_clip[yy, xx]) in (0xC, 0xF):
+                    rm_o = int(field.req_mask[yy, xx])
+                    if (
+                        (rm_o & (pathfind._REQ_PB | pathfind._REQ_BOMB))
+                        and int(field.res_clip[yy, xx]) in (0xC, 0xF)
+                        and (
+                            bool(rm_o & pathfind._REQ_PB)
+                            or float(field.dist_grid[yy, xx]) < cur_d_bp
+                        )
+                    ):
                         bomb_target_blk = (xx, yy)
                         bomb_target_needs_pb = True
                         break
@@ -1561,14 +1964,31 @@ def _apply_overlays(
     if ov.pb_wait_frames > 0:
         ov.pb_wait_frames -= 1
 
+    if ov.leech_cooldown > 0:
+        ov.leech_cooldown -= 1
     if (
-        enemy_rel_px is not None
+        ov.leech_cooldown == 0
+        and enemy_rel_px is not None
         and abs(enemy_rel_px[0]) <= 16.0
         and abs(enemy_rel_px[1]) <= 20.0
     ):
+        cur_hp_l = int(state.health) + int(getattr(state, "reserve_health", 0))
+        if ov.latched_frames == 0:
+            ov.latch_start_hp = cur_hp_l
+            ov.morphed_bomb_frames = 0
         ov.latched_frames += 1
+        if morphed:
+            ov.morphed_bomb_frames += 1
+        # Only back off shake-off when 1+ full morphed bomb detonation cycle (>85f)
+        # did not clear the enemy AND Samus is not losing HP (intangible ghost like 0xE9FF;
+        # HP-draining Metroids/Beetoms must keep bombing until detached!).
+        if ov.morphed_bomb_frames > 85 and cur_hp_l >= ov.latch_start_hp:
+            ov.latched_frames = 0
+            ov.morphed_bomb_frames = 0
+            ov.leech_cooldown = 360
     else:
         ov.latched_frames = 0
+        ov.morphed_bomb_frames = 0
 
     # 1. Elevator pad overlay
     if is_elevator:
@@ -1586,7 +2006,10 @@ def _apply_overlays(
                     elev_btn = "Down" if ((step_idx // 12) % 2 == 0) else "Up"
                 else:
                     elev_btn = "Up" if str(elevator_dir).strip().upper() == "UP" else "Down"
-                action[BTN[elev_btn]] = 1
+                # Pulse Up/Down with neutral standing gaps so Super Metroid's rising-edge
+                # elevator check fires cleanly instead of holding Samus stuck in Aim-Up (0x03).
+                if step_idx % 12 < 3:
+                    action[BTN[elev_btn]] = 1
                 return action
             if grounded:
                 # Brake cleanly to full rest on pad before pressing UP/DOWN (prevents crouching).
@@ -1596,7 +2019,7 @@ def _apply_overlays(
     # 1b. Latched leech-enemy shake-off (Beetoms, Metroids): morph & lay a Bomb/PB to detach.
     if (
         ov.latched_frames >= 6
-        and not is_elevator
+        and not near_elevator_pad
         and caps.morph
         and (caps.bombs or (caps.power_bombs and int(state.power_bombs) > 0))
     ):
@@ -1608,32 +2031,71 @@ def _apply_overlays(
             else:
                 # Drop to floor cleanly (or mid-air morph) instead of Space-Jumping with a leech.
                 action[BTN["Down"]] = 1 if (step_idx % 4 < 2) else 0
-        elif caps.bombs:
-            if int(state.selected_item) != _WEAPON_BEAM:
-                _apply_weapon_select_step(action, int(state.selected_item), _WEAPON_BEAM, ov)
-            elif step_idx % 8 < 2:
-                action[BTN["X"]] = 1
-        elif ov.pb_wait_frames <= 0:
-            switching_lb = _apply_weapon_select_step(
-                action, int(state.selected_item), _WEAPON_POWER_BOMB, ov
-            )
-            if not switching_lb:
-                action[BTN["X"]] = 1
-                ov.pb_wait_frames = 95
+        else:
+            # Once the first bomb approaches detonation (~40f), steer horizontally toward
+            # the goal (or away from the leech) so Samus rolls clear the instant the blast
+            # pops the Metroid/Beetom off instead of sitting motionless and re-latching.
+            if ov.morphed_bomb_frames >= 40:
+                leech_steer = (
+                    (1 if dir_x > 0.0 else -1)
+                    if abs(dir_x) > 0.15
+                    else (
+                        (1 if dx_t > 0 else -1)
+                        if abs(dx_t) > 8
+                        else (-1 if (enemy_rel_px is not None and enemy_rel_px[0] >= 0.0) else 1)
+                    )
+                )
+                action[BTN["Right"]] = 1 if leech_steer > 0 else 0
+                action[BTN["Left"]] = 1 if leech_steer < 0 else 0
+            if caps.bombs:
+                if int(state.selected_item) != _WEAPON_BEAM:
+                    _apply_weapon_select_step(action, int(state.selected_item), _WEAPON_BEAM, ov)
+                elif step_idx % 8 < 2:
+                    action[BTN["X"]] = 1
+            elif ov.pb_wait_frames <= 0:
+                switching_lb = _apply_weapon_select_step(
+                    action, int(state.selected_item), _WEAPON_POWER_BOMB, ov
+                )
+                if not switching_lb:
+                    action[BTN["X"]] = 1
+                    ov.pb_wait_frames = 95
         return action
 
     # 2. Space Jump overlay when climbing upward or flying horizontally across pits/moats
+    if ov.frozen_shoot_cooldown > 0:
+        ov.frozen_shoot_cooldown -= 1
+    frozen_blocking_ahead = (
+        ov.frozen_shoot_cooldown == 0
+        and frozen_enemy_rel_px is not None
+        and not morphed
+        and not near_elevator_pad
+        and abs(dir_y) < 0.45
+        and abs(frozen_enemy_rel_px[0]) <= 40.0
+        and abs(frozen_enemy_rel_px[1]) <= 28.0
+        and (frozen_enemy_rel_px[0] * dir_x > 0.0)
+    )
+    if frozen_blocking_ahead:
+        ov.frozen_shoot_frames += 1
+        if ov.frozen_shoot_frames > 36:
+            # Beam-invincible frozen enemy (e.g. Ripper): stop shooting and fly around it.
+            ov.frozen_shoot_frames = 0
+            ov.frozen_shoot_cooldown = 180
+            frozen_blocking_ahead = False
+    else:
+        ov.frozen_shoot_frames = 0
     screw_enemy_near = (
         can_space_jump
         and caps.screw_attack
         and not morphed
-        and not is_elevator
+        and not near_elevator_pad
+        and not frozen_blocking_ahead
         and enemy_rel_px is not None
         and abs(enemy_rel_px[0]) <= 112.0
         and -64.0 <= enemy_rel_px[1] <= 120.0
     )
     want_sj_climb = (
         (dir_y < -0.12)
+        or in_quicksand
         or screw_block_ahead
         or screw_enemy_near
         or (near_suitless_water and not ceil_blocked and not overhang_ahead)
@@ -1690,12 +2152,15 @@ def _apply_overlays(
     if (
         can_space_jump
         and not morphed
-        and not is_elevator
+        and not near_elevator_pad
         and not low_tunnel_ahead
         and elev_tunnel_ty is None
         and bomb_target_blk is None
+        and super_block_blk is None
+        and not shot_above
         and not shot_below
         and not floor_door_below
+        and not frozen_blocking_ahead
         and (want_sj_climb or want_sj_glide or enemy_ahead_hop or ov.unpin_ticks > 0)
     ):
         aerial_door_close = (
@@ -1739,29 +2204,7 @@ def _apply_overlays(
         else:
             want_a = space_jump_want_a(state, ov.prev_a_held, fall_speed=2, cut_vy=3)
 
-        if shot_above:
-            ov.unpin_ticks = 0
-            action[BTN["Up"]] = 1
-            action[BTN["Down"]] = 0
-            action[BTN["L"]] = 0
-            action[BTN["R"]] = 0
-            action[BTN["X"]] = 1 if (step_idx % 4 < 2) else 0
-            if dir_x > 0.02:
-                action[BTN["Right"]] = 1
-                action[BTN["Left"]] = 0
-            elif dir_x < -0.02:
-                action[BTN["Left"]] = 1
-                action[BTN["Right"]] = 0
-            else:
-                action[BTN["Left"]] = 0
-                action[BTN["Right"]] = 0
-            if grounded:
-                action[BTN["A"]] = 1 if not ov.prev_a_held else 0
-            elif int(state.vertical_direction) == 1:
-                action[BTN["A"]] = 1
-            else:
-                action[BTN["A"]] = 1 if want_a else 0
-        elif (
+        if (
             ov.unpin_ticks > 0
             and grounded
             and int(state.movement_type) not in (_SPIN_JUMP_MTYPE, _WALL_JUMP_MTYPE)
@@ -1796,8 +2239,8 @@ def _apply_overlays(
             # Over open air (flush-wall door), shoot ONLY on a fresh Space Jump upswing
             # (vd==1, vy>=2) so the upward arc keeps Samus aligned with the doorway
             # throughout the 18-frame door-opening animation instead of plummeting past the sill.
-            in_aerial_door_zone = (
-                goal_kind == "door"
+            in_aerial_goal_zone = (
+                goal_kind in ("door", "item")
                 and has_field
                 and not floor_close_below
                 and dist_px <= 64.0
@@ -1806,7 +2249,7 @@ def _apply_overlays(
                 not has_field
                 or floor_close_below
                 or (int(state.vertical_direction) == 1 and int(state.velocity_y) >= 3)
-                or (not in_aerial_door_zone and (int(state.vertical_direction) == 1 or int(state.velocity_y) <= 1))
+                or (not in_aerial_goal_zone and (int(state.vertical_direction) == 1 or int(state.velocity_y) <= 1))
             )
             if screw_block_ahead:
                 action[BTN["X"]] = 0
@@ -1832,15 +2275,35 @@ def _apply_overlays(
                 has_field
                 and not caps.screw_attack
                 and enemy_rel_px is not None
-                and abs(enemy_rel_px[0]) <= 48.0
-                and -80.0 <= enemy_rel_px[1] <= -8.0
-                and dir_y <= -0.55
+                and abs(enemy_rel_px[0]) <= 36.0
+                and -64.0 <= enemy_rel_px[1] <= 16.0
+                and dir_y <= -0.50
             ):
-                d_sj = -1 if enemy_rel_px[0] >= 0 else 1
-                if not _tile_solid(bx + d_sj, by) and not _tile_solid(bx + d_sj, max(0, by - 1)):
-                    sj_enemy_dodge = d_sj
-                elif not _tile_solid(bx - d_sj, by) and not _tile_solid(bx - d_sj, max(0, by - 1)):
-                    sj_enemy_dodge = -d_sj
+                eb_y = max(0, min(fh - 1, int(sy + enemy_rel_px[1]) // TILE_PX))
+                y_lo, y_hi = min(eb_y, by), max(eb_y, by)
+                if not any(_tile_solid(bx, yy) for yy in range(y_lo, y_hi)):
+                    d_sj = -1 if enemy_rel_px[0] >= 0 else 1
+
+                    def _side_clearance(dd: int) -> int:
+                        clr = 0
+                        for k in (1, 2):
+                            tx_c = bx + dd * k
+                            if (
+                                0 <= tx_c < fw
+                                and not _tile_solid(tx_c, by)
+                                and not _tile_solid(tx_c, max(0, by - 1))
+                            ):
+                                clr += 1
+                            else:
+                                break
+                        return clr
+
+                    c_pref = _side_clearance(d_sj)
+                    c_alt = _side_clearance(-d_sj)
+                    if c_pref > 0 and (c_pref >= c_alt or abs(enemy_rel_px[0]) <= 16.0):
+                        sj_enemy_dodge = d_sj
+                    elif c_alt > 0:
+                        sj_enemy_dodge = -d_sj
             if hold_climb_screw:
                 action[BTN["Left"]] = 0
                 action[BTN["Right"]] = 0
@@ -1861,22 +2324,35 @@ def _apply_overlays(
                 action[BTN["Left"]] = 0
                 action[BTN["Right"]] = 0
                 action[BTN["B"]] = 0
-        elif grounded and (want_sj_climb or enemy_ahead_hop):
-            if crouched:
+        elif (grounded or in_quicksand) and (want_sj_climb or enemy_ahead_hop):
+            if crouched or int(state.pose) in (0x35, 0x36):
                 # If trapped crouched under a 2-tile ceiling (where UP/A cannot stand),
                 # pulse DOWN to morph out instead of stalling forever!
                 action[:] = 0
                 if has_field and ceil_2tile_blocked and caps.morph:
                     action[BTN["Down"]] = 1 if (step_idx % 4 < 2) else 0
                 else:
-                    action[BTN["Up"]] = 1
-            elif in_narrow_pit:
-                # 1-tile pit between walls cannot enter _RUNNING; plain-jump straight out.
+                    # Pulse UP on rising edge so Samus stands even if UP was held on landing.
+                    action[BTN["Up"]] = 0 if ov.prev_up_held else 1
+            elif in_narrow_pit or in_quicksand:
+                # 1-tile pit or quicksand (3/81) cannot enter _RUNNING; tap A to launch and
+                # hold A while rising (vd==1) so the jump reaches full height instead of cutting short.
                 ov.unpin_ticks = 0
                 ov.pit_jump_active = True
                 action[BTN["Up"]] = 0
                 action[BTN["Down"]] = 0
-                action[BTN["A"]] = 1 if not ov.prev_a_held else 0
+                action[BTN["A"]] = (
+                    1 if (int(state.vertical_direction) == 1 or not ov.prev_a_held) else 0
+                )
+                if in_quicksand:
+                    if dir_x > 0.1:
+                        action[BTN["Right"]] = 1
+                        action[BTN["Left"]] = 0
+                        action[BTN["B"]] = 1
+                    elif dir_x < -0.1:
+                        action[BTN["Left"]] = 1
+                        action[BTN["Right"]] = 0
+                        action[BTN["B"]] = 1
             elif int(state.movement_type) == _WALL_PINNED_MTYPE or ov.gnd_still_frames >= 6:
                 ov.pit_jump_active = False
                 ov.unpin_dir = "Left" if int(state.facing) == ram.FACING_RIGHT else "Right"
@@ -1911,6 +2387,14 @@ def _apply_overlays(
                     steer_r = (dir_x > 0.20) or (
                         abs(dir_x) <= 0.20 and int(state.facing) == ram.FACING_RIGHT
                     )
+                # During vertical climbs (|dir_x| <= 0.20), prefer running away from an
+                # immediate drop-off when solid floor exists behind Samus.
+                if has_field and abs(dir_x) <= 0.20:
+                    s_dir = 1 if steer_r else -1
+                    cliff_ahead_s = not _tile_floor(bx + s_dir, by + 2)
+                    cliff_behind_s = not _tile_floor(bx - s_dir, by + 2)
+                    if cliff_ahead_s and not cliff_behind_s:
+                        steer_r = not steer_r
                 action[BTN["Right"]] = 1 if steer_r else 0
                 action[BTN["Left"]] = 0 if steer_r else 1
                 facing_ok = (int(state.facing) == ram.FACING_RIGHT) == steer_r
@@ -1937,7 +2421,42 @@ def _apply_overlays(
             else:
                 ov.pit_jump_active = False
             x_dead = 0.015 if dir_y < -0.7 else 0.05
-            if dir_x > x_dead:
+            # When knocked out of Space Jump in a vertical shaft (dir_x ~ 0), steer onto the
+            # nearest safe ledge below instead of plummeting straight down the entire shaft.
+            ledge_recover_dir = 0
+            if (
+                has_field
+                and abs(dir_x) <= 0.15
+                and not in_narrow_pit
+                and not ov.pit_jump_active
+                and int(state.vertical_direction) == 2
+            ):
+                for ddy_l in range(1, 7):
+                    ty_l = by + ddy_l
+                    if ty_l >= fh - 1:
+                        break
+                    for ddx_l in (0, -1, 1, -2, 2, -3, 3, -4, 4):
+                        tx_l = bx + ddx_l
+                        if (
+                            0 <= tx_l < fw
+                            and not _tile_solid(tx_l, ty_l)
+                            and int(field.res_clip[ty_l, tx_l]) != 0xA
+                            and _tile_floor(tx_l, ty_l + 1)
+                            and int(field.res_clip[ty_l + 1, tx_l]) != 0xA
+                        ):
+                            ledge_recover_dir = 0 if ddx_l == 0 else (1 if ddx_l > 0 else -1)
+                            break
+                    if ledge_recover_dir != 0 or (
+                        0 <= ty_l < fh - 1
+                        and not _tile_solid(bx, ty_l)
+                        and _tile_floor(bx, ty_l + 1)
+                    ):
+                        break
+            if ledge_recover_dir != 0:
+                action[BTN["Right"]] = 1 if ledge_recover_dir > 0 else 0
+                action[BTN["Left"]] = 1 if ledge_recover_dir < 0 else 0
+                action[BTN["B"]] = 1
+            elif dir_x > x_dead:
                 action[BTN["Right"]] = 1
                 action[BTN["Left"]] = 0
             elif dir_x < -x_dead:
@@ -1955,7 +2474,7 @@ def _apply_overlays(
         if (
             can_space_jump
             and not morphed
-            and not is_elevator
+            and not near_elevator_pad
             and not grounded
             and dir_y >= 0.75
             and abs(dir_x) <= 0.25
@@ -1968,6 +2487,102 @@ def _apply_overlays(
             action[BTN["A"]] = 0
             ov.prev_a_held = False
 
+    # 2a. Overhead 0xC ceiling shot-block clearing (works both with and without Space Jump).
+    # Release Left/Right while firing so Up aims STRAIGHT UP instead of 45-degree diagonal!
+    if (
+        shot_above
+        and not morphed
+        and not near_elevator_pad
+        and bomb_target_blk is None
+        and super_block_blk is None
+    ):
+        action[BTN["Down"]] = 0
+        action[BTN["L"]] = 0
+        action[BTN["R"]] = 0
+        action[BTN["B"]] = 0
+        switching_sa = _apply_weapon_select_step(
+            action, int(state.selected_item), _WEAPON_BEAM, ov
+        )
+        if not switching_sa:
+            if crouched:
+                action[BTN["Left"]] = 0
+                action[BTN["Right"]] = 0
+                action[BTN["A"]] = 0
+                action[BTN["X"]] = 0
+                action[BTN["Up"]] = 0 if ov.prev_up_held else 1
+            else:
+                col_cx = bx * TILE_PX + 8
+                dx_col = col_cx - sx
+                if grounded and abs(dx_col) > 5:
+                    action[BTN["Right"]] = 1 if dx_col > 0 else 0
+                    action[BTN["Left"]] = 1 if dx_col < 0 else 0
+                    action[BTN["Up"]] = 0
+                    action[BTN["A"]] = 0
+                    action[BTN["X"]] = 0
+                else:
+                    action[BTN["Up"]] = 1
+                    action[BTN["X"]] = 1 if (step_idx % 4 < 2) else 0
+                    if grounded:
+                        action[BTN["Left"]] = 0
+                        action[BTN["Right"]] = 0
+                        action[BTN["A"]] = 0
+                    else:
+                        if dir_x > 0.02:
+                            action[BTN["Right"]] = 1
+                            action[BTN["Left"]] = 0
+                        elif dir_x < -0.02:
+                            action[BTN["Left"]] = 1
+                            action[BTN["Right"]] = 0
+                        else:
+                            action[BTN["Left"]] = 0
+                            action[BTN["Right"]] = 0
+                        if int(state.vertical_direction) == 1:
+                            action[BTN["A"]] = 1
+                        else:
+                            action[BTN["A"]] = 0
+
+    # 2a2. Frozen enemy blocking path: frozen enemies (enemy+$26 > 0) act as solid walls
+    # immune to Screw Attack, so shatter/kill them with Beam shots instead of bouncing off.
+    if (
+        frozen_blocking_ahead
+        and frozen_enemy_rel_px is not None
+        and not morphed
+        and not near_elevator_pad
+        and bomb_target_blk is None
+        and super_block_blk is None
+        and not shot_above
+    ):
+        fx_rel, fy_rel = frozen_enemy_rel_px
+        switching_fz = _apply_weapon_select_step(
+            action, int(state.selected_item), _WEAPON_BEAM, ov
+        )
+        if not switching_fz:
+            action[BTN["Up"]] = 0
+            action[BTN["Down"]] = 0
+            action[BTN["L"]] = 0
+            action[BTN["R"]] = 0
+            want_r_fz = fx_rel >= 0.0
+            facing_fz = (want_r_fz and int(state.facing) == ram.FACING_RIGHT) or (
+                (not want_r_fz) and int(state.facing) == ram.FACING_LEFT
+            )
+            if int(state.movement_type) in (_SPIN_JUMP_MTYPE, _WALL_JUMP_MTYPE):
+                # Break spin jump to fire at the frozen blocker.
+                action[BTN["A"]] = 0
+                action[BTN["X"]] = 1
+            elif crouched:
+                action[BTN["Up"]] = 0 if ov.prev_up_held else 1
+                action[BTN["X"]] = 0
+            else:
+                action[BTN["A"]] = 0
+                if not facing_fz:
+                    action[BTN["Right"]] = 1 if want_r_fz else 0
+                    action[BTN["Left"]] = 0 if want_r_fz else 1
+                    action[BTN["X"]] = 0
+                else:
+                    action[BTN["Left"]] = 0
+                    action[BTN["Right"]] = 0
+                    action[BTN["X"]] = 1 if (step_idx % 4 < 2) else 0
+
     # 2b. Descending enemy-dodge: steer laterally away from enemies directly below
     # while falling (covers both spin jump mtype=3 and normal fall mtype=6; skip when
     # Screw Attack spin-jumping since Screw Attack shreds enemies hitlessly).
@@ -1975,34 +2590,36 @@ def _apply_overlays(
         has_field
         and not morphed
         and not grounded
-        and not is_elevator
+        and int(state.vertical_direction) == 2
+        and not near_elevator_pad
         and bomb_target_blk is None
+        and not shot_above
+        and not frozen_blocking_ahead
         and not (caps.screw_attack and int(state.movement_type) == _SPIN_JUMP_MTYPE)
         and (
             dir_y >= 0.35
-            or (
-                int(state.vertical_direction) == 2
-                and int(state.movement_type) != _SPIN_JUMP_MTYPE
-            )
+            or int(state.movement_type) != _SPIN_JUMP_MTYPE
         )
         and enemy_rel_px is not None
-        and abs(enemy_rel_px[0]) <= 48.0
+        and abs(enemy_rel_px[0]) <= (48.0 if dir_y >= 0.35 else 28.0)
         and 0.0 <= enemy_rel_px[1] <= 160.0
     ):
-        dodge = -1 if enemy_rel_px[0] >= 0 else 1
-        dodge_clear = (
-            not _tile_solid(bx + dodge, by)
-            and not _tile_solid(bx + dodge, min(fh - 1, by + 1))
-        )
-        alt_clear = (
-            not _tile_solid(bx - dodge, by)
-            and not _tile_solid(bx - dodge, min(fh - 1, by + 1))
-        )
-        chosen_dodge = dodge if dodge_clear else (-dodge if alt_clear else 0)
-        if chosen_dodge != 0:
-            action[BTN["Right"]] = 1 if chosen_dodge > 0 else 0
-            action[BTN["Left"]] = 1 if chosen_dodge < 0 else 0
-            action[BTN["B"]] = 1
+        eb_dn = max(0, min(fh - 1, int(sy + enemy_rel_px[1]) // TILE_PX))
+        if not any(_tile_floor(bx, yy) for yy in range(by + 1, min(fh, eb_dn + 1))):
+            dodge = -1 if enemy_rel_px[0] >= 0 else 1
+            dodge_clear = (
+                not _tile_solid(bx + dodge, by)
+                and not _tile_solid(bx + dodge, min(fh - 1, by + 1))
+            )
+            alt_clear = (
+                not _tile_solid(bx - dodge, by)
+                and not _tile_solid(bx - dodge, min(fh - 1, by + 1))
+            )
+            chosen_dodge = dodge if dodge_clear else (-dodge if alt_clear else 0)
+            if chosen_dodge != 0:
+                action[BTN["Right"]] = 1 if chosen_dodge > 0 else 0
+                action[BTN["Left"]] = 1 if chosen_dodge < 0 else 0
+                action[BTN["B"]] = 1
 
     # 2c. Grounded downward drop-ledge alignment: when compass points sharply down
     # (dir_y >= 0.75) and Samus is grounded near an open drop column, suppress spurious
@@ -2011,11 +2628,13 @@ def _apply_overlays(
         has_field
         and grounded
         and not morphed
-        and not is_elevator
+        and not near_elevator_pad
         and not wall_ahead
+        and not shot_above
         and not shot_below
         and not floor_door_below
         and bomb_target_blk is None
+        and super_block_blk is None
         and dir_y >= 0.75
         and not want_sj_climb
     ):
@@ -2071,7 +2690,7 @@ def _apply_overlays(
                     action[BTN["Down"]] = 0
                     action[BTN["A"]] = 0
                     action[BTN["X"]] = 0
-                    action[BTN["Up"]] = 1
+                    action[BTN["Up"]] = 0 if ov.prev_up_held else 1
                 elif grounded:
                     action[BTN["Left"]] = 0
                     action[BTN["Right"]] = 0
@@ -2082,12 +2701,44 @@ def _apply_overlays(
                     action[BTN["Left"]] = 0
                     action[BTN["Right"]] = 0
                     action[BTN["A"]] = 0
-                    action[BTN["Down"]] = 1
-                    fire_period = 14 if floor_door_weapon == _WEAPON_SUPER else 6
-                    action[BTN["X"]] = 1 if (step_idx % fire_period < 2) else 0
+                    in_spin_fd = int(state.movement_type) in (_SPIN_JUMP_MTYPE, _WALL_JUMP_MTYPE)
+                    aiming_down_ready = int(state.pose) in (0x00, 0x17, 0x18)
+                    if in_spin_fd:
+                        # Drop onto the floor hatch before firing scarce vertical door ammo.
+                        action[BTN["Down"]] = 0
+                        action[BTN["X"]] = 0
+                    else:
+                        action[BTN["Down"]] = 1
+                        if floor_door_weapon == _WEAPON_SUPER:
+                            action[BTN["X"]] = (
+                                1
+                                if (aiming_down_ready and ov.super_door_cooldown == 0 and step_idx % 6 < 2)
+                                else 0
+                            )
+                        elif floor_door_weapon == _WEAPON_MISSILE:
+                            action[BTN["X"]] = 1 if (aiming_down_ready and step_idx % 8 == 0) else 0
+                        else:
+                            action[BTN["X"]] = 1 if (aiming_down_ready and step_idx % 6 < 2) else 0
         elif norm_lock in _AMMO_LOCK_COLORS and dist_px <= 96.0 and not shot_above and not shot_below:
-            want_w = _desired_door_weapon(norm_lock, state)
-            if norm_lock == "yellow" and want_w == _WEAPON_POWER_BOMB:
+            door_cap_present = True
+            if has_field:
+                assert field is not None
+                tbx_c = max(0, min(field.width - 1, target_px[0] // TILE_PX))
+                tby_c = max(0, min(field.height - 1, target_px[1] // TILE_PX))
+                door_cap_present = any(
+                    0 <= tbx_c + ddx < field.width
+                    and 0 <= tby_c + ddy < field.height
+                    and int(field.res_clip[tby_c + ddy, tbx_c + ddx]) == 0xC
+                    for ddy in (-2, -1, 0, 1, 2)
+                    for ddx in (-2, -1, 0, 1, 2)
+                )
+            want_w = _desired_door_weapon(norm_lock, state) if door_cap_present else _WEAPON_BEAM
+            if not door_cap_present:
+                if int(state.selected_item) != _WEAPON_BEAM and bomb_target_blk is None:
+                    _apply_weapon_select_step(
+                        action, int(state.selected_item), _WEAPON_BEAM, ov
+                    )
+            elif norm_lock == "yellow" and want_w == _WEAPON_POWER_BOMB:
                 if int(state.power_bombs) < ov.initial_pbs:
                     ov.pb_laid = True
                 if not ov.pb_laid and dist_px <= 72.0:
@@ -2138,13 +2789,32 @@ def _apply_overlays(
                         )
                     ) or (norm_lock == "green" and 0 < int(state.super_missiles) <= 2)
                     in_spin = int(state.movement_type) in (_SPIN_JUMP_MTYPE, _WALL_JUMP_MTYPE)
-                    if tight_ammo:
+                    if want_w == _WEAPON_SUPER:
+                        # One Super opens any red or green door cap; wait out flight + opening
+                        # animation via super_door_cooldown so we never spend 2 Supers on 1 door.
+                        if (
+                            ov.super_door_cooldown == 0
+                            and not in_spin
+                            and facing_door
+                            and abs(dy_t) <= 20
+                            and abs(dx_t) <= 72
+                            and (grounded or not tight_ammo)
+                            and step_idx % 4 == 0
+                        ):
+                            action[BTN["X"]] = 1
+                    elif tight_ammo:
                         if grounded and not in_spin and facing_door and abs(dy_t) <= 20 and abs(dx_t) <= 64 and step_idx % 12 == 0:
                             action[BTN["X"]] = 1
                     elif not in_spin and facing_door and abs(dy_t) <= 28 and step_idx % 6 == 0:
                         action[BTN["X"]] = 1
-        elif (norm_lock is None or norm_lock in _BEAM_LOCK_COLORS or shot_above or (shot_below and shot_below_weapon == _WEAPON_BEAM)):
-            if int(state.selected_item) != _WEAPON_BEAM and bomb_target_blk is None:
+        elif norm_lock in _AMMO_LOCK_COLORS and int(state.selected_item) != _WEAPON_BEAM and bomb_target_blk is None and super_block_blk is None and not shot_above:
+            # While still far from a locked door, cancel special weapons back to Beam so the
+            # base policy never wastes scarce Missiles/Supers on mid-room enemies or blocks.
+            _apply_weapon_select_step(
+                action, int(state.selected_item), _WEAPON_BEAM, ov
+            )
+        elif (not shot_above) and (norm_lock is None or norm_lock in _BEAM_LOCK_COLORS or (shot_below and shot_below_weapon == _WEAPON_BEAM)):
+            if int(state.selected_item) != _WEAPON_BEAM and bomb_target_blk is None and super_block_blk is None:
                 _apply_weapon_select_step(
                     action, int(state.selected_item), _WEAPON_BEAM, ov
                 )
@@ -2185,7 +2855,7 @@ def _apply_overlays(
                         action[BTN["Right"]] = 0
                 if step_idx % 4 < 2:
                     action[BTN["X"]] = 1
-    elif bomb_target_blk is None and not (shot_below and shot_below_weapon != _WEAPON_BEAM) and int(state.selected_item) != _WEAPON_BEAM:
+    elif bomb_target_blk is None and super_block_blk is None and not (shot_below and shot_below_weapon != _WEAPON_BEAM) and int(state.selected_item) != _WEAPON_BEAM:
         _apply_weapon_select_step(
             action, int(state.selected_item), _WEAPON_BEAM, ov
         )
@@ -2197,8 +2867,9 @@ def _apply_overlays(
         goal_kind == "item"
         and has_field
         and not morphed
-        and not is_elevator
+        and not near_elevator_pad
         and bomb_target_blk is None
+        and super_block_blk is None
         and dist_px <= 48.0
         and abs(dy_t) <= 32
         and abs(dx_t) >= 4
@@ -2224,7 +2895,22 @@ def _apply_overlays(
             action[BTN["X"]] = 0
             action[BTN["A"]] = 0
             action[BTN["B"]] = 0
-            if not grounded:
+            midair_pb_now = (
+                want_pb
+                and not grounded
+                and (safe_floor_by is None or (safe_floor_by - bby) > 8)
+                and abs(by - bby) <= 4
+                and abs(dx_b) <= 48
+            )
+            if midair_pb_now:
+                _apply_weapon_select_step(
+                    action, int(state.selected_item), _WEAPON_POWER_BOMB, ov
+                )
+                action[BTN["Left"]] = 0
+                action[BTN["Right"]] = 0
+                ov.bomb_morph_phase += 1
+                action[BTN["Down"]] = 1 if (ov.bomb_morph_phase % 4 < 2) else 0
+            elif not grounded:
                 action[BTN["Down"]] = 0
                 action[BTN["Right"]] = 1 if dx_b > 8 else 0
                 action[BTN["Left"]] = 1 if dx_b < -8 else 0
@@ -2253,8 +2939,19 @@ def _apply_overlays(
             else:
                 action[BTN["Left"]] = 0
                 action[BTN["Right"]] = 0
-            if not switching and abs(dx_b) <= 28:
-                if want_pb:
+            b_step = 1 if dx_b > 0 else (-1 if dx_b < 0 else 0)
+            shot_in_way = (
+                has_field
+                and caps.bombs
+                and b_step != 0
+                and 0 <= bx + b_step < fw
+                and int(field.res_clip[by, bx + b_step]) in (0xC, 0xB)
+                and bool(field.traversable[by, bx + b_step])
+                and bool(int(field.req_mask[by, bx + b_step]) & pathfind._REQ_SHOOT)
+            )
+            bomb_reach_px = 48 if want_pb else 28
+            if not switching and (abs(dx_b) <= bomb_reach_px or shot_in_way):
+                if want_pb and not shot_in_way:
                     if int(state.power_bombs) < ov.initial_pbs:
                         ov.initial_pbs = int(state.power_bombs)
                         ov.pb_wait_frames = 140
@@ -2262,6 +2959,10 @@ def _apply_overlays(
                         action[BTN["X"]] = 1 if (step_idx % 4 < 2) else 0
                     else:
                         action[BTN["X"]] = 0
+                elif shot_in_way and int(state.selected_item) != _WEAPON_BEAM:
+                    _apply_weapon_select_step(
+                        action, int(state.selected_item), _WEAPON_BEAM, ov
+                    )
                 else:
                     action[BTN["X"]] = 1 if (step_idx % 12 < 2) else 0
     elif morphed and (upcoming_req & pathfind._REQ_BOMB) and caps.bombs:
@@ -2323,7 +3024,7 @@ def _apply_overlays(
             if caps.bombs and dir_y > 0.2:
                 has_c_below = any(
                     by + d < fh
-                    and field.res_clip[by + d, bx] == 0xC
+                    and field.res_clip[by + d, bx] in (0xC, 0xB)
                     and bool(field.traversable[by + d, bx])
                     and (int(field.req_mask[by + d, bx]) & pathfind._REQ_SHOOT)
                     for d in (1, 2)
@@ -2523,27 +3224,44 @@ def _apply_overlays(
                 # Clear of overhang ahead of an F07/C0E wall without bombs: unmorph to Screw-Attack.
                 action[BTN["Left"]] = 0
                 action[BTN["Right"]] = 0
-                action[BTN["Up"]] = 1 if (step_idx % 4 < 2) else 0
+                action[BTN["Up"]] = 0 if ov.prev_up_held else 1
             elif (
                 (caps.space_jump and crumble_ahead)
                 or (goal_kind == "door" and dist_px <= 80.0 and not (upcoming_req & pathfind._REQ_MORPH))
+                or (
+                    _tile_solid(nx_t, by)
+                    and by - 1 >= 0
+                    and not _tile_solid(nx_t, by - 1)
+                    and bool(field.traversable[by - 1, nx_t])
+                    and float(field.dist_grid[by - 1, nx_t]) < cur_d_m
+                    and (
+                        (
+                            int(field.res_clip[by - 1, nx_t]) == 0xC
+                            and bool(int(field.req_mask[by - 1, nx_t]) & pathfind._REQ_SHOOT)
+                        )
+                        or in_suitless_water
+                        or not can_morph_bounce
+                    )
+                )
                 or (
                     not (upcoming_req & (pathfind._REQ_MORPH | pathfind._REQ_BOMB | pathfind._REQ_PB))
                     and (
                         _tile_solid(nx_t, by)
                         or (bool(field.floor_slope[by, nx_t]) and not _tile_solid(nx_t, by - 1))
                         or dir_y < -0.15
+                        or (not floor_close_below and caps.space_jump)
                     )
                 )
             ):
-                # Clear of low ceiling: unmorph cleanly to open doors, hop ledges, or Space Jump.
-                action[BTN["Up"]] = 1 if (step_idx % 4 < 2) else 0
+                # Clear of low ceiling: unmorph cleanly to open doors, hop ledges, shoot elevated
+                # tunnel shot blocks, escape quicksand, or Space Jump.
+                action[BTN["Up"]] = 0 if ov.prev_up_held else 1
             breakable_morph_ahead = (
                 caps.bombs
                 and bool(field.traversable[by, nx_t])
                 and (
                     (
-                        field.res_clip[by, nx_t] == 0xC
+                        field.res_clip[by, nx_t] in (0xC, 0xB)
                         and (int(field.req_mask[by, nx_t]) & pathfind._REQ_SHOOT)
                     )
                     or field.res_clip[by, nx_t] == 0xF
@@ -2556,7 +3274,7 @@ def _apply_overlays(
                 and bool(field.traversable[by - 1, bx])
                 and (
                     (
-                        field.res_clip[by - 1, bx] == 0xC
+                        field.res_clip[by - 1, bx] in (0xC, 0xB)
                         and (int(field.req_mask[by - 1, bx]) & pathfind._REQ_SHOOT)
                     )
                     or field.res_clip[by - 1, bx] == 0xF
@@ -2604,7 +3322,8 @@ def _apply_overlays(
         and has_field
         and (step_x != 0 or low_tunnel_ahead)
         and bomb_target_blk is None
-        and not is_elevator
+        and super_block_blk is None
+        and not near_elevator_pad
         and (
             (
                 crouched
@@ -2649,12 +3368,13 @@ def _apply_overlays(
         elev_tunnel_ty is not None
         and caps.morph
         and not morphed
-        and not is_elevator
+        and not near_elevator_pad
         and bomb_target_blk is None
+        and super_block_blk is None
         and has_field
-        and step_x != 0
+        and elev_tunnel_step_x != 0
     ):
-        tunnel_btn = "Right" if step_x > 0 else "Left"
+        tunnel_btn = "Right" if elev_tunnel_step_x > 0 else "Left"
         mouth_cx = bx * TILE_PX + 8
         if elev_tunnel_needs_shot:
             ov.elev_morph_phase = 0
@@ -2671,18 +3391,18 @@ def _apply_overlays(
                 if crouched:
                     action[BTN["Left"]] = 0
                     action[BTN["Right"]] = 0
-                    action[BTN["Up"]] = 1
+                    action[BTN["Up"]] = 0 if ov.prev_up_held else 1
                     action[BTN["X"]] = 0
                 elif not grounded:
                     action[BTN["X"]] = 0
                     action[BTN["Right"]] = 1 if mouth_cx - sx > 4 else 0
                     action[BTN["Left"]] = 1 if sx - mouth_cx > 4 else 0
                 else:
-                    facing_tunnel = (step_x > 0 and int(state.facing) == ram.FACING_RIGHT) or (
-                        step_x < 0 and int(state.facing) == ram.FACING_LEFT
+                    facing_tunnel = (elev_tunnel_step_x > 0 and int(state.facing) == ram.FACING_RIGHT) or (
+                        elev_tunnel_step_x < 0 and int(state.facing) == ram.FACING_LEFT
                     )
-                    action[BTN["Right"]] = 1 if (step_x > 0 and not facing_tunnel) else 0
-                    action[BTN["Left"]] = 1 if (step_x < 0 and not facing_tunnel) else 0
+                    action[BTN["Right"]] = 1 if (elev_tunnel_step_x > 0 and not facing_tunnel) else 0
+                    action[BTN["Left"]] = 1 if (elev_tunnel_step_x < 0 and not facing_tunnel) else 0
                     action[BTN["X"]] = 1 if (facing_tunnel and step_idx % 4 < 2) else 0
         else:
             # Tunnel mouth is open and 1 tile above our floor: hop straight up and mid-air morph in.
@@ -2698,7 +3418,7 @@ def _apply_overlays(
                     action[BTN["Right"]] = 0
                     action[BTN["Down"]] = 0
                     action[BTN["A"]] = 0
-                    action[BTN["Up"]] = 1
+                    action[BTN["Up"]] = 0 if ov.prev_up_held else 1
                 elif abs(sx - mouth_cx) > 10:
                     action[BTN["Down"]] = 0
                     action[BTN["A"]] = 0
@@ -2712,7 +3432,9 @@ def _apply_overlays(
             else:
                 # Airborne: wait until near tunnel height, then DOWN+A / A / DOWN+A (pure vertical
                 # during the morph sequence so Left/Right never cancels mid-air crouch!), then push in.
-                target_morph_y = elev_tunnel_ty * TILE_PX + 10
+                target_morph_y = elev_tunnel_ty * TILE_PX + (
+                    22 if _tile_solid(bx, elev_tunnel_ty - 1) else 10
+                )
                 if sy <= target_morph_y or ov.elev_morph_phase > 0:
                     ov.elev_morph_phase += 1
                     action[BTN["A"]] = 1 if int(state.vertical_direction) == 1 else 0
@@ -2737,7 +3459,7 @@ def _apply_overlays(
         ov.elev_morph_phase = 0
 
     # 4d. Downward 0xC floor shot/super-block clearing (hop vertically and shoot straight down)
-    if shot_below and not floor_door_below and not morphed and not is_elevator and bomb_target_blk is None:
+    if shot_below and not floor_door_below and not morphed and not near_elevator_pad and bomb_target_blk is None:
         action[BTN["Left"]] = 0
         action[BTN["Right"]] = 0
         action[BTN["Up"]] = 0
@@ -2752,7 +3474,7 @@ def _apply_overlays(
                 action[BTN["Down"]] = 0
                 action[BTN["X"]] = 0
                 action[BTN["A"]] = 0
-                action[BTN["Up"]] = 1
+                action[BTN["Up"]] = 0 if ov.prev_up_held else 1
             elif grounded:
                 action[BTN["Down"]] = 0
                 action[BTN["X"]] = 0
@@ -2760,16 +3482,64 @@ def _apply_overlays(
             else:
                 action[BTN["A"]] = 0
                 action[BTN["Down"]] = 1
-                fire_p = 14 if shot_below_weapon == _WEAPON_SUPER else 4
-                action[BTN["X"]] = 1 if (step_idx % fire_p < 2) else 0
+                if shot_below_weapon == _WEAPON_SUPER:
+                    action[BTN["X"]] = 1 if (ov.super_door_cooldown == 0 and step_idx % 4 < 2) else 0
+                else:
+                    action[BTN["X"]] = 1 if (step_idx % 4 < 2) else 0
+
+    # 4d2. Horizontal Super Missile block clearing (0xC with bts 0x0A/0x0B), including
+    # crouched firing into 1-tile floor-level morph tunnels (e.g. Big Pink n7 C:0B tunnel).
+    if (
+        super_block_blk is not None
+        and has_field
+        and not near_elevator_pad
+        and bomb_target_blk is None
+        and int(state.super_missiles) > 0
+    ):
+        sb_tx, sb_ty = super_block_blk
+        if morphed:
+            if not ceil_2tile_blocked:
+                action[:] = 0
+                action[BTN["Up"]] = 1 if (step_idx % 4 < 2) else 0
+        elif grounded:
+            action[BTN["A"]] = 0
+            action[BTN["B"]] = 0
+            action[BTN["L"]] = 0
+            action[BTN["R"]] = 0
+            action[BTN["Up"]] = 0
+            action[BTN["Down"]] = 0
+            action[BTN["Left"]] = 0
+            action[BTN["Right"]] = 0
+            action[BTN["X"]] = 0
+            switching_sup = _apply_weapon_select_step(
+                action, int(state.selected_item), _WEAPON_SUPER, ov
+            )
+            if not switching_sup:
+                want_r_sb = sb_tx > bx
+                facing_sb = (want_r_sb and int(state.facing) == ram.FACING_RIGHT) or (
+                    (not want_r_sb) and int(state.facing) == ram.FACING_LEFT
+                )
+                foot_by_sb2 = min(fh - 1, (sy + 24) // TILE_PX)
+                need_crouch_sb = (sb_ty >= foot_by_sb2 - 1) and _tile_solid(sb_tx, max(0, sb_ty - 1))
+                if not facing_sb:
+                    action[BTN["Right"]] = 1 if want_r_sb else 0
+                    action[BTN["Left"]] = 0 if want_r_sb else 1
+                elif need_crouch_sb and not crouched:
+                    # Single Down press enters crouch cleanly without double-tapping into Morph.
+                    action[BTN["Down"]] = 1 if (step_idx % 6 < 2) else 0
+                elif (not need_crouch_sb) and crouched:
+                    action[BTN["Up"]] = 0 if ov.prev_up_held else 1
+                elif ov.super_door_cooldown == 0 and (step_idx % 6 < 2):
+                    action[BTN["X"]] = 1
 
     # 4e. Closed gate (0xC:0x10) with nearby gate switch (0xC:0x40..0x4F):
     # Align under/beside the switch and shoot it with Super Missile (opens Green & Blue
     # gates) or Beam so the gate retracts cleanly (e.g. Boyon Gate Hall 0xCF80).
     if (
         has_field
-        and not is_elevator
+        and not near_elevator_pad
         and bomb_target_blk is None
+        and super_block_blk is None
         and not morphed
         and step_x != 0
         and field.bts is not None
@@ -2828,14 +3598,15 @@ def _apply_overlays(
                     if crouched:
                         action[BTN["Left"]] = 0
                         action[BTN["Right"]] = 0
-                        action[BTN["Up"]] = 1
+                        action[BTN["Up"]] = 0 if ov.prev_up_held else 1
                         action[BTN["X"]] = 0
                     elif sw_ty < by - 1:
-                        # Switch is above corridor (ceiling-mounted gate switch): center tightly
-                        # under sw_cx (accounting for arm-cannon facing offset) and shoot UP.
+                        # Switch is above corridor (ceiling-mounted gate switch): center under
+                        # sw_cx (deadband 5px > half the 10px facing-flip cannon offset so
+                        # Samus never oscillates Left/Right) and shoot straight UP.
                         cannon_x = sx + (4 if int(state.facing) == ram.FACING_RIGHT else -6)
                         dx_sw = sw_cx - cannon_x
-                        if abs(dx_sw) > 2:
+                        if abs(dx_sw) > 5:
                             action[BTN["Right"]] = 1 if dx_sw > 0 else 0
                             action[BTN["Left"]] = 1 if dx_sw < 0 else 0
                             action[BTN["Up"]] = 0
@@ -2899,8 +3670,16 @@ def run_reactive_nav(
     restore_on_fail: bool = True,
     clip_refresh_interval: int = 15,
     deadline: float | None = None,
+    bg_planner: Any | None = None,
+    bg_field_wait_frames: int = 30,
 ) -> ReactiveNavResult:
     """Run Tier 0 reactive neural navigation inside the current room toward ``target_px``.
+
+    When ``bg_planner`` (a :class:`BackgroundPlanner`) is given on a restore-free run, nav
+    fields are fetched from / queued to its worker so the frame loop never blocks on
+    ``build_live_nav_field``: on an entry miss Samus holds idle frames until the worker
+    answers (at most ``bg_field_wait_frames``), and clip refreshes keep the old field until
+    the rebuilt one is ready.
 
     Parameters
     ----------
@@ -2935,7 +3714,9 @@ def run_reactive_nav(
     model = net if net is not None else load_reactive_net()
     model.eval()
 
-    start_snapshot: bytes = env.em.get_state()
+    start_snapshot: bytes = (
+        env.em.get_state() if (restore_on_fail or capture_best_snapshot) else b""
+    )
     start_frame: int = int(getattr(session, "frame", 0))
     recorded: list[np.ndarray] = []
 
@@ -2965,15 +3746,55 @@ def run_reactive_nav(
 
     clipdata = ram.read_room_clipdata(env)
     water_y_px = _read_live_liquid_y(env, clipdata.height)
-    field = build_live_nav_field(
-        clipdata.clip,
-        clipdata.bts,
-        caps,
-        target_px,
-        goal_kind=goal_kind,
-        allow_spikes=False,
-        water_y_px=water_y_px,
-    )
+    use_bg_fields = bg_planner is not None and not restore_on_fail
+
+    def _obtain_nav_field(allow_spikes_flag: bool) -> LiveNavField:
+        nonlocal start_state, last_in_room_pos
+        nf: LiveNavField | None = None
+        if use_bg_fields:
+            nf = _bg_fetch_nav_field(
+                bg_planner, start_room_id, target_px, clipdata, caps,
+                goal_kind=goal_kind, allow_spikes=allow_spikes_flag, water_y_px=water_y_px,
+                submit=True,
+            )
+            # Gate wait by wall clock (as well as a high frame cap) so unpaced live runs
+            # never exhaust a small frame count in 5 ms and fall back to a blocking main-loop
+            # build_live_nav_field (~18 ms on large rooms like Landing Site).
+            if nf is None and int(bg_field_wait_frames) > 0:
+                idle_act = np.zeros(N_BUTTONS, dtype=np.int8)
+                wait_until = time.monotonic() + 2.0
+                if deadline is not None:
+                    wait_until = min(wait_until, deadline)
+                max_wait_f = max(int(bg_field_wait_frames), 300)
+                for _ in range(max_wait_f):
+                    if nf is not None or time.monotonic() >= wait_until:
+                        break
+                    st_w = _step_recorded(session, idle_act, recorded, "reactive_bg_field_wait")
+                    if hasattr(bg_planner, "nav_field_wait_frames"):
+                        bg_planner.nav_field_wait_frames = int(bg_planner.nav_field_wait_frames) + 1
+                    if int(st_w.room_id) != start_room_id or int(st_w.health) <= 0:
+                        break
+                    nf = _bg_fetch_nav_field(
+                        bg_planner, start_room_id, target_px, clipdata, caps,
+                        goal_kind=goal_kind, allow_spikes=allow_spikes_flag, water_y_px=water_y_px,
+                        submit=False,
+                    )
+                if recorded:
+                    start_state = ram.parse_env_state(env, frame=session.frame)
+                    last_in_room_pos = (int(start_state.samus_x), int(start_state.samus_y))
+        if nf is None:
+            nf = build_live_nav_field(
+                clipdata.clip,
+                clipdata.bts,
+                caps,
+                target_px,
+                goal_kind=goal_kind,
+                allow_spikes=allow_spikes_flag,
+                water_y_px=water_y_px,
+            )
+        return nf
+
+    field = _obtain_nav_field(False)
     start_dist, _sx, _sy = _sample_tile_dist(
         field,
         int(start_state.samus_x),
@@ -2981,15 +3802,7 @@ def run_reactive_nav(
         morphed=_is_morphed_state(start_state),
     )
     if not math.isfinite(start_dist):
-        field = build_live_nav_field(
-            clipdata.clip,
-            clipdata.bts,
-            caps,
-            target_px,
-            goal_kind=goal_kind,
-            allow_spikes=True,
-            water_y_px=water_y_px,
-        )
+        field = _obtain_nav_field(True)
         start_dist, _sx, _sy = _sample_tile_dist(
             field,
             int(start_state.samus_x),
@@ -3000,11 +3813,25 @@ def run_reactive_nav(
     if not math.isfinite(start_dist):
         if restore_on_fail:
             _restore_session_state(session, start_snapshot, start_frame)
+        elif not recorded:
+            # In restore-free live mode, advance 1 frame even on a cached no_path so
+            # consecutive no_path retries do not pile up multiple step setups into a
+            # single >16.67 ms inter-frame stall.
+            _step_recorded(
+                session,
+                np.zeros(N_BUTTONS, dtype=np.int8),
+                recorded,
+                "reactive_no_path_tick",
+            )
         return ReactiveNavResult(
             reached=False,
             frames=len(recorded),
             reason="no_path",
-            actions=np.zeros((0, N_BUTTONS), dtype=np.int8),
+            actions=(
+                np.stack(recorded, axis=0).astype(np.int8, copy=False)
+                if recorded
+                else np.zeros((0, N_BUTTONS), dtype=np.int8)
+            ),
             best_dist_tiles=float("inf"),
             start_dist_tiles=float("inf"),
             best_snapshot=None,
@@ -3033,6 +3860,8 @@ def run_reactive_nav(
     frames_since_improve = 0
     damage_taken = 0
     ov = _OverlayState(initial_pbs=int(start_state.power_bombs))
+    saw_door_trans = False
+    door_entry_pos: tuple[int, int] = last_in_room_pos
 
     reached = False
     reason = "max_frames"
@@ -3064,15 +3893,27 @@ def run_reactive_nav(
                             and np.array_equal(cur_cd.bts, field.bts)
                         ):
                             caps = pathfind.inventory_caps_from_state(st)
-                            new_field = build_live_nav_field(
-                                cur_cd.clip,
-                                cur_cd.bts,
-                                caps,
-                                target_px,
-                                goal_kind=goal_kind,
-                                allow_spikes=field.allow_spikes,
-                                water_y_px=_read_live_liquid_y(env, cur_cd.height),
-                            )
+                            cur_water = _read_live_liquid_y(env, cur_cd.height)
+                            if use_bg_fields:
+                                # Zero-stall refresh: keep steering on the old field until the
+                                # worker has the rebuilt one (next refresh tick picks it up).
+                                new_field = _bg_fetch_nav_field(
+                                    bg_planner, start_room_id, target_px, cur_cd, caps,
+                                    goal_kind=goal_kind, allow_spikes=field.allow_spikes,
+                                    water_y_px=cur_water, submit=True,
+                                )
+                            else:
+                                new_field = build_live_nav_field(
+                                    cur_cd.clip,
+                                    cur_cd.bts,
+                                    caps,
+                                    target_px,
+                                    goal_kind=goal_kind,
+                                    allow_spikes=field.allow_spikes,
+                                    water_y_px=cur_water,
+                                )
+                            if new_field is None:
+                                new_field = field
                             # Ignore transient door-opening animation frames where caps briefly turn 0x8 solid.
                             cand_d, _, _ = _sample_tile_dist(
                                 new_field,
@@ -3100,6 +3941,33 @@ def run_reactive_nav(
                     if sc_np[SC["enemy_present"]] > 0.5
                     else None
                 )
+                frozen_enemy_rel_px: tuple[float, float] | None = None
+                if enemy_rel_px is not None:
+                    rbuf_fz = np.asarray(env.get_ram(), dtype=np.uint8)
+                    best_fz_d2 = 96.0 * 96.0
+                    sx_i = int(st.samus_x)
+                    sy_i = int(st.samus_y)
+                    for e_slot in range(16):
+                        eb = 0x0F78 + e_slot * 0x40
+                        if eb + 0x28 > rbuf_fz.size:
+                            break
+                        eid_fz = int(rbuf_fz[eb]) | (int(rbuf_fz[eb + 1]) << 8)
+                        if eid_fz == 0 or eid_fz == 0xDD7F:
+                            # Skip empty slots and Metroids (0xDD7F): Metroids are immune to
+                            # Beam when frozen, so breaking Screw/Space Jump to shoot Beam at
+                            # them leaves Samus stranded until they thaw and latch on.
+                            continue
+                        ehp = int(rbuf_fz[eb + 0x14]) | (int(rbuf_fz[eb + 0x15]) << 8)
+                        efz = int(rbuf_fz[eb + 0x26]) | (int(rbuf_fz[eb + 0x27]) << 8)
+                        if ehp > 0 and efz > 0:
+                            ex = int(rbuf_fz[eb + 0x02]) | (int(rbuf_fz[eb + 0x03]) << 8)
+                            ey = int(rbuf_fz[eb + 0x06]) | (int(rbuf_fz[eb + 0x07]) << 8)
+                            fdx = float(ex - sx_i)
+                            fdy = float(ey - sy_i)
+                            d2 = fdx * fdx + fdy * fdy
+                            if d2 < best_fz_d2:
+                                best_fz_d2 = d2
+                                frozen_enemy_rel_px = (fdx, fdy)
                 probs, h, _l1, _l2 = model(grid_t, sc_t, h)
                 action = (probs[0].numpy() > 0.5).astype(np.int8)
                 action = _apply_overlays(
@@ -3118,8 +3986,10 @@ def run_reactive_nav(
                     ov=ov,
                     field=field,
                     enemy_rel_px=enemy_rel_px,
+                    frozen_enemy_rel_px=frozen_enemy_rel_px,
                 )
                 ov.prev_a_held = bool(action[BTN["A"]])
+                ov.prev_up_held = bool(action[BTN["Up"]])
 
                 st = _step_recorded(session, action, recorded, "reactive_nav")
 
@@ -3145,6 +4015,9 @@ def run_reactive_nav(
 
                 # 2. Check goal completion
                 if goal_kind == "door":
+                    if int(st.door_transition) != 0 and not saw_door_trans:
+                        saw_door_trans = True
+                        door_entry_pos = last_in_room_pos
                     if int(st.room_id) != start_room_id:
                         exit_door_def_ptr = int(getattr(st, "door_def_ptr", 0)) or last_door_def_ptr
                         wait_budget = 600 if is_elevator else 320
@@ -3175,6 +4048,26 @@ def run_reactive_nav(
                                 else "door_transition_timeout"
                             )
                         break
+                    if (
+                        saw_door_trans
+                        and int(st.door_transition) == 0
+                        and int(st.game_state) == ram.GS_ORDINARY
+                    ):
+                        # Same-room (intra-room) door transition completed: only declare
+                        # reached if it was the target door; otherwise it was an intermediate
+                        # scroll door on the way to the target, so keep navigating!
+                        d_target = math.hypot(
+                            door_entry_pos[0] - target_px[0],
+                            door_entry_pos[1] - target_px[1],
+                        )
+                        wrong_margin = max(128.0, goal_radius_px * 4.0)
+                        if is_elevator or d_target <= wrong_margin:
+                            exit_door_def_ptr = int(getattr(st, "door_def_ptr", 0)) or last_door_def_ptr
+                            reached = True
+                            reason = "door_entered"
+                            best_dist = 0.0
+                            break
+                        saw_door_trans = False
                 elif goal_kind == "item":
                     if int(st.room_id) != start_room_id:
                         exit_door_def_ptr = int(getattr(st, "door_def_ptr", 0)) or last_door_def_ptr

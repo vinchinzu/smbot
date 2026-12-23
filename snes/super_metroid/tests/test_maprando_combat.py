@@ -1659,4 +1659,400 @@ def test_drop_into_golden_torizo_pit_from_east_ledge() -> None:
     assert 104 <= sess.state.samus_x <= 136
 
 
+def test_is_any_morph_recognizes_spring_ball_without_false_positive_on_crouch() -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    # Standard morph ball
+    st_m = SuperMetroidState(**{**_make_sm_state(). __dict__, "pose": 0x1D, "movement_type": 4})
+    assert ca._is_any_morph(st_m) is True
+
+    # Spring Ball morph poses (0x79..0x80) and movement types (17, 18, 19)
+    for pose in (0x79, 0x7A, 0x7B, 0x7C, 0x80):
+        st_sb = SuperMetroidState(**{**_make_sm_state().__dict__, "pose": pose, "movement_type": 17})
+        assert ca._is_any_morph(st_sb) is True
+
+    # Crouch transition (pose=0x36, mt=15) and crouched left (pose=0x28, mt=5) MUST NOT be treated as morph!
+    st_crouch_tr = SuperMetroidState(**{**_make_sm_state().__dict__, "pose": 0x36, "movement_type": 15})
+    assert ca._is_any_morph(st_crouch_tr) is False
+    st_crouch = SuperMetroidState(**{**_make_sm_state().__dict__, "pose": 0x28, "movement_type": 5})
+    assert ca._is_any_morph(st_crouch) is False
+
+
+def test_kraid_live_seed5_minimal_no_charge_conserves_missiles_and_no_set_state() -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    wram = bytearray(0x20000)
+    # Place Kraid already in Phase 2 (e1y=251 <= 265, e1x=300) with mouth CLOSED (an=0x96DA)
+    # and Samus with Seed 5 live loadout (no Charge, 98 E, 1 Missile, 1 Super = 400 dmg == 400 HP -> 0 spare eye missiles!)
+    wram[0x0F78 + 0x40 + 2 : 0x0F78 + 0x40 + 4] = (300).to_bytes(2, "little")
+    wram[0x0F78 + 0x40 + 6 : 0x0F78 + 0x40 + 8] = (251).to_bytes(2, "little")
+    wram[0x0FA8 : 0x0FAA] = (0xAEA4).to_bytes(2, "little")
+    wram[0x0FAA : 0x0FAC] = (0x96DA).to_bytes(2, "little")
+
+    class FakeEnv:
+        def __init__(self) -> None:
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+            self.em = SimpleNamespace(
+                set_state=lambda *a, **k: (_ for _ in ()).throw(AssertionError("set_state forbidden in live mode"))
+            )
+
+        def get_ram(self) -> bytearray:
+            return wram
+
+    fired_x: list[int] = []
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.env = FakeEnv()
+            self.frame = 0
+            self.state = SuperMetroidState(
+                **{
+                    **_make_sm_state(
+                        room_id=ROOM_KRAID,
+                        items=ITEM_VARIA | ITEM_GRAVITY | ITEM_MORPH | ITEM_SPACE_JUMP,
+                        beams=0,
+                        health=98,
+                        max_health=99,
+                        missiles=1,
+                        supers=1,
+                        selected_item=WEAPON_SUPERS,
+                        samus_x=150,
+                        samus_y=221,
+                    ).__dict__,
+                    "enemy0_hp": 400,
+                }
+            )
+
+        def step(self, action: Any, reason: str = "") -> SuperMetroidState:
+            self.frame += 1
+            if action[9]:  # X button
+                fired_x.append(self.frame)
+            if self.frame >= 15:
+                wram[ADDR_BOSS_BITS + 1] = 0x01  # Kraid defeated
+            return self.state
+
+    sess = FakeSession()
+    ca.play_boss_live(sess, ROOM_KRAID, max_frames=30)
+    assert ca.is_boss_defeated(sess.env, ROOM_KRAID) is True
+    # Must NOT burn the only Missile on Kraid's closed eye when ammo_dmg (400) == hp (400)!
+    assert fired_x == []
+
+
+def test_ridley_death_grab_accepts_0xbab7_and_exits_on_boss_bit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.combat import ridley as ri_mod
+    from super_metroid.maprando import combat_adapter as ca
+
+    wram = bytearray(0x20000)
+    seen_reasons: list[str] = []
+
+    class FakeEnv:
+        def __init__(self) -> None:
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+
+        def get_ram(self) -> bytearray:
+            return wram
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.env = FakeEnv()
+            self.frame = 0
+            self.state = SuperMetroidState(
+                **{
+                    **_make_sm_state(room_id=ROOM_RIDLEY, samus_x=100, samus_y=411, health=150).__dict__,
+                    "enemy0_hp": 0,
+                }
+            )
+
+        def step(self, action: Any, reason: str = "") -> SuperMetroidState:
+            self.frame += 1
+            seen_reasons.append(reason)
+            if self.frame == 3:
+                wram[ADDR_BOSS_BITS + 2] = 0x01  # Ridley boss bit set
+            return self.state
+
+    def fake_obs(_env: Any) -> Any:
+        # Frame 0: 0xBAB7 dive-to-grab at rx=160 -> Samus walks RIGHT under Ridley
+        # Frame 1+: 0xC588 death animation -> Samus waits neutrally
+        ai = 0xBAB7 if sess.frame == 0 else 0xC588
+        return SimpleNamespace(ai=ai, rx=160, ry=250, hp=0)
+
+    monkeypatch.setattr(ri_mod, "observe_ridley", fake_obs)
+    sess = FakeSession()
+    ca._play_ridley_death_grab(sess, max_frames=10)
+    assert ca.is_boss_defeated(sess.env, ROOM_RIDLEY) is True
+    assert seen_reasons[0] == "ridley_death_under"
+    assert seen_reasons[1] == "ridley_death_wait"
+
+
+def test_play_boss_live_draygon_without_grapple_uses_draygon_gun(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    wram = bytearray(0x20000)
+    called: list[str] = []
+
+    def fake_gun(session: Any, *, max_frames: int = 7200) -> SuperMetroidState:
+        called.append("draygon_gun")
+        wram[ADDR_BOSS_BITS + 4] = 0x01
+        return session.state
+
+    monkeypatch.setattr(ca, "_play_draygon_gun_fight", fake_gun)
+
+    class FakeEnv:
+        def __init__(self) -> None:
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+
+        def get_ram(self) -> bytearray:
+            return wram
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.env = FakeEnv()
+            self.frame = 0
+            self.state = _make_sm_state(room_id=ROOM_DRAYGON, items=ITEM_GRAVITY, beams=BEAM_CHARGE, health=399)
+
+    ca.play_boss_live(FakeSession(), ROOM_DRAYGON)
+    assert called == ["draygon_gun"]
+
+
+def test_phantoon_offline_fast_path_wins_and_restores_on_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.combat import phantoon as ph_mod
+    from super_metroid.maprando import combat_adapter as ca
+
+    wram = bytearray(0x20000)
+    calls: list[str] = []
+
+    class FakeEm:
+        def __init__(self) -> None:
+            self.restored = 0
+
+        def get_state(self) -> bytes:
+            return bytes(wram[ADDR_BOSS_BITS : ADDR_BOSS_BITS + 8])
+
+        def set_state(self, snap: bytes) -> None:
+            self.restored += 1
+            wram[ADDR_BOSS_BITS : ADDR_BOSS_BITS + 8] = snap
+
+    class FakeEnv:
+        def __init__(self) -> None:
+            self.em = FakeEm()
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+
+        def get_ram(self) -> bytearray:
+            return wram
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.env = FakeEnv()
+            self.frame = 10
+            self.frames = [0] * 10
+            self.state = _make_sm_state(room_id=ROOM_PHANTOON, health=299, beams=BEAM_CHARGE, missiles=10)
+
+        def step(self, action: Any, reason: str = "") -> SuperMetroidState:
+            self.frame += 1
+            self.frames.append(1)
+            return self.state
+
+        def sync_state(self) -> None:
+            pass
+
+    # 1. Fast path succeeds -> never invokes slow play_phantoon_search_fight!
+    def clean_win(session: Any) -> Any:
+        calls.append("clean_win")
+        session.step((), "ph")
+        wram[ADDR_BOSS_BITS + 3] = 0x01
+        return SimpleNamespace(outcome="phantoon_defeated")
+
+    monkeypatch.setattr(ph_mod, "play_phantoon_clean_fight", clean_win)
+    monkeypatch.setattr(
+        ph_mod,
+        "play_phantoon_search_fight",
+        lambda *a, **k: (_ for _ in ()).throw(AssertionError("search should not run when clean fast path wins")),
+    )
+    sess1 = FakeSession()
+    assert ca._dispatch_specialized(sess1, ROOM_PHANTOON, "phantoon_search", None) is True
+    assert calls == ["clean_win"]
+    assert sess1.env.em.restored == 0
+
+    # 2. Fast path misses -> restores snapshot + frame count and falls back to play_phantoon_search_fight!
+    wram[:] = b"\x00" * len(wram)
+    calls.clear()
+
+    def clean_fail(session: Any) -> Any:
+        calls.append("clean_fail")
+        session.step((), "ph")
+        raise RuntimeError("clean missed")
+
+    def search_win(session: Any, *, rom_path: str | None = None) -> tuple[Any, Any]:
+        calls.append("search_win")
+        wram[ADDR_BOSS_BITS + 3] = 0x01
+        return SimpleNamespace(outcome="phantoon_defeated"), None
+
+    monkeypatch.setattr(ph_mod, "play_phantoon_clean_fight", clean_fail)
+    monkeypatch.setattr(ph_mod, "play_phantoon_search_fight", search_win)
+    sess2 = FakeSession()
+    assert ca._dispatch_specialized(sess2, ROOM_PHANTOON, "phantoon_search", None) is True
+    assert calls == ["clean_fail", "search_win"]
+    assert sess2.env.em.restored == 1
+    assert sess2.frame == 10
+    assert len(sess2.frames) == 10
+
+
+def test_draygon_belly_aim_respects_head_shield_and_goop() -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    # Horizontal shot at belly center (dy+12) hits cleanly when facing Draygon
+    assert ca._draygon_belly_aim(300, 380, 1, 410, 360, "goop_r", []) == "H"
+    # Goop directly on the horizontal ray blocks ammo when ignore_goops=False, passes when ignore_goops=True
+    assert ca._draygon_belly_aim(300, 380, 1, 410, 360, "goop_r", [(360, 368)], ignore_goops=False) is None
+    assert ca._draygon_belly_aim(300, 380, 1, 410, 360, "goop_r", [(360, 368)], ignore_goops=True) == "H"
+    # Facing away from Draygon returns None
+    assert ca._draygon_belly_aim(300, 380, -1, 410, 360, "goop_r", []) is None
+    # UP shot hits directly overhead swoop when allow_up=True
+    assert ca._draygon_belly_aim(256, 443, 1, 256, 220, "swoop_rl_desc", [], allow_up=True) == "UP"
+
+
+def test_ridley_fast_floor_choice_matches_reactive_fighter_exact() -> None:
+    from super_metroid.combat import ridley as ri_mod
+    from super_metroid.maprando import combat_adapter as ca
+
+    plan = ri_mod.AutopilotPlan("ar136", opener_supers=8, intro_x=136)
+    f_ref = ri_mod.ReactiveFighter(plan)
+    f_fast = ri_mod.ReactiveFighter(plan)
+    objs = [
+        (140.0, 340.0, -2, 3, 18.0, 24.0),
+        (165.0, 392.0, -3, 1, 14.0, 14.0),
+        (110.0, 395.0, 2, 0, 8.0, 8.0),
+    ]
+    for sx, facing in ((100, 8), (136, 4), (178, 8)):
+        st = _make_sm_state(room_id=ROOM_RIDLEY, samus_x=sx, samus_y=411, facing=facing)
+        ref_out = f_ref.floor_choice(objs, st, 150)
+        fast_out = ca._ridley_fast_floor_choice(f_fast, objs, st, 150)
+        assert fast_out[0] == ref_out[0]
+        assert fast_out[1] == pytest.approx(ref_out[1])
+
+
+def test_mb2_live_action_avoids_bomb_columns_and_respects_no_wave_pose() -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    # Bomb directly at x=232 -> safe_x stays >= 220 (picks 246), never flies left into MB2's head (<220)
+    st_floor = _make_sm_state(
+        room_id=ROOM_MOTHER_BRAIN,
+        items=ITEM_VARIA | ITEM_SPACE_JUMP,
+        beams=BEAM_CHARGE | BEAM_PLASMA | BEAM_WAVE,
+        samus_x=232,
+        samus_y=195,
+        facing=4,
+    )
+    btns, _, reason, _ = ca._choose_mb2_live_action(
+        st_floor, [(0xCB59, 232, 180)], (110, 120), 60, False, has_sj=True, has_wave=True,
+    )
+    assert reason in ("turn_jump", "runup", "dodge_high", "pos_r")
+    assert "RIGHT" in btns
+
+    # Without Wave Beam, charged shot at pose=1 (standing) aims R first instead of firing un-angled
+    st_nowave = _make_sm_state(
+        room_id=ROOM_MOTHER_BRAIN,
+        items=ITEM_VARIA | ITEM_SPACE_JUMP,
+        beams=BEAM_CHARGE | BEAM_ICE | BEAM_SPAZER,
+        samus_x=220,
+        samus_y=195,
+        facing=4,
+    )
+    btns_nw, _, reason_nw, hold_nw = ca._choose_mb2_live_action(
+        st_nowave, [], (110, 65), 60, False, has_sj=True, has_wave=False,
+    )
+    assert reason_nw == "aim_r"
+    assert btns_nw == ("R", "X")
+    assert hold_nw == 1
+
+
+def test_mother_brain_offline_fast_path_wins_and_restores_on_miss(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    wram = bytearray(0x20000)
+    calls: list[bool] = []
+    byte_idx, bit_idx = divmod(EVENT_MOTHER_BRAIN_DEFEATED, 8)
+
+    class FakeEm:
+        def __init__(self) -> None:
+            self.restored = 0
+
+        def get_state(self) -> bytes:
+            return bytes(wram[ADDR_EVENT_FLAGS : ADDR_EVENT_FLAGS + 8])
+
+        def set_state(self, snap: bytes) -> None:
+            self.restored += 1
+            wram[ADDR_EVENT_FLAGS : ADDR_EVENT_FLAGS + 8] = snap
+
+    class FakeEnv:
+        def __init__(self) -> None:
+            self.em = FakeEm()
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+
+        def get_ram(self) -> bytearray:
+            return wram
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.env = FakeEnv()
+            self.frame = 12
+            self.frames = [0] * 12
+            self.state = _make_sm_state(
+                room_id=ROOM_MOTHER_BRAIN,
+                items=ITEM_VARIA | ITEM_MORPH | ITEM_BOMBS | ITEM_HI_JUMP | ITEM_SPACE_JUMP,
+                beams=BEAM_CHARGE | BEAM_ICE | BEAM_WAVE | BEAM_PLASMA,
+                health=799,
+                missiles=60,
+                supers=25,
+            )
+
+        def step(self, action: Any, reason: str = "") -> SuperMetroidState:
+            self.frame += 1
+            self.frames.append(1)
+            return self.state
+
+        def sync_state(self) -> None:
+            pass
+
+    # 1. Live fast path succeeds -> offline fallback never runs, no restore.
+    def fake_mb_live_win(session: Any, *, max_frames: int = 24_000, live_mode: bool = False) -> SuperMetroidState:
+        calls.append(live_mode)
+        assert live_mode is True
+        session.step((), "mb_live")
+        wram[ADDR_EVENT_FLAGS + byte_idx] = 1 << bit_idx
+        return session.state
+
+    monkeypatch.setattr(ca, "play_mother_brain_maprando", fake_mb_live_win)
+    sess1 = FakeSession()
+    ca.play_boss_adaptive(sess1, ROOM_MOTHER_BRAIN)
+    assert calls == [True]
+    assert sess1.env.em.restored == 0
+    assert sess1.frame == 13
+
+    # 2. Live fast path misses -> restores snapshot/frame and falls back to offline (live_mode=False).
+    wram[:] = b"\x00" * len(wram)
+    calls.clear()
+
+    def fake_mb_live_miss_then_offline(
+        session: Any, *, max_frames: int = 24_000, live_mode: bool = False
+    ) -> SuperMetroidState:
+        calls.append(live_mode)
+        session.step((), "mb_attempt")
+        if live_mode:
+            raise RuntimeError("live zeb1 miss")
+        wram[ADDR_EVENT_FLAGS + byte_idx] = 1 << bit_idx
+        return session.state
+
+    monkeypatch.setattr(ca, "play_mother_brain_maprando", fake_mb_live_miss_then_offline)
+    sess2 = FakeSession()
+    ca.play_boss_adaptive(sess2, ROOM_MOTHER_BRAIN)
+    assert calls == [True, False]
+    assert sess2.env.em.restored == 1
+    assert sess2.frame == 13
+    assert len(sess2.frames) == 13
+
+
+
+
+
 

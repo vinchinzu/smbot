@@ -969,3 +969,213 @@ def test_cli_live_flag_forwarded(monkeypatch: pytest.MonkeyPatch, capsys: pytest
     assert payload["live_mode"] is True
     assert payload["execution_summary"]["live_compliant"] is True
     assert payload["execution_summary"]["state_restores"] == 0
+
+
+def test_live_guard_records_stall_overruns_in_realtime_report() -> None:
+    wram = _make_wram_room(room_id=0x91F8)
+    raw = _FakeEnv(wram)
+    ticks = iter([0.000, 0.003, 0.025, 0.027])
+    guard = LiveGuardEnv(raw, clock=lambda: next(ticks))
+    act = np.zeros(12, dtype=np.uint8)
+    guard.step(act)
+    guard.step(act)
+    rep = guard.realtime_report()
+    assert rep["dropped_realtime_frames"] == 1
+    assert len(rep["stall_overruns"]) == 1
+    assert rep["stall_overruns"][0]["frame"] == 2
+    assert rep["stall_overruns"][0]["frame_ms"] == pytest.approx(24.0, abs=1e-3)
+
+
+def test_background_planner_dedicated_nav_worker_and_speculative_keys() -> None:
+    from super_metroid.maprando.logic import InventorySnapshot, RoomLogicIndex
+    from super_metroid.maprando.planner_worker import (
+        BackgroundPlanner,
+        PlanLookupKey,
+        PlannerSnapshot,
+        compute_ready_plans,
+    )
+    from super_metroid.maprando.world import ExplorationPlan, GoalStep, ROOM_LANDING_SITE
+
+    logic = RoomLogicIndex.load_default()
+    world = BlindWorldGraph(logic)
+    # Connect Landing Site n2 <-> Crateria Tube n1 for speculative arrival tests.
+    world.door_links[(ROOM_LANDING_SITE, 2)] = (0x95D4, 1)
+    world.door_links[(0x95D4, 1)] = (ROOM_LANDING_SITE, 2)
+    inv_mid_low_ammo = InventorySnapshot(
+        items=frozenset({"Morph", "Super", "PowerBomb"}),
+        energy=120,
+        max_energy=199,
+        supers=1,
+        max_supers=5,
+        power_bombs=1,
+        max_power_bombs=5,
+    )
+    door_plan = ExplorationPlan(
+        goal_kind="explore",
+        target_room=0x95D4,
+        target_node=2,
+        steps=(
+            GoalStep(ROOM_LANDING_SITE, 5, 2, "intra_door"),
+            GoalStep(ROOM_LANDING_SITE, 2, 2, "cross_door", target_room=0x95D4, target_node=1),
+        ),
+        cost=5.0,
+        reason="test",
+        can_return=True,
+    )
+    snap = PlannerSnapshot(
+        version=1,
+        current_room=ROOM_LANDING_SITE,
+        current_node=5,
+        inv=inv_mid_low_ammo,
+        world_dict=world.to_dict(),
+        active_plan=door_plan,
+        need_ammo_refill=False,
+        speculative=True,
+    )
+    table = compute_ready_plans(logic, None, snap)
+    # Speculative table must cover mid-band, drop-heal high-band, and post-door low-ammo need_ammo=True.
+    k_mid = PlanLookupKey.from_state(0x95D4, 1, inv_mid_low_ammo, need_ammo_refill=False)
+    k_high = PlanLookupKey(
+        room_id=0x95D4, node_id=1, items=frozenset(inv_mid_low_ammo.items),
+        flags=frozenset(), energy_band="high", need_ammo_refill=False,
+    )
+    k_ammo = PlanLookupKey.from_state(0x95D4, 1, inv_mid_low_ammo, need_ammo_refill=True)
+    assert k_mid in table.plans
+    assert k_high in table.plans
+    assert k_ammo in table.plans
+
+    # Dedicated nav-field worker builds and serves nav fields independently of the plan worker.
+    clip = np.zeros((16, 16), dtype=np.uint8)
+    clip[0, :] = 0x8
+    clip[15, :] = 0x8
+    clip[:, 0] = 0x8
+    clip[:, 15] = 0x8
+    with BackgroundPlanner() as bp:
+        assert bp._nav_proc is not None and bp._nav_proc.is_alive()
+        bp.submit_nav_field(
+            room_id=0x95D4, target_px=(200, 136), clip=clip, caps_kwargs={"morph": True},
+        )
+        # Polling while inflight increments nav_field_inflight_polls (not misses).
+        nf = None
+        for _ in range(200):
+            nf = bp.lookup_nav_field(
+                0x95D4, (200, 136), clip, caps_kwargs={"morph": True}, record_metric=True,
+            )
+            if nf is not None:
+                break
+            import time as _t
+            _t.sleep(0.01)
+        assert nf is not None
+        st = bp.stats_dict()
+        assert st["nav_field_prebuilds"] >= 1
+        assert st["nav_field_hits"] >= 1
+        assert st["nav_field_misses"] == 0
+
+
+def test_reactive_nav_waits_for_bg_nav_field_past_small_frame_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from super_metroid.maprando import reactive_nav as rnav
+
+    wram = _make_wram_room(room_id=0x91F8, width=16, height=10, samus_x=64, samus_y=104)
+    for x in range(16):
+        _set_clip_tile(wram, 16, x, 0, 0x8)
+        _set_clip_tile(wram, 16, x, 9, 0x8)
+    for y in range(10):
+        _set_clip_tile(wram, 16, 0, y, 0x8)
+        _set_clip_tile(wram, 16, 15, y, 0x8)
+
+    raw = _FakeEnv(wram)
+    guard = LiveGuardEnv(raw)
+    sess = mr_runner.MapRandoSession(guard)
+    cd = ram.read_room_clipdata(guard)
+    pre_nf = rnav.build_live_nav_field(
+        cd.clip, cd.bts, InventoryCaps(), (200, 104), goal_kind="region",
+    )
+
+    class _SlowBgPlanner:
+        def __init__(self) -> None:
+            self.polls = 0
+            self.nav_field_wait_frames = 0
+
+        def lookup_nav_field(self, *_a: Any, **_kw: Any) -> Any | None:
+            self.polls += 1
+            # Return ready only after 45 polls (> default bg_field_wait_frames=30).
+            return pre_nf if self.polls >= 45 else None
+
+        def submit_nav_field(self, **_kw: Any) -> str:
+            return "stub"
+
+    sync_calls = {"n": 0}
+    orig_build = rnav.build_live_nav_field
+
+    def _forbid_sync_build(*a: Any, **kw: Any) -> Any:
+        sync_calls["n"] += 1
+        return orig_build(*a, **kw)
+
+    monkeypatch.setattr(rnav, "build_live_nav_field", _forbid_sync_build)
+    bp = _SlowBgPlanner()
+    res = rnav.run_reactive_nav(
+        sess, (200, 104), goal_kind="region", max_frames=3,
+        restore_on_fail=False, capture_best_snapshot=False,
+        bg_planner=bp, bg_field_wait_frames=30,
+    )
+    assert sync_calls["n"] == 0
+    assert bp.nav_field_wait_frames == 44
+    assert res.frames == 47
+
+
+def test_background_planner_speculates_post_boss_flag_and_skips_boss_fallback() -> None:
+    from super_metroid.maprando.logic import InventorySnapshot, RoomLogicIndex
+    from super_metroid.maprando.planner_worker import (
+        BackgroundPlanner,
+        PlanLookupKey,
+        PlannerSnapshot,
+        compute_ready_plans,
+    )
+    from super_metroid.maprando.world import ExplorationPlan, GoalStep
+
+    logic = RoomLogicIndex.load_default()
+    world = BlindWorldGraph(logic)
+    world.door_links[(0xA59F, 1)] = (0xA923, 5)
+    world.door_links[(0xA59F, 2)] = (0x9804, 1)
+
+    inv_pre = InventorySnapshot(
+        items=frozenset({"Morph", "SpaceJump", "Super", "Missile"}),
+        energy=150,
+        max_energy=199,
+        missiles=10,
+        max_missiles=15,
+        supers=5,
+        max_supers=5,
+    )
+    boss_plan = ExplorationPlan(
+        goal_kind="boss",
+        target_room=0xA59F,
+        target_node=1,
+        steps=(GoalStep(0xA59F, 1, 1, "boss"),),
+        cost=1.0,
+        reason="boss_kraid",
+        can_return=True,
+    )
+    snap = PlannerSnapshot(
+        version=1,
+        current_room=0xA59F,
+        current_node=1,
+        inv=inv_pre,
+        world_dict=world.to_dict(),
+        active_plan=boss_plan,
+        speculative=True,
+    )
+    table = compute_ready_plans(logic, None, snap)
+    inv_post = inv_pre.with_flag("f_DefeatedKraid")
+    k_post = PlanLookupKey.from_state(0xA59F, 1, inv_post, need_ammo_refill=False)
+    k_post_ammo = PlanLookupKey.from_state(0xA59F, 1, inv_post, need_ammo_refill=True)
+    assert k_post in table.plans
+    assert k_post_ammo in table.plans
+
+    # fallback_next_step must NOT repeat a completed boss step at (0xA59F, 1).
+    assert BackgroundPlanner.fallback_next_step(boss_plan, 0xA59F, 1, world) is None
+
+
+

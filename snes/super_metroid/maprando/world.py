@@ -13,6 +13,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from heapq import heappop, heappush
 import math
+from pathlib import Path
 from typing import Any, Mapping, Protocol
 
 from retro_harness.adventure.graph import GraphEdge
@@ -109,6 +110,7 @@ FLAG_MOTHER_BRAIN = "f_DefeatedMotherBrain"
 _MOTHER_BRAIN_DEFEATED_FLAGS: frozenset[str] = frozenset({FLAG_MOTHER_BRAIN, "f_BeatSuperMetroid"})
 _DOOR_NODE_TYPES: frozenset[str] = frozenset({"door", "exit", "entrance"})
 BASIC_HEAT_MARGIN_HP = 25
+SHINESPARK_MIN_FLOOR_HP = 29
 
 CROSS_DOOR_COST = 1.2
 LOCAL_ROOM_BONUS = 0.25
@@ -379,6 +381,24 @@ def parse_node_key(key: str) -> tuple[int, int]:
     if not room_part.startswith(("0x", "0X")) or not node_part.isdigit():
         raise ValueError(f"invalid node key: {key!r}")
     return int(room_part, 16), int(node_part, 10)
+
+
+def parse_edge_spec(spec: str) -> tuple[int, int, int]:
+    """Parse ``'0x9D19:10:8'``, ``'0x9D19:n10:n8'``, or ``'0x9D19:n10->n8'``."""
+    raw = spec.strip()
+    if "->" in raw:
+        left, right = raw.split("->", 1)
+        room_s, u_s = left.rsplit(":", 1)
+        v_s = right.split(":")[-1]
+    else:
+        parts = raw.split(":")
+        if len(parts) != 3:
+            raise ValueError(f"Expected edge spec ROOM:FROM:TO or ROOM:nFROM->nTO, got {spec!r}")
+        room_s, u_s, v_s = parts
+    room_id = int(room_s.strip(), 16) if room_s.strip().lower().startswith("0x") else int(room_s.strip())
+    u = int(u_s.strip().lstrip("nN"))
+    v = int(v_s.strip().lstrip("nN"))
+    return room_id, u, v
 
 
 def normalize_door_lock(lock_color: str | None) -> str:
@@ -657,6 +677,20 @@ def _energy_route_ok(
     return effective_energy >= heat_hp + energy_damage + margin + 1
 
 
+def _shinespark_route_ok(
+    effective_energy: int,
+    *,
+    reserve_energy: int,
+    strat_names: Sequence[str],
+    energy_damage: int,
+) -> bool:
+    """Shinesparks drain main energy down to 29 HP and never trigger Auto-Reserve."""
+    if energy_damage <= 0 or not any("shinespark" in str(s).lower() for s in strat_names):
+        return True
+    main_energy = max(0, int(effective_energy) - max(0, int(reserve_energy)))
+    return main_energy >= SHINESPARK_MIN_FLOOR_HP + int(energy_damage)
+
+
 @dataclass(frozen=True, slots=True)
 class GoalStep:
     """One executable step along an ``ExplorationPlan``."""
@@ -684,9 +718,26 @@ class ExplorationPlan:
     can_return: bool
 
 
+def _percentile(values: Sequence[int | float], q: float) -> float:
+    if not values:
+        return 0.0
+    ordered = sorted(float(v) for v in values)
+    if len(ordered) == 1:
+        return ordered[0]
+    pos = max(0.0, min(1.0, q)) * (len(ordered) - 1)
+    lo = int(math.floor(pos))
+    hi = int(math.ceil(pos))
+    if lo == hi:
+        return ordered[lo]
+    return ordered[lo] + (pos - lo) * (ordered[hi] - ordered[lo])
+
+
+_MAX_ENERGY_LOSS_SAMPLES = 64
+
+
 @dataclass
 class EdgeExecutionStat:
-    """Measured live-controller reliability and search-cost stats for one edge or room."""
+    """Measured live-controller reliability, damage, and search-cost stats for one edge or room."""
 
     attempts: int = 0
     successes: int = 0
@@ -694,6 +745,7 @@ class EdgeExecutionStat:
     unrecoverable_failures: int = 0
     total_search_wall_s: float = 0.0
     total_controller_wall_s: float = 0.0
+    energy_losses: list[int] = field(default_factory=list)
 
     @property
     def success_rate(self) -> float:
@@ -711,6 +763,17 @@ class EdgeExecutionStat:
     def mean_search_wall_s(self) -> float:
         return (self.total_search_wall_s / self.attempts) if self.attempts > 0 else 0.0
 
+    @property
+    def mean_energy_loss(self) -> float:
+        return (sum(self.energy_losses) / len(self.energy_losses)) if self.energy_losses else 0.0
+
+    def high_energy_loss(self, q: float = 0.80) -> float:
+        return _percentile(self.energy_losses, q)
+
+    @property
+    def max_energy_loss(self) -> int:
+        return max(self.energy_losses) if self.energy_losses else 0
+
     def record(
         self,
         *,
@@ -718,6 +781,7 @@ class EdgeExecutionStat:
         search_wall_s: float = 0.0,
         controller_wall_s: float = 0.0,
         unrecoverable: bool = False,
+        energy_loss: int | None = None,
     ) -> None:
         self.attempts += 1
         if success:
@@ -728,6 +792,23 @@ class EdgeExecutionStat:
                 self.unrecoverable_failures += 1
         self.total_search_wall_s += max(0.0, float(search_wall_s))
         self.total_controller_wall_s += max(0.0, float(controller_wall_s))
+        if energy_loss is not None:
+            self.energy_losses.append(max(0, int(energy_loss)))
+            if len(self.energy_losses) > _MAX_ENERGY_LOSS_SAMPLES:
+                del self.energy_losses[:-_MAX_ENERGY_LOSS_SAMPLES]
+
+    def merge(self, other: EdgeExecutionStat) -> None:
+        """Pool another :class:`EdgeExecutionStat` into this record."""
+        self.attempts += other.attempts
+        self.successes += other.successes
+        self.failures += other.failures
+        self.unrecoverable_failures += other.unrecoverable_failures
+        self.total_search_wall_s += other.total_search_wall_s
+        self.total_controller_wall_s += other.total_controller_wall_s
+        if other.energy_losses:
+            self.energy_losses.extend(other.energy_losses)
+            if len(self.energy_losses) > _MAX_ENERGY_LOSS_SAMPLES:
+                del self.energy_losses[:-_MAX_ENERGY_LOSS_SAMPLES]
 
     def risk_penalty(self) -> float:
         """Convert reliability and search latency into an additive Dijkstra edge cost."""
@@ -738,7 +819,7 @@ class EdgeExecutionStat:
         return fail_pen + search_pen
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out: dict[str, Any] = {
             "attempts": self.attempts,
             "successes": self.successes,
             "failures": self.failures,
@@ -746,9 +827,15 @@ class EdgeExecutionStat:
             "total_search_wall_s": round(self.total_search_wall_s, 4),
             "total_controller_wall_s": round(self.total_controller_wall_s, 4),
         }
+        if self.energy_losses:
+            out["energy_losses"] = list(self.energy_losses)
+            out["mean_energy_loss"] = round(self.mean_energy_loss, 2)
+            out["p80_energy_loss"] = round(self.high_energy_loss(0.80), 2)
+        return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EdgeExecutionStat:
+        raw_losses = data.get("energy_losses") or ()
         return cls(
             attempts=int(data.get("attempts", 0)),
             successes=int(data.get("successes", 0)),
@@ -756,12 +843,13 @@ class EdgeExecutionStat:
             unrecoverable_failures=int(data.get("unrecoverable_failures", 0)),
             total_search_wall_s=float(data.get("total_search_wall_s", 0.0)),
             total_controller_wall_s=float(data.get("total_controller_wall_s", 0.0)),
+            energy_losses=[max(0, int(x)) for x in raw_losses][-_MAX_ENERGY_LOSS_SAMPLES:],
         )
 
 
 @dataclass
 class ExecutionStats:
-    """Per-edge and per-room measured execution reliability used for risk-aware routing."""
+    """Per-edge and per-room measured execution reliability and damage model for routing."""
 
     edges: dict[tuple[int, int, int], EdgeExecutionStat] = field(default_factory=dict)
     rooms: dict[int, EdgeExecutionStat] = field(default_factory=dict)
@@ -776,6 +864,7 @@ class ExecutionStats:
         search_wall_s: float = 0.0,
         controller_wall_s: float = 0.0,
         unrecoverable: bool | None = None,
+        energy_loss: int | None = None,
     ) -> None:
         rid = int(room_id)
         is_unrec = (not success) if unrecoverable is None else bool(unrecoverable)
@@ -785,6 +874,7 @@ class ExecutionStats:
             search_wall_s=search_wall_s,
             controller_wall_s=controller_wall_s,
             unrecoverable=is_unrec,
+            energy_loss=energy_loss,
         )
         if from_node is not None and to_node is not None:
             ekey = (rid, int(from_node), int(to_node))
@@ -794,7 +884,16 @@ class ExecutionStats:
                 search_wall_s=search_wall_s,
                 controller_wall_s=controller_wall_s,
                 unrecoverable=is_unrec,
+                energy_loss=energy_loss,
             )
+
+    def merge(self, other: ExecutionStats) -> ExecutionStats:
+        """Pool ``other`` into ``self`` across seeds/runs and return ``self``."""
+        for ekey, stat in other.edges.items():
+            self.edges.setdefault(ekey, EdgeExecutionStat()).merge(stat)
+        for rid, stat in other.rooms.items():
+            self.rooms.setdefault(rid, EdgeExecutionStat()).merge(stat)
+        return self
 
     @classmethod
     def from_steps(cls, steps: Sequence[Mapping[str, Any]]) -> ExecutionStats:
@@ -809,6 +908,7 @@ class ExecutionStats:
             if room_raw is None:
                 continue
             success = bool(s.get("success", False))
+            action_kind = str(s.get("action_kind") or "")
             diag = s.get("failure_diagnostic") if isinstance(s.get("failure_diagnostic"), Mapping) else None
             srch = float(s.get("search_wall_s", 0.0) or 0.0)
             if srch == 0.0 and diag is not None:
@@ -821,6 +921,18 @@ class ExecutionStats:
             rec_ok = bool(s.get("recovery_succeeded", False))
             if diag is not None and diag.get("recovery_succeeded"):
                 rec_ok = True
+            energy_loss: int | None = None
+            e_before = s.get("energy_before")
+            e_after = s.get("energy_after")
+            item_col = str(s.get("item_collected") or "").strip().lower().replace(" ", "")
+            if (
+                success
+                and e_before is not None
+                and e_after is not None
+                and action_kind not in ("intra_refill", "boss", "farm", "escape_ship", "credits")
+                and item_col not in ("etank", "energytank")
+            ):
+                energy_loss = max(0, int(e_before) - int(e_after))
             stats.record_step(
                 int(room_raw),
                 int(s["from_node"]) if s.get("from_node") is not None else None,
@@ -829,8 +941,93 @@ class ExecutionStats:
                 search_wall_s=srch,
                 controller_wall_s=ctrl,
                 unrecoverable=(not success) and (not rec_ok),
+                energy_loss=energy_loss,
             )
         return stats
+
+    @classmethod
+    def from_files(cls, paths: Sequence[str | Path]) -> ExecutionStats:
+        """Load and pool :class:`ExecutionStats` from ``.npz`` tapes, progress JSONs, or stats JSONs."""
+        import json as _json
+        import numpy as _np
+
+        pooled = cls()
+        for raw_p in paths:
+            p = Path(raw_p)
+            if not p.is_file():
+                continue
+            if p.suffix.lower() == ".npz":
+                with _np.load(p, allow_pickle=False) as data:
+                    meta = _json.loads(data["metadata"].item())
+                steps = (meta.get("checkpoint") or {}).get("steps") or ()
+                pooled.merge(cls.from_steps(steps))
+            else:
+                payload = _json.loads(p.read_text(encoding="utf-8"))
+                if isinstance(payload, Mapping) and "steps" in payload:
+                    pooled.merge(cls.from_steps(payload["steps"]))
+                elif isinstance(payload, Mapping) and ("edges" in payload or "rooms" in payload):
+                    pooled.merge(cls.from_dict(payload))
+        return pooled
+
+    def edge_expected_damage(self, room_id: int, from_node: int, to_node: int) -> float:
+        """Return observed mean energy loss on ``(room_id, from_node, to_node)`` (0.0 if unseen)."""
+        edge_stat = self.edges.get((room_id, from_node, to_node))
+        if edge_stat is not None and edge_stat.energy_losses:
+            return edge_stat.mean_energy_loss
+        room_stat = self.rooms.get(room_id)
+        if room_stat is not None and room_stat.energy_losses:
+            return 0.5 * room_stat.mean_energy_loss
+        return 0.0
+
+    def edge_high_damage(
+        self,
+        room_id: int,
+        from_node: int,
+        to_node: int,
+        *,
+        q: float = 0.80,
+    ) -> int:
+        """Return observed high-percentile energy loss on ``(room_id, from_node, to_node)``."""
+        edge_stat = self.edges.get((room_id, from_node, to_node))
+        if edge_stat is not None and edge_stat.energy_losses:
+            return int(math.ceil(edge_stat.high_energy_loss(q)))
+        room_stat = self.rooms.get(room_id)
+        if room_stat is not None and room_stat.energy_losses:
+            return int(math.ceil(0.5 * room_stat.high_energy_loss(q)))
+        return 0
+
+    def typical_step_damage(self, room_id: int | None = None, *, q: float = 0.80) -> int:
+        """Return typical high-percentile step damage for ``room_id`` or pooled damaged crossings."""
+        if room_id is not None:
+            room_stat = self.rooms.get(int(room_id))
+            if room_stat is not None and room_stat.energy_losses:
+                val = int(math.ceil(room_stat.high_energy_loss(q)))
+                if val > 0:
+                    return min(90, val)
+        damaged = [loss for st in self.edges.values() for loss in st.energy_losses if loss > 0]
+        if not damaged:
+            return 0
+        return min(80, int(math.ceil(_percentile(damaged, q))))
+
+    def recommended_refill_threshold(
+        self,
+        base_threshold: int = 40,
+        *,
+        current_room: int | None = None,
+        next_route_damage: int = 0,
+        max_energy: int = 99,
+    ) -> int:
+        """Compute dynamic energy refill threshold from observed/upcoming damage."""
+        thresh = max(1, int(base_threshold))
+        if next_route_damage > 0:
+            thresh = max(thresh, int(next_route_damage) + 25)
+        local_dmg = self.typical_step_damage(current_room) if current_room is not None else 0
+        global_dmg = self.typical_step_damage(None)
+        est_dmg = max(local_dmg, global_dmg)
+        if est_dmg > 0:
+            thresh = max(thresh, est_dmg + 25)
+        cap = max(int(base_threshold), min(max_energy - 1, int(max_energy * 0.65))) if max_energy > 1 else 1
+        return min(cap, thresh)
 
     def edge_risk_penalty(self, room_id: int, from_node: int, to_node: int) -> float:
         """Return additive routing penalty for ``(room_id, from_node, to_node)`` (0.0 if unseen)."""
@@ -905,6 +1102,8 @@ class BlindWorldGraph:
         self.collected_items: set[tuple[int, int]] = set()
         self.seen_items: dict[tuple[int, int], str] = {}
         self.failed_attempts: dict[tuple[int, int, int], int] = {}
+        self.failed_farms: dict[tuple[int, int], int] = {}
+        self.banned_edges: set[tuple[int, int, int]] = set()
         self.room_fail_counts: dict[int, int] = {}
         self.blockers: dict[tuple[int, int], tuple[str, ...]] = {}
         self.known_refills: dict[tuple[int, int], str] = {}
@@ -1065,6 +1264,16 @@ class BlindWorldGraph:
         self.room_fail_counts[room_id] = self.room_fail_counts.get(room_id, 0) + 1
         return self.failed_attempts[key]
 
+    def observe_farm_failure(self, room_id: int, node_id: int) -> int:
+        """Increment failure count for a farm spot without blocking ``cross_door`` exits."""
+        key = (int(room_id), int(node_id))
+        self.failed_farms[key] = self.failed_farms.get(key, 0) + 1
+        return self.failed_farms[key]
+
+    def farm_failures(self, room_id: int, node_id: int) -> int:
+        """Return recorded farm failure count for ``(room_id, node_id)``."""
+        return self.failed_farms.get((int(room_id), int(node_id)), 0)
+
     def retry_failed_edges(
         self,
         *,
@@ -1075,15 +1284,34 @@ class BlindWorldGraph:
         if room_id is None:
             cleared = len(self.failed_attempts)
             self.failed_attempts.clear()
+            self.failed_farms.clear()
             if reset_room_counts:
                 self.room_fail_counts.clear()
             return cleared
         keys = [k for k in self.failed_attempts if k[0] == room_id]
         for k in keys:
             del self.failed_attempts[k]
+        for fk in [k for k in self.failed_farms if k[0] == room_id]:
+            del self.failed_farms[fk]
         if reset_room_counts:
             self.room_fail_counts.pop(room_id, None)
         return len(keys)
+
+    def ban_edge(
+        self,
+        room_id: int,
+        from_node: int,
+        to_node: int,
+        *,
+        max_retries: int = 99,
+    ) -> None:
+        """Permanently ban ``(room_id, from_node, to_node)`` from route planning."""
+        key = (int(room_id), int(from_node), int(to_node))
+        self.banned_edges.add(key)
+        self.failed_attempts[key] = max(self.failed_attempts.get(key, 0), max(1, int(max_retries)))
+
+    def is_edge_banned(self, room_id: int, from_node: int, to_node: int) -> bool:
+        return (int(room_id), int(from_node), int(to_node)) in self.banned_edges
 
     def reset_failures_on_inventory_gain(
         self,
@@ -1094,11 +1322,17 @@ class BlindWorldGraph:
         When ``gained_items`` is omitted (backward-compatible default) or includes a
         key movement upgrade (``SpaceJump``, ``HiJump``, ``Morph``, ``Bombs``,
         ``SpeedBooster``, ``Gravity``, ``Grapple``), all recorded nav failures and
-        per-room failure counts are cleared cleanly.
+        per-room failure counts are cleared cleanly (explicitly banned edges stay banned).
         """
+        def _restore_bans() -> None:
+            for bkey in self.banned_edges:
+                self.failed_attempts[bkey] = max(self.failed_attempts.get(bkey, 0), 99)
+
         if gained_items is None:
             self.failed_attempts.clear()
+            self.failed_farms.clear()
             self.room_fail_counts.clear()
+            _restore_bans()
             return True
 
         items_iter = (gained_items,) if isinstance(gained_items, str) else tuple(gained_items)
@@ -1108,12 +1342,16 @@ class BlindWorldGraph:
 
         if gained_caps & _KEY_MOVEMENT_CAPS:
             self.failed_attempts.clear()
+            self.failed_farms.clear()
             self.room_fail_counts.clear()
+            _restore_bans()
             return True
 
         cleared_any = False
         if "sm:varia" in gained_caps:
             for key in list(self.failed_attempts):
+                if key in self.banned_edges:
+                    continue
                 room = self.logic.by_snes_room_id(key[0])
                 if room is not None and getattr(room, "heated", False):
                     del self.failed_attempts[key]
@@ -1121,7 +1359,12 @@ class BlindWorldGraph:
                     cleared_any = True
 
         if gained_caps & _AMMO_BEAM_UNLOCK_CAPS:
+            if self.failed_farms:
+                self.failed_farms.clear()
+                cleared_any = True
             for key in list(self.failed_attempts):
+                if key in self.banned_edges:
+                    continue
                 r, u, v = key
                 if u == v or (r, v) in self.door_locks:
                     lock = self._door_lock_for(r, v)
@@ -1531,6 +1774,7 @@ class BlindWorldGraph:
         need_ammo_refill: bool = False,
         escape_active: bool = False,
         execution_stats: ExecutionStats | None = None,
+        _ignore_damage_gate: bool = False,
     ) -> ExplorationPlan | None:
         """Select the highest-priority reachable next goal using Dijkstra over discovered rooms.
 
@@ -1698,7 +1942,18 @@ class BlindWorldGraph:
                         reached_open_nodes.add((room_id, target_id))
 
                     step_heat = max(0, int(getattr(node_reach, "min_heat_frames", 0) or 0))
-                    step_dmg = max(0, int(getattr(node_reach, "min_energy_damage", 0) or 0))
+                    logic_dmg = max(0, int(getattr(node_reach, "min_energy_damage", 0) or 0))
+                    obs_mean_dmg = (
+                        active_stats.edge_expected_damage(room_id, node_id, target_id)
+                        if active_stats is not None
+                        else 0.0
+                    )
+                    obs_high_dmg = (
+                        active_stats.edge_high_damage(room_id, node_id, target_id)
+                        if (active_stats is not None and not _ignore_damage_gate)
+                        else 0
+                    )
+                    step_dmg = max(logic_dmg, obs_high_dmg)
                     step_m, step_s, step_pb = _ammo_breakdown(getattr(node_reach, "min_ammo", None))
                     next_heat = cur_heat + step_heat
                     next_dmg = cur_dmg + step_dmg
@@ -1715,6 +1970,13 @@ class BlindWorldGraph:
                         energy_damage=next_dmg,
                     ):
                         continue
+                    if not _shinespark_route_ok(
+                        effective_energy - cur_dmg - (0 if (cur_heat <= 0 or has_varia) else math.ceil(cur_heat * 0.25)),
+                        reserve_energy=int(getattr(inv, "reserve_energy", 0)),
+                        strat_names=getattr(node_reach, "strat_names", ()) or (),
+                        energy_damage=logic_dmg,
+                    ):
+                        continue
 
                     ammo = _ammo_cost(node_reach.min_ammo)
                     risk_pen = (
@@ -1722,10 +1984,12 @@ class BlindWorldGraph:
                         if active_stats is not None
                         else 0.0
                     )
+                    obs_dmg_cost = 0.02 * obs_mean_dmg + 0.01 * obs_high_dmg
                     step_cost = (
                         1.0
                         + 0.001 * step_heat
-                        + 0.005 * step_dmg
+                        + 0.005 * logic_dmg
+                        + obs_dmg_cost
                         + 0.05 * ammo
                         + 2.0 * effective_fails
                         + risk_pen
@@ -1893,7 +2157,16 @@ class BlindWorldGraph:
         power_bombs = int(getattr(inv, "power_bombs", 0))
         max_power_bombs = int(getattr(inv, "max_power_bombs", 0))
 
-        needs_energy = energy <= low_energy_threshold and energy < max_energy
+        eff_low_energy_threshold = (
+            active_stats.recommended_refill_threshold(
+                low_energy_threshold,
+                current_room=current_room,
+                max_energy=max_energy,
+            )
+            if active_stats is not None
+            else low_energy_threshold
+        )
+        needs_energy = energy <= eff_low_energy_threshold and energy < max_energy
         critically_low_energy = energy <= CRITICAL_ENERGY_THRESHOLD and energy < max_energy
         missiles_below = max_missiles > 0 and missiles < max_missiles
         any_ammo_below = (
@@ -1908,6 +2181,20 @@ class BlindWorldGraph:
         #   goal_tier:  -1 = critical refill, 0 = item, 1 = non-critical refill,
         #                2 = unexplored door, 3 = boss
         candidates: list[tuple[tuple[int, int, float, int, int], ExplorationPlan]] = []
+
+        # Planned enemy farming candidates (T1): when out of Power Bombs/Supers/Missiles
+        # or low energy, consider sm-json-data farmCycleDrops spots as planned goals.
+        farm_fn = getattr(self.logic, "farm_spots_in_room", None)
+        wanted_farm_resource: str | None = None
+        if not escape_active and callable(farm_fn):
+            if max_power_bombs > 0 and power_bombs == 0:
+                wanted_farm_resource = "PowerBomb"
+            elif need_ammo_refill and max_supers > 0 and supers == 0:
+                wanted_farm_resource = "Super"
+            elif need_ammo_refill and max_missiles > 0 and missiles == 0:
+                wanted_farm_resource = "Missile"
+            elif critically_low_energy:
+                wanted_farm_resource = "Energy"
 
         for (r, n), variants_by_tier in sorted(reached_states_by_node.items()):
             room = self.logic.by_snes_room_id(r)
@@ -2080,6 +2367,7 @@ class BlindWorldGraph:
                             ),
                         )
                     item_label = self.seen_items.get((r, n)) or node.vanilla_item or node.name
+                    seen_norm = _normalize_cap_token(self.seen_items.get((r, n)) or "")
                     item_risk_bonus = 0.0
                     if overall_risk > 0.0:
                         norm_lbl = _normalize_cap_token(item_label)
@@ -2087,8 +2375,15 @@ class BlindWorldGraph:
                             item_risk_bonus = 3.0 * overall_risk
                         elif norm_lbl in ("sm:etank", "sm:reserve_tank"):
                             item_risk_bonus = 2.0 * overall_risk
+                    # Known Energy Tanks act as full energy refills (+100 max HP), so rank
+                    # them directly against refill stations when critically low on energy.
+                    item_tier = 0
+                    tank_refill_bonus = 0.0
+                    if seen_norm == "sm:etank" and critically_low_energy:
+                        item_tier = -1
+                        tank_refill_bonus = 1.5
                     total_cost = node_cost + 2.0 * self_fails
-                    score_cost = max(0.0, total_cost - local_bonus - item_risk_bonus)
+                    score_cost = max(0.0, total_cost - local_bonus - item_risk_bonus - tank_refill_bonus)
                     plan_obj = ExplorationPlan(
                         goal_kind="item",
                         target_room=r,
@@ -2098,7 +2393,7 @@ class BlindWorldGraph:
                         reason=f"collect item {item_label} in {room.name} ({node_key(r, n)})",
                         can_return=is_safe,
                     )
-                    candidates.append(((safety_tier, 0, score_cost, r, n), plan_obj))
+                    candidates.append(((safety_tier, item_tier, score_cost, r, n), plan_obj))
 
                 # Tier 1: Break Maridia Tube glass with 1 Power Bomb to unlock n2/n4.
                 if (
@@ -2245,7 +2540,94 @@ class BlindWorldGraph:
                         )
                         candidates.append(((safety_tier, boss_tier, score_cost, r, n), plan_obj))
 
+                # Planned enemy farmCycleDrops goal (T1).
+                farm_fails = self.farm_failures(r, n)
+                if (
+                    wanted_farm_resource is not None
+                    and callable(farm_fn)
+                    and farm_fails < max_retries
+                ):
+                    farm_spots = farm_fn(
+                        r,
+                        n,
+                        inv,
+                        resource=wanted_farm_resource,
+                        door_locks=self._effective_room_locks(r),
+                    )
+                    if farm_spots:
+                        best_spot = farm_spots[0]
+                        steps = base_steps
+                        if not steps:
+                            steps = (
+                                GoalStep(
+                                    room_id=r,
+                                    from_node=n,
+                                    to_node=n,
+                                    kind="farm",
+                                    node_sub_type=wanted_farm_resource,
+                                ),
+                            )
+                        elif steps[-1].room_id == r and steps[-1].kind != "cross_door":
+                            last = steps[-1]
+                            steps = steps[:-1] + (
+                                GoalStep(
+                                    room_id=last.room_id,
+                                    from_node=last.from_node,
+                                    to_node=last.to_node,
+                                    kind="farm",
+                                    strat_names=last.strat_names,
+                                    node_sub_type=wanted_farm_resource,
+                                ),
+                            )
+                        else:
+                            steps = steps + (
+                                GoalStep(
+                                    room_id=r,
+                                    from_node=n,
+                                    to_node=n,
+                                    kind="farm",
+                                    node_sub_type=wanted_farm_resource,
+                                ),
+                            )
+                        if critically_low_energy and wanted_farm_resource == "Energy":
+                            farm_tier = -1
+                        elif wanted_farm_resource == "Energy":
+                            farm_tier = 4
+                        else:
+                            farm_tier = 1
+                        farm_overhead = 2.0 if wanted_farm_resource == "PowerBomb" else 4.0
+                        yield_bonus = min(2.0, 0.4 * best_spot.expected_yield)
+                        total_cost = node_cost + farm_overhead + 2.0 * farm_fails
+                        score_cost = max(0.0, total_cost - local_bonus - yield_bonus)
+                        plan_obj = ExplorationPlan(
+                            goal_kind="farm",
+                            target_room=r,
+                            target_node=n,
+                            steps=steps,
+                            cost=total_cost,
+                            reason=(
+                                f"farm {wanted_farm_resource} ({best_spot.strat_name}, "
+                                f"yield={best_spot.expected_yield:.2f}) in {room.name} ({node_key(r, n)})"
+                            ),
+                            can_return=is_safe,
+                        )
+                        candidates.append(((safety_tier, farm_tier, score_cost, r, n), plan_obj))
+
         if not candidates:
+            if active_stats is not None and not _ignore_damage_gate:
+                return self.choose_next_goal(
+                    current_room,
+                    current_node,
+                    inv,
+                    boss_ready_rooms=boss_ready_rooms,
+                    require_safe_return=require_safe_return,
+                    max_retries=max_retries,
+                    low_energy_threshold=low_energy_threshold,
+                    need_ammo_refill=need_ammo_refill,
+                    escape_active=escape_active,
+                    execution_stats=active_stats,
+                    _ignore_damage_gate=True,
+                )
             return None
 
         candidates.sort(key=lambda item: item[0])
@@ -2438,6 +2820,14 @@ class BlindWorldGraph:
                 {"room_id": r, "from_node": u, "to_node": v, "count": count}
                 for (r, u, v), count in sorted(self.failed_attempts.items())
             ],
+            "failed_farms": [
+                {"room_id": r, "node_id": n, "count": count}
+                for (r, n), count in sorted(self.failed_farms.items())
+            ],
+            "banned_edges": [
+                {"room_id": r, "from_node": u, "to_node": v}
+                for (r, u, v) in sorted(self.banned_edges)
+            ],
             "room_fail_counts": {
                 f"0x{r:04X}": count for r, count in sorted(self.room_fail_counts.items())
             },
@@ -2489,6 +2879,11 @@ class BlindWorldGraph:
         for entry in data.get("failed_attempts", ()):
             key = (int(entry["room_id"]), int(entry["from_node"]), int(entry["to_node"]))
             graph.failed_attempts[key] = int(entry["count"])
+        for entry in data.get("failed_farms", ()):
+            fkey = (int(entry["room_id"]), int(entry["node_id"]))
+            graph.failed_farms[fkey] = int(entry["count"])
+        for entry in data.get("banned_edges", ()):
+            graph.ban_edge(int(entry["room_id"]), int(entry["from_node"]), int(entry["to_node"]))
         raw_room_fails = data.get("room_fail_counts")
         if isinstance(raw_room_fails, Mapping):
             for r_key, count in raw_room_fails.items():
@@ -2536,5 +2931,6 @@ __all__ = [
     "door_lock_requirement",
     "node_key",
     "normalize_door_lock",
+    "parse_edge_spec",
     "parse_node_key",
 ]

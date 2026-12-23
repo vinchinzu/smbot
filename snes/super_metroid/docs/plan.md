@@ -1,5 +1,77 @@
 # Super Metroid plan
 
+## PRKD v17 · VERIFIED SUB-40:22 RECORD **`40:21.68`** (Pass 1) · 2026-12-22
+
+**Verified Record:** [PRKD v17 pass 1](STATUS.md) · **40:21.68** matched Ceres control → boarding (`145,301f` matched / `145,941f` ledger **`40:32.35`** — **`-289f` / `-4.82s` vs v16 pass 1 `40:26.50`**, `v15 pass 3 -1,181f`, `v8 pass 1 -7,574f`, WR rooms **`+220f` matched / `+860f` ledger**). Power-on proof (`167,900f`, `credits_complete: true`, `proof_success: true`, `proven: true`, exact `640f` launch tail) and independent vanilla ROM audit BOTH **PASS** (`recordings/speed_benchmarks/prkd_v17/proof_v17_pass1.log` + `audit_v17_pass1.log`, snapshot `7122ac2d91f7…`, `0L/0W/0D`, `0` detours, `202/202` skill rows, `0f` stored buttons, full `bank check R001..R202` `0` diffs). Immutable record bank `prkd_v17_pass1_rows` (forked from `prkd_v16_p2_end_rows`), stem `speed_benchmarks/prkd_v17/prkd_v17_pass1_clean`. Strictly below the **WR room sum** (`145,081f`, `40:22.010` matched) now needs only **`-221f` (`-3.68s`)**!
+
+**Key breakthroughs landed in `prkd_v17_pass1_rows`:**
+- **R053 Phantoon → R080/R083/R093/R095/R096 cascade recovery (`-230f` net through R114):**
+  - Death-wait / late-fight drop roll on `R053` Phantoon (`2,702f`, `+1f`) raised exit stock from `E92/M2/S3/PB5` to **`E142/M4/S3/PB5`** (`+50 HP, +2M`), unlocking `R058` Attic `pb_s4_r0` (`1,102f`, `-15f`, `E199/S3/PB3`, clearing `!GATE R066 attic_no_r66_farm` and `!GATE R066 kihunter_direct`) and `R059` West Ocean (`849f`, `-32f`, `-52f` vs WR).
+  - Rolled `+1 Super` on `R080` (`915f`, `+6f`, `S=2`) + `M=0` 1-select adjustment on `R083` (`488f`, `-72f`, `S=3`), `R092..R093` (`545f`, `-68f`, `Y` cancel @f=358), `R095` (`590f`, `-50f`), `R096` (`424f`, `-163f`, clearing `!GATE R096 bat_cave_skip_farm`), plus `R084..R091` squeeze (`-22f`), `R102` (`-22f`), `R104` (`693f`, `-14f`, WR tie), `R106` (`379f`, `-8f`), `R107` (`547f`, `-12f`), and `R109` (`488f`, `PB=4` via `M=0` 2-select).
+- **R115..R122 Lower Norfair + Ridley (`0x1001` Wave-only):** `R117` (`1,165f`, `-85f`), `R118` (`1,092f` via `M=0` select fix), `R121` `p417_d5` (`685f`, `RNG=0xD2FE`, 6-Super intro `rHP=14,100`) → `2,954f` Ridley kill + `0xC5DA` `(d1=29, d2=0)` pause delay → **`4,477f` (`E=171/M=4/S=3/PB=4`, `eq=0x1001`)**, followed by `R124` (`354f`, `-71f`, `-38f` vs WR) and `R142..R146` (`R143 -9f`, `R145 -13f`, `R146 436f -12f`, `E=144/S=10/PB=5`).
+- **R158 Botwoon (`1,068f`, `-205f` vs v16 pass 1!) + R163 Draygon (`2,923f`, BS4):** `R157` `p100_d2` (`541f`, `RNG=0xD15F`) hit zero-pause 1-cycle Wave SBA `R158` Botwoon at **`1,068f`** (`E=132/M=2/S=5/PB=3`, only `+43f` off WR `1,025f`!), followed by squeezed `R159` (`1,154f`), `R162` `p185_d5` (`442f`) → `2,923f` 2-swoop Blue-Suit Draygon (`E=215/S=3/PB=1`), `R169` (`444f`, `-21f`, `-9f` vs WR), `R173` Red Fish (`576f`, `-60f`, `-73f` vs WR!), `R181` (`561f` via `M=0` 1-select), and `R185` (`582f`, `-21f`).
+- **R195 Mother Brain (`14,405f`, `-71f` vs v16 pass 1 / `-359f` vs WR!):** Squeezed `R186..R194` (`R192 280f -3f`, `R194 337f -4f`, `E=385`) rolled `14,405f` (`mb2=4,528f, mb3=7,628f, E=399`) on `d=0`, followed by `R201` Parlor (`659f`, `-11f`, `-82f` vs WR) and `R202` (`813f`).
+
+| Span | vs v16 p1 | Highlight |
+|---|---:|---|
+| R001..R051 Ceres → WS entry | +0 | Untouched |
+| R052..R064 Wrecked Ship + Phantoon | -42 | R053 +1f (`E142/M4/S3/PB5`), R058 -15f, R059 -32f (`849f`) |
+| R065..R085 Ocean return → Ice Beam | +27 | R083 -72f (`488f, S=3`), R079 -7f; R070 +31f, R067 +15f unsqueezed |
+| R086..R114 Upper Norfair → Wave / Speed | -215 | R096 -163f (`424f`), R093 -68f (`545f`), R095 -50f (`590f`), R102 -22f, R104 -14f |
+| R115..R122 Lower Norfair + Ridley | +74 | R117 -85f (`1,165f`); R115 +75f unsqueezed, R122 +52f (`E=171`) |
+| R123..R141 LN escape → Kraid entry | +52 | R124 -71f (`354f`); R126 +94f (`1,068f`) unsqueezed |
+| R142..R157 Kraid + Maridia approach | +45 | R145 -13f, R146 -12f (`436f`), R143 -9f; R148 +23f, R151 +28f |
+| R158..R163 Botwoon + Draygon | -182 | R158 -205f (`1,068f`, `E132/S5/PB3`), R163 `2,923f` BS4 |
+| R164..R194 Maridia return + Tourian | +20 | R173 -60f (`576f`), R169 -21f (`444f`), R185 -21f (`582f`); R188 +55f, R186 +25f |
+| R195 Mother Brain | -71 | `14,405f` (`E=399`, `-359f` vs WR) |
+| R196..R202 Escape → Boarding | +3 | R201 -11f (`659f`), R196 -2f, R200 -2f; R202 +9f |
+| **Total (R001..R202)** | **-289** | **`40:21.68` matched / `40:32.35` ledger (SUB-40:22!)** |
+
+**Next toward beating the WR room sum (`-221f` / `-3.68s` from v17 pass 1; `~40:18.0` target):**
+1. **Unsqueezed movement backlog in `prkd_v17_pass1_rows` (`-350..-450f` sitting on the table!):**
+   - `R126` Wasteland (`1,068f`, `+94f` vs v16 pass 1 / `+167f` vs WR)
+   - `R115..R116` Worst Room + Amphitheatre (`997f/1,033f`, `+101f` vs v16 pass 1)
+   - `R067..R070` (`+59f`), `R092..R099` (unsqueezed `v15_pass3` tapes, `-50..70f`), `R108` (`+37f`), `R148..R151` (`+63f`), `R170` (`+25f`), `R174` (`+18f`), `R186/R188` (`+80f`), `R202` (`+9f`).
+2. **Automate `M=0` SELECT-count adaptation in `splice/bank.py` `_reuse_miss` / reuse candidate transform** (when donor has `M>=1` and live entry has `M=0`, strip the 1st SELECT pulse of close multi-press groups; already proved `-72f` R083, `-68f` R093, `-82f` R109, `-265f` R118, `-69f` R121, `-36f` R181).
+3. **Top remaining `bank zeni prkd_v17_pass1_rows` gaps:** `R122` Ridley (`+337f`), `R058` Attic (`+231f`, `1,102f`), `R052` Basement (`+209f`, `767f`), `R066` Kihunter (`+171f`, `650f`), `R126` Wasteland (`+167f`).
+
+## PRKD v16 squeeze · VERIFIED RECORD **`40:26.50`** (Pass 1, SUB-40:27!) · 2026-12-22
+
+**Verified Record:** [PRKD v16 pass 1](STATUS.md) · **40:26.50** matched Ceres control → boarding (`145,590f` matched / `146,230f` ledger **`40:37.17`** — **`-892f` / `-14.87s` vs v15 pass 3 `40:41.37`**, `v8 pass 1 -7,285f`, WR rooms **`+509f` matched / `+1,149f` ledger**). Power-on proof (`168,189f`, `credits_complete: true`, `proven: true`, exact `640f` launch tail) and independent vanilla ROM audit BOTH **PASS** (`recordings/speed_benchmarks/prkd_v16/proof_v16_pass1.log` + `audit_v16_pass1.log`, snapshot `19b4789669e0…`, `0L/0W/0D`, `0` detours, `202/202` skill rows, `0f` stored buttons, full `bank check R001..R202` `0` diffs). Immutable record bank `prkd_v16_pass1_rows` (forked from `prkd_v16_sq_rows`), stem `speed_benchmarks/prkd_v16/prkd_v16_pass1_clean`. Strictly below **`40:22.00`** now needs only `≤145,319f` matched (**`-271f` / `-4.52s`** from v16 pass 1!).
+
+**Method (`bank squeeze` + Boss RNG recipe).** Frame-by-frame hill climbing (`splice/bank.py:squeeze_rows`, `routes/skills/squeeze.py`) trimmed ~1,970f gross off movement rows from their real entries while preserving resources, progression, and stored shinesparks. Upstream frame changes re-rolled every boss, solved via the Boss RNG recipe:
+- **R052..R053 Phantoon**: `-101f` (`2,701f`, `E92/M2/S3/PB5`) via `R052` `+11f` wait-60 scan + kill timing.
+- **R119..R122 Ridley**: mid-energy grab (`E=22→62`) in R119 Metal Pirates unlocked `S=9` (`S=8` into Ridley), then `R121` `p417_d7` (`681f, -68f`) + `0xC5DA` pause delay `d1+89` rolled **`E=154/M=2/S=3/PB=4`** in **`4,425f`** (`R121+R122 = -57f`).
+- **R141..R142 Kraid**: `R141` `p173_d8` (`355f`) + `pit_eye=False` (`1,505f`, `E=139/M=4/S=5/PB=4`) carried `E=71/M=1/S=7/PB=3` through the `460f` `R154` shinespark into Botwoon at `-644f` through R157.
+- **R157..R158 Botwoon**: `R157` `p280_d1` (`538f, -41f`) + zero-pause `wx=218` Wave SBA (`1,273f`, `E=171/M=7/S=5/PB=3`, zero low-HP bias).
+- **R162..R163 Draygon**: `R162` `p185_d5` (`438f`) hit early-swoop Blue Suit `sc=4` **`2,919f`** (`R162+R163 = -4f`, exact `E=216/M=2/S=3/PB=1`).
+- **R194..R195 Mother Brain**: `R194` `p116_d5` (`341f`) rolled **`14,476f`** (`-103f`, `mb2=4,440f`), followed by `-35f` squeezed escape (`R202 = 804f`, `-17f`).
+
+| Span | vs v15 p3 | Note |
+|---|---:|---|
+| R001..R011 Ceres | +0 | left alone; -5f broke R009 RNG |
+| R012..R051 Crateria/Brinstar/WS entry | -255 | best rows R045 -38, R041 -30, R038 -28 |
+| R052..R064 Wrecked Ship + Phantoon | -57 | Phantoon -101, Attic +144 |
+| R065..R085 Ocean return → Ice Beam | +7 | R083 +84 after M0/S2 entry |
+| R086..R114 Upper Norfair → Wave/Speed | +96 | R096 +164, R093 +66, R095 +50; R100 -48, R103 -50 |
+| R115..R122 Lower Norfair + Ridley | +28 | R117 +80, R119 +100; R121 -68, R122 +11 (E154) |
+| R123..R141 LN escape → Kraid entry | -221 | R128 -61, R138 -47, R130 -42, R126 -22 |
+| R142..R157 Kraid + Maridia approach | -234 | R152 -81, R157 -49, R148 -36, R149 -22, R151 -20 |
+| R158..R163 Botwoon + Draygon | +119 | R158 +192 (1,273f), R159..R162 -80, R163 +7 |
+| R164..R194 Maridia return + Tourian | -237 | R172 -46, R186 -35, R192 -32, R181 -31, R170 -27 |
+| R195 Mother Brain | -103 | 14,476f (mb2=4,440f) via R194 p116_d5 |
+| R196..R202 Escape → Boarding | -35 | R202 804f (-17), R199 -11, R196 -7 |
+| **Total (R001..R202)** | **-892** | **`40:26.50` matched / `40:37.17` ledger** |
+
+**Code fixes landed (`533/533` harness + `1,785/1,785` SM offline tests + `compileall` green):**
+- `routes/skills/squeeze.py` & `splice/bank.py`: preserve stored shinesparks in `_same_stance` and `_reuse_miss`; skip mid-room split rows in `_prepare` (R089); align `_prepare` guard cap `+8` with `_follow` (R101).
+- `wrecked_ship/ocean_return.py`, `kraid/collect_hijump.py`, `norfair/prkd_gauntlet.py`, `combat/metal_pirates.py`, `maridia/entry.py`, `combat/botwoon.py`, `combat/kraid.py`, `kraid/varia_return.py`: low-HP R066 hatch/PB fixes, R079 drop fallback fix, R115 ceiling fall probe, R119 mid-energy grab (`E>=50`), R142 `E>=145` ledge fallback & `E>=165` drop tier, R154 `>=137` spark gate, R158 `sr=0..3` zero-pause grid + opt-in `post_kill_pause`.
+
+**Next toward sub-40:22 (`-271f` / `-4.52s` needed; top `bank zeni prkd_v16_pass1_rows` gaps):**
+1. **R158 Botwoon (`1,273f`, `+192f` vs v15 p3 / `+248f` vs WR) — fastest `-100..-200f` win:** Fork `prkd_v16_pass1_rows`, squeeze `R158` (`1,273f` is unsqueezed!) or roll `S>=4` on the `1,171f` `p280_d1`/`p280_d3` lines (`-100f` alone) / recover `E>=93` into Botwoon for `1,063f` 1-cycle (`-210f`), then reuse `R159..R202`.
+2. **R058 Attic (`+144f` / `+246f` vs WR) → R083 (`+84f`) → R093 (`+66f`) → R096 (`+164f`) = `+458f` cascade:** Re-rolling `R052..R053` Phantoon for `E>=157, PB=5, S>=3` (or fixing Attic + Upper Norfair entry ammo) eliminates the biggest remaining deterministic block in the entire run (`R096 +219f`, `R052 +209f`, `R066 +171f`, `R083 +167f` vs WR).
+3. **R117 (`+80f`) + R119 (`+100f`) + R122 (`+285f` vs WR):** Promote the Boss RNG pre-roll step into `splice/bank.py` (prototype scripts from Phantoon in `snes/super_metroid/logs/v16_phantoon_probe/`).
+
 ## PRKD v15 · below 40:22 · 2026-12-21 (Verified **`40:41.37`** record — Pass 3, SUB-40:42!)
 
 **Verified Record:** [PRKD v15 pass 3](STATUS.md) · **40:41.37** matched Ceres control → boarding (`146,482f` matched / `147,122f` ledger **`40:52.03`** — **`-122f` / `-2.03s` vs v15 pass 2**, **`-471f` / `-7.85s` vs v15 pass 1**, **`-600f` / `-10.00s` vs v14 pass 2**, `v8 pass 1 -6,393f`, WR rooms `+1,401f` matched / `+2,041f` ledger). Power-on proof (`169,081f`, `credits_complete: true`, `proven: true`, exact `640f` launch tail) and independent vanilla ROM audit BOTH **PASS** (`recordings/speed_benchmarks/prkd_v15/proof_v15_pass3.log` + `audit_v15_pass3.log`, snapshot `c9d9f63d3412…`, `0L/0W/0D`, `0` detours, `202/202` skill rows, `0f` stored buttons, full `bank check R001..R202` `0` diffs). Bank `prkd_v15_pass3_rows`, stem `speed_benchmarks/prkd_v15/prkd_v15_pass3_clean`. Strictly below `40:22.00` needs `≤145,319f` (**`-1,163f` / `-19.38s`** from v15 pass 3; sub-40:40 needs `-83f`).
@@ -355,9 +427,11 @@ For Clean PRKD, follow the v13 plan at the top. The projects below have separate
 - **Verified power-on Clean tape (rows 0–46, `34,235f` / `569.65s`):** `recordings/speed_benchmarks/super_norfair_rbo_v1/super_norfair_rbo_r046_clean.{npz,json}` — `0` RAM writes, `0` state loads, `0` illegal opposing D-pad, `HEAT: HELL ($09EC=7)` and strict RBO boss order (`Ridley -> Draygon -> Phantoon -> Kraid`, `0` bosses killed) verified bit-exact from power-on. Completes Act 1 Crateria/Blue Brinstar (Morph, 10M, Gunship refill, Bomb Torizo/Bombs, Terminator E-Tank `199 HP`), Act 2 Brinstar (Early Supers `5S`, Charge Beam, GHZ Zebbo `+20E`, hitless Noob Bridge Cacatac bounce Super refill to `5/5 S`, Sloaters Energy Recharge `199/199 HP`, Bat → Below Spazer → Glass Tube → Warehouse Elevator), and opens Act 3 Upper Norfair (Business Center Sova `#1` `+20E` lookahead harvest, Hi-Jump E-Tank `299 HP`, Hi-Jump Boots `0x0100`, Hi-Jump Missile Pack `M=5/15`, returning to Business Center `0xA7DE` at `E=77/299`, `M=5/15`, `S=1/5`).
 - **Next:** From `row046_leave.state` (`0xA7DE`, `E=77/299`, `M=5/15`, `S=1/5`, Hi-Jump Boots), climb Business Center to **Ice Beam** (`0xA815` green door using `S=1` -> `0xA890`, or Sloaters refill / Sova `+20E` harvest as needed), then Upper Norfair (**Speed Booster** with 0-energy shinesparks, **Wave Beam**, **Norfair Reserve**, **Crocomire E-Tank + Power Bombs** or Red Tower Alpha/Beta PB + Spazer) and Acts 4–8 (Ridley → Draygon → Phantoon → Kraid Last → Tourian; remember to **freeze Baby Metroid for free Baby Skip and never kill it**). Details: [ROUTE_SUPER_NORFAIR_RBO.md](routes/ROUTE_SUPER_NORFAIR_RBO.md).
 
-### Map Rando — Real-Time Basic Player Plan (updated 2026-12-20)
+### Map Rando — Real-Time Basic Player Plan (updated 2026-12-22)
 
-**Next work order (2026-12-21): [`tasks/MAPRANDO_SOLVER_PLAN.md`](tasks/MAPRANDO_SOLVER_PLAN.md).** Energy and ammo handling comes before more movement fixes. The farm skill cannot kill enemies, so fix it before adding farm hops.
+**Next work order (2026-12-22): [`tasks/MAPRANDO_SOLVER_PLAN.md`](tasks/MAPRANDO_SOLVER_PLAN.md).**
+- **Landed (2026-12-22):** Added Basic **Seed 6** (`random_seed="1006"`, no Space Jump until Sphere 4), implemented **G4 multi-resource Pareto Dijkstra** (`spoiler_guide.py`) + `_eval_and` ammo monotonicity (`logic.py`) + yield-aware farm pricing + `_can_return_with_inv` (all **6/6 seeds** now clear to Credits in offline simulation), fixed `ExecutionStats.from_files` (`world.py`), shaft stepping-platform reachability (`pathfind.py`), Super-door double-spend (`reactive_nav.py`), door-transition survival / handoff fallback / wall-jump locked doors (`runner.py`), and wall-jump landing/handoff survival (`skills.py`). Carry-back live ROM verifications passed on **Seed 1** (`seed1_verify.npz`: `farm_kill:Energy+2` -> `E:5->57`, unblocked `111 -> 118` steps, 0 `door_transition_timeout`), **Seed 3** (`seed3_t1_verify.npz`: unblocked `112 -> 118` steps), **Seed 4** (`seed4_g2_verify.npz`: both Big Pink ETanks collected `63/199 -> 399/399`, passed tanks `4 -> 1`, `102 -> 105` steps), and **Seed 6** (`seed6_run6.npz`: 28 steps, 4 upgrades without early Space Jump).
+- **Remaining:** Fix `Post Crocomire Shaft n2->n3` `region_reached` before `farm` (Seed 3 PB farm), avoid enemy-occupied split-leg handoffs / widen heavy-damage race budget for `Lower Norfair Fireflea Room` (Seed 6), generate Seeds 7–10, re-run Seeds 1–4 from power-on/early fork toward M1 (5/5 verified clears), and finish M2 live 60 Hz Seed 5 clear (`Kraid` RNG + `MB1` 18/18 glass shots).
 
 **Primary success metric:** *Maximize the percentage of unseen Basic seeds completed autonomously at native game speed (~60 Hz).*
 Supporting metrics: solved seed counts, verified power-on tapes, maneuver coverage, search/controller cost breakdown, unrecoverable failure rate, and room regressions.

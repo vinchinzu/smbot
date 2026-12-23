@@ -363,9 +363,9 @@ def _classify_resolved_tile(
             if caps.hyper_beam:
                 return True, 1.5, _REQ_SHOOT
             if caps.bombs:
-                return True, 3.0, _REQ_BOMB
+                return True, 18.0, _REQ_BOMB
             if caps.power_bombs:
-                return True, 3.5, _REQ_PB
+                return True, 22.0, _REQ_PB
         return False, 0.0, 0
     if clip_val == 0xA:
         return (True, 20.0, 0) if allow_spikes else (False, 0.0, 0)
@@ -419,6 +419,19 @@ def _build_physics_grid(
             extra[m_sand] = 8.0
             if height > 1:
                 extra[:-1, :][m_sand[1:, :]] += 4.0
+        m_ceil_slope = (res_clip == 0x1) & ((res_bts & 0x80) != 0)
+        if np.any(m_ceil_slope):
+            # Ceiling slopes (0x1 with Y-flip bit 7) obstruct standing Samus overhead;
+            # prefer adjacent open air columns rather than slicing upward through half-ceilings.
+            extra[m_ceil_slope] += 6.0
+            # A ceiling slope sitting directly atop a solid/breakable tile leaves < 12px
+            # of clearance (impassable even morphed); exclude it from traversable space.
+            if height > 1:
+                below_blocking = np.isin(res_clip[1:, :], (0x8, 0xA, 0xC, 0xE, 0xF))
+                pinched_ceil = np.zeros((height, width), dtype=bool)
+                pinched_ceil[:-1, :] = m_ceil_slope[:-1, :] & below_blocking
+                if np.any(pinched_ceil):
+                    base_open &= ~pinched_ceil
 
     m_b = res_clip == 0xB
     if res_bts is None:
@@ -516,10 +529,10 @@ def _build_physics_grid(
                     extra[m_bomb] = 1.5
                     req[m_bomb] = _REQ_SHOOT
                 elif caps.bombs:
-                    extra[m_bomb] = 3.0
+                    extra[m_bomb] = 18.0
                     req[m_bomb] = _REQ_BOMB
                 else:
-                    extra[m_bomb] = 3.5
+                    extra[m_bomb] = 22.0
                     req[m_bomb] = _REQ_PB
 
     if caps.screw_attack and res_bts is not None:
@@ -600,16 +613,69 @@ def _build_physics_grid(
     if height > 2:
         under_overhang[2:, :] |= solid_or_ceil[:-2, :]
 
+    # Overhang lips: solid or ceiling-slope tiles with open space directly below.
+    # Vertical climbs flush alongside an overhang lip clip Samus's 16px hitbox on
+    # the corner; penalize airborne tiles hugging the lip when an adjacent open
+    # column exists so climbs keep >=1-tile lateral clearance. Without Space Jump,
+    # exclude 1-tile-thick flat stepping platforms so normal jumps still step onto them.
+    overhang_lip = np.zeros((height, width), dtype=bool)
+    if height > 1:
+        raw_lip = solid_or_ceil[:-1, :] & (~solid_or_ceil[1:, :])
+        if caps.space_jump:
+            overhang_lip[:-1, :] = raw_lip
+        else:
+            is_ceil_slope = (
+                (res_clip == 0x1) & ((res_bts & 0x80) != 0)
+                if res_bts is not None
+                else np.zeros((height, width), dtype=bool)
+            )
+            thick_above = np.zeros((height, width), dtype=bool)
+            thick_above[1:, :] = solid_or_ceil[:-1, :]
+            overhang_lip[:-1, :] = raw_lip & (is_ceil_slope[:-1, :] | thick_above[:-1, :])
+    hug_overhang = np.zeros((height, width), dtype=bool)
+    if width > 2:
+        left_lip = overhang_lip[:, :-2].copy()
+        if height > 1:
+            left_lip[1:, :] |= overhang_lip[:-1, :-2]
+        hug_overhang[:, 1:-1] |= left_lip & final_open[:, 2:]
+        right_lip = overhang_lip[:, 2:].copy()
+        if height > 1:
+            right_lip[1:, :] |= overhang_lip[:-1, 2:]
+        hug_overhang[:, 1:-1] |= right_lip & final_open[:, :-2]
+
+    # Horizontal+vertical normal jump-arc height from any grounded platform tile,
+    # masked by final_open so jump arcs never pass through walls. Strictly capped
+    # at max_jump_tiles - 1 (4 tiles without Hi-Jump, 6 with Hi-Jump) so shafts
+    # hop between reachable stepping platforms without inventing impossible mid-air leaps.
+    max_gap_v = max(3, max_jump_tiles - 1)
+    jump_h = np.full((height, width), 99, dtype=np.int16)
+    jump_h[grounded] = 0
+    reach = grounded.copy()
+    for step in range(1, max_gap_v + 1):
+        up = np.zeros_like(reach)
+        if height > 1:
+            up[:-1, :] = reach[1:, :]
+        up_h = up.copy()
+        if width > 1:
+            up_h[:, 1:] |= up[:, :-1]
+            up_h[:, :-1] |= up[:, 1:]
+        reach = up_h & final_open
+        jump_h = np.where(reach & (jump_h > step), step, jump_h)
+
+    eff_air = np.minimum(air_height, jump_h)
     ah_f = air_height.astype(np.float32)
+    jh_f = jump_h.astype(np.float32)
     ah_clamped = np.minimum(ah_f, 20.0)
 
     if caps.space_jump:
         base_move = np.where(air_height == 0, 1.0, 1.2).astype(np.float32)
     else:
         low_air = (air_height >= 1) & (air_height <= max_jump_tiles)
-        high_air = air_height > max_jump_tiles
+        gap_jump_air = (air_height > max_jump_tiles) & (jump_h <= max_gap_v)
+        high_air = eff_air > max_jump_tiles
         base_move = np.ones((height, width), dtype=np.float32)
         base_move = np.where(low_air, 1.0 + 0.18 * ah_f, base_move)
+        base_move = np.where(gap_jump_air, 1.2 + 0.35 * jh_f, base_move)
         if caps.wall_jump:
             wall_climb = high_air & near_wall
             open_high = high_air & (~near_wall)
@@ -620,6 +686,7 @@ def _build_physics_grid(
             base_move = np.where(high_air, 12.0 + 2.0 * ah_clamped, base_move)
 
     step_cost = base_move + extra
+    step_cost = np.where((air_height > 0) & (~morph_only) & hug_overhang, step_cost + 3.0, step_cost)
     fall_cost = np.ones((height, width), dtype=np.float32) + extra
     if caps.morph:
         morph_cost = 1.0 + extra + 2.0
@@ -724,6 +791,13 @@ def _tile_air_height_single(
     return height
 
 
+def _min_dist_to_points(pt: tuple[int, int], points: Sequence[tuple[int, int]]) -> float:
+    if not points:
+        return float("inf")
+    px, py = int(pt[0]), int(pt[1])
+    return min(math.hypot(px - int(ex), py - int(ey)) for ex, ey in points)
+
+
 def snap_split_point_to_ground(
     clip: Sequence[Sequence[int]] | np.ndarray,
     bts: Sequence[Sequence[int]] | np.ndarray | None,
@@ -732,8 +806,10 @@ def snap_split_point_to_ground(
     *,
     caps: InventoryCaps | None = None,
     allow_spikes: bool = False,
+    avoid_px: Sequence[tuple[int, int]] = (),
+    avoid_radius_px: float = 48.0,
 ) -> int:
-    """Snap a proposed waypoint split index ``idx`` to the nearest grounded interior waypoint."""
+    """Snap a proposed waypoint split index ``idx`` to the nearest safe grounded interior waypoint."""
     n = len(pts)
     if n < 3:
         return max(0, min(int(idx), max(0, n - 1)))
@@ -743,7 +819,10 @@ def snap_split_point_to_ground(
     use_caps = caps if caps is not None else InventoryCaps()
 
     px, py = pts[target_idx]
-    if is_grounded_tile(clip_arr, bts_arr, int(px) // 16, int(py) // 16, caps=use_caps, allow_spikes=allow_spikes):
+    if (
+        is_grounded_tile(clip_arr, bts_arr, int(px) // 16, int(py) // 16, caps=use_caps, allow_spikes=allow_spikes)
+        and _min_dist_to_points(pts[target_idx], avoid_px) >= avoid_radius_px
+    ):
         return target_idx
 
     cum = [0.0]
@@ -764,12 +843,23 @@ def snap_split_point_to_ground(
         )
     ]
     if grounded_candidates:
+        if avoid_px:
+            safe_grounded = [
+                j for j in grounded_candidates if _min_dist_to_points(pts[j], avoid_px) >= avoid_radius_px
+            ]
+            if safe_grounded:
+                return min(safe_grounded, key=lambda j: (abs(cum[j] - target_arc), abs(j - target_idx)))
+            return min(
+                grounded_candidates,
+                key=lambda j: (-_min_dist_to_points(pts[j], avoid_px), abs(cum[j] - target_arc), abs(j - target_idx)),
+            )
         return min(grounded_candidates, key=lambda j: (abs(cum[j] - target_arc), abs(j - target_idx)))
 
-    # Fallback when no interior vertex is strictly grounded: prefer lowest air height.
+    # Fallback when no interior vertex is strictly grounded: prefer lowest air height and enemy clearance.
     return min(
         range(1, n - 1),
         key=lambda j: (
+            0 if (not avoid_px or _min_dist_to_points(pts[j], avoid_px) >= avoid_radius_px) else 1,
             _tile_air_height_single(
                 clip_arr,
                 bts_arr,
@@ -793,8 +883,10 @@ def split_long_guide_legs(
     goal_radius_px: int = 24,
     caps: InventoryCaps | None = None,
     allow_spikes: bool = False,
+    avoid_px: Sequence[tuple[int, int]] = (),
+    avoid_radius_px: float = 48.0,
 ) -> list[GuideLeg]:
-    """Split long guide legs at grounded/ledge waypoints instead of mid-air."""
+    """Split long guide legs at safe grounded/ledge waypoints instead of mid-air or on enemies."""
     clip_arr = np.asarray(clip, dtype=np.uint8)
     bts_arr = None if bts is None else np.asarray(bts, dtype=np.uint8)
     use_caps = caps if caps is not None else InventoryCaps()
@@ -815,16 +907,19 @@ def split_long_guide_legs(
 
         split_idx: int | None = None
         if leg.ascending:
-            # Prefer a grounded waypoint right at the base of a vertical climb after a flat run.
+            # Prefer a safe grounded waypoint right at the base of a vertical climb after a flat run.
             for i in range(1, len(pts) - 1):
                 if cum[i] >= 400.0 and pts[i + 1][1] < pts[i][1] - 32:
-                    if is_grounded_tile(
-                        clip_arr,
-                        bts_arr,
-                        int(pts[i][0]) // 16,
-                        int(pts[i][1]) // 16,
-                        caps=use_caps,
-                        allow_spikes=allow_spikes,
+                    if (
+                        is_grounded_tile(
+                            clip_arr,
+                            bts_arr,
+                            int(pts[i][0]) // 16,
+                            int(pts[i][1]) // 16,
+                            caps=use_caps,
+                            allow_spikes=allow_spikes,
+                        )
+                        and _min_dist_to_points(pts[i], avoid_px) >= avoid_radius_px
                     ):
                         split_idx = i
                         break
@@ -838,6 +933,8 @@ def split_long_guide_legs(
                 mid_idx,
                 caps=use_caps,
                 allow_spikes=allow_spikes,
+                avoid_px=avoid_px,
+                avoid_radius_px=avoid_radius_px,
             )
 
         first_pts = pts[: split_idx + 1]

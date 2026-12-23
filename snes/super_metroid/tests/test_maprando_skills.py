@@ -1895,3 +1895,369 @@ def test_break_grapple_block_overhead_restore_free() -> None:
     assert detail == "ok"
     assert sess.state.selected_item == skills.WEAPON_BEAM
 
+
+def test_aim_shoot_chord_angles_down_for_low_floor_enemies_and_respects_hold_dir() -> None:
+    from retro_harness.controls import SNES_L, SNES_LEFT, SNES_RIGHT, SNES_X
+
+    # Floor enemy 17px below Samus (Puyo/Zoa/Choot): must press L (angle down) + X.
+    act_move = skills._aim_shoot_chord(-28, 17, fire=True, hold_dir=True)
+    assert act_move[SNES_LEFT] == 1 and act_move[SNES_L] == 1 and act_move[SNES_X] == 1
+    # Stationary firing stance (hold_dir=False): aims down and fires without walking into contact.
+    act_hold = skills._aim_shoot_chord(28, 14, fire=True, hold_dir=False)
+    assert act_hold[SNES_RIGHT] == 0 and act_hold[SNES_L] == 1 and act_hold[SNES_X] == 1
+
+
+def test_climb_wall_jump_leg_multi_turn_caps_lookahead_and_adds_enemy_rewards(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[beam.BeamSpec] = []
+
+    def _fake_search(start: bytes, spec: beam.BeamSpec, **kwargs: Any) -> list[beam.BeamHit]:
+        _ = start, kwargs
+        captured.append(spec)
+        return [beam.BeamHit(frames=2, actions=np.zeros((2, 12), dtype=np.int8), energy=19, features={})]
+
+    monkeypatch.setattr(beam, "beam_search", _fake_search)
+    monkeypatch.setattr(skills, "_try_closed_loop_walljump_climb", lambda *a, **kw: (False, 0, "skip"))
+
+    env = _FakeEnv(width=48, height=64)
+    env.set_enemy(2, 0xDFBF, 438, 464, hp=20)
+    guide = [
+        (392, 504), (440, 488), (472, 472), (472, 360),
+        (376, 344), (328, 296), (328, 232), (408, 232),
+    ]
+    sess = _MockSession(_make_state(room_id=0xB6EE, samus_x=369, samus_y=483, health=19), env=env)
+    ok, _f, _det = skills.climb_wall_jump_leg(
+        sess, guide, (408, 232), goal_kind="region", include_shoot=True,
+    )
+    assert ok is True
+    spec = captured[-1]
+    assert spec.lookahead_segs == 2
+    assert spec.tube <= 64.0
+    assert (skills.ADDR_PROJECTILE_COUNT, 1) in spec.watch
+    assert (0x0F78 + 2 * 0x40 + 0x14, 1, 0, 40.0) in spec.reward
+
+
+def test_detect_overhead_shot_blocks_catches_respawning_plm_and_adds_ux(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Bubble Mountain regression: active 0xD064 respawn PLMs with 0x0 clip must still add U+X + reward."""
+    captured: list[beam.BeamSpec] = []
+
+    def _fake_search(start: bytes, spec: beam.BeamSpec, **kwargs: Any) -> list[beam.BeamHit]:
+        _ = start, kwargs
+        captured.append(spec)
+        return [beam.BeamHit(frames=2, actions=np.zeros((2, 12), dtype=np.int8), energy=29, features={})]
+
+    monkeypatch.setattr(beam, "beam_search", _fake_search)
+    closed_loop_called = {"n": 0}
+
+    def _spy_cl(*a: Any, **kw: Any) -> tuple[bool, int, str]:
+        closed_loop_called["n"] += 1
+        return False, 0, "skip"
+
+    monkeypatch.setattr(skills, "_try_closed_loop_walljump_climb", _spy_cl)
+
+    env = _FakeEnv(width=32, height=64)
+    # Tiles (28,48) and (29,44) are temporarily broken (clip=0x0) with live 0xD064 respawn PLMs.
+    env.set_plm(35, 0xD064, 28, 48, 0xE000)
+    env.set_plm(36, 0xD064, 29, 44, 0xE000)
+    guide = [(328, 952), (472, 952), (472, 824), (456, 760), (472, 696), (312, 536)]
+    sess = _MockSession(_make_state(room_id=0xACB3, samus_x=328, samus_y=955, health=29), env=env)
+    ok, _f, _det = skills.climb_wall_jump_leg(sess, guide, (312, 536), goal_kind="region")
+    assert ok is True
+    assert closed_loop_called["n"] == 0
+    spec = captured[-1]
+    assert "U+X" in spec.chords
+    assert (skills.ADDR_PROJECTILE_COUNT, 1) in spec.watch
+    addr_48 = ram.ADDR_LEVEL_DATA + 2 * (48 * 32 + 28)
+    addr_44 = ram.ADDR_LEVEL_DATA + 2 * (44 * 32 + 29)
+    reward_addrs = {r[0] for r in spec.reward}
+    assert addr_48 in reward_addrs and addr_44 in reward_addrs
+
+
+def test_climb_wall_jump_leg_enables_bounded_shoot_chords_for_kill_strat_or_enemies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: list[beam.BeamSpec] = []
+
+    def _fake_search(start: bytes, spec: beam.BeamSpec, **kwargs: Any) -> list[beam.BeamHit]:
+        _ = start, kwargs
+        captured.append(spec)
+        return [beam.BeamHit(frames=2, actions=np.zeros((2, 12), dtype=np.int8), energy=19, features={})]
+
+    monkeypatch.setattr(beam, "beam_search", _fake_search)
+    monkeypatch.setattr(skills, "_try_closed_loop_walljump_climb", lambda *a, **kw: (False, 0, "skip"))
+
+    # Case 1: 'Kill' in strat_names enables bounded shoot + air-shoot chords even at full HP.
+    env = _FakeEnv(width=32, height=48)
+    env.set_enemy(1, 0xDFBF, 420, 380, hp=20)
+    guide = [(400, 500), (440, 360), (408, 232)]
+    sess = _MockSession(_make_state(room_id=0xB6EE, samus_x=400, samus_y=500, health=99), env=env)
+    ok, _, _ = skills.climb_wall_jump_leg(
+        sess, guide, (408, 232), goal_kind="region", strat_names=("Kill Enemies",),
+    )
+    assert ok is True
+    spec = captured[-1]
+    for c in ("L+X", "R+X", "L+A+X", "R+A+X", "U+X"):
+        assert c in spec.chords
+    assert (0x0F78 + 1 * 0x40 + 0x14, 1, 0, 40.0) in spec.reward
+
+    # Case 2: Low HP (<=30) with enemy along climb corridor auto-enables shoot chords without explicit flag.
+    sess_low = _MockSession(_make_state(room_id=0xB6EE, samus_x=400, samus_y=500, health=19), env=env)
+    ok2, _, _ = skills.climb_wall_jump_leg(sess_low, guide, (408, 232), goal_kind="region")
+    assert ok2 is True
+    spec2 = captured[-1]
+    assert "L+A+X" in spec2.chords and "U+X" in spec2.chords
+
+
+def test_board_and_ride_elevator_waits_for_landing_pose_contact_and_hops_curb() -> None:
+    """Elevator must wait out landing pose 0xA5 + $0E16==0, pulse fresh UP edge, and hop over a 1-tile curb."""
+    env = _FakeEnv(width=32, height=48)
+    env.set_enemy(0, skills._ENEMY_ELEVATOR, 128, 706, hp=0)
+    env._write_u16(skills._ADDR_ELEVATOR_PROPERTIES, 0)
+    curb_cleared = False
+    land_ticks = 0
+    ride_ticks = 0
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal curb_cleared, land_ticks, ride_ticks
+        st = s.state
+        if st.pose == POSE_ELEVATOR:
+            ride_ticks += 1
+            if ride_ticks == 3:
+                return replace(st, room_id=0x962A, game_state=ram.GS_ORDINARY, door_transition=0, pose=0)
+            return st
+        if not curb_cleared:
+            if "A" in btns and "RIGHT" in btns:
+                curb_cleared = True
+                return replace(st, samus_x=128, samus_y=683, pose=0xA5, velocity_x=0, vertical_direction=0)
+            # Blocked horizontally by the 1-tile curb at x=104 until Samus hops!
+            return st
+        if st.pose == 0xA5:
+            land_ticks += 1
+            if land_ticks >= 2:
+                env._write_u16(skills._ADDR_ELEVATOR_PROPERTIES, 1)
+                return replace(st, pose=0x01)
+            return st
+        # Elevator requires NEWLY pressed UP only after $0E16 != 0 and standing pose.
+        if "UP" in newly and env.wram[skills._ADDR_ELEVATOR_PROPERTIES] != 0 and st.pose == 0x01:
+            return replace(st, pose=POSE_ELEVATOR)
+        return st
+
+    sess = _MockSession(
+        _make_state(room_id=0x9E9F, samus_x=104, samus_y=699, velocity_x=0, vertical_direction=0),
+        env=env,
+        on_step=_on_step,
+    )
+    ok, frames, detail = skills.board_and_ride_elevator(sess, (128, 690), 0x9E9F, direction="UP", max_align_frames=80)
+    assert ok is True
+    assert detail == "ok"
+    assert curb_cleared is True
+    assert sess.state.room_id == 0x962A
+    assert frames > 6
+
+
+def test_farm_kill_keeps_burrowed_sand_foes_and_crouches_for_low_floor_enemies() -> None:
+    """Burrowed sand foes (clip=0x8 with air above) are kept and low floor foes trigger crouch-shoot."""
+    env = _FakeEnv(width=16, height=16)
+    # Row 10 is solid/sand floor (0x8), rows 8..9 are open air (0x0).
+    for bx in range(16):
+        env.set_tile_clip(bx, 10, 0x8)
+    # Slot 0: elevator (must be ignored).
+    env.set_enemy(0, skills._ENEMY_ELEVATOR, 64, 150, hp=100)
+    # Slot 1: low floor Puyo at (88, 154) — dy=+15 from Samus at (48, 139), dx=+40 -> crouch-shoot!
+    env.set_enemy(1, 0xCFBF, 88, 154, hp=40)
+    crouch_shots = 0
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal crouch_shots
+        _ = newly
+        st = s.state
+        if "RIGHT" in btns and st.pose != 0x01:
+            return replace(st, pose=0x01)
+        if "DOWN" in btns and st.pose == 0x01:
+            return replace(st, pose=0x27)
+        if "UP" in btns and st.pose == 0x27:
+            return replace(st, pose=0x01)
+        if "X" in btns and st.pose == 0x27:
+            crouch_shots += 1
+            if crouch_shots >= 2:
+                env.set_enemy(1, 0xCFBF, 88, 154, hp=0)
+                return replace(st, health=st.health + 20)
+        return st
+
+    sess = _MockSession(
+        _make_state(room_id=0xD27E, samus_x=48, samus_y=139, pose=0x02, health=50, max_health=99),
+        env=env,
+        on_step=_on_step,
+    )
+    ok, frames, detail = skills.farm_kill(sess, resource="Energy", target_gain=1, max_cycles=1, live_mode=True)
+    assert ok is True
+    assert detail == "farm_kill:Energy+20"
+    assert crouch_shots >= 2
+    assert frames > 0
+
+
+def test_clear_landing_site_bomb_wall_space_jump_and_spring_ball_safe(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Space Jump + Spring Ball clears Landing Site bomb wall without calling vanilla ensure_morph."""
+    from super_metroid.maprando import reactive_nav
+
+    env = _FakeEnv(width=48, height=48)
+    env.set_tile_clip(38, 40, 0xD)
+
+    def _fake_nav(sess: _MockSession, tgt: tuple[int, int], **_kw: object) -> SimpleNamespace:
+        if tgt == (1152, 1088):
+            sess.state = replace(sess.state, samus_x=1152, samus_y=1088)
+        else:
+            sess.state = replace(sess.state, samus_x=630, samus_y=631, vertical_direction=1)
+        return SimpleNamespace(reached=True, frames=5)
+
+    monkeypatch.setattr(reactive_nav, "run_reactive_nav", _fake_nav)
+
+    bomb_laid = False
+
+    def _on_step(s: _MockSession, btns: set[str], newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal bomb_laid
+        _ = newly
+        st = s.state
+        # Simulate Spring Ball morph pose (0x7A, movement_type=19) on DOWN.
+        if "DOWN" in btns and not skills._is_morphed_state(st):
+            return replace(st, pose=0x7A, movement_type=19)
+        if "UP" in btns and skills._is_morphed_state(st):
+            return replace(st, pose=0x01, movement_type=0)
+        if "X" in btns and skills._is_morphed_state(st):
+            bomb_laid = True
+            s.env.set_tile_clip(38, 40, 0x0)
+        if "LEFT" in btns and skills._is_morphed_state(st) and bomb_laid:
+            return replace(st, samus_x=max(440, st.samus_x - 20), samus_y=648)
+        return st
+
+    sess = _MockSession(
+        _make_state(
+            room_id=skills._ROOM_LANDING_SITE,
+            samus_x=2261,
+            samus_y=1146,
+            equipped_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.SPACE_JUMP_MASK | ram.SPRING_BALL_MASK,
+        ),
+        env=env,
+        on_step=_on_step,
+    )
+    used = skills.clear_landing_site_bomb_wall(sess, (8, 648))
+    assert used > 0
+    assert bomb_laid is True
+    assert sess.state.samus_x <= 450
+
+
+def test_clear_corridor_blocker_enemy_supers_and_pb_fallback(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Room-agnostic Fune/Namihe blocker detection + destruction with Supers or PB fallback."""
+    from super_metroid.maprando import reactive_nav
+    from super_metroid.rooms.pathfind import GuideLeg, InventoryCaps
+
+    env = _FakeEnv(width=48, height=64)
+    env.set_enemy(4, 0xE6FF, 496, 896, hp=20)
+    leg = GuideLeg(
+        guide=((296, 904), (520, 904), (680, 1304)),
+        ascending=False, needs_morph=False, needs_bomb=False, needs_shoot=False,
+        needs_power_bomb=False, needs_super=False, goal_x=(656, 704), goal_y=(1280, 1328),
+    )
+
+    def _fake_nav(sess: _MockSession, tgt: tuple[int, int], **_kw: object) -> SimpleNamespace:
+        sess.state = replace(sess.state, samus_x=tgt[0], samus_y=tgt[1])
+        return SimpleNamespace(reached=True, frames=4)
+
+    monkeypatch.setattr(reactive_nav, "run_reactive_nav", _fake_nav)
+
+    # Case 1: Supers available -> kills Fune with Super Missiles and cancels back to Beam.
+    super_hits = 0
+
+    def _on_step_super(s: _MockSession, btns: set[str], _newly: set[str]) -> ram.SuperMetroidState:
+        nonlocal super_hits
+        st = s.state
+        if "SELECT" in btns:
+            return replace(st, selected_item=skills.WEAPON_SUPER)
+        if "Y" in btns:
+            return replace(st, selected_item=skills.WEAPON_BEAM)
+        if "X" in btns and st.selected_item == skills.WEAPON_SUPER:
+            super_hits += 1
+            if super_hits >= 2:
+                s.env.set_enemy(4, 0xE6FF, 496, 896, hp=0)
+            return replace(st, super_missiles=max(0, st.super_missiles - 1))
+        return st
+
+    sess1 = _MockSession(
+        _make_state(room_id=0xB6EE, samus_x=298, samus_y=904, super_missiles=3, power_bombs=1),
+        env=env,
+        on_step=_on_step_super,
+    )
+    assert skills._find_corridor_blocker_enemy(sess1, [leg], (680, 1304)) == (496, 896)
+    caps1 = InventoryCaps(morph=True, supers=True, power_bombs=True)
+    ok1, used1, detail1 = skills.clear_corridor_blocker_enemy(sess1, (496, 896), caps=caps1)
+    assert (ok1, detail1) == (True, "cleared_super")
+    assert used1 > 0
+    assert sess1.state.selected_item == skills.WEAPON_BEAM
+
+    # Case 2: No Supers -> falls back to Power Bomb.
+    env2 = _FakeEnv(width=48, height=64)
+    env2.set_enemy(4, 0xE73F, 496, 896, hp=20)
+
+    def _on_step_pb(s: _MockSession, btns: set[str], _newly: set[str]) -> ram.SuperMetroidState:
+        st = s.state
+        if "SELECT" in btns:
+            return replace(st, selected_item=skills.WEAPON_POWER_BOMB)
+        if "Y" in btns:
+            return replace(st, selected_item=skills.WEAPON_BEAM)
+        if "DOWN" in btns:
+            return replace(st, pose=0x1D, movement_type=4)
+        if "UP" in btns:
+            return replace(st, pose=0x01, movement_type=0)
+        if "X" in btns and st.selected_item == skills.WEAPON_POWER_BOMB and skills._is_morphed_state(st):
+            s.env.set_enemy(4, 0xE73F, 496, 896, hp=0)
+            return replace(st, power_bombs=max(0, st.power_bombs - 1))
+        return st
+
+    sess2 = _MockSession(
+        _make_state(room_id=0xB6EE, samus_x=298, samus_y=904, super_missiles=0, power_bombs=1, equipped_items=ram.MORPH_BALL_MASK),
+        env=env2,
+        on_step=_on_step_pb,
+    )
+    caps2 = InventoryCaps(morph=True, supers=False, power_bombs=True)
+    ok2, used2, detail2 = skills.clear_corridor_blocker_enemy(sess2, (496, 896), caps=caps2)
+    assert (ok2, detail2) == (True, "cleared_pb")
+    assert used2 > 0
+    assert sess2.state.power_bombs == 0
+
+
+def test_spark_up_runway_skips_when_main_health_below_shinespark_budget() -> None:
+    """Aqueduct vertical shinespark (y=651->112) must not burn HP or frames at 42-49 main HP."""
+    env = _FakeEnv(width=80, height=48)
+    sess_low = _MockSession(
+        _make_state(
+            room_id=skills._ROOM_AQUEDUCT,
+            samus_x=200,
+            samus_y=651,
+            health=45,
+            max_health=99,
+            reserve_health=100,
+            equipped_items=ram.GRAVITY_MASK | ram.SPEED_BOOSTER_MASK,
+        ),
+        env=env,
+    )
+    used_low = skills.spark_up_runway(
+        sess_low,
+        store_x=(1105, 1145),
+        top_y=112,
+        deadline=None,
+        live_mode=True,
+    )
+    assert used_low == 0
+    assert sess_low.frame == 0
+
+
+
+
+

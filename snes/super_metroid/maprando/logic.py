@@ -321,6 +321,22 @@ class StratModel:
     collects_items: tuple[int, ...]
     sets_flags: tuple[str, ...]
     is_basic: bool
+    farm_cycle_drops: tuple[tuple[str, int], ...] = ()
+    cycle_frames: int = 0
+
+
+@dataclass(frozen=True)
+class FarmSpot:
+    """A logic-verified enemy farming cycle in a room (from sm-json-data ``farmCycleDrops``)."""
+
+    room_id: int
+    from_node: int
+    to_node: int
+    strat_name: str
+    resource: str
+    enemies: tuple[tuple[str, int], ...]
+    expected_yield: float
+    cycle_frames: int = 0
 
 
 @dataclass(frozen=True)
@@ -409,6 +425,36 @@ class _EnemyInfo:
     invul: frozenset[str]
     damage_multipliers: Mapping[str, float]
     attacks: Mapping[str, int]
+    amount_of_drops: int = 1
+    drops: Mapping[str, float] = field(default_factory=dict)
+
+    def expected_drop_yield(self, resource: str) -> float:
+        """Expected units of ``resource`` dropped per kill."""
+        if not self.drops or self.amount_of_drops <= 0:
+            return 0.0
+        total_w = sum(float(v) for v in self.drops.values())
+        if total_w <= 0.0:
+            return 0.0
+        norm = resource.strip().lower()
+        if norm in ("energy", "hp"):
+            small = float(self.drops.get("smallEnergy", 0.0)) / total_w
+            big = float(self.drops.get("bigEnergy", 0.0)) / total_w
+            return self.amount_of_drops * (5.0 * small + 20.0 * big)
+        if norm in ("missile", "missiles"):
+            return self.amount_of_drops * 2.0 * (float(self.drops.get("missile", 0.0)) / total_w)
+        if norm in ("super", "supers", "supermissile"):
+            return self.amount_of_drops * (float(self.drops.get("super", 0.0)) / total_w)
+        if norm in ("powerbomb", "power_bomb", "pb"):
+            return self.amount_of_drops * (float(self.drops.get("powerBomb", 0.0)) / total_w)
+        # "any": expected probability of any useful drop
+        useful_w = (
+            float(self.drops.get("smallEnergy", 0.0))
+            + float(self.drops.get("bigEnergy", 0.0))
+            + float(self.drops.get("missile", 0.0))
+            + float(self.drops.get("super", 0.0))
+            + float(self.drops.get("powerBomb", 0.0))
+        )
+        return self.amount_of_drops * (useful_w / total_w)
 
 
 def _dedup_missing(items: Iterable[str]) -> tuple[str, ...]:
@@ -706,6 +752,8 @@ class RoomLogicIndex:
                     invul=frozenset(entry.get("invul", ())),
                     damage_multipliers={str(m["weapon"]): float(m["value"]) for m in entry.get("damageMultipliers", ())},
                     attacks={str(a["name"]): int(a.get("baseDamage", 0)) for a in entry.get("attacks", ())},
+                    amount_of_drops=max(0, int(entry.get("amountOfDrops", 1))),
+                    drops={str(k): float(v) for k, v in (entry.get("drops") or {}).items()},
                 )
         return enemies
 
@@ -775,6 +823,20 @@ class RoomLogicIndex:
                     )
                     is_basic = self._eval_and(reqs, ctx).ok
 
+                raw_farm_drops = raw_s.get("farmCycleDrops") or ()
+                farm_drops = tuple(
+                    (str(fd["enemy"]), max(1, int(fd.get("count", 1))))
+                    for fd in raw_farm_drops
+                    if isinstance(fd, Mapping) and "enemy" in fd
+                )
+                cycle_frames = 0
+                for req in reqs:
+                    if isinstance(req, Mapping) and "cycleFrames" in req:
+                        try:
+                            cycle_frames = max(cycle_frames, int(req["cycleFrames"]))
+                        except (TypeError, ValueError):
+                            pass
+
                 strat = StratModel(
                     strat_id=int(raw_s.get("id", idx)),
                     name=str(raw_s.get("name", "")),
@@ -787,6 +849,8 @@ class RoomLogicIndex:
                     collects_items=tuple(int(x) for x in (raw_s.get("collectsItems") or ())),
                     sets_flags=tuple(str(x) for x in (raw_s.get("setsFlags") or ())),
                     is_basic=is_basic,
+                    farm_cycle_drops=farm_drops,
+                    cycle_frames=cycle_frames,
                 )
                 strats.append(strat)
                 if is_basic:
@@ -825,9 +889,10 @@ class RoomLogicIndex:
         heat_frames = energy_damage = missiles = supers = power_bombs = 0
         missing: list[str] = []
         ok = True
+        cur_ctx = ctx
 
         for req in reqs:
-            res = self._eval_req(req, ctx)
+            res = self._eval_req(req, cur_ctx)
             if not res.ok:
                 ok = False
                 missing.extend(res.missing)
@@ -837,6 +902,24 @@ class RoomLogicIndex:
                 missiles += res.missiles
                 supers += res.supers
                 power_bombs += res.power_bombs
+                if res.missiles or res.supers or res.power_bombs:
+                    # Debit ammo spent by earlier conjuncts so subsequent enemyKill/or
+                    # clauses pick alternative weapons instead of over-spending one pool.
+                    cur_ctx = _EvalCtx(
+                        cur_ctx.inv.spend(
+                            ammo={
+                                "Missile": res.missiles,
+                                "Super": res.supers,
+                                "PowerBomb": res.power_bombs,
+                            }
+                        ),
+                        cur_ctx.cleared_obstacles,
+                        cur_ctx.unlocked_doors,
+                        cur_ctx.entry_node_id,
+                        cur_ctx.ignore_obstacles,
+                        cur_ctx.visiting,
+                        {},
+                    )
 
         if not ok:
             return _EvalResult(ok=False, missing=_dedup_missing(missing))
@@ -1401,6 +1484,10 @@ class RoomLogicIndex:
             initial_unlocked=initial_unlocked,
             entry_node_id=entry_node_id,
         )
+        # Once Mother Brain is defeated, all Zebetites and Mother Brain are gone and
+        # the Left Blast Door (n1) escape exit is directly reachable from anywhere in 0xDD58.
+        if room.snes_room_id == 0xDD58 and "f_DefeatedMotherBrain" in inv.flags and 1 in room.nodes:
+            fwd.setdefault((1, cleared_obstacles), (0, 0, 0, 0, 0, ("MotherBrainEscape",)))
 
         states_by_node: dict[int, list[tuple[frozenset[str], tuple[int, int, int, int, int, tuple[str, ...]]]]] = {}
         for (nid, obs), val in fwd.items():
@@ -1618,6 +1705,63 @@ class RoomLogicIndex:
     # ------------------------------------------------------------------
     # Live Room Coordinate Matching
     # ------------------------------------------------------------------
+
+    def farm_spots_in_room(
+        self,
+        room_id: int,
+        entry_node_id: int,
+        inv: InventorySnapshot,
+        *,
+        resource: str = "Energy",
+        door_locks: Mapping[int, str] | None = None,
+    ) -> tuple[FarmSpot, ...]:
+        """Return Basic-tier ``farmCycleDrops`` spots at ``entry_node_id`` yielding ``resource``."""
+        room = self._get_room(room_id)
+        if room is None:
+            return ()
+        unlocked_doors = frozenset(
+            nid
+            for nid, nd in room.nodes.items()
+            if nd.node_type in _DOOR_NODE_TYPES
+            and (door_locks is None or str(door_locks.get(nid, "blue")).lower() == "blue")
+        )
+        ctx = _EvalCtx(
+            inv=inv,
+            cleared_obstacles=frozenset(),
+            unlocked_doors=unlocked_doors | {int(entry_node_id)},
+            entry_node_id=int(entry_node_id),
+            ignore_obstacles=True,
+        )
+        spots: list[FarmSpot] = []
+        for strat in room.basic_strats:
+            if not strat.farm_cycle_drops:
+                continue
+            if strat.from_node != entry_node_id:
+                continue
+            ev = self._eval_and(strat.requires, ctx)
+            if not ev.ok:
+                continue
+            expected = 0.0
+            for enemy_name, count in strat.farm_cycle_drops:
+                einfo = self._enemies.get(enemy_name)
+                if einfo is not None:
+                    expected += count * einfo.expected_drop_yield(resource)
+            if expected <= 0.0:
+                continue
+            spots.append(
+                FarmSpot(
+                    room_id=room.snes_room_id,
+                    from_node=strat.from_node,
+                    to_node=strat.to_node,
+                    strat_name=strat.name,
+                    resource=resource,
+                    enemies=strat.farm_cycle_drops,
+                    expected_yield=round(expected, 4),
+                    cycle_frames=strat.cycle_frames,
+                )
+            )
+        spots.sort(key=lambda sp: (-sp.expected_yield, sp.cycle_frames, sp.strat_name))
+        return tuple(spots)
 
     @staticmethod
     def _infer_door_orientation(

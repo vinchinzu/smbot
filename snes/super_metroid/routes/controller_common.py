@@ -32,10 +32,13 @@ from super_metroid.routes.runtime import ControllerSession, hold
 # Private aliases kept for segment modules that historically imported them.
 _hold = hold
 
-# Morph-ball poses observed on Super routes (and facing/air/fall variants).
+# Morph-ball poses observed on Super routes (and facing/air/fall/Spring Ball variants).
 # 29=0x1D, 30=0x1E falling; 31=0x1F, 32=0x20; 49=0x31, 50=0x32;
-# 65=0x41, 66=0x42 ground/move. Expand from live logs only.
-MORPH_POSES = frozenset({29, 30, 31, 32, 49, 50, 65, 66})
+# 65=0x41, 66=0x42 ground/move; 121..128=0x79..0x80 Spring Ball ground/move/fall/jump.
+MORPH_POSES = frozenset({
+    29, 30, 31, 32, 49, 50, 65, 66,
+    121, 122, 123, 124, 125, 126, 127, 128,
+})
 
 # Wall-latch pose (ready to wall-jump). Shared across Bubble, Alcatraz, Spazer.
 POSE_WALL_LATCH = 132

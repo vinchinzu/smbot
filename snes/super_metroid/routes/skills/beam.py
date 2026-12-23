@@ -1126,14 +1126,22 @@ def live_drops(ram: Any, *, include_enemy_drops: bool = False) -> list[tuple[int
     return out
 
 
-def _sweep_features(ram: Any) -> dict[str, Any]:
+def _sweep_features(ram: Any, *, include_enemy_drops: bool = False) -> dict[str, Any]:
     return {
         "x": _u16(ram, 0x0AF6), "y": _u16(ram, 0x0AFA), "pose": _u16(ram, 0x0A1C),
         "vdir": _u16(ram, 0x0B36) & 0xFF, "gs": _u16(ram, 0x0998),
         "have": tuple(_u16(ram, a) for a in (0x09C2, 0x09C6, 0x09CA, 0x09CE)),
         "max": tuple(_u16(ram, a) for a in (0x09C4, 0x09C8, 0x09CC, 0x09D0)),
-        "drops": live_drops(ram),
+        "drops": live_drops(ram, include_enemy_drops=include_enemy_drops),
     }
+
+
+def has_pending_enemy_drop(ram: Any) -> bool:
+    """Return True if a regular enemy drop projectile ($F345/$F337) is active or still spawning."""
+    for slot in range(18):
+        if _u16(ram, 0x1997 + 2 * slot) in (0xF337, 0xF345):
+            return True
+    return False
 
 
 _SWEEP_ROWS = tuple(chord(c) for c in _SWEEP_CHORDS)
@@ -1143,7 +1151,8 @@ _SWEEP_MASKS_ARR = tuple(np.array([m], dtype=np.uint16) for m in _SWEEP_MASKS)
 
 def _sweep_expand(job: tuple) -> tuple[int, bytes | None, list[tuple[int, int, dict[str, Any]]]]:
     """Like :func:`_expand`, reporting energy lost inside each chunk as well."""
-    key, src, last, chunk, where, dst = job
+    include_enemy_drops = bool(job[6]) if len(job) > 6 else False
+    key, src, last, chunk, where, dst = job[:6]
     env = worker_env()
     em = env.em
     slots = None if where is None else StateSlots.attach(where)
@@ -1179,16 +1188,17 @@ def _sweep_expand(job: tuple) -> tuple[int, bytes | None, list[tuple[int, int, d
                 _step_only(env, act, mask)
                 now = _u16(_wram(env), 0x09C2)
                 hurt, energy = hurt + max(0, energy - now), now
-        children.append((idx, hurt, _sweep_features(_wram(env))))
+        children.append((idx, hurt, _sweep_features(_wram(env), include_enemy_drops=include_enemy_drops)))
     return key, blob, children
 
 
 def sweep_drops(
     session: ControllerSession, *, label: str, exit_x: int, width: int = 96, chunk: int = 6,
     spawn_wait: int = 260, max_frames: int = 700, jobs: int = 0, rom_path: str | None = None,
+    include_enemy_drops: bool = False,
     deadline: float | None = None,
 ) -> int:
-    """Collect every useful pickup in the room (boss death drops); frames played."""
+    """Collect every useful pickup in the room (boss or enemy death drops); frames played."""
     from super_metroid.dev.common import rollout_jobs, state_backend
 
     env = getattr(session, "env", None)
@@ -1199,16 +1209,19 @@ def sweep_drops(
     use_rom = rom_path if rom_path is not None else _env_rom_path(env)
     start = env.em.get_state()
     env.data.update_ram()
-    first_feature = _sweep_features(_wram(env))
+    first_feature = _sweep_features(_wram(env), include_enemy_drops=include_enemy_drops)
     idle = chord("-")
     spawn, scout = 0, []
-    for frame in range(1, spawn_wait + 1):
-        _step(env, idle)
-        scout = live_drops(_wram(env))
-        if scout:
-            spawn = frame
-            break
-    _restore_bytes(env.em, start)
+    if first_feature["drops"]:
+        spawn, scout = 1, list(first_feature["drops"])
+    else:
+        for frame in range(1, spawn_wait + 1):
+            _step(env, idle)
+            scout = live_drops(_wram(env), include_enemy_drops=include_enemy_drops)
+            if scout:
+                spawn = frame
+                break
+        _restore_bytes(env.em, start)
     if not spawn:
         return 0
     if deadline is not None and time.monotonic() >= deadline:
@@ -1242,7 +1255,7 @@ def sweep_drops(
                 break
             bank = depth % 2
             where = None if slots is None else slots.path
-            batch = [(i, n[0], n[1], chunk, where, None if slots is None else slots.slot(bank, i))
+            batch = [(i, n[0], n[1], chunk, where, None if slots is None else slots.slot(bank, i), include_enemy_drops)
                      for i, n in enumerate(frontier)]
             chunk_sz = max(1, len(batch) // max(1, n_jobs * 2))
             results = pool.map(_sweep_expand, batch, chunksize=chunk_sz)
