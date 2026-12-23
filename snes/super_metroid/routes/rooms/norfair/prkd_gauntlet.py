@@ -276,11 +276,31 @@ def _worst_right(session, label):
     # right-wall Ninja Pirate at (207,1155) (-50 HP). Falling left is clean (990f, E115->115 from the
     # p3b entry); falling straight or not falling both take the hit.
     fall = "LEFT" if session.state.samus_x >= 150 else "RIGHT"
+    if env is not None:
+        # Rollout-pick a clean fall direction (LEFT, RIGHT, neutral) to avoid a -50 HP Pirate hit.
+        from super_metroid.routes.skills.race import RolloutSession, rollout_env
+
+        e_before = int(session.state.health)
+        best_fall: tuple[int, int, str] | None = None
+        for cand_fall in (fall, "RIGHT" if fall == "LEFT" else "LEFT", ""):
+            with rollout_env(RolloutSession(env)) as (trial, _):
+                t_sess = RolloutSession(trial)
+                for _ in range(44):
+                    tst = t_sess.state
+                    if tst.samus_y >= 1305 and tst.vertical_direction == 0:
+                        break
+                    hold(t_sess, 1, *((cand_fall,) if cand_fall else ()), reason="fall_probe")
+                dmg = max(0, e_before - int(t_sess.state.health))
+                score = (dmg, abs(int(t_sess.state.samus_x) - 180), cand_fall)
+                if best_fall is None or score < best_fall:
+                    best_fall = score
+        if best_fall is not None:
+            fall = best_fall[2]
     for _ in range(44):
         st = session.state
         if st.samus_y >= 1305 and st.vertical_direction == 0:
             break
-        hold(session, 1, fall, reason=f"{label}_fall_{fall.lower()}")
+        hold(session, 1, *((fall,) if fall else ()), reason=f"{label}_fall_{fall.lower() or 'none'}")
     stand_fully(session, label=f"{label}_unmorph")
 
     # 3. Climb through opening ceiling -> middle weave -> wide r39 left gap -> top east door
@@ -307,7 +327,10 @@ def _worst_right(session, label):
     )
     snap_open = env.em.get_state()
     try:
-        play_beam(session, open_spec, label=f"{label}_open_right")
+        try:
+            play_beam(session, replace(open_spec, no_damage=True, max_damage=0), label=f"{label}_open_right_clean")
+        except TimeoutError:
+            play_beam(session, open_spec, label=f"{label}_open_right")
     except TimeoutError:
         env.em.set_state(snap_open)
         env.data.update_ram()

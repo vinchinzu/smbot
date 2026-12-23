@@ -985,8 +985,9 @@ def play_prkd_kraid_quick_kill(
             rem_acts = volley_acts[shot4_idx:]
             want_e96 = e_pre < 96
             want_e150 = e_pre < 150
+            want_e165 = e_pre < 165
             best_tail: list[Any] = rem_acts
-            best_key = (-1, -1, -1, -1, -1, -1, -1, -1, 0)
+            best_key = (-1, -1, -1, -1, -1, -1, -1, -1, -1, 0)
             best_info = (0, 0, 0, 0, 0)
 
             def _eval_kraid_drops(extra_f: int) -> tuple[tuple[int, ...], tuple[int, int, int, int, int]]:
@@ -1022,13 +1023,15 @@ def play_prkd_kraid_quick_kill(
                 pb_cap = min(4, pb_aft + npb)
                 has_e = 1 if (not want_e96 or e_reach >= 96) else 0
                 has_e150 = 1 if (not want_e150 or e_reach >= 150) else 0
+                has_e165 = 1 if (not want_e165 or e_reach >= 165) else 0
                 has_s3 = 1 if s_cap >= 3 else 0
                 has_s4 = 1 if s_cap >= 4 else 0
                 has_m3 = 1 if m_cap >= 3 else 0
                 has_pb4 = 1 if pb_cap >= 4 else 0
-                # Prefer earliest kill frame meeting downstream gates: E>=96 (and E>=150 so R154 spark
-                # leaves E>=90 for zero-pause Botwoon), S>=4 (R146->R158), M>=3 (R146), PB>=4.
-                key = (has_e, has_s3, has_s4, has_m3, has_pb4, has_e150, -extra_f, min(4, n_be), min(5, s_cap), min(175, e_reach))
+                # Prefer earliest kill frame meeting downstream gates: E>=96, E>=150, and E>=165
+                # (so R145-R148 hits + R154 spark still leave E>=93 for unbiased Botwoon Super drops),
+                # S>=4 (R146->R158), M>=3 (R146), PB>=4.
+                key = (has_e, has_s3, has_s4, has_m3, has_pb4, has_e150, has_e165, -extra_f, min(5, n_be), min(5, s_cap), min(185, e_reach))
                 return key, (extra_f, e_reach, s_cap, pb_cap, n_be)
 
             for dly in range(0, 26):
@@ -1046,10 +1049,10 @@ def play_prkd_kraid_quick_kill(
                     best_key = key
                     best_tail = [buttons()] * dly + rem_acts
                     best_info = info
-                if key[0] and key[2] and key[3] and key[4] and key[5]:
+                if key[0] and key[2] and key[3] and key[4] and key[5] and key[6]:
                     break
-            # Fallback: if neutral-delay reuse missed E>=150 + S>=4 + M>=3 + PB>=4, search shot-4 jumps.
-            if not (best_key[0] and best_key[2] and best_key[3] and best_key[4] and best_key[5]):
+            # Fallback: if neutral-delay reuse missed E>=165 + S>=4 + M>=3 + PB>=4, search shot-4 jumps.
+            if not (best_key[0] and best_key[2] and best_key[3] and best_key[4] and best_key[5] and best_key[6]):
                 want_w4 = plan_weapons[-1]
                 seen_kf: set[int] = set()
                 for w in range(0, 26):
@@ -1086,11 +1089,11 @@ def play_prkd_kraid_quick_kill(
                                 best_key = key
                                 best_tail = tail
                                 best_info = info
-                            if key[0] and key[2] and key[3] and key[4] and key[5]:
+                            if key[0] and key[2] and key[3] and key[4] and key[5] and key[6]:
                                 break
-                        if best_key[0] and best_key[2] and best_key[3] and best_key[4] and best_key[5]:
+                        if best_key[0] and best_key[2] and best_key[3] and best_key[4] and best_key[5] and best_key[6]:
                             break
-                    if best_key[0] and best_key[2] and best_key[3] and best_key[4] and best_key[5]:
+                    if best_key[0] and best_key[2] and best_key[3] and best_key[4] and best_key[5] and best_key[6]:
                         break
             volley_acts = volley_acts[:shot4_idx] + best_tail
             if not label.endswith("_look"):

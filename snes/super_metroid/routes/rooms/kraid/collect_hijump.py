@@ -325,7 +325,7 @@ def play_business_to_hj_shaft_fast(session: ControllerSession) -> SuperMetroidSt
                     tube=92.0,
                     speed_weight=14.0,
                     energy_weight=12.0,
-                    max_frames=220 if mf_ok else 250,
+                    max_frames=270 if mf_ok else 300,
                     extra_frames=4,
                     moonfall=True,
                     smooth=False,
@@ -333,15 +333,13 @@ def play_business_to_hj_shaft_fast(session: ControllerSession) -> SuperMetroidSt
                 label=f"{label}_drop",
             )
         except TimeoutError:
-            if snap_elev is not None and env is not None:
-                env.em.set_state(snap_elev)
-                env.data.update_ram()
             play_beam(
                 session,
                 BeamSpec(
                     room=ROOM_BUSINESS,
                     guide=(
-                        (128, 680), (168, 745), (132, 800), (165, 865), (140, 920),
+                        (session.state.samus_x, session.state.samus_y),
+                        (168, 745), (132, 800), (165, 865), (140, 920),
                         (178, 975), (180, 1180), (180, 1360), (168, 1419),
                     ),
                     chords=("-", "L", "R", "L+B", "R+B", "L+A", "R+A", "L+B+A", "R+B+A", "D", "L+D", "R+D"),
@@ -355,7 +353,7 @@ def play_business_to_hj_shaft_fast(session: ControllerSession) -> SuperMetroidSt
                     tube=88.0,
                     speed_weight=12.0,
                     energy_weight=12.0,
-                    max_frames=240,
+                    max_frames=300,
                     extra_frames=6,
                     moonfall=True,
                     smooth=False,

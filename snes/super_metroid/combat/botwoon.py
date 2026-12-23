@@ -870,6 +870,7 @@ class BotwoonFastConfig:
     pause_wave_only: bool = False
     pause_wait: int = 0
     fast_wall_exit: bool = False
+    post_kill_pause: tuple[int, int] | None = None
 
 
 def _pause_wave_only(session: ControllerSession, *, extra_wait: int = 0) -> int:
@@ -1058,6 +1059,7 @@ def play_botwoon_verified_fight(
     prefired_intro = False
     delay_left = cfg.final_delay
     shots_fired = 0
+    did_pk_pause = False
     plan: list[tuple[tuple[str, ...], str]] = []
 
     for f in range(cfg.max_fight_frames):
@@ -1151,6 +1153,25 @@ def play_botwoon_verified_fight(
         if snap.boss_hp == 0:
             assert kill_frame is not None
             dt = f - kill_frame
+            if cfg.post_kill_pause is not None and not did_pk_pause and dt >= cfg.post_kill_pause[0] and not snap.pickups:
+                did_pk_pause = True
+                ew = cfg.post_kill_pause[1]
+                hold(session, 1, "START", reason="botwoon_pk_pause")
+                for _ in range(100):
+                    if read_wram_u16(session.env, 0x0998) == 15:
+                        break
+                    hold(session, 1, reason="botwoon_pk_pause_open")
+                for _ in range(max(0, ew)):
+                    hold(session, 1, reason="botwoon_pk_pause_rng")
+                for _ in range(200):
+                    if read_wram_u16(session.env, 0x0998) != 15:
+                        break
+                    hold(session, 1, "START", reason="botwoon_pk_pause_close")
+                for _ in range(200):
+                    if read_wram_u16(session.env, 0x0998) == 8:
+                        break
+                    hold(session, 1, reason="botwoon_pk_pause_resume")
+                continue
             if sel != WEAPON_BEAM:
                 a_prev = down_prev = up_prev = sel_prev = x_prev = False
                 hold(session, 1, "Y", reason="botwoon_pk_beam")
@@ -1880,7 +1901,7 @@ def _botwoon_search_results(
             zp_timings = _find_wave_sba_zero_pause_timings(env, limit=4)
             zp_jobs: list[BotwoonFastConfig] = []
             for sx_s, sf in zp_timings[:3]:
-                for sr in (2, 3):
+                for sr in (0, 1, 2, 3):
                     for fd in (0, 1, 2, 3, 4, 5, 6):
                         zp_jobs.append(BotwoonFastConfig(
                             open_x=sx_s, wall_x=sx_s, retreat_bx=255, shift_after_shots=20, skip_peek_kill=False,
@@ -1893,7 +1914,7 @@ def _botwoon_search_results(
                         ))
             for sx_s, sf in zp_timings:
                 for wx_s in (200, 218):
-                    for sr in (2, 3):
+                    for sr in (0, 1, 2, 3):
                         for fd in (0, 2, 4):
                             for haw in (False, True):
                                 zp_jobs.append(BotwoonFastConfig(

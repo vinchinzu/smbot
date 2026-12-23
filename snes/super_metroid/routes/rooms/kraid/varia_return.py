@@ -717,9 +717,11 @@ def play_prkd_kraid_to_varia(session: ControllerSession) -> SuperMetroidState:
         from super_metroid.routes.skills.race import RecordingRolloutSession
 
         # A healthy entry (E>=56) waits in the spike pit for the eye hit; that position can leave
-        # no volley, while the ledge rise (what low-health entries do) still has one.
+        # no volley, or exit below E=145 (starving R154 Mt. Everest's -200f shinespark), while the
+        # ledge rise (pit_eye=False) avoids spike damage and keeps E>=145.
         env = session.env
         snap_qk = env.em.get_state()
+        best_qk: tuple[SuperMetroidState, list] | None = None
         for pit_eye in (True, False):
             cap = RecordingRolloutSession(env)
             try:
@@ -731,7 +733,14 @@ def play_prkd_kraid_to_varia(session: ControllerSession) -> SuperMetroidState:
             env.em.set_state(snap_qk)
             env.data.update_ram()
             if qk_ok and qk_end is not None:
-                qk_acts = list(cap.actions)
+                cand = (qk_end, list(cap.actions))
+                if best_qk is None or (qk_end.health >= 145 and best_qk[0].health < 145):
+                    best_qk = cand
+                if best_qk[0].health >= 145:
+                    break
+        if best_qk is not None:
+            qk_end, qk_acts = best_qk
+            if True:
                 # Ensure grounded run-out into Varia Suit Room (unlocks R143 fast grounded pickup)
                 # while preserving Kraid fight economy (E/M/S/PB) and frame count.
                 if qk_end.vertical_direction != 0 or (qk_end.velocity_x + qk_end.momentum_x) < 1:

@@ -136,9 +136,9 @@ def _door_key(env: Any) -> tuple[int, ...]:
 
 
 def _same_stance(got: Exit, base: Exit) -> bool:
-    """Without a guard tape: same height and pose, no slower, same speed-boost count."""
+    """Without a guard tape: same height and pose, no slower, same speed-boost count and spark."""
     a, b = got.kinematics, base.kinematics
-    return a[2] == b[2] and a[4] == b[4] and a[6] >= b[6] and a[11] == b[11]
+    return a[2] == b[2] and a[4] == b[4] and a[6] >= b[6] and a[11] == b[11] and (not b[12] or a[12] >= b[12])
 
 
 def _follow(env: Any, guard: tuple[np.ndarray, int, Exit] | None) -> int | None:
@@ -283,9 +283,12 @@ def _prepare(job: tuple) -> tuple[Exit | None, tuple[np.ndarray, int, Exit] | No
     start, masks, dest, follow, follow_dest = job
     env = worker_env()
     base = _probe(env, start, masks, dest)
-    if base is None or follow is None:
+    # A mid-room split continues past door settle in ``dest``; do not truncate it at the door.
+    if base is None or base.frames < len(masks) - 2:
+        return None, None
+    if follow is None:
         return base, None
-    cap = len(follow) + 60
+    cap = len(follow) + 8
     done = _run(env, follow, 0, follow_dest, cap, cap)
     return base, None if done is None else (follow, follow_dest, _exit(env, *done))
 

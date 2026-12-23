@@ -575,7 +575,7 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
             pass
     pb_before_desc = session.state.power_bombs
     laid_in_desc = False
-    if pb_before_desc >= 1 and session.state.selected_item == _ITEM_POWER_BOMB:
+    if pb_before_desc >= 1 and session.state.selected_item == _ITEM_POWER_BOMB and session.state.health >= 50:
         try:
             here = (session.state.samus_x, session.state.samus_y)
             fused_pb = BeamSpec(
@@ -697,8 +697,20 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
                 label=f"{label}_fast_energy",
             )
         except TimeoutError:
-            upper_e = replace(KIHUNTER_UPPER_DROP, guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
-                              goal_words=((0x09C2, 20, target_bucket),))
+            upper_goals: tuple[tuple[int, int, int], ...] = ((0x09C2, 20, target_bucket),)
+            upper_watch: tuple[tuple[int, int], ...] = ()
+            upper_reward: tuple[tuple[int, int, int, float], ...] = ()
+            if not hatch_unlocked:
+                upper_goals = upper_goals + ((_SHAFT_CAP, 0x1000, 0),)
+                upper_watch = ((_POWER_BOMB_RADIUS, 0x800), (_SHAFT_CAP, 0x1000), (_POWER_BOMB_FUSE, 8))
+                upper_reward = ((_SHAFT_CAP, 0x1000, 0, 200.0),)
+            upper_e = replace(
+                KIHUNTER_UPPER_DROP,
+                guide=(here, *KIHUNTER_UPPER_DROP.guide[1:]),
+                goal_words=upper_goals,
+                watch=upper_watch,
+                reward=upper_reward,
+            )
             play_beam(session, upper_e, label=f"{label}_upper_energy")
         if session.state.health < 50:
             here = (session.state.samus_x, session.state.samus_y)
@@ -773,8 +785,13 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
         print(f"[{label}] Post-PB race done: E={session.state.health} PB={session.state.power_bombs}", flush=True)
         return session.state
     print(f"[{label}] After drops: E={session.state.health} PB={session.state.power_bombs}", flush=True)
-    here = (session.state.samus_x, session.state.samus_y)
-    if hatch_unlocked:
+    hatch_now_unlocked = hatch_unlocked or bool(
+        env is not None and (env.data.memory.blocks[0x7E0000][0xD8B1] & 0x40)
+    )
+    if hatch_now_unlocked:
+        if int(session.state.selected_item) != 0:
+            hold(session, 1, "Y", reason=f"{label}_cancel_pb_after")
+        here = (session.state.samus_x, session.state.samus_y)
         try:
             spec_blue = replace(
                 _KIHUNTER_BLUE_HATCH_DESCENT,
@@ -783,6 +800,7 @@ def play_prkd_kihunter_to_elevator(session: ControllerSession) -> SuperMetroidSt
             return play_door_leg(session, (spec_blue,), ROOM_ELEVATOR, label=f"{label}_blue_hatch_after", keep=4, settle_frames=_DOOR_SETTLE)
         except TimeoutError:
             pass
+    here = (session.state.samus_x, session.state.samus_y)
     try:
         play_beam(session, replace(_KIHUNTER_HATCH_FAST, guide=(here, (358, 635), (364, 700), (364, 750))),
                   label=f"{label}_hatch_fast")

@@ -528,52 +528,71 @@ def _live_drops(env: object) -> list[tuple[int, int, int]]:
     return out
 
 
-def _grab_mid_energy_actions(env: object, target_e: int = 99) -> list:
+def _grab_mid_energy_actions(env: object, target_e: int = 62) -> list:
     """When E < 50 after Pirate 1 dies, hop through its Big Energy drops so Pirate 2 can drop Supers.
 
-    Simulates on ``env`` and restores ``env``; returns [] if contact occurs or E < 79.
+    Simulates on ``env`` and restores ``env``; returns [] if contact occurs or E < 50.
     """
     if len(_pirates(env)) != 1 or _w(env, _ADDR_ENERGY) >= 50:
         return []
     if _w(env, _ADDR_SUPERS) >= _w(env, _ADDR_MAX_SUPERS):
         return []
-    e_drops = [(x, y) for k, x, y in _live_drops(env) if k in (2, 4, 0)]
-    if not e_drops:
-        return []
-    tx = sum(x for x, _ in e_drops) // len(e_drops)
-    ty = sum(y for _, y in e_drops) // len(e_drops)
     snap = env.em.get_state()  # type: ignore[attr-defined]
     try:
         tally = _Tally(env)
         out: list = []
-        for _ in range(70):
-            e = _w(env, _ADDR_ENERGY)
-            if e >= target_e:
+        # Wait briefly if Pirate 1's drops haven't spawned yet.
+        e_drops = [(x, y) for k, x, y in _live_drops(env) if k in (2, 4, 0)]
+        for _ in range(30):
+            if e_drops:
                 break
-            sx, sy, vd = _w(env, _ADDR_SAMUS_X), _w(env, 0x0AFA), _w(env, _ADDR_Y_DIR)
-            side = "RIGHT" if tx >= sx else "LEFT"
-            if vd != 0:
-                a = _act(side, "B", "A") if (vd == 1 and sy > ty) else _act(side, "B")
-            elif abs(sx - tx) <= 58 and ty < sy - 16:
-                a = _act(side, "B", "A")
-            else:
-                a = _act(side, "B")
+            a = _act()
             tally(a)
             out.append(a)
             if tally.damage > 0:
                 return []
-        if not _grounded(env):
-            px = _pirates(env)[0]["x"] if _pirates(env) else 256
-            for _ in range(45):
-                if _grounded(env) or tally.damage > 0:
-                    break
-                sx = _w(env, _ADDR_SAMUS_X)
-                a = _act("LEFT" if px >= sx else "RIGHT", "B")
-                tally(a)
-                out.append(a)
-        if not (_grounded(env) and _w(env, _ADDR_ENERGY) >= 79 and tally.damage == 0):
+            e_drops = [(x, y) for k, x, y in _live_drops(env) if k in (2, 4, 0)]
+        if not e_drops:
             return []
-        return out if _last_kill(env, top=4) is not None else []
+        tx = sum(x for x, _ in e_drops) // len(e_drops)
+        ty = sum(y for _, y in e_drops) // len(e_drops)
+        base_snap = env.em.get_state()  # type: ignore[attr-defined]
+        base_out = list(out)
+        for jdist in (35, 58, 75):
+            env.em.set_state(base_snap)  # type: ignore[attr-defined]
+            tally_j = _Tally(env)
+            out_j = list(base_out)
+            for _ in range(70):
+                e = _w(env, _ADDR_ENERGY)
+                if e >= target_e:
+                    break
+                sx, sy, vd = _w(env, _ADDR_SAMUS_X), _w(env, 0x0AFA), _w(env, _ADDR_Y_DIR)
+                side = "RIGHT" if tx >= sx else "LEFT"
+                if vd != 0:
+                    a = _act(side, "B", "A") if (vd == 1 and sy > ty) else _act(side, "B")
+                elif abs(sx - tx) <= jdist and ty < sy - 16:
+                    a = _act(side, "B", "A")
+                else:
+                    a = _act(side, "B")
+                tally_j(a)
+                out_j.append(a)
+                if tally_j.damage > 0:
+                    break
+            if tally_j.damage > 0:
+                continue
+            if not _grounded(env):
+                px = _pirates(env)[0]["x"] if _pirates(env) else 256
+                for _ in range(45):
+                    if _grounded(env) or tally_j.damage > 0:
+                        break
+                    sx = _w(env, _ADDR_SAMUS_X)
+                    a = _act("LEFT" if px >= sx else "RIGHT", "B")
+                    tally_j(a)
+                    out_j.append(a)
+            if _grounded(env) and _w(env, _ADDR_ENERGY) >= 50 and tally_j.damage == 0:
+                if _last_kill(env, top=2) is not None:
+                    return out_j
+        return []
     finally:
         env.em.set_state(snap)  # type: ignore[attr-defined]
 

@@ -283,7 +283,7 @@ def play_prkd_everest_from_fish_tank(session: ControllerSession) -> SuperMetroid
     require_room(session, ROOM_EVEREST, label)
     if session.state.selected_item:
         hold(session, 1, "Y", reason=f"{label}_beam")
-    if session.state.samus_x < 700 and session.state.health >= 86:
+    if session.state.samus_x < 700 and session.state.health >= 137:
         return _play_prkd_everest_west_spark(session, label)
     if session.state.samus_x < 700:
         # Low-HP west entry (E < 86 cannot finish the 57-HP full diagonal spark):

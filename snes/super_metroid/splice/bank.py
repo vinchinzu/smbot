@@ -392,6 +392,10 @@ def _reuse_miss(end: Any, want: Any, *, start: Any = None, old: Any = None) -> s
         deficit = 0 if start is None else max(0, getattr(old, field) - getattr(start, field))
         if getattr(end, field) < getattr(want, field) - deficit:
             return field
+    want_spark = getattr(want, "shinespark_timer", 0)
+    end_spark = getattr(end, "shinespark_timer", 0)
+    if isinstance(want_spark, int) and want_spark > 0 and isinstance(end_spark, int) and end_spark == 0:
+        return "shinespark_timer"
     return None
 
 
