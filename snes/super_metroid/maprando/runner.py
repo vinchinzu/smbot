@@ -27,7 +27,7 @@ from retro_harness.env import read_state_bytes
 from super_metroid import plm, ram
 from super_metroid.combat.enemies.scan import list_enemies
 from super_metroid.dev import common
-from super_metroid.maprando import combat_adapter, reactive_nav, skills
+from super_metroid.maprando import combat_adapter, macro_search, reactive_nav, skills
 from super_metroid.maprando.live import (
     LiveGuardEnv,
     LiveRestoreViolation,
@@ -42,7 +42,12 @@ from super_metroid.maprando.planner_worker import BackgroundPlanner
 from super_metroid.maprando.solution_bank import BankAttempt, EdgeKey, SolutionBank, capture_solution, try_bank
 from super_metroid.maprando.spoiler_guide import SpoilerGuide
 from super_metroid.maprando.tape import RouteTape, ram_digest
-from super_metroid.maprando.world import BlindWorldGraph, ExecutionStats, ExplorationPlan
+from super_metroid.maprando.world import (
+    BlindWorldGraph,
+    ExecutionStats,
+    ExplorationPlan,
+    _is_traversable_door_node,
+)
 from super_metroid.rooms import pathfind
 from super_metroid.routes.skills import beam
 
@@ -364,6 +369,42 @@ def _match_samus_node(
     )
 
 
+def _read_defeated_flags(
+    env: Any,
+    *,
+    room_id: int | None = None,
+    clipdata: Any = None,
+) -> frozenset[str]:
+    """Read defeated boss, Maridia Tube, and cleared kill-room flags from live WRAM."""
+    defeated_flags = frozenset(
+        meta.flag_name
+        for rid, meta in combat_adapter.BOSS_ROOM_MAP.items()
+        if combat_adapter.is_boss_defeated(env, rid)
+    )
+    if (
+        (ram.read_wram_u8(env, ram.ADDR_EVENT_FLAGS + 1) & 0x08)
+        or (
+            room_id == 0xCEFB
+            and clipdata is not None
+            and clipdata.height > 26
+            and clipdata.width > 8
+            and int(clipdata.clip[26, 8]) == 0
+        )
+    ):
+        defeated_flags = defeated_flags | {"f_MaridiaTubeBroken"}
+
+    mandatory_clear = getattr(combat_adapter, "MANDATORY_CLEAR_ROOMS", None)
+    if (
+        room_id is not None
+        and isinstance(mandatory_clear, dict)
+        and room_id in mandatory_clear
+        and callable(getattr(combat_adapter, "is_room_cleared", None))
+        and combat_adapter.is_room_cleared(env, room_id)
+    ):
+        defeated_flags = defeated_flags | {mandatory_clear[room_id]}
+    return defeated_flags
+
+
 def perceive_room(
     env: Any,
     logic: RoomLogicIndex,
@@ -382,31 +423,13 @@ def perceive_room(
     room_model = logic.by_snes_room_id(room_id)
     room_name = room_model.name if room_model is not None else f"0x{room_id:04X}"
 
-    defeated_flags = frozenset(
-        meta.flag_name
-        for rid, meta in combat_adapter.BOSS_ROOM_MAP.items()
-        if combat_adapter.is_boss_defeated(env, rid)
-    )
-    if (
-        (ram.read_wram_u8(env, ram.ADDR_EVENT_FLAGS + 1) & 0x08)
-        or (
-            room_id == 0xCEFB
-            and clipdata.height > 26
-            and clipdata.width > 8
-            and int(clipdata.clip[26, 8]) == 0
-        )
-    ):
-        defeated_flags = defeated_flags | {"f_MaridiaTubeBroken"}
-
+    defeated_flags = _read_defeated_flags(env, room_id=room_id, clipdata=clipdata)
     mandatory_clear = getattr(combat_adapter, "MANDATORY_CLEAR_ROOMS", None)
     room_cleared_here = bool(
         isinstance(mandatory_clear, dict)
         and room_id in mandatory_clear
-        and callable(getattr(combat_adapter, "is_room_cleared", None))
-        and combat_adapter.is_room_cleared(env, room_id)
+        and mandatory_clear[room_id] in defeated_flags
     )
-    if room_cleared_here:
-        defeated_flags = defeated_flags | {mandatory_clear[room_id]}
 
     door_targets_blk = logic.door_targets_from_clip(room_id, clipdata.clip, clipdata.bts)
     door_positions_px: dict[int, tuple[int, int]] = {
@@ -714,9 +737,11 @@ def _wait_door_transition(
     *,
     max_frames: int = 320,
     deadline: float | None = None,
+    hold_action: np.ndarray | None = None,
+    settle_frames: int = 2,
 ) -> tuple[bool, int]:
     """Wait out a room transition until ordinary gameplay in a new room."""
-    idle = idle_action()
+    step_act = hold_action if hold_action is not None else idle_action()
     frames = 0
     for _ in range(max_frames):
         if skills._deadline_exceeded(deadline):
@@ -727,13 +752,13 @@ def _wait_door_transition(
             and st.game_state == ram.GS_ORDINARY
             and st.door_transition == 0
         ):
-            for _ in range(2):
-                session.step(idle, "maprando_door_settle")
+            for _ in range(max(0, int(settle_frames))):
+                session.step(step_act, "maprando_door_settle")
                 frames += 1
             return True, frames
         if st.health <= 0 or st.dead:
             return False, frames
-        session.step(idle, "maprando_door_wait")
+        session.step(step_act, "maprando_door_wait")
         frames += 1
     st = session.state
     ok = st.room_id != start_room_id and st.game_state == ram.GS_ORDINARY and st.door_transition == 0
@@ -1675,6 +1700,13 @@ def _try_live_room_approach(
     f0 = int(getattr(session, "frame", 0))
     try:
         if (
+            int(st.room_id) == 0xCAF6
+            and callable(getattr(skills, "climb_wrecked_ship_basement", None))
+            and skills._needs_wrecked_ship_basement_climb(st, target_px)
+        ):
+            ok_ws, used_ws, _ = skills.climb_wrecked_ship_basement(session, deadline=deadline)
+            return ("wrecked_ship_basement" if ok_ws else ""), max(used_ws, max(0, int(getattr(session, "frame", f0)) - f0))
+        if (
             int(st.room_id) == 0x9E11
             and goal_kind == "door"
             and target_px[0] >= 460
@@ -1702,11 +1734,31 @@ def _try_live_room_approach(
             and target_px[0] >= 1080
             and int(st.samus_x) < 1040
             and caps.morph
-            and caps.bombs
+            and (caps.bombs or (caps.power_bombs and int(st.power_bombs) >= 1))
             and callable(getattr(skills, "_cross_spring_ball_maze", None))
         ):
             ok_sbm, used_sbm, _ = skills._cross_spring_ball_maze(session, deadline=deadline)
             return ("spring_ball_maze" if ok_sbm else ""), max(used_sbm, max(0, int(getattr(session, "frame", f0)) - f0))
+        if (
+            int(st.room_id) == 0xD617
+            and goal_kind == "door"
+            and target_px[0] >= 900
+            and int(st.samus_x) < 860
+            and caps.gravity
+            and caps.speed_booster
+            and callable(getattr(skills, "_cross_botwoon_hallway_speed", None))
+        ):
+            ok_bh, used_bh, _ = skills._cross_botwoon_hallway_speed(session, deadline=deadline)
+            return ("botwoon_hallway_speed" if ok_bh else ""), max(used_bh, max(0, int(getattr(session, "frame", f0)) - f0))
+        if (
+            int(st.room_id) == 0xD8C5
+            and goal_kind == "door"
+            and caps.morph
+            and callable(getattr(skills, "_cross_shaktool_room", None))
+        ):
+            ok_sh, used_sh, _ = skills._cross_shaktool_room(session, target_px, deadline=deadline)
+            if ok_sh or used_sh > 0:
+                return ("shaktool_room" if ok_sh else ""), max(used_sh, max(0, int(getattr(session, "frame", f0)) - f0))
         if (
             int(st.room_id) == 0xA253
             and goal_kind == "door"
@@ -1735,7 +1787,7 @@ def _try_live_room_approach(
                 gate_hit = skills._find_green_gate_switch(cd_gate, (int(st.samus_x), int(st.samus_y)), target_px)
                 if gate_hit is not None:
                     sw_bts_p = int(cd_gate.bts[gate_hit[0][1], gate_hit[0][0]]) if getattr(cd_gate, "bts", None) is not None else 0x4B
-                    if sw_bts_p == 0x47 or (caps.supers and int(st.super_missiles) >= 1):
+                    if sw_bts_p in (0x46, 0x47) or (caps.supers and int(st.super_missiles) >= 1):
                         ok_g, used_g, _ = skills.open_green_gate_switch(
                             session, gate_hit[0], gate_hit[1], deadline=deadline, live_mode=True,
                         )
@@ -1812,6 +1864,7 @@ def navigate_in_room(
     log: Callable[[str], None] | None = None,
     bg_planner: Any | None = None,
     bank: SolutionBank | None = None,
+    leave_with_runway: bool = False,
 ) -> tuple[bool, int, str]:
     """Navigate Samus inside the current room to ``target_px`` using hybrid NN + physics skills + beam search."""
     nav_t0 = time.monotonic()
@@ -2030,7 +2083,8 @@ def navigate_in_room(
     def _try_solution_bank(max_energy_lost: int | None = None) -> tuple[bool, int]:
         """Replay a stored crossing of this edge; the session is untouched on a miss."""
         nonlocal last_bank_attempt
-        if bank is None or lock_color == "gray" or skills._deadline_exceeded(deadline):
+        # Never commit a stationary bank donor when the next room needs a leaveWithRunway entry!
+        if bank is None or lock_color == "gray" or leave_with_runway or skills._deadline_exceeded(deadline):
             last_bank_attempt = None
             return False, 0
         got = try_bank(
@@ -2253,16 +2307,34 @@ def navigate_in_room(
         clipdata.clip, clipdata.bts, (start_state.samus_x, start_state.samus_y), target_px, caps,
         max_arc_px=leg_max_arc, avoid_px=_live_enemy_positions(session),
     )
+    approach_kw: dict[str, Any] = {
+        "goal_kind": goal_kind,
+        "caps": caps,
+        "needs_bomb": any(leg.needs_bomb for leg in legs),
+        "deadline": deadline,
+        "legs": legs,
+    }
+    if leave_with_runway:
+        try:
+            if "leave_with_runway" in inspect.signature(skills.prepare_room_approach).parameters:
+                approach_kw["leave_with_runway"] = True
+        except (TypeError, ValueError):
+            pass
     approach, used = skills.prepare_room_approach(
-        session, target_px, goal_kind=goal_kind, caps=caps,
-        needs_bomb=any(leg.needs_bomb for leg in legs), deadline=deadline, legs=legs,
+        session, target_px, **approach_kw,
     )
     if used:
         pre_wait += used
         if nav_meta is not None:
             nav_meta["approach"] = approach
         if session.state.room_id != start_room_id:
-            ok_door, wait_f = _wait_door_transition(session, start_room_id, deadline=deadline)
+            if leave_with_runway and door_direction in ("left", "right"):
+                rw_hold = buttons(door_direction.upper(), "B")
+                ok_door, wait_f = _wait_door_transition(
+                    session, start_room_id, deadline=deadline, hold_action=rw_hold, settle_frames=0,
+                )
+            else:
+                ok_door, wait_f = _wait_door_transition(session, start_room_id, deadline=deadline)
             pre_wait += wait_f
             if nav_meta is not None:
                 nav_meta["tier"] = approach
@@ -2427,7 +2499,14 @@ def navigate_in_room(
         )
         if h_legs:
             h_t0 = time.monotonic()
-            ok_h, f_h, err_h, done_h = _run_t1(h_legs, h_clip, h_caps)
+            # Cap handoff beam to <=45% of remaining step budget so a bad prefix never
+            # starves full-room beam search or macro search fallback.
+            h_deadline = deadline
+            if deadline is not None:
+                rem_h = max(0.0, deadline - h_t0)
+                if rem_h > 10.0:
+                    h_deadline = min(deadline, h_t0 + min(45.0, rem_h * 0.45))
+            ok_h, f_h, err_h, done_h = _run_t1(h_legs, h_clip, h_caps, t1_deadline=h_deadline)
             h_elapsed = time.monotonic() - h_t0
             if ok_h:
                 all_legs_ok, completed_directly, total_frames = True, done_h, pre_wait + prefix_frames + f_h
@@ -2436,17 +2515,75 @@ def navigate_in_room(
             else:
                 fail_reason = err_h
                 _restore_snapshot(session, initial_snapshot, initial_frame, nav_meta=nav_meta)
-                if err_h == "deadline_exceeded" or ("walljump_" in err_h and h_elapsed >= 40.0):
+                if (
+                    (err_h == "deadline_exceeded" and skills._deadline_exceeded(deadline))
+                    or ("walljump_" in err_h and h_elapsed >= 40.0)
+                ):
                     return _ret(False, pre_wait + prefix_frames + f_h, err_h)
+
+    macro_eligible = (
+        not is_live
+        and use_reactive
+        and goal_kind in ("door", "item")
+        and not is_elevator
+        and lock_color != "gray"
+        and callable(getattr(macro_search, "search_macro_path", None))
+    )
 
     if not all_legs_ok:
         if skills._deadline_exceeded(deadline):
             _restore_snapshot(session, initial_snapshot, initial_frame, nav_meta=nav_meta)
             return _ret(False, total_frames, "deadline_exceeded")
-        ok_t1, f_t1, err_t1, done_t1 = _run_t1(legs, clipdata, caps)
+        t1_full_deadline = deadline
+        if macro_eligible and deadline is not None:
+            rem_t1 = max(0.0, deadline - time.monotonic())
+            if rem_t1 >= 25.0:
+                t1_full_deadline = min(deadline, time.monotonic() + rem_t1 * 0.78)
+        ok_t1, f_t1, err_t1, done_t1 = _run_t1(legs, clipdata, caps, t1_deadline=t1_full_deadline)
         all_legs_ok, completed_directly, total_frames = ok_t1, done_t1, pre_wait + f_t1
         if not ok_t1:
             fail_reason = err_t1
+
+    if not all_legs_ok and macro_eligible and not skills._deadline_exceeded(deadline):
+        macro_cap_s = 18.0 if retry_attempt == 0 else 25.0
+        rem_macro = macro_cap_s if deadline is None else max(0.0, deadline - time.monotonic())
+        if rem_macro >= 4.0:
+            _restore_snapshot(session, initial_snapshot, initial_frame, nav_meta=nav_meta)
+            m_t0 = time.monotonic()
+            m_budget = min(macro_cap_s, rem_macro)
+            m_deadline = min(deadline, m_t0 + m_budget) if deadline is not None else (m_t0 + m_budget)
+            m_f0 = int(getattr(session, "frame", initial_frame))
+
+            def _macro_finisher() -> bool:
+                rfin = reactive_nav.run_reactive_nav(
+                    session, target_px, goal_kind=goal_kind, lock_color=lock_color,
+                    item_plm_slot=item_plm_slot, item_name=item_name,
+                    is_elevator=False, max_frames=900, stall_frames=180,
+                    restore_on_fail=False, capture_best_snapshot=False, deadline=m_deadline,
+                )
+                if rfin.reached and nav_meta is not None and rfin.last_in_room_px is not None:
+                    nav_meta["last_in_room_px"] = list(rfin.last_in_room_px)
+                return bool(rfin.reached)
+
+            if nav_meta is not None:
+                nav_meta["attempted_controller"] = "macro_search"
+            ok_m = macro_search.search_macro_path(
+                session,
+                target_px,
+                _macro_finisher,
+                goal_kind=goal_kind,
+                deadline=m_deadline,
+                max_seconds=m_budget,
+                max_nodes=1200,
+                log=log,
+            )
+            _add_meta_cost(nav_meta, search_wall_s=time.monotonic() - m_t0, state_restores=0 if ok_m else 1)
+            if ok_m:
+                all_legs_ok = True
+                completed_directly = True
+                total_frames = pre_wait + max(0, int(getattr(session, "frame", m_f0)) - m_f0)
+                if nav_meta is not None:
+                    nav_meta["tier"] = "macro_search"
 
     if not all_legs_ok:
         if (
@@ -2546,6 +2683,11 @@ def _fallback_target_px(room_model: Any, node_id: int) -> tuple[int, int] | None
     ex, ey = RoomLogicIndex._expected_door_block(node)
     if ex > 0 or ey > 0:
         return int(round(ex * 16)), int(round(ey * 16))
+    cells = getattr(node, "screen_cells", None) or ()
+    if cells:
+        avg_sx = sum(int(sx) for sx, _sy in cells) / len(cells)
+        avg_sy = sum(int(sy) for _sx, sy in cells) / len(cells)
+        return int(round(avg_sx * 256.0 + 128.0)), int(round(avg_sy * 256.0 + 128.0))
     return None
 
 
@@ -2714,6 +2856,35 @@ def _verify_step_item_collected(
     )
 
 
+def _verify_passive_item_collected(
+    env: Any,
+    post_state: ram.SuperMetroidState,
+    base: dict[str, Any],
+) -> bool:
+    """Verify passive pickup of a room item during a non-``intra_item`` step.
+
+    Works both in-room and across door exits (e.g. ``Gravity Suit Room n1->n2``
+    passively grabbing ``PowerBomb`` on the way to the exit door) by checking the
+    global WRAM item bit first, then in-room PLM disappearance, then specific
+    item/beam/capacity delta when no WRAM bit was available.
+    """
+    if base["bit_addr"] is not None:
+        return bool(ram.read_wram_u8(env, base["bit_addr"]) & base["bit_mask"])
+    if int(post_state.room_id) == base["room_id"]:
+        return _verify_step_item_collected(env, post_state, base)
+    norm = (base["item_name"] or "").strip().lower().replace(" ", "_").replace("-", "_")
+    if norm in _ITEM_BIT_BY_NAME:
+        m = _ITEM_BIT_BY_NAME[norm]
+        return bool(int(post_state.collected_items) & m) and not (base["collected_items"] & m)
+    if norm in _BEAM_BIT_BY_NAME:
+        m = _BEAM_BIT_BY_NAME[norm]
+        return bool(int(post_state.collected_beams) & m) and not (base["collected_beams"] & m)
+    if norm in reactive_nav._CAP_ATTR_BY_NAME:
+        st_attr, base_attr = reactive_nav._CAP_ATTR_BY_NAME[norm]
+        return int(getattr(post_state, st_attr)) > int(base[base_attr])
+    return False
+
+
 def _need_ammo_refill(inv: InventorySnapshot) -> bool:
     """Return True when any owned ammo pool is empty (or Missiles < 5 with 0 Supers for red doors)."""
     return bool(
@@ -2763,7 +2934,9 @@ def _board_escape_ship_and_credits(
             hook(session, board_timeout=board_timeout, credits_timeout=credits_timeout)
         except Exception as exc:
             used = max(0, int(getattr(session, "frame", 0)) - frame0)
-            return False, used, f"escape_ship_error:{type(exc).__name__}"
+            msg = str(exc).strip().replace("\n", " ")[:80]
+            detail = f"escape_ship_error:{type(exc).__name__}:{msg}" if msg else f"escape_ship_error:{type(exc).__name__}"
+            return False, used, detail
         used = max(0, int(getattr(session, "frame", 0)) - frame0)
         ok = _is_credits_reached(session.env, session.sync_state())
         return ok, used, "credits_reached" if ok else "credits_not_complete"
@@ -2943,6 +3116,149 @@ def _write_progress_file(path: Path, payload: dict[str, Any]) -> None:
     os.replace(tmp_path, path)
 
 
+def _read_escape_timer_seconds(env: Any, state: Any | None = None) -> float:
+    """Return remaining escape timer seconds from WRAM BCD counters (0.0 if inactive)."""
+    st = state if state is not None else ram.parse_env_state(env)
+    if int(getattr(st, "timer_type", 0)) == 0:
+        return 0.0
+    try:
+        m_bcd = int(ram.read_wram_u8(env, ram.ADDR_ESCAPE_TIMER_MINUTES))
+        s_bcd = int(ram.read_wram_u8(env, ram.ADDR_ESCAPE_TIMER_SECONDS))
+        f_bcd = int(ram.read_wram_u8(env, ram.ADDR_ESCAPE_TIMER_FRAMES))
+        mins = (m_bcd >> 4) * 10 + (m_bcd & 0xF)
+        secs = (s_bcd >> 4) * 10 + (s_bcd & 0xF)
+        frms = (f_bcd >> 4) * 10 + (f_bcd & 0xF)
+        return float(mins * 60 + secs) + (frms / 60.0)
+    except Exception:
+        return 0.0
+
+
+def _is_boss_room_or_entry_edge(w: BlindWorldGraph, room_id: int, target_node: int) -> bool:
+    """Return True if ``(room_id, *, target_node)`` is inside or leads directly into a boss room."""
+    rid = int(room_id)
+    if rid in combat_adapter.BOSS_ROOM_MAP:
+        return True
+    dst = w.door_links.get((rid, int(target_node)))
+    return dst is not None and int(dst[0]) in combat_adapter.BOSS_ROOM_MAP
+
+
+def _is_refill_edge_target(logic: RoomLogicIndex, room_id: int, node_id: int) -> bool:
+    """Return True if ``(room_id, node_id)`` is Landing Site Ship or an Energy/Missile refill station."""
+    if int(room_id) == ROOM_LANDING_SITE and int(node_id) == _SHIP_NODE_ID:
+        return True
+    rm = logic.by_snes_room_id(int(room_id))
+    if rm is None:
+        return False
+    nd = rm.nodes.get(int(node_id))
+    if nd is None:
+        return False
+    ntype = str(getattr(nd, "node_type", "") or "").lower()
+    sub = str(getattr(nd, "node_sub_type", "") or "").lower()
+    return ntype == "utility" and sub in ("ship", "energy", "missile", "recharge")
+
+
+def _is_sole_room_exit(
+    logic: RoomLogicIndex,
+    world: BlindWorldGraph,
+    room_id: int,
+    from_node: int | None,
+    step_kind: str,
+    inv: InventorySnapshot | None = None,
+    *,
+    guide: SpoilerGuide | None = None,
+    max_retries: int = 2,
+    escape_active: bool = False,
+) -> bool:
+    """Return True when a door step is the sole reachable exit out of ``room_id``."""
+    if step_kind not in ("intra_door", "cross_door"):
+        return False
+    rm = logic.by_snes_room_id(room_id)
+    if rm is None:
+        return False
+    traversable_doors = [
+        int(nid) for nid, nd in rm.nodes.items() if _is_traversable_door_node(nd)
+    ]
+    if len(traversable_doors) <= 1:
+        return True
+    if from_node is None or inv is None:
+        return False
+    try:
+        locks_map = (
+            guide._room_locks_map(world, room_id, escape_active=escape_active)
+            if guide is not None
+            else {n: c for (r, n), c in world.door_locks.items() if r == room_id}
+        )
+        reach = logic.reachable_in_room(
+            room_id,
+            int(from_node),
+            inv,
+            door_locks=locks_map,
+            return_analysis="none",
+            compute_blocked=False,
+        )
+    except Exception:
+        return False
+    open_exits: set[int] = set()
+    for d in traversable_doors:
+        if d != int(from_node):
+            if d not in reach.reachable_nodes:
+                continue
+            if world.failed_attempts.get((room_id, int(from_node), d), 0) >= max_retries:
+                continue
+        if world.failed_attempts.get((room_id, d, d), 0) >= max_retries:
+            continue
+        if guide is not None:
+            if (room_id, d) not in world.door_links:
+                continue
+            if not guide._can_cross_door(world, room_id, d, inv, escape_active=escape_active)[0]:
+                continue
+        else:
+            lock = str(locks_map.get(d, "blue") or "blue").lower()
+            if lock in ("wall", "closed", "closedwall", "gray"):
+                continue
+        open_exits.add(d)
+    return len(open_exits) <= 1
+
+
+def _effective_step_seconds(
+    base_step_seconds: float,
+    *,
+    plan: ExplorationPlan | None,
+    step_kind: str,
+    retry_n: int,
+    escape_active: bool,
+    has_other_branch: bool,
+    remaining_run_seconds: float | None = None,
+    auto_backtrack: bool = False,
+    sole_room_exit: bool = False,
+) -> float:
+    """Compute priority-tiered per-step wall budget capped by ``base_step_seconds``.
+
+    Across real-ROM runs, >98% of succeeding steps finish inside 55s while >97% of
+    failure wall burn comes from 120s flat timeouts on optional detours or doomed
+    first-pass climbs. Tightening optional & try-0 budgets when alternatives exist
+    reclaims 50-70% of wasted wall time while keeping full budget on retries, sole
+    branches, sole exits of 1-door dead-end rooms, and escape so reachability is
+    never sacrificed.
+    """
+    cap = float(base_step_seconds)
+    if cap <= 0.0 and auto_backtrack and remaining_run_seconds is not None and has_other_branch:
+        cap = min(120.0, max(15.0, float(remaining_run_seconds) * 0.4))
+    if cap <= 0.0:
+        return 0.0
+    if escape_active or not has_other_branch or sole_room_exit:
+        return cap
+    reason = str(plan.reason or "") if plan is not None else ""
+    goal_kind = str(plan.goal_kind or "") if plan is not None else ""
+    if "(local-detour)" in reason:
+        return min(cap, 25.0)
+    if goal_kind in ("utility", "farm") or step_kind == "farm":
+        return min(cap, 35.0 if retry_n == 0 else 60.0)
+    if retry_n == 0:
+        return min(cap, 55.0)
+    return cap
+
+
 @dataclass
 class _RewindCheckpoint:
     """In-memory rewind point captured at a clean step boundary for automatic backtracking."""
@@ -2967,6 +3283,10 @@ class _RewindCheckpoint:
     chosen_edge: tuple[int, int, int] | None
     chosen_kind: str
     env_state_z: bytes | None
+    chosen_cross_door: tuple[int, int] | None = None
+    chosen_goal: tuple[str, int, int] | None = None
+    escape_timer_s: float = 0.0
+    entry_runway_tiles: float = 0.0
 
 
 def _plan_primary_edge(plan: ExplorationPlan, room_id: int) -> tuple[int, int, int] | None:
@@ -2977,6 +3297,39 @@ def _plan_primary_edge(plan: ExplorationPlan, room_id: int) -> tuple[int, int, i
     return (int(s0.room_id if s0.room_id else room_id), int(s0.from_node), int(s0.to_node))
 
 
+def _plan_needs_leave_with_runway(
+    logic: RoomLogicIndex,
+    plan: ExplorationPlan,
+    *,
+    collapse_cross: bool,
+) -> bool:
+    """Return True when crossing the door must preserve running speed for a ``comeInRunning`` strat."""
+    cross_idx = 1 if collapse_cross else 0
+    if len(plan.steps) <= cross_idx + 1:
+        return False
+    cross_step = plan.steps[cross_idx]
+    next_step = plan.steps[cross_idx + 1]
+    if cross_step.kind != "cross_door" or cross_step.target_room is None:
+        return False
+    if next_step.room_id != cross_step.target_room or not next_step.strat_names:
+        return False
+    dst_room = logic.by_snes_room_id(int(cross_step.target_room))
+    if dst_room is None:
+        return False
+    first_strat = next_step.strat_names[0]
+    matching = [
+        st for st in getattr(dst_room, "basic_strats", ())
+        if st.from_node == next_step.from_node and st.name == first_strat
+    ]
+    if not matching:
+        return False
+    # Trigger leave_with_runway whenever the entry strat requires incoming runway speed
+    # (comeInRunning, comeInShinecharging, comeInGettingBlueSpeed) and has no stationary twin.
+    return any(st.come_in_running_min_tiles is not None for st in matching) and not any(
+        st.come_in_running_min_tiles is None for st in matching
+    )
+
+
 def _is_recovery_plan(plan: ExplorationPlan) -> bool:
     """Return True when ``plan`` heads toward a refill station, farm spot, or Energy/Reserve Tank."""
     if plan.goal_kind in ("utility", "farm"):
@@ -2985,6 +3338,38 @@ def _is_recovery_plan(plan: ExplorationPlan) -> bool:
         return True
     reason_l = str(plan.reason or "").lower()
     return any(tok in reason_l for tok in ("refill", "etank", "e-tank", "reserve", "farm"))
+
+
+def _plan_without_soft_failures(
+    world: BlindWorldGraph,
+    choose: Callable[[], ExplorationPlan | None],
+    *,
+    keep: Sequence[tuple[int, int, int]] = (),
+) -> ExplorationPlan | None:
+    """Replan with every failure and ban forgiven except the caller's ``keep``.
+
+    Backtracking and no-progress bans accumulate (a hub such as Crocomire
+    Speedway can end up with most of its edges closed) and strand Samus behind
+    the only way back (seed 4). A real dead end still returns ``None`` and
+    leaves the ledgers untouched.
+    """
+    saved_attempts = dict(world.failed_attempts)
+    saved_farms = dict(world.failed_farms)
+    saved_banned = set(world.banned_edges)
+    kept = set(keep)
+    soft = [k for k in world.failed_attempts if k not in kept]
+    if not soft and not saved_farms:
+        return None
+    for key in soft:
+        del world.failed_attempts[key]
+    world.banned_edges.intersection_update(kept)
+    world.failed_farms.clear()
+    plan = choose()
+    if plan is None:
+        world.failed_attempts.update(saved_attempts)
+        world.failed_farms.update(saved_farms)
+        world.banned_edges.update(saved_banned)
+    return plan
 
 
 def run_blind_maprando(
@@ -3043,16 +3428,20 @@ def run_blind_maprando(
         bg_planner.start()
 
     env = common.make_maprando_env(resolved_rom, skip_dsp=True)
-    resumed_frame_snaps: dict[int, tuple[bytes, ram.SuperMetroidState]] = {}
+    resumed_frame_snaps: dict[int, tuple[bytes, ram.SuperMetroidState, frozenset[str]]] = {}
     if tape is not None and resume:
         if effective_auto_backtrack and tape.step_checkpoints:
             capture_frames = {int(s["end_frame"]) for s in tape.step_checkpoints[-24:] if int(s["end_frame"]) > 0}
 
             def _capture_resumed_frame(frame_idx: int, _env: Any) -> None:
                 if frame_idx in capture_frames:
+                    st_c = ram.parse_env_state(env, frame=frame_idx)
+                    flags_c = _read_defeated_flags(env, room_id=int(st_c.room_id))
                     resumed_frame_snaps[frame_idx] = (
                         zlib.compress(env.em.get_state(), 1),
-                        ram.parse_env_state(env, frame=frame_idx),
+                        st_c,
+                        flags_c,
+                        _read_escape_timer_seconds(env, st_c),
                     )
 
             tape.replay(env, on_frame=_capture_resumed_frame)
@@ -3079,6 +3468,34 @@ def run_blind_maprando(
     guide = SpoilerGuide.from_file(spoiler_path, logic) if spoiler_path is not None else None
     if guide is not None:
         guide.seed_world(world)
+    if resume and saved:
+        # Never carry a stale permanent ban or failed_attempts lock on any boss room,
+        # incoming boss-entry door (e.g. Mother Brain #119, Spore Spawn #164), or
+        # Metroid kill-room (e.g. Seed 18 0xDAE1 #163) across --resume.
+        init_ban_set = set(initial_banned_edges)
+        metroid_rooms_res = getattr(combat_adapter, "METROID_ROOMS", frozenset())
+
+        def _is_boss_or_metroid_edge(r_e: int, v_e: int) -> bool:
+            if _is_boss_room_or_entry_edge(world, r_e, v_e):
+                return True
+            if int(r_e) in metroid_rooms_res:
+                return True
+            dst_e = world.door_links.get((int(r_e), int(v_e)))
+            return dst_e is not None and int(dst_e[0]) in metroid_rooms_res
+
+        stale_bans = [
+            bkey for bkey in world.banned_edges
+            if bkey not in init_ban_set and _is_boss_or_metroid_edge(bkey[0], bkey[2])
+        ]
+        for bkey in stale_bans:
+            world.banned_edges.discard(bkey)
+            world.failed_attempts.pop(bkey, None)
+        for fkey in list(world.failed_attempts):
+            if fkey in init_ban_set:
+                continue
+            fr, _fu, fv = fkey
+            if _is_boss_or_metroid_edge(fr, fv):
+                del world.failed_attempts[fkey]
 
     previous_room, previous_door_ptr, tracked_node = saved.get("location", (None, None, None))
     steps_log = [StepRecord(**step) for step in saved.get("steps", ())]
@@ -3115,6 +3532,10 @@ def run_blind_maprando(
     persistent_dead_edges: dict[frozenset[str], set[tuple[int, int, int]]] = {}
     persistent_dead_farms: dict[frozenset[str], set[tuple[int, int]]] = {}
     exhausted_checkpoints: set[tuple[int, int, int, int]] = set()
+    forgiven_states: set[tuple[int, int, frozenset[str]]] = set()
+    forgiven_dead_end_invs: set[frozenset[str]] = set()
+    room_backtrack_hits: dict[int, int] = {}
+    entered_runway_state: tuple[int, int, float] | None = None
     backtrack_events: list[dict[str, Any]] = []
     backtrack_count: int = 0
 
@@ -3123,19 +3544,36 @@ def run_blind_maprando(
         for sc_snap in tape.step_checkpoints[-24:]:
             ef = int(sc_snap.get("end_frame", -1))
             sc_n = int(sc_snap.get("step_count", -1))
-            if ef not in resumed_frame_snaps or ef not in end_to_bidx or sc_n >= len(steps_log):
+            b_idx = (
+                int(sc_snap["boundary_index"])
+                if sc_snap.get("boundary_index") is not None
+                else end_to_bidx.get(ef)
+            )
+            if (
+                ef not in resumed_frame_snaps
+                or b_idx is None
+                or b_idx >= len(tape.boundaries)
+                or sc_n >= len(steps_log)
+            ):
                 continue
-            blob_z, st_snap = resumed_frame_snaps[ef]
+            blob_z, st_snap, flags_snap, esc_t_snap = resumed_frame_snaps[ef]
             next_rec = steps_log[sc_n]
             loc_raw = sc_snap.get("location", (None, None, None))
             r_id = int(next_rec.room_id)
+            if int(st_snap.room_id) != r_id:
+                continue
             n_id = next_rec.from_node if next_rec.from_node is not None else loc_raw[2]
             if n_id is None:
                 continue
-            inv_snap = InventorySnapshot.from_state(st_snap)
+            inv_snap = InventorySnapshot.from_state(st_snap, flags=flags_snap)
             chosen_e = (
                 (r_id, int(next_rec.from_node), int(next_rec.to_node))
                 if (next_rec.from_node is not None and next_rec.to_node is not None)
+                else None
+            )
+            chosen_cd = (
+                (r_id, int(next_rec.to_node))
+                if (next_rec.action_kind in ("intra_door", "cross_door") and next_rec.to_node is not None)
                 else None
             )
             rewind_checkpoints.append(
@@ -3143,15 +3581,18 @@ def run_blind_maprando(
                     step_count=sc_n,
                     frame=ef,
                     total_frames=int(sc_snap.get("total_frames", ef)),
-                    boundary_index=end_to_bidx[ef],
+                    boundary_index=b_idx,
                     room_id=r_id,
                     room_name=str(next_rec.room_name),
                     node_id=int(n_id),
                     energy=int(st_snap.health),
                     max_energy=int(st_snap.max_health),
                     inv=inv_snap,
-                    escape_active=bool(int(getattr(st_snap, "timer_type", 0)) != 0),
-                    boss_ready=frozenset(combat_adapter.ready_boss_rooms(st_snap, frozenset())),
+                    escape_active=bool(
+                        int(getattr(st_snap, "timer_type", 0)) != 0
+                        or "f_DefeatedMotherBrain" in flags_snap
+                    ),
+                    boss_ready=frozenset(combat_adapter.ready_boss_rooms(st_snap, flags_snap)),
                     need_ammo=_need_ammo_refill(inv_snap),
                     location=(loc_raw[0], loc_raw[1], loc_raw[2]),
                     world_dict=deepcopy(sc_snap["world"]),
@@ -3160,6 +3601,8 @@ def run_blind_maprando(
                     chosen_edge=chosen_e,
                     chosen_kind=str(next_rec.action_kind),
                     env_state_z=blob_z,
+                    chosen_cross_door=chosen_cd,
+                    escape_timer_s=float(esc_t_snap),
                 )
             )
         resumed_frame_snaps.clear()
@@ -3248,10 +3691,24 @@ def run_blind_maprando(
             and item_norm not in ("etank", "energytank")
         ):
             obs_energy_loss = max(0, int(energy_before) - energy_after)
+        elif not success and detail == "elevator_dead" and int(energy_before) > 0:
+            # Elevator death rolls back WRAM before logging; still record lethal energy drain.
+            obs_energy_loss = int(energy_before)
         dropped_rt = int(env.step_dropped_realtime_frames) if isinstance(env, LiveGuardEnv) else 0
         m_before = int(inv_snapshot.missiles) if inv_snapshot is not None else None
         s_before = int(inv_snapshot.supers) if inv_snapshot is not None else None
         pb_before = int(inv_snapshot.power_bombs) if inv_snapshot is not None else None
+        obs_pb_loss: int | None = None
+        if (
+            success
+            and inv_snapshot is not None
+            and "Bombs" not in inv_snapshot.items
+            and pb_before is not None
+            and pb_before > 0
+            and action_kind not in ("intra_refill", "boss", "farm", "escape_ship", "credits")
+            and item_norm not in ("powerbomb", "powerbombs", "power_bomb", "power_bombs")
+        ):
+            obs_pb_loss = max(0, pb_before - int(session.state.power_bombs))
         diag_dict: dict[str, Any] | None = None
         if not success:
             inv_dict = _inventory_summary(inv_snapshot) if inv_snapshot is not None else _inventory_summary(
@@ -3277,6 +3734,7 @@ def run_blind_maprando(
             controller_wall_s=controller_wall_s,
             unrecoverable=(not success) and (not total_rec_ok),
             energy_loss=obs_energy_loss,
+            pb_loss=obs_pb_loss,
         )
         steps_log.append(StepRecord(
             step_index=step_index, action_kind=action_kind, room_id=perc_obj.room_id, room_name=perc_obj.room_name,
@@ -3436,7 +3894,10 @@ def run_blind_maprando(
             if combat_adapter.is_boss_defeated(env, rid):
                 total_frames += used
                 bosses_defeated_log.append(meta.boss_id)
-                world.reset_failures_on_inventory_gain()
+                if rid in (combat_adapter.ROOM_PHANTOON, combat_adapter.ROOM_MOTHER_BRAIN):
+                    world.reset_failures_on_inventory_gain()
+                else:
+                    world.retry_failed_edges(room_id=rid)
                 post_state = session.sync_state()
                 if int(post_state.room_id) != rid:
                     # Boss controllers (Mother Brain, Botwoon, Draygon, Ridley) may exit through a door.
@@ -3469,10 +3930,17 @@ def run_blind_maprando(
                     )
                     previous_room, previous_door_ptr, tracked_node = rid, int(post_state.door_def_ptr), dst_node
                 else:
-                    _append_step(step_idx, "boss", perc_obj, cur_node, cur_node, True, used, f"defeated_{meta.boss_id}",
+                    # Fighting Golden Torizo (0xB283) from top-left door n1 drops Samus
+                    # down a one-way crumble pit onto the bottom arena floor (n2 side; #153).
+                    post_boss_node = (
+                        2
+                        if (rid == combat_adapter.ROOM_GOLDEN_TORIZO and cur_node == 1)
+                        else cur_node
+                    )
+                    _append_step(step_idx, "boss", perc_obj, cur_node, post_boss_node, True, used, f"defeated_{meta.boss_id}",
                                  step_t0=step_t0, energy_before=energy_before, retry_attempt=retry_n,
                                  nav_meta=boss_meta, inv_snapshot=cur_inv)
-                    previous_room, tracked_node = rid, cur_node
+                    previous_room, tracked_node = rid, post_boss_node
                 return True
             if live_mode:
                 used_l, rec_att, rec_ok = _live_recover_after_failure(
@@ -3531,50 +3999,39 @@ def run_blind_maprando(
         boss_ready_set: frozenset[int] | set[int],
         need_ammo_flag: bool,
         escape_flag: bool,
+        entry_runway_tiles: float = 0.0,
     ) -> ExplorationPlan | None:
-        if guide is not None:
-            p = guide.choose_next_goal(
-                w, r_id, n_id, inv_obj,
-                boss_ready_rooms=boss_ready_set, max_retries=max_retries,
-                low_energy_threshold=low_energy_threshold, need_ammo_refill=need_ammo_flag,
-                escape_active=escape_flag, execution_stats=execution_stats,
-            ) or guide.choose_next_goal(
-                w, r_id, n_id, inv_obj,
-                boss_ready_rooms=boss_ready_set, require_safe_return=False, max_retries=max_retries,
-                low_energy_threshold=low_energy_threshold, need_ammo_refill=need_ammo_flag,
-                escape_active=escape_flag, execution_stats=execution_stats,
-            )
-        else:
-            p = w.choose_next_goal(
-                r_id, n_id, inv_obj,
-                boss_ready_rooms=boss_ready_set, max_retries=max_retries,
-                low_energy_threshold=low_energy_threshold, need_ammo_refill=need_ammo_flag,
-                escape_active=escape_flag, execution_stats=execution_stats,
-            ) or w.choose_next_goal(
-                r_id, n_id, inv_obj,
-                boss_ready_rooms=boss_ready_set, require_safe_return=False, max_retries=max_retries,
-                low_energy_threshold=low_energy_threshold, need_ammo_refill=need_ammo_flag,
-                escape_active=escape_flag, execution_stats=execution_stats,
-            )
-        if p is None and not escape_flag and not need_ammo_flag and (
+        ammo_below = (
             (inv_obj.max_missiles > 0 and inv_obj.missiles < inv_obj.max_missiles)
             or (inv_obj.max_supers > 0 and inv_obj.supers < inv_obj.max_supers)
             or (inv_obj.max_power_bombs > 0 and inv_obj.power_bombs < inv_obj.max_power_bombs)
-        ):
+        )
+
+        def _query(*, req_safe: bool, req_ammo: bool) -> ExplorationPlan | None:
             if guide is not None:
-                p = guide.choose_next_goal(
+                return guide.choose_next_goal(
                     w, r_id, n_id, inv_obj,
-                    boss_ready_rooms=boss_ready_set, max_retries=max_retries,
-                    low_energy_threshold=low_energy_threshold, need_ammo_refill=True,
-                    escape_active=False, execution_stats=execution_stats,
+                    boss_ready_rooms=boss_ready_set, require_safe_return=req_safe, max_retries=max_retries,
+                    low_energy_threshold=low_energy_threshold, need_ammo_refill=req_ammo,
+                    escape_active=escape_flag, execution_stats=execution_stats,
+                    entry_runway_tiles=entry_runway_tiles,
                 )
-            else:
-                p = w.choose_next_goal(
-                    r_id, n_id, inv_obj,
-                    boss_ready_rooms=boss_ready_set, max_retries=max_retries,
-                    low_energy_threshold=low_energy_threshold, need_ammo_refill=True,
-                    escape_active=False, execution_stats=execution_stats,
-                )
+            return w.choose_next_goal(
+                r_id, n_id, inv_obj,
+                boss_ready_rooms=boss_ready_set, require_safe_return=req_safe, max_retries=max_retries,
+                low_energy_threshold=low_energy_threshold, need_ammo_refill=req_ammo,
+                escape_active=escape_flag, execution_stats=execution_stats,
+            )
+
+        # Prefer safe-return goals (including safe ammo refills/farms) BEFORE ever
+        # falling back to an unsafe (can_return=False) goal.
+        p = _query(req_safe=True, req_ammo=need_ammo_flag)
+        if p is None and not escape_flag and not need_ammo_flag and ammo_below:
+            p = _query(req_safe=True, req_ammo=True)
+        if p is None:
+            p = _query(req_safe=False, req_ammo=need_ammo_flag)
+        if p is None and not escape_flag and not need_ammo_flag and ammo_below:
+            p = _query(req_safe=False, req_ammo=True)
         return p
 
     def _has_other_open_branch() -> bool:
@@ -3600,6 +4057,8 @@ def run_blind_maprando(
         chosen_edge: tuple[int, int, int] | None,
         chosen_kind: str,
         prev_step_failed: bool,
+        chosen_cross_door: tuple[int, int] | None = None,
+        chosen_goal: tuple[str, int, int] | None = None,
     ) -> None:
         if not effective_auto_backtrack:
             return
@@ -3615,6 +4074,10 @@ def run_blind_maprando(
             # checkpoint and remember the newly tried edge if needed.
             if chosen_edge is not None and rewind_checkpoints[-1].chosen_edge is None:
                 rewind_checkpoints[-1].chosen_edge = chosen_edge
+            if chosen_cross_door is not None and rewind_checkpoints[-1].chosen_cross_door is None:
+                rewind_checkpoints[-1].chosen_cross_door = chosen_cross_door
+            if chosen_goal is not None and rewind_checkpoints[-1].chosen_goal is None:
+                rewind_checkpoints[-1].chosen_goal = chosen_goal
             return
         rewind_checkpoints.append(
             _RewindCheckpoint(
@@ -3638,6 +4101,18 @@ def run_blind_maprando(
                 chosen_edge=chosen_edge,
                 chosen_kind=str(chosen_kind),
                 env_state_z=zlib.compress(env.em.get_state(), 1),
+                chosen_cross_door=chosen_cross_door,
+                chosen_goal=chosen_goal,
+                escape_timer_s=_read_escape_timer_seconds(env, session.state) if escape_flag else 0.0,
+                entry_runway_tiles=(
+                    entered_runway_state[2]
+                    if (
+                        entered_runway_state is not None
+                        and entered_runway_state[0] == int(perc_obj.room_id)
+                        and entered_runway_state[1] == int(cur_node)
+                    )
+                    else 0.0
+                ),
             )
         )
 
@@ -3655,7 +4130,7 @@ def run_blind_maprando(
         nonlocal world, previous_room, previous_door_ptr, tracked_node, total_frames
         nonlocal steps_log, items_collected_log, bosses_defeated_log, saved_steps
         nonlocal samus_died, no_progress_room, no_progress_streak, consecutive_failures
-        nonlocal last_executed_plan, last_progress_sig, backtrack_count
+        nonlocal last_executed_plan, last_progress_sig, backtrack_count, entered_runway_state
         if (
             not effective_auto_backtrack
             or backtrack_count >= max_backtracks
@@ -3669,26 +4144,82 @@ def run_blind_maprando(
         cur_items_key = frozenset(cur_inv.items) if cur_inv is not None else None
         cur_max_e = int(cur_inv.max_energy) if cur_inv is not None else int(session.state.max_health)
         eff_crit_bt = min(int(critical_energy_floor), max(1, cur_max_e // 3))
+        depleted_pb = (
+            cur_inv is not None
+            and cur_inv.max_power_bombs > 0
+            and cur_inv.power_bombs == 0
+            and "Bombs" not in cur_inv.items
+        )
+        cur_rm_bt = logic.by_snes_room_id(int(cur_room_id))
+        cur_room_heated_no_varia = bool(
+            cur_rm_bt is not None
+            and getattr(cur_rm_bt, "heated", False)
+            and cur_inv is not None
+            and "Varia" not in cur_inv.items
+        )
+        prior_hits_in_room = room_backtrack_hits.get(int(cur_room_id), 0)
+        prefer_leave_room = prior_hits_in_room >= 2 or (
+            cur_room_heated_no_varia and reason in ("critical_energy", "no_reachable_goals")
+        )
         low_hp_escape = (
-            reason == "critical_energy"
-            or (cur_energy <= eff_crit_bt and reason in ("repeated_failures", "no_reachable_goals"))
+            reason in ("critical_energy", "resource_trap")
+            or ((cur_energy <= eff_crit_bt or depleted_pb) and reason in ("repeated_failures", "no_reachable_goals"))
         )
-        # When stuck at critically low HP, first look for a healthier checkpoint (> eff_crit_bt
-        # and at least +15 HP) so we unwind out of low-HP death spirals before falling back.
-        passes: tuple[bool, ...] = (
-            (True,) if reason == "critical_energy" else ((True, False) if low_hp_escape else (False,))
-        )
+        # Pass tuples: (require_leave_room, require_healthier, require_non_critical, require_safe_alt).
+        # First prefer escaping repeated/heated trap rooms and landing on healthier/safe checkpoints.
+        if reason in ("critical_energy", "resource_trap"):
+            base_passes: list[tuple[bool, bool, bool]] = [(True, True, True), (True, False, False)]
+        elif low_hp_escape:
+            base_passes = [(True, True, True), (False, True, True), (False, False, True), (False, False, False)]
+        else:
+            base_passes = [(False, True, True), (False, False, True), (False, False, False)]
+        passes: list[tuple[bool, bool, bool, bool]] = []
+        if prefer_leave_room:
+            passes.extend((True, rh, rnc, rsa) for (rh, rnc, rsa) in base_passes)
+        passes.extend((False, rh, rnc, rsa) for (rh, rnc, rsa) in base_passes)
 
-        for require_healthier in passes:
+        cur_escape_now = _is_escape_active(
+            env,
+            session.state,
+            getattr(cur_inv, "flags", frozenset()) if cur_inv is not None else frozenset(),
+        )
+        cur_escape_timer = _read_escape_timer_seconds(env, session.state) if cur_escape_now else 0.0
+        hp_step_margin = 40 if (cur_room_heated_no_varia and reason == "critical_energy") else 15
+        for require_leave_room, require_healthier, require_non_critical, require_safe_alt in passes:
             for idx in range(len(rewind_checkpoints) - 1, -1, -1):
                 ckpt = rewind_checkpoints[idx]
+                # Never rewind across Mother Brain victory back into pre-escape!
+                if cur_escape_now and not ckpt.escape_active:
+                    continue
+                if cur_escape_now and ckpt.escape_timer_s > 0.0 and cur_escape_timer > 0.0 and ckpt.escape_timer_s < cur_escape_timer:
+                    continue
                 ckpt_key = (ckpt.step_count, ckpt.frame, ckpt.room_id, ckpt.node_id)
                 if ckpt_key in exhausted_checkpoints or ckpt.env_state_z is None:
                     continue
                 if tape is not None and (ckpt.boundary_index is None or ckpt.boundary_index >= len(tape.boundaries)):
                     continue
-                if require_healthier and ckpt.energy <= max(eff_crit_bt, cur_energy + 15):
+                if require_leave_room and ckpt.room_id == int(cur_room_id):
                     continue
+                # Never rewind to a refill-station decision checkpoint (e.g. Landing Site n4->n5 Ship)
+                # and ban the Ship/refill edge because of a downstream dead-end in another room!
+                ckpt_is_refill = ckpt.chosen_kind in ("intra_refill", "utility") or (
+                    ckpt.chosen_edge is not None
+                    and _is_refill_edge_target(logic, ckpt.chosen_edge[0], ckpt.chosen_edge[2])
+                )
+                if ckpt_is_refill and (ckpt.room_id != int(cur_room_id) or reason != "repeated_failures"):
+                    continue
+                if require_non_critical and ckpt.energy <= eff_crit_bt:
+                    continue
+                if require_healthier:
+                    hp_healthier = ckpt.energy > max(eff_crit_bt, cur_energy + hp_step_margin)
+                    pb_healthier = depleted_pb and (
+                        ckpt.inv.power_bombs > 0 or "Bombs" in ckpt.inv.items
+                    )
+                    if reason == "resource_trap" or (depleted_pb and cur_energy > eff_crit_bt):
+                        if not (pb_healthier or hp_healthier):
+                            continue
+                    elif not hp_healthier:
+                        continue
                 eff_cur_node = tracked_node if cur_node is None else cur_node
                 same_state = (
                     ckpt.frame == session.frame
@@ -3701,16 +4232,64 @@ def run_blind_maprando(
 
                 ckpt_items_key = frozenset(ckpt.inv.items)
                 escaping_low_hp_to_healthier = (
-                    cur_energy <= eff_crit_bt and ckpt.energy > max(eff_crit_bt, cur_energy + 15)
+                    (cur_energy <= eff_crit_bt and ckpt.energy > max(eff_crit_bt, cur_energy + 15))
+                    or (depleted_pb and (ckpt.inv.power_bombs > 0 or "Bombs" in ckpt.inv.items))
                 )
                 cand_bans: set[tuple[int, int, int]] = set(branch_bans.get(ckpt_key, ()))
-                if ckpt.chosen_edge is not None:
+                if ckpt.chosen_edge is not None and not ckpt_is_refill:
                     cand_bans.add(ckpt.chosen_edge)
-                # Keep downstream failed edges across rooms so rewinding to a hub room
-                # routes around the dead-end edge instead of re-entering it from another door.
-                # Do NOT poison healthy checkpoints with failures that only occurred at critical HP.
+                # When a downstream room stranded Samus (no_reachable_goals), ban the
+                # actual dead-end goal/entry door crossing too so hubs never pinball via
+                # Save Rooms back into the exact same trap (Seed 1 Spore Spawn, Seed 3 0xA4B1).
+                branch_downstream_bans: set[tuple[int, int, int]] = set()
                 if not escaping_low_hp_to_healthier:
-                    cand_bans.update(extra_ban_set)
+                    cand_bans.update(
+                        e for e in extra_ban_set
+                        if not _is_refill_edge_target(logic, e[0], e[2])
+                    )
+                    if reason == "no_reachable_goals":
+                        branch_steps = steps_log[ckpt.step_count:]
+                        if ckpt.room_id != cur_room_id and ckpt.chosen_cross_door is not None:
+                            cd_r, cd_d = ckpt.chosen_cross_door
+                            branch_downstream_bans.add((int(cd_r), int(cd_d), int(cd_d)))
+                        if last_executed_plan is not None and last_executed_plan.target_room == cur_room_id:
+                            branch_downstream_bans.add(
+                                (int(cur_room_id), int(last_executed_plan.target_node), int(last_executed_plan.target_node))
+                            )
+                        if ckpt.chosen_goal is not None and ckpt.chosen_goal[1] == cur_room_id:
+                            branch_downstream_bans.add(
+                                (int(cur_room_id), int(ckpt.chosen_goal[2]), int(ckpt.chosen_goal[2]))
+                            )
+                        for bs in reversed(branch_steps):
+                            if not bs.success:
+                                continue
+                            if (
+                                bs.room_id == cur_room_id
+                                and bs.action_kind in ("intra_item", "boss", "break_tube")
+                                and bs.to_node is not None
+                            ):
+                                branch_downstream_bans.add((int(bs.room_id), int(bs.to_node), int(bs.to_node)))
+                                if bs.from_node is not None:
+                                    branch_downstream_bans.add((int(bs.room_id), int(bs.from_node), int(bs.to_node)))
+                                break
+                        for bs in reversed(branch_steps):
+                            if (
+                                bs.success
+                                and bs.dst_room_id == cur_room_id
+                                and bs.room_id != cur_room_id
+                                and bs.to_node is not None
+                            ):
+                                exit_d = int(bs.observed_exit_node if bs.observed_exit_node is not None else bs.to_node)
+                                branch_downstream_bans.add((int(bs.room_id), exit_d, exit_d))
+                                if bs.dst_node is not None:
+                                    branch_downstream_bans.add((int(cur_room_id), int(bs.dst_node), int(bs.dst_node)))
+                                break
+                        # Never let downstream dead-end bans poison Ship/refill station edges.
+                        branch_downstream_bans = {
+                            e for e in branch_downstream_bans
+                            if not _is_refill_edge_target(logic, e[0], e[2])
+                        }
+                        cand_bans.update(branch_downstream_bans)
                 persisted_here = persistent_dead_edges.get(ckpt_items_key, ())
                 cand_farm_bans: set[tuple[int, int]] = set(persistent_dead_farms.get(ckpt_items_key, ()))
                 if ckpt.chosen_kind == "farm" and ckpt.chosen_edge is not None:
@@ -3734,12 +4313,20 @@ def run_blind_maprando(
                     cand_world.ban_edge(r_b, u_b, v_b, max_retries=ban_floor)
                 # Downstream dead-end edges use failed_attempts (not permanent banned_edges)
                 # so they route around known dead ends with the current inventory, yet clear
-                # cleanly once Samus collects a new item or boss upgrade.
+                # cleanly once Samus collects a new movement/boss upgrade.
                 for r_b, u_b, v_b in persisted_here:
                     ek = (r_b, u_b, v_b)
                     cand_world.failed_attempts[ek] = max(cand_world.failed_attempts.get(ek, 0), ban_floor)
                 for r_b, u_b, v_b in cand_bans:
-                    if r_b == ckpt.room_id:
+                    # Never permanently ban a boss room or an incoming door into a boss room
+                    # (e.g. Pre-Map Flyway -> Mother Brain 0xDD58, Seed 17 #119): soft
+                    # failed_attempts routes around it with current stock and clears cleanly
+                    # on combat upgrades or --resume!
+                    if (
+                        r_b == ckpt.room_id
+                        and (r_b, u_b, v_b) not in branch_downstream_bans
+                        and not _is_boss_room_or_entry_edge(cand_world, r_b, v_b)
+                    ):
                         cand_world.ban_edge(r_b, u_b, v_b, max_retries=ban_floor)
                     else:
                         ek = (r_b, u_b, v_b)
@@ -3757,11 +4344,47 @@ def run_blind_maprando(
                     boss_ready_set=ckpt.boss_ready,
                     need_ammo_flag=ckpt.need_ammo,
                     escape_flag=ckpt.escape_active,
+                    entry_runway_tiles=ckpt.entry_runway_tiles,
                 )
                 alt_edge = _plan_primary_edge(alt_plan, ckpt.room_id) if alt_plan is not None else None
-                if alt_plan is None or alt_edge is None or alt_edge in cand_bans:
-                    if not require_healthier:
+                alt_goal = (
+                    (alt_plan.goal_kind, int(alt_plan.target_room), int(alt_plan.target_node))
+                    if alt_plan is not None
+                    else None
+                )
+                dead_end_goal = (
+                    (last_executed_plan.goal_kind, int(last_executed_plan.target_room), int(last_executed_plan.target_node))
+                    if (
+                        reason == "no_reachable_goals"
+                        and last_executed_plan is not None
+                        and last_executed_plan.target_room == cur_room_id
+                    )
+                    else None
+                )
+                if (
+                    alt_plan is None
+                    or alt_edge is None
+                    or alt_edge in cand_bans
+                    or (
+                        dead_end_goal is not None
+                        and alt_goal == dead_end_goal
+                    )
+                    or (
+                        reason in ("no_reachable_goals", "repeated_failures")
+                        and ckpt.chosen_goal is not None
+                        and alt_goal == ckpt.chosen_goal
+                        and (reason == "no_reachable_goals" or ckpt.room_id == cur_room_id)
+                    )
+                ):
+                    if not require_leave_room and not require_healthier and not require_safe_alt:
                         exhausted_checkpoints.add(ckpt_key)
+                    continue
+                if (
+                    require_safe_alt
+                    and not alt_plan.can_return
+                    and alt_plan.goal_kind not in ("escape", "boss")
+                    and not _is_recovery_plan(alt_plan)
+                ):
                     continue
                 if reason == "critical_energy" and ckpt.energy <= cur_energy + 10 and not _is_recovery_plan(alt_plan):
                     continue
@@ -3788,6 +4411,11 @@ def run_blind_maprando(
 
                 world = cand_world
                 previous_room, previous_door_ptr, tracked_node = ckpt.location
+                entered_runway_state = (
+                    (int(ckpt.room_id), int(ckpt.node_id), float(ckpt.entry_runway_tiles))
+                    if ckpt.entry_runway_tiles > 0.0
+                    else None
+                )
                 total_frames = ckpt.total_frames
                 steps_log = steps_log[: ckpt.step_count]
                 items_collected_log = deepcopy(ckpt.items_log)
@@ -3811,20 +4439,27 @@ def run_blind_maprando(
                     bg_planner._ready_plans.clear()
 
                 branch_bans[ckpt_key] = set(cand_bans)
-                if (
-                    not escaping_low_hp_to_healthier
-                    and (cur_items_key is None or cur_items_key == ckpt_items_key)
-                ):
-                    if extra_ban_set:
+                # Persist downstream dead-ends for ckpt_items_key even when an item was
+                # collected inside a one-way trap right before stranding (Seed 3 0xA4B1).
+                if not escaping_low_hp_to_healthier:
+                    all_downstream = extra_ban_set | branch_downstream_bans
+                    if all_downstream:
                         downstream_dead = {
-                            e for e in extra_ban_set
-                            if not (e[0] == ckpt.room_id and e[1] == e[2])
+                            e for e in all_downstream
+                            if not (
+                                e[0] == ckpt.room_id
+                                and e[1] == e[2]
+                                and e not in branch_downstream_bans
+                            )
                         }
                         if downstream_dead:
                             persistent_dead_edges.setdefault(ckpt_items_key, set()).update(downstream_dead)
-                    if cand_farm_bans:
+                            if cur_items_key is not None and cur_items_key != ckpt_items_key:
+                                persistent_dead_edges.setdefault(cur_items_key, set()).update(downstream_dead)
+                    if cand_farm_bans and (cur_items_key is None or cur_items_key == ckpt_items_key):
                         persistent_dead_farms.setdefault(ckpt_items_key, set()).update(cand_farm_bans)
                 del rewind_checkpoints[idx:]
+                room_backtrack_hits[int(cur_room_id)] = room_backtrack_hits.get(int(cur_room_id), 0) + 1
                 backtrack_count += 1
                 ev = {
                     "backtrack_index": backtrack_count,
@@ -3852,16 +4487,54 @@ def run_blind_maprando(
                 return True
         return False
 
-    def _nav(target_px: tuple[int, int], *, goal_kind: str, strat_names: Sequence[str], retry_n: int, nav_meta: dict[str, Any], **extra: Any) -> tuple[bool, int, str]:
-        rm = logic.by_snes_room_id(int(session.state.room_id))
+    def _nav(
+        target_px: tuple[int, int],
+        *,
+        goal_kind: str,
+        strat_names: Sequence[str],
+        retry_n: int,
+        nav_meta: dict[str, Any],
+        plan_ref: ExplorationPlan | None = None,
+        step_kind_ref: str = "",
+        escape_now: bool = False,
+        inv_ref: InventorySnapshot | None = None,
+        from_node_ref: int | None = None,
+        **extra: Any,
+    ) -> tuple[bool, int, str]:
+        cur_rm_id = int(session.state.room_id)
+        rm = logic.by_snes_room_id(cur_rm_id)
         in_water_room = rm is not None and any(getattr(nd, "physics", "") == "water" for nd in rm.nodes.values())
         deadline = hard_deadline
         step_cap_end: float | None = None
         if not live_mode:
-            eff_step_s = float(step_seconds)
-            if eff_step_s <= 0.0 and effective_auto_backtrack and hard_deadline is not None and _has_other_open_branch():
-                rem_run_s = max(0.0, hard_deadline - time.monotonic())
-                eff_step_s = min(120.0, max(15.0, rem_run_s * 0.4))
+            rem_run_s = max(0.0, hard_deadline - time.monotonic()) if hard_deadline is not None else None
+            eff_from = (
+                from_node_ref
+                if from_node_ref is not None
+                else (plan_ref.steps[0].from_node if (plan_ref is not None and plan_ref.steps) else tracked_node)
+            )
+            sole_room_exit = _is_sole_room_exit(
+                logic,
+                world,
+                cur_rm_id,
+                eff_from,
+                step_kind_ref,
+                inv_ref,
+                guide=guide,
+                max_retries=max_retries,
+                escape_active=escape_now,
+            )
+            eff_step_s = _effective_step_seconds(
+                float(step_seconds),
+                plan=plan_ref,
+                step_kind=step_kind_ref,
+                retry_n=retry_n,
+                escape_active=escape_now,
+                has_other_branch=_has_other_open_branch(),
+                remaining_run_seconds=rem_run_s,
+                auto_backtrack=effective_auto_backtrack,
+                sole_room_exit=sole_room_exit,
+            )
             if eff_step_s > 0.0:
                 step_cap_end = time.monotonic() + eff_step_s
                 deadline = step_cap_end if hard_deadline is None else min(hard_deadline, step_cap_end)
@@ -3994,9 +4667,15 @@ def run_blind_maprando(
                 or any(getattr(e, "enemy_id", None) == 0xEEFF for e in list_enemies(session))
             )
         )
+        gt_safe_top_ledge = (
+            room_id == combat_adapter.ROOM_GOLDEN_TORIZO
+            and current_node in (1, 3)
+            and int(state.samus_y) < 280
+        )
         if (
             room_id in combat_adapter.BOSS_ROOM_MAP
             and not combat_adapter.is_boss_defeated(env, room_id)
+            and not gt_safe_top_ledge
             and (bt_ready_to_wake or (room_id != combat_adapter.ROOM_BOMB_TORIZO and combat_adapter.boss_readiness(room_id, state).ready))
             and world.failed_attempts.get((room_id, current_node, current_node), 0) == 0
         ):
@@ -4006,19 +4685,38 @@ def run_blind_maprando(
             _emit_progress(perc, tracked_node, InventorySnapshot.from_state(session.state, flags=perc.defeated_boss_flags), in_progress=True)
             continue
 
+        escape_active = _is_escape_active(env, state, perc.defeated_boss_flags)
+
         # Auto-clear mandatory kill rooms (Pit, Baby Kraid, Metal Pirates, Plasma, Metroid 1-4)
-        # when gray doors are locked so world.py sees unlocked blue doors instead of deadlocking.
+        # when gray doors are locked, OR in Metroid Rooms 1-4 even with Map Rando blue doors
+        # when live Metroids remain and Samus has Ice + Missile/Super (#163).
         mandatory_rooms = getattr(combat_adapter, "MANDATORY_CLEAR_ROOMS", ())
+        metroid_rooms = getattr(combat_adapter, "METROID_ROOMS", frozenset())
+        metroid_enemy_id = int(getattr(combat_adapter, "_ENEMY_ID_METROID", 0xDD7F))
         live_clear_blocked = live_mode and (
             room_id == combat_adapter.ROOM_PLASMA
             or (room_id == combat_adapter.ROOM_METAL_PIRATES and session.frames is None)
+        )
+        has_live_metroids = (
+            room_id in metroid_rooms
+            and not escape_active
+            and "Ice" in inv.items
+            and (inv.missiles >= 10 or inv.supers >= 5)
+            and any(
+                int(getattr(e, "enemy_id", 0)) == metroid_enemy_id and int(getattr(e, "hp", 0)) > 0
+                for e in list_enemies(session)
+            )
+        )
+        needs_room_clear = (
+            any(color == "gray" for color in perc.door_locks.values())
+            or has_live_metroids
         )
         if (
             room_id in mandatory_rooms
             and not live_clear_blocked
             and callable(getattr(combat_adapter, "is_room_cleared", None))
             and callable(getattr(combat_adapter, "play_room_clear_combat", None))
-            and any(color == "gray" for color in perc.door_locks.values())
+            and needs_room_clear
             and not combat_adapter.is_room_cleared(env, room_id)
             and world.failed_attempts.get((room_id, current_node, current_node), 0) == 0
         ):
@@ -4033,9 +4731,17 @@ def run_blind_maprando(
             try:
                 combat_adapter.play_room_clear_combat(session, room_id, rom_path=resolved_rom)
                 used = max(0, session.frame - c_frame0)
-                if combat_adapter.is_room_cleared(env, room_id):
+                cleared_ok = combat_adapter.is_room_cleared(env, room_id) or (
+                    has_live_metroids
+                    and int(session.sync_state().room_id) == room_id
+                    and not any(
+                        int(getattr(e, "enemy_id", 0)) == metroid_enemy_id and int(getattr(e, "hp", 0)) > 0
+                        for e in list_enemies(session)
+                    )
+                )
+                if cleared_ok:
                     total_frames += used
-                    world.reset_failures_on_inventory_gain()
+                    world.retry_failed_edges(room_id=room_id)
                     post_perc = perceive_room(
                         env, logic, previous_room=previous_room, previous_door_ptr=previous_door_ptr
                     )
@@ -4079,11 +4785,16 @@ def run_blind_maprando(
             _emit_progress(perc, tracked_node, InventorySnapshot.from_state(session.state, flags=perc.defeated_boss_flags), in_progress=True)
             continue
 
-        escape_active = _is_escape_active(env, state, perc.defeated_boss_flags)
         boss_ready = combat_adapter.ready_boss_rooms(state, perc.defeated_boss_flags)
         need_ammo = _need_ammo_refill(inv)
+        if (
+            entered_runway_state is not None
+            and (entered_runway_state[0] != room_id or entered_runway_state[1] != current_node)
+        ):
+            entered_runway_state = None
+        cur_entry_runway = float(entered_runway_state[2]) if entered_runway_state is not None else 0.0
         plan: ExplorationPlan | None = None
-        if bg_planner is not None:
+        if bg_planner is not None and cur_entry_runway <= 0.0:
             hit, plan = bg_planner.lookup(
                 room_id,
                 current_node,
@@ -4163,7 +4874,46 @@ def run_blind_maprando(
             plan = _choose_plan(
                 world, room_id, current_node, inv,
                 boss_ready_set=boss_ready, need_ammo_flag=need_ammo, escape_flag=escape_active,
+                entry_runway_tiles=cur_entry_runway,
             )
+        # Stranded by ledgers after a step that worked: retry transient soft failures first
+        # while PRESERVING confirmed dead-end trap bans in persistent_dead_edges. Only fall
+        # back to clearing persistent dead-end bans at most once per inventory set (never
+        # looping across rooms and reopening traps like 0xAA41->Waterway or 0xB40A heat runs).
+        if plan is None and not live_mode and (not steps_log or steps_log[-1].success):
+            inv_key_fg = frozenset(inv.items)
+            forgive_key = (room_id, current_node, inv_key_fg)
+            if forgive_key not in forgiven_states:
+                forgiven_states.add(forgive_key)
+                kept_dead = set(initial_banned_edges) | set(persistent_dead_edges.get(inv_key_fg, ()))
+                plan = _plan_without_soft_failures(
+                    world,
+                    lambda: _choose_plan(
+                        world, room_id, current_node, inv,
+                        boss_ready_set=boss_ready, need_ammo_flag=need_ammo, escape_flag=escape_active,
+                        entry_runway_tiles=cur_entry_runway,
+                    ),
+                    keep=kept_dead,
+                )
+                if plan is not None:
+                    if log:
+                        log(f"[dead-end] 0x{room_id:04X} n{current_node}: forgave soft failures -> {plan.reason}")
+                elif kept_dead != set(initial_banned_edges) and inv_key_fg not in forgiven_dead_end_invs:
+                    forgiven_dead_end_invs.add(inv_key_fg)
+                    plan = _plan_without_soft_failures(
+                        world,
+                        lambda: _choose_plan(
+                            world, room_id, current_node, inv,
+                            boss_ready_set=boss_ready, need_ammo_flag=need_ammo, escape_flag=escape_active,
+                            entry_runway_tiles=cur_entry_runway,
+                        ),
+                        keep=initial_banned_edges,
+                    )
+                    if plan is not None:
+                        persistent_dead_edges.pop(inv_key_fg, None)
+                        persistent_dead_farms.pop(inv_key_fg, None)
+                        if log:
+                            log(f"[dead-end] 0x{room_id:04X} n{current_node}: forgave dead-end bans (once for inv) -> {plan.reason}")
         if plan is None:
             loc_key = (room_id, current_node)
             needs_hp = inv.energy <= low_energy_threshold and inv.energy < inv.max_energy
@@ -4230,7 +4980,7 @@ def run_blind_maprando(
                     if gained_ammo or gained_hp:
                         total_frames += used_f
                         if gained_ammo:
-                            world.reset_failures_on_inventory_gain(gained_ammo)
+                            world.reset_failures_on_inventory_gain(gained_ammo, forgive_farms=False)
                         detail_s = "farmed:" + ",".join(gained_ammo + (["Energy"] if gained_hp else []))
                         if log:
                             log(f"[step {step_idx}/{max_steps}] 0x{room_id:04X} ({perc.room_name}) n{current_node} -> {detail_s} ({used_f}f)")
@@ -4295,6 +5045,7 @@ def run_blind_maprando(
                     hop_meta: dict[str, Any] = {}
                     cross_ok, cross_f, cross_d = _nav(
                         d_px, goal_kind="door", strat_names=(), retry_n=0, nav_meta=hop_meta,
+                        plan_ref=None, step_kind_ref="farm", escape_now=escape_active,
                         lock_color="blue", is_elevator=False, elevator_direction=None, door_direction=d_dir,
                     )
                     if cross_d == "deadline_exceeded":
@@ -4331,7 +5082,7 @@ def run_blind_maprando(
                             door_locks=arrival.door_locks, visible_items=arrival.visible_items,
                         )
                         if gained_ammo:
-                            world.reset_failures_on_inventory_gain(gained_ammo)
+                            world.reset_failures_on_inventory_gain(gained_ammo, forgive_farms=False)
                         detail_s = f"farm_hop:0x{room_id:04X}->0x{arrival.room_id:04X}:" + ",".join(
                             gained_ammo + (["Energy"] if gained_hp else [])
                         )
@@ -4370,21 +5121,44 @@ def run_blind_maprando(
             break
 
         eff_crit_floor = min(int(critical_energy_floor), max(1, int(inv.max_energy) // 3))
+        eff_trap_hp_floor = max(eff_crit_floor, min(45, max(1, int(inv.max_energy) // 3)))
+        depleted_hp_strand = energy_before <= eff_trap_hp_floor and energy_before < int(inv.max_energy)
+        depleted_pb_strand = (
+            inv.max_power_bombs > 0
+            and inv.power_bombs == 0
+            and "Bombs" not in inv.items
+        )
         if (
             effective_auto_backtrack
             and not escape_active
-            and energy_before <= eff_crit_floor
             and not _is_recovery_plan(plan)
             and not plan.can_return
+            and plan.goal_kind != "boss"
+            and (depleted_hp_strand or depleted_pb_strand)
         ):
+            bt_reason = "critical_energy" if depleted_hp_strand else "resource_trap"
             if _try_auto_backtrack(
-                "critical_energy", cur_room_id=room_id, cur_energy=energy_before,
+                bt_reason, cur_room_id=room_id, cur_energy=energy_before,
                 cur_node=current_node, cur_inv=inv,
             ):
                 continue
 
         step = plan.steps[0]
         next_step = plan.steps[1] if len(plan.steps) >= 2 else None
+        room_model = logic.by_snes_room_id(room_id)
+        collapse_cross = (
+            step.kind == "intra_door"
+            and next_step is not None
+            and next_step.kind == "cross_door"
+            and next_step.room_id == step.room_id
+            and next_step.from_node == step.to_node
+            and _is_traversable_door(room_model, step.to_node, perc)
+        )
+        ckpt_cross_door = (
+            (room_id, int(step.to_node if collapse_cross else step.from_node))
+            if (collapse_cross or step.kind == "cross_door")
+            else None
+        )
         _record_rewind_checkpoint(
             perc,
             current_node,
@@ -4395,6 +5169,8 @@ def run_blind_maprando(
             chosen_edge=_plan_primary_edge(plan, room_id),
             chosen_kind=step.kind,
             prev_step_failed=bool(steps_log and not steps_log[-1].success),
+            chosen_cross_door=ckpt_cross_door,
+            chosen_goal=(plan.goal_kind, int(plan.target_room), int(plan.target_node)),
         )
         if log:
             log(f"[step {step_idx}/{max_steps}] 0x{room_id:04X} ({perc.room_name}) n{current_node} -> {step.kind} n{step.to_node} | plan: {plan.reason}")
@@ -4410,15 +5186,89 @@ def run_blind_maprando(
 
         pre_state = None if live_mode else env.em.get_state()
         pre_frame = session.frame
-        room_model = logic.by_snes_room_id(room_id)
-        collapse_cross = (
-            step.kind == "intra_door"
-            and next_step is not None
-            and next_step.kind == "cross_door"
-            and next_step.room_id == step.room_id
-            and next_step.from_node == step.to_node
-            and _is_traversable_door(room_model, step.to_node, perc)
-        )
+
+        def _record_item_collected_world(
+            rid: int,
+            rname: str,
+            nid: int,
+            it_name: str | None,
+            frames_used: int,
+            post_st: ram.SuperMetroidState,
+        ) -> None:
+            world.observe_item_collected(rid, nid, it_name)
+            if it_name:
+                norm_it = str(it_name).strip().lower().replace("-", "_").replace(" ", "_")
+                is_repeat_ammo = (
+                    (norm_it in ("missile", "missiles") and inv.max_missiles > 0)
+                    or (norm_it in ("super", "supers", "super_missile", "super_missiles") and inv.max_supers > 0)
+                    or (norm_it in ("power_bomb", "power_bombs", "powerbomb") and inv.max_power_bombs > 0)
+                )
+                is_key_move = norm_it in (
+                    "space_jump", "spacejump", "hi_jump", "hijump",
+                    "morph", "morph_ball", "morphball", "bombs", "bomb",
+                    "speed_booster", "speedbooster", "gravity", "gravity_suit",
+                    "gravitysuit", "grapple", "grapple_beam", "grapplebeam",
+                )
+                if is_key_move:
+                    # A genuine movement upgrade can unblock earlier backtrack-banned hubs
+                    # (always preserve explicit CLI --ban-edge entries). Do NOT clear
+                    # persistent_dead_edges: it is keyed by exact item set so genuinely
+                    # new inventories start fresh while re-collecting the same item after
+                    # a backtrack remembers its proven dead ends (Seed 6 0xB6EE -> Morph).
+                    world.banned_edges.intersection_update(initial_banned_edges)
+                world.reset_failures_on_inventory_gain(
+                    [it_name],
+                    forgive_farms=not is_repeat_ammo,
+                )
+            else:
+                world.reset_failures_on_inventory_gain()
+            post_inv_items = frozenset(
+                InventorySnapshot.from_state(post_st, flags=perc.defeated_boss_flags).items
+            )
+            for r_d, u_d, v_d in persistent_dead_edges.get(post_inv_items, ()):
+                world.failed_attempts[(r_d, u_d, v_d)] = max(
+                    world.failed_attempts.get((r_d, u_d, v_d), 0), max_retries
+                )
+            for r_f, n_f in persistent_dead_farms.get(post_inv_items, ()):
+                world.failed_farms[(r_f, n_f)] = max(
+                    world.failed_farms.get((r_f, n_f), 0), max_retries
+                )
+            items_collected_log.append({
+                "room_id": rid, "room_hex": f"0x{rid:04X}",
+                "room_name": rname, "node_id": nid,
+                "item": it_name, "frames": frames_used,
+            })
+
+        passive_item_baselines: list[tuple[int, str | None, dict[str, Any]]] = []
+        if step.kind != "intra_item" and perc.visible_items:
+            for p_nid, p_name in sorted(perc.visible_items.items()):
+                if (room_id, p_nid) in world.collected_items:
+                    continue
+                passive_item_baselines.append(
+                    (
+                        p_nid,
+                        p_name,
+                        _capture_step_item_baseline(
+                            env,
+                            state,
+                            room_id=room_id,
+                            slot=perc.item_plm_slots.get(p_nid),
+                            item_arg=perc.item_plm_args.get(p_nid),
+                            item_name=p_name,
+                        ),
+                    )
+                )
+
+        def _check_passive_item_pickups(frames_used: int, post_st: ram.SuperMetroidState) -> None:
+            if not passive_item_baselines:
+                return
+            for p_nid, p_name, p_base in passive_item_baselines:
+                if (room_id, p_nid) in world.collected_items:
+                    continue
+                if _verify_passive_item_collected(env, post_st, p_base):
+                    _record_item_collected_world(
+                        room_id, perc.room_name, p_nid, p_name, frames_used, post_st
+                    )
 
         if step.kind == "boss" and room_id in combat_adapter.BOSS_ROOM_MAP:
             _run_boss_step(step_idx, perc, current_node, inv, step_t0, energy_before)
@@ -4454,21 +5304,19 @@ def run_blind_maprando(
                 nav_meta: dict[str, Any] = {}
                 ok, used, detail = _nav(
                     target_px, goal_kind="item", strat_names=step.strat_names, retry_n=retry_n,
-                    nav_meta=nav_meta, item_plm_slot=slot, item_name=item_name,
+                    nav_meta=nav_meta, plan_ref=plan, step_kind_ref=step.kind, escape_now=escape_active,
+                    item_plm_slot=slot, item_name=item_name,
                 )
                 if detail == "deadline_exceeded" or (not ok and skills._deadline_exceeded(hard_deadline)):
                     _abort_on_deadline(pre_state, pre_frame, used)
                     break
-                if ok and _verify_step_item_collected(env, session.sync_state(), item_base):
+                post_item_state = session.sync_state()
+                if ok and _verify_step_item_collected(env, post_item_state, item_base):
                     total_frames += used
                     _store_solution("item", target_px, pre_state, pre_frame, nav_meta)
-                    world.observe_item_collected(room_id, target_node, item_name)
-                    world.reset_failures_on_inventory_gain()
-                    items_collected_log.append({
-                        "room_id": room_id, "room_hex": f"0x{room_id:04X}",
-                        "room_name": perc.room_name, "node_id": target_node,
-                        "item": item_name, "frames": used,
-                    })
+                    _record_item_collected_world(
+                        room_id, perc.room_name, target_node, item_name, used, post_item_state
+                    )
                     _append_step(
                         step_idx, "intra_item", perc, step.from_node, target_node, True, used, detail,
                         step_t0=step_t0, energy_before=energy_before, retry_attempt=retry_n,
@@ -4476,12 +5324,22 @@ def run_blind_maprando(
                     )
                     previous_room, tracked_node = room_id, target_node
                 else:
+                    fail_detail = "item_not_collected" if ok else detail
                     _fail_in_room(
                         step_idx, "intra_item", perc, step.from_node, target_node, used,
-                        "item_not_collected" if ok else detail, step_t0=step_t0, energy_before=energy_before,
+                        fail_detail, step_t0=step_t0, energy_before=energy_before,
                         retry_n=retry_n, nav_meta=nav_meta, rollback=(pre_state, pre_frame), cur_node=current_node,
                         inv_snapshot=inv,
                     )
+                    if not live_mode and fail_detail == "step_time_cap":
+                        # Soft item-node failure prevents burning 2x120s per node across
+                        # multiple approach nodes in the same room (e.g. 0xAA41 n2/n3->n4).
+                        world.observe_execution_failure(room_id, target_node, target_node)
+                        if "(local-detour)" in str(plan.reason or ""):
+                            while world.failed_attempts.get((room_id, step.from_node, target_node), 0) < max_retries:
+                                world.observe_execution_failure(room_id, step.from_node, target_node)
+                            while world.failed_attempts.get((room_id, target_node, target_node), 0) < max_retries:
+                                world.observe_execution_failure(room_id, target_node, target_node)
 
         elif collapse_cross or step.kind == "cross_door":
             src_door_node = step.to_node if collapse_cross else step.from_node
@@ -4549,9 +5407,13 @@ def run_blind_maprando(
                     break
                 door_node_model = room_model.nodes.get(src_door_node) if room_model is not None else None
                 door_dir = str(getattr(door_node_model, "door_orientation", "") or "").strip().lower() or None
+                need_runway = _plan_needs_leave_with_runway(logic, plan, collapse_cross=collapse_cross)
                 ok, used, detail = _nav(
                     target_px, goal_kind="door", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta,
+                    plan_ref=plan, step_kind_ref=step.kind, escape_now=escape_active,
+                    inv_ref=inv, from_node_ref=step.from_node,
                     lock_color=lock_color, is_elevator=is_elevator, elevator_direction=el_dir, door_direction=door_dir,
+                    leave_with_runway=need_runway,
                 )
                 used += clear_frames
                 if detail == "deadline_exceeded" or (not ok and skills._deadline_exceeded(hard_deadline)):
@@ -4601,12 +5463,21 @@ def run_blind_maprando(
                                     room_model, observed_exit, dst_model, dst_node, arrival.door_locks
                                 )
                                 world.observe_transition(room_id, observed_exit, dst_room, dst_node, bidirectional=bidir)
-                        if not is_wrong_exit and clear_frames == 0:
+                        if not is_wrong_exit and clear_frames == 0 and not need_runway:
                             _store_solution("door", target_px, pre_state, pre_frame, nav_meta)
+                        if need_runway and not is_wrong_exit and dst_room != room_id and dst_node is not None:
+                            exit_for_rlen = observed_exit if observed_exit is not None else src_door_node
+                            rlen = float(
+                                (getattr(room_model, "leave_runway_tiles", None) or {}).get(exit_for_rlen, 0.0)
+                            )
+                            entered_runway_state = (int(dst_room), int(dst_node), rlen if rlen > 0.0 else 4.0)
+                        else:
+                            entered_runway_state = None
                         if is_wrong_exit:
                             world.observe_execution_failure(room_id, step.from_node, src_door_node)
                             if step.from_node != src_door_node:
                                 world.observe_execution_failure(room_id, src_door_node, src_door_node)
+                        _check_passive_item_pickups(used, session.sync_state())
                         _append_step(
                             step_idx, step.kind, perc, step.from_node, src_door_node,
                             not is_wrong_exit, used,
@@ -4621,7 +5492,7 @@ def run_blind_maprando(
                         previous_room, previous_door_ptr, tracked_node = room_id, int(session.state.door_def_ptr), dst_node
                 else:
                     crossing_failed = (
-                        detail in ("door_transition_timeout", "wrong_door", "wrong_exit")
+                        detail in ("door_transition_timeout", "wrong_door", "wrong_exit", "step_time_cap")
                         or detail.startswith("elevator_")
                     )
                     if collapse_cross and crossing_failed and step.from_node != src_door_node:
@@ -4641,22 +5512,30 @@ def run_blind_maprando(
                               step_t0=step_t0, energy_before=energy_before, retry_n=retry_n, cur_node=current_node, inv_snapshot=inv)
             else:
                 nav_meta = {}
-                ok, used, detail = _nav(target_px, goal_kind="region", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta)
+                ok, used, detail = _nav(
+                    target_px, goal_kind="region", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta,
+                    plan_ref=plan, step_kind_ref=step.kind, escape_now=escape_active,
+                    inv_ref=inv, from_node_ref=step.from_node,
+                )
                 if detail == "deadline_exceeded" or (not ok and skills._deadline_exceeded(hard_deadline)):
                     _abort_on_deadline(pre_state, pre_frame, used)
                     break
                 post_state = session.sync_state()
                 if ok and int(post_state.room_id) == room_id:
                     total_frames += used
+                    _check_passive_item_pickups(used, post_state)
                     _append_step(
                         step_idx, step.kind, perc, step.from_node, target_node, True, used, detail,
                         step_t0=step_t0, energy_before=energy_before, retry_attempt=retry_n, nav_meta=nav_meta, inv_snapshot=inv,
                     )
                     previous_room, tracked_node = room_id, target_node
                 else:
+                    fail_d = "accidental_room_change" if (ok and int(post_state.room_id) != room_id) else detail
+                    if not live_mode and step.kind == "intra_door" and fail_d == "step_time_cap" and step.from_node != target_node:
+                        world.observe_execution_failure(room_id, target_node, target_node)
                     _fail_in_room(
                         step_idx, step.kind, perc, step.from_node, target_node, used,
-                        "accidental_room_change" if (ok and int(post_state.room_id) != room_id) else detail,
+                        fail_d,
                         step_t0=step_t0, energy_before=energy_before, retry_n=retry_n,
                         nav_meta=nav_meta, rollback=(pre_state, pre_frame), cur_node=current_node, inv_snapshot=inv,
                     )
@@ -4664,10 +5543,17 @@ def run_blind_maprando(
         elif step.kind == "break_tube":
             target_node = step.to_node
             retry_n = world.failed_attempts.get((room_id, step.from_node, target_node), 0)
-            # Above the intact glass ceiling (n4 -> row 20) aim at (128, 304); inside tube aim at (128, 384).
-            target_px = (128, 304) if int(state.samus_y) < 336 else (128, 384)
+            # Above the intact glass ceiling (n4 -> row 20) aim at (128, 304);
+            # from bottom-right door (n2) aim below the glass at (128, 432); inside tube aim at (128, 384).
+            if target_node == 2 and int(state.samus_y) > 416:
+                target_px = (128, 432)
+            else:
+                target_px = (128, 304) if int(state.samus_y) < 336 else (128, 384)
             nav_meta = {}
-            nav_ok, nav_f, nav_detail = _nav(target_px, goal_kind="region", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta)
+            nav_ok, nav_f, nav_detail = _nav(
+                target_px, goal_kind="region", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta,
+                plan_ref=plan, step_kind_ref=step.kind, escape_now=escape_active,
+            )
             if nav_detail == "deadline_exceeded" or (not nav_ok and skills._deadline_exceeded(hard_deadline)):
                 _abort_on_deadline(pre_state, pre_frame, nav_f)
                 break
@@ -4690,7 +5576,8 @@ def run_blind_maprando(
                     break
                 if brk_ok:
                     total_frames += used
-                    world.reset_failures_on_inventory_gain()
+                    world.retry_failed_edges(room_id=room_id)
+                    _check_passive_item_pickups(used, session.sync_state())
                     _append_step(
                         step_idx, "break_tube", perc, step.from_node, target_node, True, used, brk_detail,
                         step_t0=step_t0, energy_before=energy_before, retry_attempt=retry_n, nav_meta=nav_meta, inv_snapshot=inv,
@@ -4713,7 +5600,10 @@ def run_blind_maprando(
                               step_t0=step_t0, energy_before=energy_before, retry_n=retry_n, cur_node=current_node, inv_snapshot=inv)
             else:
                 nav_meta = {}
-                nav_ok, nav_f, nav_detail = _nav(target_px, goal_kind="region", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta)
+                nav_ok, nav_f, nav_detail = _nav(
+                target_px, goal_kind="region", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta,
+                plan_ref=plan, step_kind_ref=step.kind, escape_now=escape_active,
+            )
                 if nav_detail == "deadline_exceeded" or (not nav_ok and skills._deadline_exceeded(hard_deadline)):
                     _abort_on_deadline(pre_state, pre_frame, nav_f)
                     break
@@ -4751,7 +5641,10 @@ def run_blind_maprando(
                               step_t0=step_t0, energy_before=energy_before, retry_n=retry_n, cur_node=current_node, inv_snapshot=inv)
             else:
                 nav_meta = {}
-                nav_ok, nav_f, nav_detail = _nav(target_px, goal_kind="region", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta)
+                nav_ok, nav_f, nav_detail = _nav(
+                target_px, goal_kind="region", strat_names=step.strat_names, retry_n=retry_n, nav_meta=nav_meta,
+                plan_ref=plan, step_kind_ref=step.kind, escape_now=escape_active,
+            )
                 if nav_detail == "deadline_exceeded" or (not nav_ok and skills._deadline_exceeded(hard_deadline)):
                     _abort_on_deadline(pre_state, pre_frame, nav_f)
                     break
@@ -4770,6 +5663,7 @@ def run_blind_maprando(
                     total_frames += used
                     if step.kind == "intra_refill":
                         world.observe_refill_used(room_id, target_node)
+                    _check_passive_item_pickups(used, session.sync_state())
                     _append_step(
                         step_idx, step.kind, perc, step.from_node, target_node, True, used, refill_detail,
                         step_t0=step_t0, energy_before=energy_before, retry_attempt=retry_n, nav_meta=nav_meta, inv_snapshot=inv,
@@ -4787,12 +5681,14 @@ def run_blind_maprando(
         elif step.kind == "farm":
             target_node = step.to_node
             farm_resource = step.node_sub_type or "any"
-            retry_n = world.failed_attempts.get((room_id, step.from_node, target_node), 0)
+            retry_n = world.farm_failures(room_id, target_node)
             farm_target_px = perc.door_positions_px.get(target_node) or _fallback_target_px(room_model, target_node)
             farm_ok, farm_f, farm_detail = skills.farm_kill(
                 session,
                 resource=farm_resource,
-                target_gain=1,
+                # Supers come one per drop: keep killing while the room still has foes.
+                target_gain=max(1, inv.max_supers - inv.supers) if farm_resource == "Super" else 1,
+                max_cycles=8 if farm_resource == "Super" else 4,
                 target_px=farm_target_px,
                 rom_path=resolved_rom,
                 jobs=jobs,
@@ -4805,7 +5701,8 @@ def run_blind_maprando(
             if farm_ok:
                 total_frames += farm_f
                 if farm_resource in ("Missile", "Super", "PowerBomb"):
-                    world.reset_failures_on_inventory_gain([farm_resource])
+                    world.reset_failures_on_inventory_gain([farm_resource], forgive_farms=False)
+                _check_passive_item_pickups(farm_f, session.sync_state())
                 _append_step(
                     step_idx, "farm", perc, step.from_node, target_node, True, farm_f, farm_detail,
                     step_t0=step_t0, energy_before=energy_before, retry_attempt=retry_n, inv_snapshot=inv,
@@ -4846,13 +5743,17 @@ def run_blind_maprando(
             )
             moved_room = last_step.dst_room_id is not None and last_step.dst_room_id != last_step.room_id
             gained_recovery = last_step.success and last_step.action_kind in ("intra_refill", "farm")
-            if last_step.success and (cur_prog_sig != last_progress_sig or gained_recovery):
+            if last_step.success and cur_prog_sig != last_progress_sig:
+                if cur_prog_sig[:2] != last_progress_sig[:2]:
+                    room_backtrack_hits.clear()
                 no_progress_streak = 0
                 no_progress_room = None
                 consecutive_failures = 0
                 last_progress_sig = cur_prog_sig
                 visit_counts_since_progress.clear()
-            elif last_step.success and moved_room:
+            elif last_step.success and (gained_recovery or moved_room):
+                # Refills/farms reset failure streaks, but MUST NOT clear visit_counts_since_progress
+                # or Ship-refill ping-pong loops (e.g. Seed 13 #75 12x Ship->0xCAF6->0xAC83) never trigger!
                 no_progress_streak = 0
                 no_progress_room = None
                 consecutive_failures = 0
@@ -4936,7 +5837,8 @@ def run_blind_maprando(
                         break
 
             # Cycle detection: visiting the exact same (room, node, ammo-bucket) 3+ times
-            # without any world progress triggers a backtrack out of the loop.
+            # without any world progress triggers a backtrack out of the loop (including
+            # Ship-refill ping-pong cycles where intra_refill succeeded without progress).
             if effective_auto_backtrack and not escape_active and last_step.success and moved_room:
                 post_st_c = session.state
                 visit_key = (
@@ -4947,12 +5849,27 @@ def run_blind_maprando(
                 )
                 visit_counts_since_progress[visit_key] = visit_counts_since_progress.get(visit_key, 0) + 1
                 if visit_counts_since_progress[visit_key] >= 3:
+                    cyc_bans = (
+                        [(last_step.room_id, last_step.from_node, last_step.to_node)]
+                        if (last_step.from_node is not None and last_step.to_node is not None)
+                        else []
+                    )
                     if _try_auto_backtrack(
                         "no_progress_cycle",
                         cur_room_id=int(post_st_c.room_id),
                         cur_energy=int(post_st_c.health),
+                        extra_bans=cyc_bans,
+                        cur_inv=inv,
                     ):
                         continue
+                    if visit_counts_since_progress[visit_key] >= 4 and cyc_bans:
+                        # No backtrack alternative left; ban the oscillating edge so planner
+                        # either picks a remaining edge or terminates cleanly instead of spinning.
+                        for rb_c, ub_c, vb_c in cyc_bans:
+                            if not _is_refill_edge_target(logic, rb_c, vb_c):
+                                world.ban_edge(rb_c, ub_c, vb_c, max_retries=max_retries)
+                        if bg_planner is not None:
+                            bg_planner._ready_plans.clear()
 
         if prog_path is not None:
             post_perc_p = perceive_room(env, logic, previous_room=previous_room, previous_door_ptr=previous_door_ptr)

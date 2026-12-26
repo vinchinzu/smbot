@@ -262,6 +262,7 @@ def test_extensions_5_and_d_inherit_anchor_traversability() -> None:
 @pytest.mark.parametrize(
     ("clip_val", "bts_val", "need_cap", "other_cap"),
     [
+        (0xB, 0x84, InventoryCaps(speed_booster=True), InventoryCaps(screw_attack=True)),
         (0xC, 0x08, InventoryCaps(power_bombs=True), InventoryCaps(bombs=True, supers=True)),
         (0xC, 0x0A, InventoryCaps(supers=True), InventoryCaps(missiles=True, power_bombs=True)),
         (0xC, 0x10, InventoryCaps(supers=True), InventoryCaps(missiles=True, power_bombs=True)),
@@ -652,8 +653,8 @@ def test_rom_landing_site_ground_hugging_and_spire_wall_jump() -> None:
 
     legs_n5 = build_guide_legs(cd.clip, (st.samus_x, st.samus_y), (2296, 1160), bts=cd.bts, caps=caps, goal_radius_px=24)
     assert len(legs_n5) >= 2
-    # Past the Gunship nose (x > 1240) through the spire base (x=1640), path stays grounded at y >= 1192
-    basin_ys_n5 = [y for leg in legs_n5 for x, y in leg.guide if 1256 <= x <= 1640 and leg is legs_n5[0]]
+    # Past the Gunship nose overhang drop (x > 1256) through the spire base (x=1640), path stays grounded at y >= 1192
+    basin_ys_n5 = [y for leg in legs_n5 for x, y in leg.guide if 1256 < x <= 1640 and leg is legs_n5[0]]
     assert basin_ys_n5 and all(y >= 1192 for y in basin_ys_n5)
     assert any(leg.ascending and leg.needs_wall_jump for leg in legs_n5)
 
@@ -1097,6 +1098,21 @@ def test_vertical_climb_maintains_overhang_lateral_clearance() -> None:
     assert path is not None
     assert (10, 8) not in path
     assert any(x <= 9 and y == 8 for x, y in path)
+
+
+def test_flat_ceiling_not_marked_near_wall() -> None:
+    """Flat horizontal ceilings are not climbable vertical walls (The Moat / Swiss Cheese)."""
+    clip, bts = _open_box(20, 14)
+    # Suspended horizontal ceiling beam at y=4, x=5..14 (open air above and below).
+    clip[4, 5:15] = 0x8
+    grid = _build_physics_grid(clip, bts, InventoryCaps(wall_jump=True), allow_spikes=False)
+    # Interior tiles directly under the flat ceiling must NOT be marked near_wall.
+    for x in range(6, 14):
+        assert bool(grid.near_wall[5, x]) is False
+    # True vertical room walls at x=0 and x=19 STILL mark adjacent air tiles x=1, x=18 near_wall.
+    assert bool(grid.near_wall[7, 1]) is True
+    assert bool(grid.near_wall[7, 18]) is True
+
 
 
 

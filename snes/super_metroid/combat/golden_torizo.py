@@ -192,14 +192,17 @@ def play_golden_torizo_clean_room(
     max_fight_frames: int = 4000,
     max_exit_frames: int = 900,
     _probe: bool = True,
+    allow_non_plasma: bool = False,
+    exit_room: bool = True,
 ) -> SuperMetroidState:
-    """Defeat Golden Torizo restore-free with Charged Plasma and settle in ``0xB6C1``.
+    """Defeat Golden Torizo restore-free with Charged Beam and optionally exit to ``0xB6C1``.
 
     Runs directly into the pit while pre-charging, fights Golden Torizo with
-    zero-ammo Charged Plasma+Wave+Ice (never stalling charge in spin jump,
-    pre-aiming diagonal/up shots before releasing X), optionally sweeps
-    Golden Torizo's death drops if ``super_missiles < target_supers``, and
-    exits through the unlocked right hatch into Screw Attack Room (``0xB6C1``).
+    zero-ammo Charged Beam (never stalling charge in spin jump, pre-aiming
+    diagonal/up shots before releasing X), sweeps Golden Torizo's death drops,
+    and either waits in-room for ``$7E:D82A`` bit 2 (``exit_room=False``, used by
+    Map Rando) or exits through the unlocked right hatch into Screw Attack Room
+    (``0xB6C1``).
     """
     label = "golden_torizo_clean"
     require_room(session, ROOM_GOLDEN_TORIZO, label)
@@ -208,9 +211,10 @@ def play_golden_torizo_clean_room(
     if state.game_state != 8 or state.health <= 0:
         raise RuntimeError(f"{label}: expected alive ordinary gameplay, got {state}")
     equipped_beams = read_wram_u16(env, 0x09A6)
-    if (equipped_beams & _REQUIRED_BEAMS_GT) != _REQUIRED_BEAMS_GT:
+    req_beams = 0x1000 if allow_non_plasma else _REQUIRED_BEAMS_GT
+    if (equipped_beams & req_beams) != req_beams:
         raise RuntimeError(
-            f"{label}: requires Charge+Plasma (0x{_REQUIRED_BEAMS_GT:04X}), "
+            f"{label}: requires beams 0x{req_beams:04X}, "
             f"got 0x{equipped_beams:04X}"
         )
 
@@ -406,11 +410,17 @@ def play_golden_torizo_clean_room(
             f"(hp={read_wram_u16(env, _ADDR_ENEMY0_HP)}, state={session.state})"
         )
 
-    # Phase 3: Death wait, conditional Super drop sweep, and fastest right-door exit.
+    # Phase 3: Death wait, conditional Super drop sweep, and optional right-door exit.
+    from super_metroid.ram import ADDR_BOSS_BITS, read_bank7e_wram
+
     death_gt_x = read_wram_u16(env, _ADDR_ENEMY0_X)
     e0_zero_k: int | None = None
     for k in range(max_exit_frames):
         st = session.state
+        if not exit_room:
+            wram7e = read_bank7e_wram(env)
+            if len(wram7e) > ADDR_BOSS_BITS + 2 and (int(wram7e[ADDR_BOSS_BITS + 2]) & 0x04):
+                return st
         if st.room_id == ROOM_SCREW_ATTACK and st.game_state == 8 and not st.door_transition:
             return st
         if st.room_id != ROOM_GOLDEN_TORIZO or st.game_state != 8:
@@ -421,7 +431,7 @@ def play_golden_torizo_clean_room(
             continue
         if e0_zero_k is None and read_wram_u16(env, _ADDR_ENEMY0_ID) == 0:
             e0_zero_k = k
-        if st.super_missiles < target_supers:
+        if (not exit_room) or st.super_missiles < target_supers:
             drops = _active_item_drops(env)
             if k < 385:
                 tx = max(180, min(390, death_gt_x))
@@ -449,6 +459,9 @@ def play_golden_torizo_clean_room(
                 ):
                     btns_drop.append("A")
                 step(*btns_drop, tag=f"{label}_drop_sweep")
+                continue
+            if not exit_room:
+                step(tag=f"{label}_boss_bit_wait")
                 continue
         if st.samus_x < 466:
             step("RIGHT", "B", tag=f"{label}_exit_run")

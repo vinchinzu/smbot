@@ -3420,3 +3420,1254 @@ def test_overhead_midair_pb_and_direct_pb_wall_and_elevated_morph_ceiling() -> N
 
 
 
+
+
+def test_gate_tile_count_sees_gate_retraction() -> None:
+    from super_metroid.maprando.reactive_nav import _gate_tile_count
+
+    clip = np.zeros((6, 6), dtype=np.uint8)
+    bts = np.zeros((6, 6), dtype=np.uint8)
+    clip[1:5, 3] = 0xC
+    bts[1:5, 3] = 0x10
+    clip[0, 2], bts[0, 2] = 0xC, 0x46  # the switch is not part of the gate
+    closed = SimpleNamespace(clip=clip, bts=bts)
+    opened_clip = clip.copy()
+    opened_clip[4, 3] = 0
+    assert _gate_tile_count(closed) == 4
+    assert _gate_tile_count(SimpleNamespace(clip=opened_clip, bts=bts)) == 3
+    assert _gate_tile_count(None) == 0
+
+
+def test_quicksand_0x80_to_0x85_cost_and_pulse() -> None:
+    clip = np.zeros((8, 10), dtype=np.uint8)
+    bts = np.zeros((8, 10), dtype=np.uint8)
+    clip[0, :] = 0x8
+    clip[:, 0] = 0x8
+    clip[:, -1] = 0x8
+    clip[6:, 1:9] = 0x3
+    bts[6:, 1:9] = 0x83  # Maridia fast quicksand variant (0x80..0x85)
+    wram = _make_corridor_wram(
+        width=10, height=8, samus_x=5 * 16 + 8, samus_y=5 * 16 + 12,
+        collected_items=ram.SPACE_JUMP_MASK | ram.GRAVITY_MASK,
+    )
+    wram[ram.ADDR_MOVEMENT_TYPE] = 3  # spin jump sinking in sand
+    _put_u16(wram, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram, ram.ADDR_VELOCITY_Y, 1)
+    st = ram.parse_state(wram)
+    caps = pathfind.inventory_caps_from_state(st)
+    field = rnav.build_live_nav_field(
+        clip, bts, caps, (1 * 16 + 8, 4 * 16 + 8), goal_kind="door"
+    )
+    # 0x3:0x83 must incur quicksand penalty in dist_grid compared to air row y=4
+    assert field.dist_grid[6, 5] > field.dist_grid[4, 5] + 4.0
+    ov = rnav._OverlayState(prev_a_held=False)
+    out = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st, caps,
+        dir_x=-1.0, dir_y=0.0, target_px=(1 * 16 + 8, 4 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov, field=field,
+    )
+    assert out[BTN["A"]] == 1
+    assert out[BTN["Left"]] == 1
+
+
+def test_super_block_floor_row_open_conserves_super_and_morphs() -> None:
+    # Floor row (y=6) already broken (0x0); intact Super block (0xC:0x0A) sits above at y=5.
+    # Samus with Morph must NOT spend a second Super — she should keep Beam and morph through.
+    clip = np.zeros((9, 12), dtype=np.uint8)
+    bts = np.zeros((9, 12), dtype=np.uint8)
+    clip[0, :] = 0x8
+    clip[7:, :] = 0x8
+    clip[:, 0] = 0x8
+    clip[:, -1] = 0x8
+    clip[1:5, 7] = 0x8
+    clip[5, 7] = 0xC
+    bts[5, 7] = 0x0A  # upper Super block still intact
+    clip[6, 7] = 0x0  # lower floor-row Super block already cleared!
+    wram = _make_corridor_wram(
+        width=12, height=9, samus_x=6 * 16 + 4, samus_y=5 * 16 + 11,
+        collected_items=ram.MORPH_BALL_MASK, supers=5, selected_item=0,
+    )
+    st = ram.parse_state(wram)
+    caps = pathfind.inventory_caps_from_state(st)
+    field = rnav.build_live_nav_field(
+        clip, bts, caps, (10 * 16 + 8, 6 * 16 + 8), goal_kind="door"
+    )
+    ov = rnav._OverlayState(gnd_still_frames=3)
+    out = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st, caps,
+        dir_x=1.0, dir_y=0.0, target_px=(10 * 16 + 8, 6 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=pathfind._REQ_MORPH, step_idx=0, ov=ov, field=field,
+    )
+    assert out[BTN["Select"]] == 0
+    assert out[BTN["X"]] == 0
+    assert out[BTN["Down"]] == 1
+
+
+def test_leech_filter_prevents_phantom_pb_drain() -> None:
+    wram = _make_corridor_wram(
+        width=16, height=12, samus_x=8 * 16, samus_y=8 * 16 + 11,
+        collected_items=ram.MORPH_BALL_MASK,
+    )
+    _put_u16(wram, ram.ADDR_POWER_BOMBS, 5)
+    st = ram.parse_state(wram)
+    caps = pathfind.inventory_caps_from_state(st)
+    ov = rnav._OverlayState(initial_pbs=5)
+    for i in range(10):
+        out = rnav._apply_overlays(
+            np.zeros(N_BUTTONS, dtype=np.int8), st, caps,
+            dir_x=1.0, dir_y=0.0, target_px=(14 * 16, 8 * 16), goal_kind="door",
+            lock_color=None, is_elevator=False, elevator_dir=None,
+            upcoming_req=0, step_idx=i, ov=ov, field=None,
+            enemy_rel_px=(4.0, 0.0), leech_enemy_rel_px=None, leech_filter_active=True,
+        )
+    assert ov.latched_frames == 0
+    assert out[BTN["Down"]] == 0
+    assert out[BTN["Select"]] == 0
+
+    # True leech (Metroid/Beetom) DOES trigger shake-off after 6 frames
+    for i in range(9):
+        out_l = rnav._apply_overlays(
+            np.zeros(N_BUTTONS, dtype=np.int8), st, caps,
+            dir_x=1.0, dir_y=0.0, target_px=(14 * 16, 8 * 16), goal_kind="door",
+            lock_color=None, is_elevator=False, elevator_dir=None,
+            upcoming_req=0, step_idx=i, ov=ov, field=None,
+            enemy_rel_px=(4.0, 0.0), leech_enemy_rel_px=(4.0, 0.0), leech_filter_active=True,
+        )
+    assert ov.latched_frames >= 6
+    assert out_l[BTN["Down"]] == 1
+
+
+def test_corridor_blocker_ids_and_rising_shutter_toggle() -> None:
+    # Fune (0xE6FF) & Namihe (0xE73F) are killable corridor blockers; Mushroom (0xE7FF) is NOT.
+    assert 0xE6FF in rnav._CORRIDOR_BLOCKER_ENEMY_IDS
+    assert 0xE73F in rnav._CORRIDOR_BLOCKER_ENEMY_IDS
+    assert 0xE7FF not in rnav._CORRIDOR_BLOCKER_ENEMY_IDS
+
+    # Rising shutter (0xD53F): morphed lays Bomb immediately when stationary, stops bombing
+    # and pushes through once shutter_moving=True.
+    wram = _make_corridor_wram(
+        width=16, height=12, samus_x=10 * 16 + 11, samus_y=11 * 16 + 9,
+        collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+    )
+    wram[ram.ADDR_MOVEMENT_TYPE] = 0x04
+    st = ram.parse_state(wram)
+    caps = pathfind.inventory_caps_from_state(st)
+    ov = rnav._OverlayState()
+    out_bomb = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st, caps,
+        dir_x=1.0, dir_y=0.0, target_px=(14 * 16, 6 * 16), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=17, ov=ov, field=None,
+        shutter_blocker_rel_px=(13.0, -25.0), shutter_moving=False,
+    )
+    assert out_bomb[BTN["X"]] == 1
+    assert ov.shutter_bomb_cooldown == 90
+
+    out_move = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st, caps,
+        dir_x=1.0, dir_y=0.0, target_px=(14 * 16, 6 * 16), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=18, ov=ov, field=None,
+        shutter_blocker_rel_px=(13.0, -10.0), shutter_moving=True,
+    )
+    assert out_move[BTN["X"]] == 0
+    assert out_move[BTN["Right"]] == 1
+
+
+def test_elevated_2tile_morph_tunnel_and_1tile_pit_drop_consistency() -> None:
+    # 1. Elevated 1-tile morph tunnel at (2, 4) two tiles above floor (3, 7) with dir_y=-0.98
+    # (X-Ray Scope Room left shaft geometry): must hop up to mid-air morph into (2, 4).
+    clip = np.full((10, 8), 0x8, dtype=np.uint8)
+    clip[4:9, 1] = 0x0
+    clip[4, 2] = 0x0  # 1-tile morph mouth
+    clip[4:7, 3:6] = 0x0  # room chamber with solid ceiling y=3 and floor y=7
+    wram = _make_corridor_wram(
+        width=8, height=10, samus_x=3 * 16 + 8, samus_y=5 * 16 + 11,
+        collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.SPACE_JUMP_MASK,
+    )
+    st = ram.parse_state(wram)
+    caps = pathfind.inventory_caps_from_state(st)
+    field = rnav.build_live_nav_field(
+        clip, None, caps, (1 * 16 + 8, 8 * 16 + 8), goal_kind="door"
+    )
+    out = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st, caps,
+        dir_x=-0.20, dir_y=-0.98, target_px=(1 * 16 + 8, 8 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=pathfind._REQ_MORPH, step_idx=0, ov=rnav._OverlayState(), field=field,
+    )
+    assert out[BTN["A"]] == 1
+
+    # 2. 1-tile vertical pit at (4, 8) below floor row y=8: BOTH standing (sy=107) and
+    # crouching (sy=112) must press Down to complete the morph instead of crouch-stand looping.
+    clip2 = np.full((12, 10), 0x8, dtype=np.uint8)
+    clip2[4:8, 2:5] = 0x0
+    clip2[8:10, 4] = 0x0
+    clip2[9, 5:9] = 0x0
+    wram2 = _make_corridor_wram(
+        width=10, height=12, samus_x=3 * 16 + 15, samus_y=107,
+        collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.SPACE_JUMP_MASK,
+    )
+    st_stand = ram.parse_state(wram2)
+    caps2 = pathfind.inventory_caps_from_state(st_stand)
+    field2 = rnav.build_live_nav_field(
+        clip2, None, caps2, (8 * 16 + 8, 9 * 16 + 8), goal_kind="door"
+    )
+    out_st = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_stand, caps2,
+        dir_x=0.26, dir_y=0.96, target_px=(8 * 16 + 8, 9 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=pathfind._REQ_MORPH, step_idx=0, ov=rnav._OverlayState(gnd_still_frames=4), field=field2,
+    )
+    assert out_st[BTN["Down"]] == 1 and out_st[BTN["Up"]] == 0
+
+    _put_u16(wram2, ram.ADDR_SAMUS_Y, 112)
+    _put_u16(wram2, ram.ADDR_SAMUS_POSE, 0x0027)
+    wram2[ram.ADDR_MOVEMENT_TYPE] = 5
+    st_cr = ram.parse_state(wram2)
+    out_cr = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_cr, caps2,
+        dir_x=0.26, dir_y=0.96, target_px=(8 * 16 + 8, 9 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=pathfind._REQ_MORPH, step_idx=0, ov=rnav._OverlayState(gnd_still_frames=5), field=field2,
+    )
+    assert out_cr[BTN["Down"]] == 1 and out_cr[BTN["Up"]] == 0
+
+
+def test_crumble_bridge_sprint_and_non_spacejump_wall_jump() -> None:
+    # 1. Grounded on 0xB crumble blocks under spike ceiling -> sprint B + Right with A=0.
+    clip = np.zeros((10, 12), dtype=np.uint8)
+    clip[0, :] = 0x8
+    clip[3, 1:11] = 0xA  # ceiling spikes
+    clip[6, 1:11] = 0xB  # crumble bridge
+    clip[:, 0] = 0x8
+    clip[:, -1] = 0x8
+    wram = _make_corridor_wram(
+        width=12, height=10, samus_x=4 * 16 + 8, samus_y=5 * 16 - 5,
+        collected_items=ram.SPACE_JUMP_MASK,
+    )
+    st = ram.parse_state(wram)
+    caps = pathfind.inventory_caps_from_state(st)
+    field = rnav.build_live_nav_field(
+        clip, None, caps, (10 * 16 + 8, 5 * 16), goal_kind="door"
+    )
+    out = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st, caps,
+        dir_x=1.0, dir_y=0.0, target_px=(10 * 16 + 8, 5 * 16), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field,
+    )
+    assert out[BTN["Right"]] == 1 and out[BTN["B"]] == 1 and out[BTN["A"]] == 0
+
+    # 2. Non-Space-Jump wall-jump latch pose 0x83 kicks right with A=1 and B=0 (tight single-wall arc).
+    wram_wj = _make_corridor_wram(width=12, height=12, samus_x=3 * 16, samus_y=7 * 16)
+    wram_wj[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_wj, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_wj, ram.ADDR_SAMUS_POSE, 0x0083)
+    st_wj = ram.parse_state(wram_wj)
+    caps_wj = pathfind.inventory_caps_from_state(st_wj)
+    field_wj = rnav.build_live_nav_field(
+        np.zeros((12, 12), dtype=np.uint8), None, caps_wj, (6 * 16, 2 * 16), goal_kind="door"
+    )
+    out_wj = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_wj, caps_wj,
+        dir_x=0.0, dir_y=-1.0, target_px=(6 * 16, 2 * 16), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_wj,
+    )
+    assert out_wj[BTN["Right"]] == 1 and out_wj[BTN["B"]] == 0 and out_wj[BTN["A"]] == 1
+
+
+def test_fx1_acid_lava_hazard_reader_and_cost() -> None:
+    class _FakeEnv:
+        def __init__(self, kind: int, hy: int, ly: int = 0xFFFF) -> None:
+            self.wram = bytearray(0x2000)
+            self.wram[0x196E] = kind & 0xFF
+            self.wram[0x196F] = (kind >> 8) & 0xFF
+            self.wram[0x1962] = hy & 0xFF
+            self.wram[0x1963] = (hy >> 8) & 0xFF
+            self.wram[0x195E] = ly & 0xFF
+            self.wram[0x195F] = (ly >> 8) & 0xFF
+
+    caps_plain = pathfind.InventoryCaps()
+    caps_grav = pathfind.InventoryCaps(gravity=True)
+    # Acid (0x0004) damages even with Gravity Suit!
+    assert rnav._read_live_hazard_liquid_y(_FakeEnv(0x0004, 163), 16, caps_plain) == 163
+    assert rnav._read_live_hazard_liquid_y(_FakeEnv(0x0004, 163), 16, caps_grav) == 163
+    # Lava (0x0002) damages suitless, safe with Gravity Suit.
+    assert rnav._read_live_hazard_liquid_y(_FakeEnv(0x0002, 433), 32, caps_plain) == 433
+    assert rnav._read_live_hazard_liquid_y(_FakeEnv(0x0002, 433), 32, caps_grav) is None
+    # Water (0x0006) is not a damaging hazard liquid.
+    assert rnav._read_live_hazard_liquid_y(_FakeEnv(0x0006, 691, 691), 64, caps_plain) is None
+
+    # Distance field penalizes tiles below hazard_y_px so paths stay above acid/lava.
+    clip = np.zeros((16, 16), dtype=np.uint8)
+    clip[0, :] = 0x8
+    clip[15, :] = 0x8
+    clip[:, 0] = 0x8
+    clip[:, 15] = 0x8
+    field = rnav.build_live_nav_field(
+        clip, None, pathfind.InventoryCaps(space_jump=True), (14 * 16 + 8, 6 * 16 + 8),
+        hazard_y_px=163,
+    )
+    assert field.hazard_y_px == 163
+    assert float(field.dist_grid[12, 8]) > float(field.dist_grid[6, 8]) + 20.0
+
+
+def test_horiz_high_air_penalty_and_non_sj_acid_wj_mechanics() -> None:
+    # 1. Without Space Jump, high open sky is penalized horizontally so wide rooms do not
+    #    prefer levitating across open air over dropping down to the floor.
+    clip = np.zeros((30, 60), dtype=np.uint8)
+    clip[0, :] = 0x8
+    clip[29, :] = 0x8
+    clip[:, 0] = 0x8
+    clip[:, 59] = 0x8
+    clip[14, 1:5] = 0x8  # left cliff
+    clip[14, 55:59] = 0x8  # right cliff
+    caps_no_sj = pathfind.InventoryCaps(wall_jump=True)
+    field = rnav.build_live_nav_field(clip, None, caps_no_sj, (2 * 16 + 8, 13 * 16 + 8))
+    # High open sky (row 13, col 40) routes down to the floor (>84) instead of levitating (38).
+    assert float(field.dist_grid[13, 40]) > float(field.dist_grid[28, 40])
+    assert float(field.dist_grid[13, 40]) > 75.0
+
+    # 2. Grounded in Acid without Space Jump -> immediately jumps out (A=1, B=1, X=0).
+    wram = _make_corridor_wram(width=16, height=16, samus_x=6 * 16 + 8, samus_y=155)
+    st_acid = ram.parse_state(wram)
+    clip_a = np.zeros((16, 16), dtype=np.uint8)
+    clip_a[0, :] = 0x8
+    clip_a[11:, :] = 0x8
+    clip_a[:, 0] = 0x8
+    clip_a[:, 15] = 0x8
+    field_a = rnav.build_live_nav_field(clip_a, None, caps_no_sj, (14 * 16 + 8, 8 * 16 + 8), hazard_y_px=163)
+    out_acid = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_acid, caps_no_sj,
+        dir_x=1.0, dir_y=0.0, target_px=(14 * 16 + 8, 8 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_a,
+    )
+    assert out_acid[BTN["A"]] == 1 and out_acid[BTN["B"]] == 1 and out_acid[BTN["X"]] == 0
+
+    # 3. Wall-jump pose 0x83 rising fast (vd=1, vy=4) keeps holding A=1 even when prev_a_held=True.
+    wram_wj = _make_corridor_wram(width=12, height=12, samus_x=3 * 16, samus_y=7 * 16)
+    wram_wj[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_wj, ram.ADDR_VERTICAL_DIRECTION, 1)
+    _put_u16(wram_wj, ram.ADDR_VELOCITY_Y, 4)
+    _put_u16(wram_wj, ram.ADDR_SAMUS_POSE, 0x0083)
+    st_wj = ram.parse_state(wram_wj)
+    field_wj = rnav.build_live_nav_field(
+        np.zeros((12, 12), dtype=np.uint8), None, caps_no_sj, (6 * 16, 2 * 16), goal_kind="door"
+    )
+    out_wj = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_wj, caps_no_sj,
+        dir_x=0.0, dir_y=-1.0, target_px=(6 * 16, 2 * 16), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=1, ov=rnav._OverlayState(prev_a_held=True), field=field_wj,
+    )
+    assert out_wj[BTN["A"]] == 1 and out_wj[BTN["Right"]] == 1 and out_wj[BTN["B"]] == 0
+
+
+def test_wave7_downward_slope_run_sj_shoulder_nudge_and_suitless_water() -> None:
+    # 1. Downward slope run (mtype=1 _RUNNING_MTYPE with vdir=2, vy=1) is treated as grounded
+    #    and preserves B + launches lip jump across a wide gap (The Moat entry slope).
+    clip_m = np.zeros((12, 16), dtype=np.uint8)
+    clip_m[0, :] = 0x8
+    clip_m[11, :] = 0x8
+    clip_m[:, 0] = 0x8
+    clip_m[:, 15] = 0x8
+    clip_m[6, 1:4] = 0x1  # downward slope lip at x=1..3; wide pit at x=4..12
+    clip_m[6, 13:15] = 0x8
+    wram_m = _make_corridor_wram(width=16, height=12, samus_x=3 * 16 + 10, samus_y=5 * 16 - 5)
+    wram_m[ram.ADDR_MOVEMENT_TYPE] = 1  # _RUNNING_MTYPE on downward slope
+    _put_u16(wram_m, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_m, ram.ADDR_VELOCITY_Y, 1)
+    _put_u16(wram_m, ram.ADDR_VELOCITY_X, 2)
+    st_m = ram.parse_state(wram_m)
+    caps_m = pathfind.inventory_caps_from_state(st_m)
+    field_m = rnav.build_live_nav_field(
+        clip_m, None, caps_m, (14 * 16 + 8, 5 * 16), goal_kind="item"
+    )
+    out_m = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_m, caps_m,
+        dir_x=1.0, dir_y=0.0, target_px=(14 * 16 + 8, 5 * 16), goal_kind="item",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_m,
+    )
+    assert out_m[BTN["Right"]] == 1 and out_m[BTN["B"]] == 1 and out_m[BTN["A"]] == 1
+
+    # 2. Space Jump shoulder nudge: rising with right shoulder clipping ceiling overhang at
+    #    (6, 3) while left shoulder at (5, 3) is open air nudges Left cleanly (0xCAF6 row 80).
+    clip_sj = np.zeros((10, 12), dtype=np.uint8)
+    clip_sj[0, :] = 0x8
+    clip_sj[9, :] = 0x8
+    clip_sj[:, 0] = 0x8
+    clip_sj[:, 11] = 0x8
+    clip_sj[3, 6:11] = 0x8  # ceiling overhang on right shoulder
+    wram_sj = _make_corridor_wram(
+        width=12, height=10, samus_x=5 * 16 + 14, samus_y=5 * 16 + 4,
+        collected_items=ram.SPACE_JUMP_MASK,
+    )
+    wram_sj[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_sj, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_sj, ram.ADDR_VELOCITY_Y, 1)
+    st_sj = ram.parse_state(wram_sj)
+    caps_sj = pathfind.inventory_caps_from_state(st_sj)
+    field_sj = rnav.build_live_nav_field(
+        clip_sj, None, caps_sj, (6 * 16 + 8, 1 * 16 + 8), goal_kind="door"
+    )
+    out_sj = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_sj, caps_sj,
+        dir_x=0.0, dir_y=-1.0, target_px=(6 * 16 + 8, 1 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_sj,
+    )
+    assert out_sj[BTN["Left"]] == 1 and out_sj[BTN["Right"]] == 0
+
+    # 3. Suitless underwater physics: slope-aware uw_air_height penalizes deep open ocean
+    #    vertical levitation (+200) while allowing mound-top (4 tiles above slope) step climbs,
+    #    and mid-ascent spin jump underwater commits to its launch direction instead of reversing.
+    clip_uw = np.zeros((16, 20), dtype=np.uint8)
+    clip_uw[0, :] = 0x8
+    clip_uw[14:, :] = 0x8
+    clip_uw[:, 0] = 0x8
+    clip_uw[:, 19] = 0x8
+    clip_uw[10, 1:6] = 0x8  # target ledge at y=10
+    clip_uw[13, 10:13] = 0x8  # mound base
+    clip_uw[12, 10:13] = 0x1  # mound slope top at y=12 (4 tiles below y=8, 3 below y=9)
+    caps_uw = pathfind.InventoryCaps(morph=True, bombs=True, space_jump=True, gravity=False)
+    field_uw = rnav.build_live_nav_field(
+        clip_uw, None, caps_uw, (2 * 16 + 8, 9 * 16 + 8), goal_kind="door", water_y_px=4 * 16,
+    )
+    # Deep open water column x=16 (floor y=14) pays +200 climbing past y=9; mound col x=11 does not.
+    assert float(field_uw.dist_grid[12, 11]) < float(field_uw.dist_grid[12, 16])
+    assert float(field_uw.dist_grid[9, 11]) < float(field_uw.dist_grid[9, 16]) - 40.0
+
+    # Mid-ascent spin jump left (pose 0x1A) underwater holds Left+A+B even if compass flips +dir_x.
+    wram_uw = _make_corridor_wram(
+        width=20, height=16, samus_x=8 * 16 + 4, samus_y=9 * 16 + 4,
+        collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.SPACE_JUMP_MASK,
+    )
+    wram_uw[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_uw, ram.ADDR_SAMUS_POSE, 0x001A)
+    _put_u16(wram_uw, ram.ADDR_VERTICAL_DIRECTION, 1)
+    st_uw = ram.parse_state(wram_uw)
+    out_uw = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_uw, caps_uw,
+        dir_x=0.60, dir_y=-0.80, target_px=(2 * 16 + 8, 9 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_uw,
+    )
+    assert out_uw[BTN["Left"]] == 1 and out_uw[BTN["Right"]] == 0 and out_uw[BTN["A"]] == 1
+
+
+def test_wave8_drop_chute_crumble_item_guard_and_bomb_shelf_clearance() -> None:
+    # 1. Descending 1-tile vertical drop chute (Three Musketeers): suppresses Space Jump
+    #    (A=0, B=0) and centers on bx*16+8 even with Screw Attack & nearby enemy.
+    clip_dc = np.full((10, 10), 0x8, dtype=np.uint8)
+    clip_dc[1:3, 2:8] = 0x0
+    clip_dc[3:6, 5] = 0x0  # 1-tile drop chute at x=5, y=3..5
+    clip_dc[6:9, 2:8] = 0x0
+    wram_dc = _make_corridor_wram(
+        width=10, height=10, samus_x=5 * 16 + 12, samus_y=4 * 16 + 8,
+        collected_items=ram.SPACE_JUMP_MASK | ram.SCREW_ATTACK_MASK,
+    )
+    wram_dc[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_dc, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_dc, ram.ADDR_VELOCITY_Y, 2)
+    st_dc = ram.parse_state(wram_dc)
+    caps_dc = pathfind.inventory_caps_from_state(st_dc)
+    field_dc = rnav.build_live_nav_field(
+        clip_dc, None, caps_dc, (5 * 16 + 8, 8 * 16 + 8), goal_kind="item"
+    )
+    out_dc = rnav._apply_overlays(
+        np.ones(N_BUTTONS, dtype=np.int8), st_dc, caps_dc,
+        dir_x=0.05, dir_y=0.99, target_px=(5 * 16 + 8, 8 * 16 + 8), goal_kind="item",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_dc,
+        enemy_rel_px=(16.0, 24.0),
+    )
+    assert out_dc[BTN["A"]] == 0 and out_dc[BTN["B"]] == 0 and out_dc[BTN["Left"]] == 1
+
+    # 2. Direct item pickup commit (3b) must NOT steer horizontally into a 0xB crumble wall
+    #    when BFS routes over the wall (dist > 6, Three Musketeers n3).
+    clip_cb = np.zeros((10, 12), dtype=np.uint8)
+    clip_cb[0, :] = 0x8
+    clip_cb[9, :] = 0x8
+    clip_cb[:, 0] = 0x8
+    clip_cb[:, 11] = 0x8
+    clip_cb[4:9, 5] = 0xB  # vertical crumble wall at x=5; open air above at y=1..3
+    wram_cb = _make_corridor_wram(
+        width=12, height=10, samus_x=6 * 16 + 4, samus_y=7 * 16 + 11,
+        collected_items=ram.SPACE_JUMP_MASK | ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+    )
+    st_cb = ram.parse_state(wram_cb)
+    caps_cb = pathfind.inventory_caps_from_state(st_cb)
+    field_cb = rnav.build_live_nav_field(
+        clip_cb, None, caps_cb, (4 * 16 + 8, 7 * 16 + 8), goal_kind="item"
+    )
+    out_cb = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_cb, caps_cb,
+        dir_x=0.05, dir_y=-0.99, target_px=(4 * 16 + 8, 7 * 16 + 8), goal_kind="item",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_cb,
+    )
+    assert out_cb[BTN["Left"]] == 0  # must NOT push left into the crumble wall!
+
+    # 3. 0xF bomb shelf over open air (Red Tower F05) adds lateral lip clearance so upward
+    #    routes keep a 1-tile margin past the shelf corner, and sj_shoulder_nudge clears 0xF.
+    clip_rt = np.zeros((12, 12), dtype=np.uint8)
+    bts_rt = np.zeros((12, 12), dtype=np.uint8)
+    clip_rt[0, :] = 0x8
+    clip_rt[11, :] = 0x8
+    clip_rt[:, 0] = 0x8
+    clip_rt[:, 11] = 0x8
+    clip_rt[5, 8:11] = 0xF
+    bts_rt[5, 8:11] = 0x05  # non-screw respawning bomb shelf over open air
+    caps_rt = pathfind.InventoryCaps(morph=True, bombs=True, space_jump=True, screw_attack=True)
+    field_rt = rnav.build_live_nav_field(
+        clip_rt, bts_rt, caps_rt, (9 * 16 + 8, 2 * 16 + 8), goal_kind="door"
+    )
+    # Column x=7 scrapes (8, 5) lip -> costs more upward than clear column x=6!
+    assert float(field_rt.step_cost[5, 7]) > float(field_rt.step_cost[5, 6])
+    assert float(field_rt.step_cost[5, 8]) > float(field_rt.step_cost[5, 6]) + 10.0
+
+    wram_rt = _make_corridor_wram(
+        width=12, height=12, samus_x=7 * 16 + 10, samus_y=7 * 16 + 8,
+        collected_items=ram.SPACE_JUMP_MASK | ram.SCREW_ATTACK_MASK,
+    )
+    wram_rt[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_rt, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_rt, ram.ADDR_VELOCITY_Y, 1)
+    st_rt = ram.parse_state(wram_rt)
+    out_rt = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_rt, caps_rt,
+        dir_x=0.0, dir_y=-1.0, target_px=(9 * 16 + 8, 2 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_rt,
+    )
+    assert out_rt[BTN["Left"]] == 1 and out_rt[BTN["Right"]] == 0
+
+
+def test_mask_unreachable_closed_gates_respects_side_and_wave() -> None:
+    clip = np.zeros((10, 12), dtype=np.uint8)
+    bts = np.zeros((10, 12), dtype=np.uint8)
+    clip[4:8, 6] = 0xC
+    bts[4:8, 6] = 0x10  # closed gate body at x=6
+    clip[3, 5] = 0xC
+    bts[3, 5] = 0x46  # blue gate switch on the LEFT (x=5)
+
+    caps_plain = pathfind.InventoryCaps(wave=False, supers=True)
+    caps_wave = pathfind.InventoryCaps(wave=True, supers=True)
+
+    # Samus on the RIGHT (x=9) without Wave -> gate masked solid (0x8) so BFS detours around.
+    m_far = rnav._mask_unreachable_closed_gates(clip, bts, caps_plain, (9 * 16 + 8, 6 * 16))
+    assert np.all(m_far[4:8, 6] == 0x8)
+
+    # Samus on the RIGHT (x=9) WITH Wave -> blue switch (0x46) shootable through gate -> unmasked.
+    m_wave = rnav._mask_unreachable_closed_gates(clip, bts, caps_wave, (9 * 16 + 8, 6 * 16))
+    assert m_wave is clip
+
+    # Samus on the LEFT (x=3, same side as switch) without Wave -> unmasked.
+    m_same = rnav._mask_unreachable_closed_gates(clip, bts, caps_plain, (3 * 16 + 8, 6 * 16))
+    assert m_same is clip
+
+    # Green gate switch (0x4B) on the far side is unreachable even WITH Wave Beam!
+    bts[3, 5] = 0x4B
+    m_green = rnav._mask_unreachable_closed_gates(clip, bts, caps_wave, (9 * 16 + 8, 6 * 16))
+    assert np.all(m_green[4:8, 6] == 0x8)
+
+    # Right-facing blue gate switch (0x47, e.g. Pink Brinstar Wave Gate 0xA130) on the RIGHT (x=7):
+    # masked solid from the LEFT (x=3) without Wave, unmasked WITH Wave!
+    clip2 = np.zeros((10, 12), dtype=np.uint8)
+    bts2 = np.zeros((10, 12), dtype=np.uint8)
+    clip2[4:8, 6] = 0xC
+    bts2[4:8, 6] = 0x10
+    clip2[3, 7] = 0xC
+    bts2[3, 7] = 0x47
+    m_far_r = rnav._mask_unreachable_closed_gates(clip2, bts2, caps_plain, (3 * 16 + 8, 6 * 16))
+    assert np.all(m_far_r[4:8, 6] == 0x8)
+    m_wave_r = rnav._mask_unreachable_closed_gates(clip2, bts2, caps_wave, (3 * 16 + 8, 6 * 16))
+    assert m_wave_r is clip2
+
+
+def test_wave10_far_side_wave_gate_beam_immune_frozen_and_overhang_descent() -> None:
+    # 1. Far-side blue Wave gate (0xC:0x47 across 0xC:0x10, Pink Brinstar Wave Gate 0xA130):
+    #    - Below diagonal ray -> Space Jump climbs up (does NOT get wiped by #4e!).
+    #    - Aligned on diagonal ray in spin jump -> breaks spin cleanly with R alone (no X!).
+    #    - Aligned on diagonal ray in aiming pose -> fires R + X toward the switch!
+    clip = np.zeros((12, 12), dtype=np.uint8)
+    bts = np.zeros((12, 12), dtype=np.uint8)
+    clip[0, :] = 0x8
+    clip[11, :] = 0x8
+    clip[:, 0] = 0x8
+    clip[:, 11] = 0x8
+    clip[3, 6] = 0x8
+    clip[8:11, 6:9] = 0x8
+    clip[4:8, 6] = 0xC
+    bts[4:8, 6] = 0x10
+    clip[3, 7] = 0xC
+    bts[3, 7] = 0x47  # right-facing blue switch at (7,3) -> center (120, 56)
+    caps_w = pathfind.InventoryCaps(space_jump=True, wave=True)
+    field_w = rnav.build_live_nav_field(
+        clip, bts, caps_w, (10 * 16 + 8, 7 * 16 + 8), goal_kind="door"
+    )
+    # 1a. Below ray (sx=91, sy=120 -> dx_sw=29, beam_y=(120-26)-0.75*15=82.75 > 56+7):
+    #     must climb in Space Jump (A=1 at vy=1) instead of #4e clearing A!
+    wram_lo = _make_corridor_wram(
+        width=12, height=12, samus_x=91, samus_y=120,
+        collected_items=ram.SPACE_JUMP_MASK,
+    )
+    wram_lo[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_lo, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_lo, ram.ADDR_VELOCITY_Y, 1)
+    wram_lo[ram.ADDR_SAMUS_FACING] = ram.FACING_RIGHT
+    st_lo = ram.parse_state(wram_lo)
+    out_lo = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_lo, caps_w,
+        dir_x=0.9, dir_y=-0.1, target_px=(10 * 16 + 8, 7 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(prev_a_held=False), field=field_w,
+    )
+    assert out_lo[BTN["A"]] == 1 and out_lo[BTN["R"]] == 0
+
+    # 1b. Aligned on ray (sx=91, sy=94 -> beam_y=(94-26)-11.25=56.75 vs sw_y=56) in spin jump:
+    #     must break spin with R=1, X=0 (avoiding Plasma 17f cooldown waste!).
+    _put_u16(wram_lo, ram.ADDR_SAMUS_Y, 94)
+    st_spin = ram.parse_state(wram_lo)
+    out_spin = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_spin, caps_w,
+        dir_x=0.9, dir_y=-0.1, target_px=(10 * 16 + 8, 7 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_w,
+    )
+    assert out_spin[BTN["R"]] == 1 and out_spin[BTN["X"]] == 0 and out_spin[BTN["A"]] == 0
+
+    # 1c. Same aligned position after spin broken (normal fall mtype=6): fires R=1, X=1!
+    wram_lo[ram.ADDR_MOVEMENT_TYPE] = 6
+    st_aim = ram.parse_state(wram_lo)
+    out_aim = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_aim, caps_w,
+        dir_x=0.9, dir_y=-0.1, target_px=(10 * 16 + 8, 7 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_w,
+    )
+    assert out_aim[BTN["R"]] == 1 and out_aim[BTN["X"]] == 1 and out_aim[BTN["Right"]] == 1
+
+    # 2. Beam-immune frozen obstacles (Wrecked Ship Work Robot 0xEB3F, Rippers, Metroids)
+    #    are listed in _BEAM_IMMUNE_FROZEN_IDS, and enemy_ahead_hop hops over frozen
+    #    obstacles (A=1 at vy=1) when frozen_blocking_ahead is inactive.
+    assert 0xEB3F in rnav._BEAM_IMMUNE_FROZEN_IDS
+    wram_fz = _make_corridor_wram(
+        width=16, height=12, samus_x=80, samus_y=120,
+        collected_items=ram.SPACE_JUMP_MASK,
+    )
+    for x in range(1, 15):
+        for y in range(1, 10):
+            _set_clip(wram_fz, 16, x, y, 0x0)
+    wram_fz[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_fz, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_fz, ram.ADDR_VELOCITY_Y, 1)
+    st_fz = ram.parse_state(wram_fz)
+    caps_fz = pathfind.inventory_caps_from_state(st_fz)
+    cd_fz = ram.read_room_clipdata(_SimEnv(wram_fz))
+    field_fz = rnav.build_live_nav_field(
+        cd_fz.clip, cd_fz.bts, caps_fz, (14 * 16, 120), goal_kind="door"
+    )
+    out_fz = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_fz, caps_fz,
+        dir_x=1.0, dir_y=0.0, target_px=(14 * 16, 120), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(prev_a_held=False),
+        field=field_fz, enemy_rel_px=None, frozen_enemy_rel_px=(52.0, 8.0),
+    )
+    assert out_fz[BTN["A"]] == 1 and out_fz[BTN["X"]] == 0
+
+    # 3. Overhang descent under 1-tile stalactite lip (East Cactus Alley 0xDA2B):
+    #    when Samus's head still clips (ax, by-1) and the passage below (ax, by) is
+    #    strictly shorter than above, overhang_ahead stays True even at dir_y=-0.06
+    #    so Space Jump does NOT fire at vy=1 and bounce endlessly into the lip!
+    clip_ov = np.zeros((12, 12), dtype=np.uint8)
+    clip_ov[0, :] = 0x8
+    clip_ov[11, :] = 0x8
+    clip_ov[:, 0] = 0x8
+    clip_ov[:, 11] = 0x8
+    clip_ov[2:7, 4:6] = 0x8  # pillar with 1-tile overhang lip at (6, 6); passage below at y=7..10
+    clip_ov[6, 6] = 0x8
+    caps_ov = pathfind.InventoryCaps(space_jump=True, gravity=True)
+    field_ov = rnav.build_live_nav_field(
+        clip_ov, None, caps_ov, (1 * 16 + 8, 3 * 16 + 8), goal_kind="door"
+    )
+    wram_ov = _make_corridor_wram(
+        width=12, height=12, samus_x=7 * 16 + 5, samus_y=7 * 16,
+        collected_items=ram.SPACE_JUMP_MASK | ram.GRAVITY_MASK,
+    )
+    wram_ov[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_ov, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_ov, ram.ADDR_VELOCITY_Y, 1)
+    st_ov = ram.parse_state(wram_ov)
+    out_ov = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_ov, caps_ov,
+        dir_x=-1.0, dir_y=-0.06, target_px=(1 * 16 + 8, 3 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(prev_a_held=False), field=field_ov,
+    )
+    assert out_ov[BTN["A"]] == 0 and out_ov[BTN["Left"]] == 1
+
+
+def test_wave11_wasteland_shaft_ws_pb_and_hidden_item_overlays() -> None:
+    # 1. Morphed PB-only (NO Bombs) under a 2-tile ceiling over a 0xC shot block
+    #    (Wrecked Ship Main Shaft 0xCAF6 -> n7): uses Power Bomb instead of trying to unmorph.
+    wram_pb = _make_corridor_wram(
+        width=16, height=12, samus_x=8 * 16 + 8, samus_y=5 * 16 + 8,
+        collected_items=ram.MORPH_BALL_MASK | ram.GRAVITY_MASK,
+        pbs=5, selected_item=3,  # Power Bomb already selected
+    )
+    for y in range(1, 11):
+        for x in range(1, 15):
+            _set_clip(wram_pb, 16, x, y, 0x0)
+    # 2-tile ceiling at y=3 above (8,5) so Samus cannot stand up (y=4..5 is 2 tiles tall)
+    for x in range(6, 11):
+        _set_clip(wram_pb, 16, x, 3, 0x8)
+        _set_clip(wram_pb, 16, x, 6, 0x8)
+    _set_clip(wram_pb, 16, 8, 6, 0xC, bts=0x04)  # shot block directly below morphed Samus
+    wram_pb[ram.ADDR_MOVEMENT_TYPE] = 0x04  # morphed
+    st_pb = ram.parse_state(wram_pb)
+    caps_pb = pathfind.inventory_caps_from_state(st_pb)
+    assert not caps_pb.bombs and caps_pb.power_bombs
+    cd_pb = ram.read_room_clipdata(_SimEnv(wram_pb))
+    field_pb = rnav.build_live_nav_field(
+        cd_pb.clip, cd_pb.bts, caps_pb, (8 * 16 + 8, 9 * 16 + 8), goal_kind="door",
+    )
+    ov_pb = rnav._OverlayState(initial_pbs=5)
+    out_pb = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_pb, caps_pb,
+        dir_x=0.0, dir_y=1.0, target_px=(8 * 16 + 8, 9 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=pathfind._REQ_SHOOT, step_idx=0, ov=ov_pb, field=field_pb,
+    )
+    assert out_pb[BTN["X"]] == 1 and out_pb[BTN["Up"]] == 0
+    assert ov_pb.pb_wait_frames >= 120
+
+    # 2. Hidden item 0xB:0x45 directly underfoot (Wasteland 0xB5D5 n3):
+    #    standing on top of the hidden-item block hops (A=1), then shoots down (Down+X) while airborne.
+    wram_hi = _make_corridor_wram(
+        width=16, height=12, samus_x=7 * 16 + 8, samus_y=7 * 16 + 4,
+        collected_items=ram.MORPH_BALL_MASK | ram.SPACE_JUMP_MASK,
+    )
+    for y in range(1, 10):
+        for x in range(1, 15):
+            _set_clip(wram_hi, 16, x, y, 0x0)
+    _set_clip(wram_hi, 16, 7, 8, 0xB, bts=0x45)
+    _set_clip(wram_hi, 16, 7, 9, 0x8)
+    st_hi = ram.parse_state(wram_hi)
+    caps_hi = pathfind.inventory_caps_from_state(st_hi)
+    cd_hi = ram.read_room_clipdata(_SimEnv(wram_hi))
+    field_hi = rnav.build_live_nav_field(
+        cd_hi.clip, cd_hi.bts, caps_hi, (7 * 16 + 8, 8 * 16 + 8), goal_kind="item",
+    )
+    out_hi_g = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_hi, caps_hi,
+        dir_x=0.0, dir_y=0.1, target_px=(7 * 16 + 8, 8 * 16 + 8), goal_kind="item",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_hi,
+    )
+    assert out_hi_g[BTN["A"]] == 1 and out_hi_g[BTN["Down"]] == 0
+    _put_u16(wram_hi, ram.ADDR_VERTICAL_DIRECTION, 1)  # airborne after hop
+    wram_hi[ram.ADDR_MOVEMENT_TYPE] = 2
+    st_hi_air = ram.parse_state(wram_hi)
+    out_hi_air = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_hi_air, caps_hi,
+        dir_x=0.0, dir_y=0.1, target_px=(7 * 16 + 8, 8 * 16 + 8), goal_kind="item",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_hi,
+    )
+    assert out_hi_air[BTN["Down"]] == 1 and out_hi_air[BTN["X"]] == 1
+
+    # 3. 2-tile spike-lined vertical shaft pinch + solid shaft piston (Wasteland 0xB5D5):
+    #    a) Airborne descent off-center (x=135 vs seam x=128) nudges gently toward seam with B=0.
+    #    b) Riding down on a shaft piston next to an open non-spike alcove steps onto the alcove
+    #       (ov.piston_wait=True), and while grounded in the alcove waits until piston rises above sy-44.
+    clip_sp = np.full((16, 16), 0x8, dtype=np.uint8)
+    clip_sp[2:14, 7:9] = 0x0   # 2-tile shaft at x=7..8 (seam at x=8*16=128)
+    clip_sp[3:12, 6] = 0xA     # left spike wall
+    clip_sp[3:12, 9] = 0xA     # right spike wall
+    clip_sp[6:9, 9:12] = 0x0   # safe right alcove at y=6..8 with solid floor at y=9
+    clip_sp[9, 9:12] = 0x8
+    caps_sp = pathfind.InventoryCaps(space_jump=True, gravity=True, varia=True, screw_attack=True)
+    field_sp = rnav.build_live_nav_field(
+        clip_sp, None, caps_sp, (7 * 16 + 8, 13 * 16 + 8), goal_kind="door", allow_spikes=True,
+    )
+    # 3a: Airborne descent off-center right (x=135, y=4*16=64) -> gentle Left, B=0.
+    wram_sp = _make_corridor_wram(
+        width=16, height=16, samus_x=135, samus_y=64,
+        collected_items=ram.SPACE_JUMP_MASK | ram.GRAVITY_MASK | ram.VARIA_MASK | ram.SCREW_ATTACK_MASK,
+    )
+    wram_sp[ram.ADDR_MOVEMENT_TYPE] = 2  # falling
+    _put_u16(wram_sp, ram.ADDR_VERTICAL_DIRECTION, 2)
+    st_sp_air = ram.parse_state(wram_sp)
+    out_sp_air = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_sp_air, caps_sp,
+        dir_x=0.0, dir_y=1.0, target_px=(7 * 16 + 8, 13 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_sp,
+    )
+    assert out_sp_air[BTN["Left"]] == 1 and out_sp_air[BTN["B"]] == 0
+
+    # 3b: Riding piston (p_ey=154) right at alcove mouth (sy=122, sx=128) -> steps Right into alcove!
+    _put_u16(wram_sp, ram.ADDR_SAMUS_X, 128)
+    _put_u16(wram_sp, ram.ADDR_SAMUS_Y, 122)
+    _put_u16(wram_sp, ram.ADDR_VERTICAL_DIRECTION, 0)
+    wram_sp[ram.ADDR_MOVEMENT_TYPE] = 0
+    st_sp_ride = ram.parse_state(wram_sp)
+    ov_sp = rnav._OverlayState()
+    out_sp_step = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_sp_ride, caps_sp,
+        dir_x=0.0, dir_y=1.0, target_px=(7 * 16 + 8, 13 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_sp, field=field_sp,
+        shaft_piston_px=(128, 154),
+    )
+    assert out_sp_step[BTN["Right"]] == 1 and ov_sp.piston_wait is True
+
+    # 3c: Standing safely in right alcove (sx=156, sy=122) while piston rises (p_ey=100 >= 122-44=78):
+    #     waits calmly (suppressing Left=1 -> Left=0, Right=0, A=0) until piston clears sy-44!
+    _put_u16(wram_sp, ram.ADDR_SAMUS_X, 156)
+    st_sp_alc = ram.parse_state(wram_sp)
+    act_want_left = np.zeros(N_BUTTONS, dtype=np.int8)
+    act_want_left[BTN["Left"]] = 1
+    out_sp_wait = rnav._apply_overlays(
+        act_want_left.copy(), st_sp_alc, caps_sp,
+        dir_x=-0.6, dir_y=0.8, target_px=(7 * 16 + 8, 13 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_sp, field=field_sp,
+        shaft_piston_px=(128, 100),
+    )
+    assert out_sp_wait[BTN["Left"]] == 0 and out_sp_wait[BTN["Right"]] == 0 and out_sp_wait[BTN["A"]] == 0
+    assert ov_sp.piston_wait is True
+
+    # 3d: Once piston has risen safely above head (p_ey=70 < 122-44=78), piston_wait clears
+    #     and Samus walks Left back into the shaft!
+    out_sp_go = rnav._apply_overlays(
+        act_want_left.copy(), st_sp_alc, caps_sp,
+        dir_x=-0.6, dir_y=0.8, target_px=(7 * 16 + 8, 13 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=1, ov=ov_sp, field=field_sp,
+        shaft_piston_px=(128, 70),
+    )
+    assert ov_sp.piston_wait is False and out_sp_go[BTN["Left"]] == 1
+
+
+def test_wave12_shin_shot_ahead_crouch_and_fire() -> None:
+    # Floor/shin-level 0xC shot block at (9, 5) with (9, 4) already cleared (Botwoon Hallway (15,5) pattern).
+    wram = _make_corridor_wram(
+        width=16, height=12, samus_x=8 * 16 + 8, samus_y=4 * 16 + 11,
+        collected_items=ram.GRAVITY_MASK | ram.SPEED_BOOSTER_MASK,
+    )
+    for y in range(2, 6):
+        for x in range(1, 15):
+            _set_clip(wram, 16, x, y, 0x0)
+    for x in range(1, 15):
+        _set_clip(wram, 16, x, 6, 0x8)
+    _set_clip(wram, 16, 9, 5, 0xC, bts=0x04)  # shin-level shot block ahead
+    st_stand = ram.parse_state(wram)
+    caps = pathfind.inventory_caps_from_state(st_stand)
+    cd = ram.read_room_clipdata(_SimEnv(wram))
+    field = rnav.build_live_nav_field(
+        cd.clip, cd.bts, caps, (13 * 16 + 8, 5 * 16), goal_kind="region",
+    )
+
+    # 1. Standing at (8, 4) facing right: crouches (Down=1, X=0, Right=0) instead of shooting over (9, 5).
+    out_crouch = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_stand, caps,
+        dir_x=1.0, dir_y=0.0, target_px=(13 * 16 + 8, 5 * 16), goal_kind="region",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=pathfind._REQ_SHOOT, step_idx=0, ov=rnav._OverlayState(), field=field,
+    )
+    assert out_crouch[BTN["Down"]] == 1 and out_crouch[BTN["X"]] == 0 and out_crouch[BTN["Right"]] == 0
+
+    # 2. Once crouched (pose=0x27, sy=86 -> by=5), stays crouched (Down=0) and fires X=1!
+    _put_u16(wram, ram.ADDR_SAMUS_Y, 5 * 16 + 6)
+    wram[ram.ADDR_MOVEMENT_TYPE] = 5  # crouched
+    _put_u16(wram, ram.ADDR_SAMUS_POSE, 0x27)
+    st_crouch = ram.parse_state(wram)
+    out_fire = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_crouch, caps,
+        dir_x=1.0, dir_y=0.0, target_px=(13 * 16 + 8, 5 * 16), goal_kind="region",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=pathfind._REQ_SHOOT, step_idx=0, ov=rnav._OverlayState(), field=field,
+    )
+    assert out_fire[BTN["Down"]] == 0 and out_fire[BTN["X"]] == 1 and out_fire[BTN["Right"]] == 0
+
+
+def test_wave13_oum_bait_sample_wall_guard_chimney_deadband_and_volcano_drop() -> None:
+    # 1. _sample_tile_dist must NEVER jump across a solid wall from an open traversable
+    #    disconnected tile to sample a reachable tile on the far side.
+    clip_w = np.full((8, 12), 0x8, dtype=np.uint8)
+    clip_w[3:6, 2:5] = 0x0   # isolated left pocket (x=2..4)
+    clip_w[3:6, 6:10] = 0x0  # reachable right room (x=6..9); solid wall at x=5!
+    caps_w = pathfind.InventoryCaps(morph=True, gravity=True)
+    field_w = rnav.build_live_nav_field(
+        clip_w, None, caps_w, (9 * 16 + 8, 5 * 16 + 8), goal_kind="door",
+    )
+    d_disc, bx_d, by_d = rnav._sample_tile_dist(field_w, 4 * 16 + 8, 5 * 16 - 4, morphed=True)
+    assert not np.isfinite(d_disc) and (bx_d, by_d) == (4, 5)
+
+    # 2. _mask_solid_obstacle_enemies skips Oum (0xD37F) so roaming Oums never seal corridors.
+    wram_o = _make_corridor_wram(
+        width=16, height=12, samus_x=4 * 16 + 8, samus_y=6 * 16 + 11,
+        collected_items=ram.MORPH_BALL_MASK | ram.GRAVITY_MASK,
+    )
+    for y in range(4, 7):
+        for x in range(1, 15):
+            _set_clip(wram_o, 16, x, y, 0x0)
+    for x in range(1, 15):
+        _set_clip(wram_o, 16, x, 3, 0x8)
+        _set_clip(wram_o, 16, x, 7, 0x8)
+    _set_clip(wram_o, 16, 3, 7, 0x0)  # 1-tile drop pit at x=3 behind Samus
+    _set_clip(wram_o, 16, 3, 8, 0x0)
+    _set_clip(wram_o, 16, 3, 9, 0x0)
+    _set_clip(wram_o, 16, 3, 10, 0x8)
+    # Place live Oum (0xD37F, props=0xA800, hp=300, rad=16x16) at x=9*16, y=6*16
+    eb = 0x0F78
+    _put_u16(wram_o, eb, 0xD37F)
+    _put_u16(wram_o, eb + 0x02, 9 * 16)
+    _put_u16(wram_o, eb + 0x06, 6 * 16)
+    _put_u16(wram_o, eb + 0x0A, 16)
+    _put_u16(wram_o, eb + 0x0C, 16)
+    _put_u16(wram_o, eb + 0x0E, 0xA800)
+    _put_u16(wram_o, eb + 0x14, 300)
+    env_o = _SimEnv(wram_o)
+    cd_o = ram.read_room_clipdata(env_o)
+    masked_o = rnav._mask_solid_obstacle_enemies(env_o, cd_o.clip, cd_o.bts)
+    assert masked_o is cd_o.clip
+
+    # 3. Oum (#1d) bait-and-retreat state machine:
+    #    a) Stationary Oum 40px ahead -> gentle walk Right (A=0, B=0, X=0).
+    #    b) Rolling Oum moving Left (vx=-1) -> enters phase=1 and retreats Left to pit x=3*16+8=56.
+    #    c) Safely below corridor (sy >= oum_y + 36) -> waits idle until Oum bounces past pit+28.
+    #    d) Trailing an Oum rolling away (vx=+1) within 44px -> holds still (never rear-ends!).
+    st_o = ram.parse_state(wram_o)
+    caps_o = pathfind.inventory_caps_from_state(st_o)
+    field_o = rnav.build_live_nav_field(
+        cd_o.clip, cd_o.bts, caps_o, (14 * 16 + 8, 6 * 16), goal_kind="door",
+    )
+    ov_o = rnav._OverlayState()
+    _put_u16(wram_o, ram.ADDR_SAMUS_X, 9 * 16 - 40)
+    st_o_app = ram.parse_state(wram_o)
+    out_app = rnav._apply_overlays(
+        np.ones(N_BUTTONS, dtype=np.int8), st_o_app, caps_o,
+        dir_x=1.0, dir_y=0.0, target_px=(14 * 16 + 8, 6 * 16), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_o, field=field_o,
+        oum_enemies=((0, 9 * 16, 6 * 16, 0),),
+    )
+    assert out_app[BTN["Right"]] == 1 and out_app[BTN["A"]] == 0 and out_app[BTN["B"]] == 0 and ov_o.oum_bait_phase == 0
+
+    out_ret = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_o_app, caps_o,
+        dir_x=1.0, dir_y=0.0, target_px=(14 * 16 + 8, 6 * 16), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=1, ov=ov_o, field=field_o,
+        oum_enemies=((0, 9 * 16 - 1, 6 * 16, -1),),
+    )
+    assert ov_o.oum_bait_phase == 1 and ov_o.oum_pit_x == 3 * 16 + 8
+    assert out_ret[BTN["Left"]] == 1 and out_ret[BTN["B"]] == 1 and out_ret[BTN["A"]] == 0
+
+    _put_u16(wram_o, ram.ADDR_SAMUS_X, 3 * 16 + 8)
+    _put_u16(wram_o, ram.ADDR_SAMUS_Y, 6 * 16 + 40)
+    st_o_pit = ram.parse_state(wram_o)
+    out_wait = rnav._apply_overlays(
+        np.ones(N_BUTTONS, dtype=np.int8), st_o_pit, caps_o,
+        dir_x=0.0, dir_y=-1.0, target_px=(14 * 16 + 8, 6 * 16), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=2, ov=ov_o, field=field_o,
+        oum_enemies=((0, 4 * 16, 6 * 16, -1),),
+    )
+    assert int(out_wait.sum()) == 0 and ov_o.oum_bait_phase == 1
+
+    # Once Oum bounces Right past pit_x + 28 (56 + 28 = 84), bait phase clears.
+    rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_o_pit, caps_o,
+        dir_x=0.0, dir_y=-1.0, target_px=(14 * 16 + 8, 6 * 16), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=3, ov=ov_o, field=field_o,
+        oum_enemies=((0, 3 * 16 + 8 + 32, 6 * 16, 1),),
+    )
+    assert ov_o.oum_bait_phase == 0
+
+    # Trailing a rolling Oum within 44px holds still (all buttons 0).
+    out_trail = rnav._apply_overlays(
+        np.ones(N_BUTTONS, dtype=np.int8), st_o_app, caps_o,
+        dir_x=1.0, dir_y=0.0, target_px=(14 * 16 + 8, 6 * 16), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=4, ov=ov_o, field=field_o,
+        oum_enemies=((0, (9 * 16 - 40) + 30, 6 * 16, 1),),
+    )
+    assert int(out_trail.sum()) == 0
+
+    # 4. chimney_climb open-left deadband: morphed at sx = cx + 3 with open left tunnel
+    #    and solid right wall holds still (Left=0) and lays IBJ bomb instead of rolling back out!
+    clip_ch = np.full((10, 10), 0x8, dtype=np.uint8)
+    clip_ch[2:8, 5] = 0x0      # 1-tile chimney at x=5
+    clip_ch[7, 2:5] = 0x0      # open left morph tunnel at y=7
+    clip_ch[2:4, 6:9] = 0x0    # upper exit corridor
+    wram_ch = _make_corridor_wram(
+        width=10, height=10, samus_x=5 * 16 + 11, samus_y=7 * 16 + 9,
+        collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.GRAVITY_MASK,
+    )
+    wram_ch[ram.ADDR_MOVEMENT_TYPE] = 4  # morphed
+    st_ch = ram.parse_state(wram_ch)
+    caps_ch = pathfind.inventory_caps_from_state(st_ch)
+    field_ch = rnav.build_live_nav_field(
+        clip_ch, None, caps_ch, (8 * 16 + 8, 3 * 16 + 8), goal_kind="door",
+    )
+    out_ch = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_ch, caps_ch,
+        dir_x=-0.04, dir_y=-1.0, target_px=(8 * 16 + 8, 3 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_ch,
+    )
+    assert out_ch[BTN["Left"]] == 0 and out_ch[BTN["Right"]] == 0 and out_ch[BTN["X"]] == 1
+
+    # 5. Volcano Room grounded drop-lip seam & airborne drop_into_door:
+    #    a) Grounded at drop lip with dir_y=0.97 and distant Screw enemy (-96, -3) suppresses
+    #       screw_enemy_near so #2c steers off the lip (A=0) instead of turnaround ping-pong!
+    #    b) Airborne in spin jump 30px above side exit door suppresses Space Jump A=1!
+    clip_v = np.zeros((12, 12), dtype=np.uint8)
+    clip_v[0, :] = 0x8
+    clip_v[-1, :] = 0x8
+    clip_v[:, 0] = 0x8
+    clip_v[:, -1] = 0x8
+    clip_v[6, 1:5] = 0x8  # left ledge at x=1..4; open drop at x=5!
+    wram_v = _make_corridor_wram(
+        width=12, height=12, samus_x=5 * 16, samus_y=4 * 16 + 11,
+        collected_items=ram.SPACE_JUMP_MASK | ram.SCREW_ATTACK_MASK | ram.GRAVITY_MASK,
+    )
+    wram_v[ram.ADDR_MOVEMENT_TYPE] = 14  # turnaround on tile seam
+    wram_v[ram.ADDR_SAMUS_FACING] = ram.FACING_RIGHT
+    st_v = ram.parse_state(wram_v)
+    caps_v = pathfind.inventory_caps_from_state(st_v)
+    field_v = rnav.build_live_nav_field(
+        clip_v, None, caps_v, (1 * 16 + 8, 9 * 16 + 8), goal_kind="door",
+    )
+    out_v_lip = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_v, caps_v,
+        dir_x=-0.24, dir_y=0.97, target_px=(1 * 16 + 8, 9 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_v,
+        enemy_rel_px=(-96.0, -3.0),
+    )
+    assert out_v_lip[BTN["A"]] == 0 and out_v_lip[BTN["Right"]] == 1
+
+    # 5b: Airborne spin jump hovering 30px above exit door (target=(24, 152), samus=(52, 122)):
+    _put_u16(wram_v, ram.ADDR_SAMUS_X, 52)
+    _put_u16(wram_v, ram.ADDR_SAMUS_Y, 122)
+    wram_v[ram.ADDR_MOVEMENT_TYPE] = 3
+    _put_u16(wram_v, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram_v, ram.ADDR_VELOCITY_Y, 1)
+    st_v_air = ram.parse_state(wram_v)
+    raw_a = np.zeros(N_BUTTONS, dtype=np.int8)
+    raw_a[BTN["A"]] = 1
+    out_v_air = rnav._apply_overlays(
+        raw_a.copy(), st_v_air, caps_v,
+        dir_x=-0.70, dir_y=0.71, target_px=(24, 152), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=rnav._OverlayState(), field=field_v,
+        enemy_rel_px=(30.0, 68.0),
+    )
+    assert out_v_air[BTN["A"]] == 0
+
+
+def test_wave14_wasteland_upward_piston_pd_centering_and_vertical_overhang_guard() -> None:
+    # 2-tile spike-lined piston shaft (x=7..8, seam at x=8*16=128) with alternating alcoves:
+    # right alcove at y=6..8, left spike wall at x=6 (y=6..8), right spike wall at x=9 (y=10..12).
+    clip_w = np.full((16, 16), 0x8, dtype=np.uint8)
+    clip_w[2:14, 7:9] = 0x0   # 2-tile shaft at x=7..8
+    clip_w[6:9, 6] = 0xA      # left spikes
+    clip_w[6:9, 9:12] = 0x0   # right safe alcove (floor at y=9)
+    clip_w[9, 9:12] = 0x8
+    clip_w[10:13, 9] = 0xA    # right spikes below
+    clip_w[10:13, 4:7] = 0x0  # left safe alcove (floor at y=13)
+    clip_w[13, 4:7] = 0x8
+    caps_w = pathfind.InventoryCaps(space_jump=True, gravity=True, varia=True, screw_attack=True)
+    field_w = rnav.build_live_nav_field(
+        clip_w, None, caps_w, (7 * 16 + 8, 2 * 16 + 8), goal_kind="door", allow_spikes=True,
+    )
+
+    # 1. Climbing UP (dir_y=-0.99) while airborne beside an alcove roof (y=10, bx=7, dir_x=-0.09):
+    #    must NOT trigger overhang_ahead controlled descent (A=1 preserved!) and predictive PD
+    #    centering brakes rightward momentum (prev_x=125 -> sx=127 -> sx_pred=133 > 131 -> Left=1, B=0).
+    wram = _make_corridor_wram(
+        width=16, height=16, samus_x=127, samus_y=10 * 16 + 8,
+        collected_items=ram.SPACE_JUMP_MASK | ram.GRAVITY_MASK | ram.VARIA_MASK | ram.SCREW_ATTACK_MASK,
+    )
+    wram[ram.ADDR_MOVEMENT_TYPE] = 3  # spin jump
+    _put_u16(wram, ram.ADDR_VERTICAL_DIRECTION, 2)
+    _put_u16(wram, ram.ADDR_VELOCITY_Y, 1)
+    st_up = ram.parse_state(wram)
+    ov_up = rnav._OverlayState(prev_samus_x=125)
+    out_up = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_up, caps_w,
+        dir_x=-0.09, dir_y=-0.99, target_px=(7 * 16 + 8, 2 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_up, field=field_w,
+    )
+    assert out_up[BTN["A"]] == 1  # full climb, not cut by overhang_ahead!
+    assert out_up[BTN["Left"]] == 1 and out_up[BTN["B"]] == 0  # PD brake before right wall!
+
+    # 2. Climbing UP with piston directly overhead (p_ey = sy - 36) while airborne beside the
+    #    left safe alcove (y=10..12): releases A and steers Left into the alcove (piston_wait=True).
+    ov_p = rnav._OverlayState(prev_samus_x=128)
+    _put_u16(wram, ram.ADDR_SAMUS_X, 128)
+    st_p = ram.parse_state(wram)
+    out_p = rnav._apply_overlays(
+        np.ones(N_BUTTONS, dtype=np.int8), st_p, caps_w,
+        dir_x=0.0, dir_y=-1.0, target_px=(7 * 16 + 8, 2 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=1, ov=ov_p, field=field_w,
+        shaft_piston_px=(128, 10 * 16 + 8 - 36),
+    )
+    assert ov_p.piston_wait is True and out_p[BTN["A"]] == 0 and out_p[BTN["Left"]] == 1
+
+    # 3. Piston directly BELOW Samus inside shaft (p_ey = sy + 20) does NOT set piston_wait!
+    out_below = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_p, caps_w,
+        dir_x=0.0, dir_y=-1.0, target_px=(7 * 16 + 8, 2 * 16 + 8), goal_kind="door",
+        lock_color="blue", is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=2, ov=ov_p, field=field_w,
+        shaft_piston_px=(128, 10 * 16 + 8 + 20),
+    )
+    assert ov_p.piston_wait is False and out_below[BTN["A"]] == 1
+
+
+def test_wave15_lshape_doors_pedestal_quicksand_pistons_morph_unstuck_and_farm_meta() -> None:
+    from super_metroid.maprando import skills
+
+    # 1. Interior L-shaped exterior 0x9 door backed by 0x8 (e.g. Parlor (16,38)) is excluded
+    #    from traversable, while true intra-room scroll doors (open on both sides) stay traversable.
+    clip_d = np.zeros((16, 24), dtype=np.uint8)
+    bts_d = np.zeros((16, 24), dtype=np.uint8)
+    clip_d[0, :] = 0x8
+    clip_d[-1, :] = 0x8
+    clip_d[:, 0] = 0x8
+    clip_d[:, -1] = 0x8
+    # Interior L-shape screen-edge exterior door at x=8, y=4..7 backed by solid 0x8 on x=7
+    clip_d[4:8, 7] = 0x8
+    clip_d[4:8, 8] = 0x9
+    clip_d[4:8, 9] = 0xC
+    bts_d[4:8, 9] = 0x41
+    # Intra-room scroll door at x=16, y=4..7 (open on both x=15 and x=17)
+    clip_d[4:8, 16] = 0x9
+    # Target door on right perimeter x=23, y=4..7
+    clip_d[4:8, 23] = 0x9
+    field_d = rnav.build_live_nav_field(
+        clip_d, bts_d, pathfind.InventoryCaps(), (23 * 16 + 8, 5 * 16 + 8), goal_kind="door",
+    )
+    assert not bool(field_d.traversable[5, 8])  # L-shaped exterior door blocked
+    assert not bool(field_d.traversable[5, 9])  # adjacent non-target door cap blocked
+    assert bool(field_d.traversable[5, 16])     # intra-room scroll door preserved
+
+    # 2. crumble_mask marks real 0xB:0x00..0x07 crumble tiles but excludes 0xB:0x45 item pedestals!
+    clip_c = np.zeros((10, 12), dtype=np.uint8)
+    bts_c = np.zeros((10, 12), dtype=np.uint8)
+    clip_c[0, :] = 0x8
+    clip_c[-1, :] = 0x8
+    clip_c[:, 0] = 0x8
+    clip_c[:, -1] = 0x8
+    clip_c[7, 4] = 0xB
+    bts_c[7, 4] = 0x00  # real crumble block
+    clip_c[7, 6] = 0xB
+    bts_c[7, 6] = 0x45  # solid PLM item pedestal (Early Supers)
+    field_c = rnav.build_live_nav_field(
+        clip_c, bts_c, pathfind.InventoryCaps(), (10 * 16 + 8, 6 * 16 + 8), goal_kind="door",
+    )
+    assert field_c.crumble_mask is not None
+    assert bool(field_c.crumble_mask[7, 4])
+    assert not bool(field_c.crumble_mask[7, 6])
+
+    # 3. Horizontal crushing piston (#2b3): sprints cleanly under overhead piston (A=0, B=1)
+    #    and waits safely outside crush zone without backing onto 0xA floor spikes.
+    clip_p = np.zeros((12, 20), dtype=np.uint8)
+    clip_p[0, :] = 0x8
+    clip_p[9:, :] = 0x8
+    clip_p[:, 0] = 0x8
+    clip_p[:, -1] = 0x8
+    clip_p[9, 13] = 0xA  # floor spike directly behind Samus when heading left
+    wram_p = _make_corridor_wram(width=20, height=12, samus_x=12 * 16 + 4, samus_y=8 * 16 + 0)
+    st_p = ram.parse_state(wram_p)
+    caps_p = pathfind.InventoryCaps(morph=True, bombs=True)
+    field_p = rnav.build_live_nav_field(
+        clip_p, None, caps_p, (1 * 16 + 8, 8 * 16 + 8), goal_kind="door", allow_spikes=True,
+    )
+    ov_p = rnav._OverlayState()
+    # Overhead piston (hp_ahead=0): sprint left with A=0, B=1
+    out_under = rnav._apply_overlays(
+        np.ones(N_BUTTONS, dtype=np.int8), st_p, caps_p,
+        dir_x=-1.0, dir_y=0.0, target_px=(1 * 16 + 8, 8 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_p, field=field_p,
+        shaft_piston_px=(12 * 16 + 4, 8 * 16 - 40),
+    )
+    assert ov_p.piston_wait is False and out_under[BTN["A"]] == 0 and out_under[BTN["Left"]] == 1 and out_under[BTN["B"]] == 1
+    # Piston 34px ahead descending (hp_ahead=34 < 40) with spike at col 13 behind: wait in place (no Right step onto spike!)
+    out_wait = rnav._apply_overlays(
+        np.ones(N_BUTTONS, dtype=np.int8), st_p, caps_p,
+        dir_x=-1.0, dir_y=0.0, target_px=(1 * 16 + 8, 8 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=1, ov=ov_p, field=field_p,
+        shaft_piston_px=(12 * 16 + 4 - 34, 8 * 16 - 30),
+    )
+    assert ov_p.piston_wait is True and out_wait[BTN["A"]] == 0 and out_wait[BTN["Right"]] == 0 and out_wait[BTN["Left"]] == 0
+
+    # 4. Morphed slope-corner bomb-hop (morph_unstuck_ticks): holds morphed and drops bomb without unmorphing.
+    clip_m = np.zeros((10, 14), dtype=np.uint8)
+    clip_m[0, :] = 0x8
+    clip_m[8:, :] = 0x8
+    clip_m[:, 0] = 0x8
+    clip_m[:, -1] = 0x8
+    clip_m[7, 5] = 0x1  # slope lip ahead
+    wram_m = _make_corridor_wram(
+        width=14, height=10, samus_x=6 * 16 + 4, samus_y=7 * 16 + 9,
+        collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+    )
+    wram_m[ram.ADDR_MOVEMENT_TYPE] = 4
+    _put_u16(wram_m, ram.ADDR_SAMUS_POSE, 0x1E)
+    st_m = ram.parse_state(wram_m)
+    caps_m = pathfind.inventory_caps_from_state(st_m)
+    field_m = rnav.build_live_nav_field(clip_m, None, caps_m, (1 * 16 + 8, 7 * 16 + 8), goal_kind="door")
+    ov_m = rnav._OverlayState(prev_samus_x=6 * 16 + 4, gnd_still_frames=12)
+    out_m = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_m, caps_m,
+        dir_x=-1.0, dir_y=0.0, target_px=(1 * 16 + 8, 7 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_m, field=field_m,
+    )
+    assert ov_m.morph_unstuck_ticks == 68
+    assert out_m[BTN["Up"]] == 0 and out_m[BTN["Left"]] == 1 and out_m[BTN["X"]] == 1
+
+    # 5. skills ROM enemy drop/vulnerability helpers (pure unit checks, no ROM required).
+    assert skills._read_rom_enemy_meta(None, 0xF193) is None
+    assert skills._read_rom_enemy_meta("/nonexistent/rom.sfc", 0xF193) is None
+    assert skills._enemy_drop_weight((1, 100, 0, 0, 0, 154), "PowerBomb") == 154
+    assert skills._enemy_drop_weight((80, 30, 70, 70, 5, 0), "PowerBomb") == 0
+    assert skills._enemy_drop_weight((20, 65, 30, 0, 120, 20), "Energy") == 85
+    assert skills._enemy_drop_weight((20, 65, 30, 0, 120, 20), "Super") == 120
+    # Kago (0xE7FF) is custom-beam-farmable even when $B4 vuln[0]==0
+    kago_vuln = tuple(2 if i == 15 else 0 for i in range(22))
+    assert skills._enemy_beam_vuln(kago_vuln, 0, 0xE7FF) is True
+    # Metallic Zoomer (0xDD3F): immune to plain Power Beam, vulnerable to Plasma (bit 3) and Bombs (idx 14)
+    mzoom_vuln = tuple(2 if i in (8, 9, 10, 11, 14, 15, 18) else 0 for i in range(22))
+    assert skills._enemy_beam_vuln(mzoom_vuln, 0, 0xDD3F) is False
+    assert skills._enemy_beam_vuln(mzoom_vuln, 0x0008, 0xDD3F) is True
+    assert skills._enemy_bomb_vuln(mzoom_vuln, ram.MORPH_BALL_MASK | ram.BOMBS_MASK) is True
+    assert skills._enemy_bomb_vuln(mzoom_vuln, ram.MORPH_BALL_MASK) is False
+
+
+
+
+
+
+
+
+

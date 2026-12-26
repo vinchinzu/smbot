@@ -97,6 +97,7 @@ _MAPRANDO_HELPER_OVERRIDES: dict[str, list[Any]] = {
 # Vanilla sm-json-data boss-gated gray locks removed by Map Rando on non-boss rooms.
 _MAPRANDO_UNLOCKED_DOOR_NODES: frozenset[tuple[int, int]] = frozenset(
     {
+        (0x975C, 1),  # Pit Room Left (vanilla Morph+Missile Zebes-awake lock removed in Map Rando)
         (0xA471, 2),  # Warehouse Zeela Room Bottom Left (vanilla Kraid gray lock)
         (0xCA52, 1),  # Attic Left (vanilla Phantoon lock)
         (0xCA52, 2),  # Attic Bottom (vanilla Phantoon lock)
@@ -106,6 +107,11 @@ _MAPRANDO_UNLOCKED_DOOR_NODES: frozenset[tuple[int, int]] = frozenset(
         (0xD340, 4),  # Plasma Spark Room Top Right (vanilla Draygon lock)
         (0xD5EC, 2),  # Butterfly Room Right (vanilla Draygon lock)
         (0xD913, 1),  # Halfie Climb Room Top Left (vanilla Draygon lock)
+        (0xDAE1, 1),  # Metroid Room 1 Left (vanilla killEnemies gray lock removed in Map Rando)
+        (0xDB31, 2),  # Metroid Room 2 Bottom Right (vanilla killEnemies gray lock)
+        (0xDB7D, 2),  # Metroid Room 3 Right (vanilla killEnemies gray lock)
+        (0xDBCD, 2),  # Metroid Room 4 Bottom (vanilla killEnemies gray lock)
+        (0xDE4D, 1),  # Tourian Escape Room 1 Right (vanilla closedWall -> normal randomized door)
     }
 )
 
@@ -323,6 +329,8 @@ class StratModel:
     is_basic: bool
     farm_cycle_drops: tuple[tuple[str, int], ...] = ()
     cycle_frames: int = 0
+    come_in_running_min_tiles: float | None = None
+    come_in_running_needs_speed: bool = False
 
 
 @dataclass(frozen=True)
@@ -353,6 +361,7 @@ class RoomLogicModel:
     strats: tuple[StratModel, ...]
     basic_strats: tuple[StratModel, ...]
     item_coords_blocks: dict[int, tuple[int, int]] = field(default_factory=dict)
+    leave_runway_tiles: Mapping[int, float] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -569,6 +578,7 @@ class RoomLogicIndex:
     """sm-json-data Basic Map Rando logic engine and room-node reachability solver."""
 
     _default_singleton: RoomLogicIndex | None = None
+    _supports_fast_reach: bool = True
 
     def __init__(
         self,
@@ -785,11 +795,17 @@ class RoomLogicIndex:
                 node_addr = _parse_hex_or_int(raw_node.get("nodeAddress"))
                 door_ptr = (node_addr & 0xFFFF) if (node_addr is not None and ntype in _DOOR_NODE_TYPES) else None
                 d_envs = raw_node.get("doorEnvironments") or ()
+                raw_sub = str(raw_node.get("nodeSubType", ""))
+                if (
+                    (snes_room_id, nid) in _MAPRANDO_UNLOCKED_DOOR_NODES
+                    and raw_sub.strip().lower() in ("closed", "closedwall")
+                ):
+                    raw_sub = "blue"
                 node_model = NodeModel(
                     node_id=nid,
                     name=str(raw_node.get("name", f"Node {nid}")),
                     node_type=ntype,
-                    node_sub_type=str(raw_node.get("nodeSubType", "")),
+                    node_sub_type=raw_sub,
                     door_orientation=raw_node.get("doorOrientation"),
                     door_ptr=door_ptr,
                     node_address=node_addr,
@@ -807,6 +823,8 @@ class RoomLogicIndex:
 
             strats: list[StratModel] = []
             basic_strats: list[StratModel] = []
+            leave_runway_tiles: dict[int, float] = {}
+            empty_inv = InventorySnapshot()
             for idx, raw_s in enumerate(data.get("strats", ())):
                 link = raw_s.get("link") or (0, 0)
                 from_node, to_node = int(link[0]), int(link[1])
@@ -815,8 +833,43 @@ class RoomLogicIndex:
                 normal_exit = (not xc) or (set(xc.keys()) <= {"leaveNormally"})
                 reqs = tuple(raw_s.get("requires") or ())
 
+                # Track unconditional Basic leaveWithRunway lengths per door node.
+                if (
+                    normal_entry
+                    and isinstance(xc, Mapping)
+                    and set(xc.keys()) == {"leaveWithRunway"}
+                    and isinstance(xc.get("leaveWithRunway"), Mapping)
+                ):
+                    rw = xc["leaveWithRunway"]
+                    rw_len = float(rw.get("length", 0.0) or 0.0)
+                    if rw_len > 0.0:
+                        rw_ctx = _EvalCtx(empty_inv, frozenset(), all_door_ids, from_node, ignore_obstacles=False)
+                        if self._eval_and(reqs, rw_ctx).ok:
+                            leave_runway_tiles[from_node] = max(leave_runway_tiles.get(from_node, 0.0), rw_len)
+
+                come_in_running_min: float | None = None
+                come_in_running_needs_speed = False
+                if not normal_entry and normal_exit and isinstance(ec, Mapping):
+                    ec_keys = set(ec.keys())
+                    if ec_keys == {"comeInRunning"} and isinstance(ec.get("comeInRunning"), Mapping):
+                        cir = ec["comeInRunning"]
+                        sb_mode = cir.get("speedBooster")
+                        if cir.get("maxTiles") is None and sb_mode in (None, "any", False, "no", "yes", True):
+                            come_in_running_min = max(0.5, float(cir.get("minTiles", 1.0) or 1.0))
+                            come_in_running_needs_speed = sb_mode in ("yes", True)
+                    elif ec_keys == {"comeInShinecharging"} and isinstance(ec.get("comeInShinecharging"), Mapping):
+                        cis = ec["comeInShinecharging"]
+                        local_len = float(cis.get("length", 0.0) or 0.0)
+                        come_in_running_min = max(1.0, float(BASIC_SHINE_CHARGE_MIN_TILES) - local_len)
+                        come_in_running_needs_speed = True
+                    elif ec_keys == {"comeInGettingBlueSpeed"} and isinstance(ec.get("comeInGettingBlueSpeed"), Mapping):
+                        cgb = ec["comeInGettingBlueSpeed"]
+                        local_len = float(cgb.get("length", 0.0) or 0.0)
+                        come_in_running_min = max(1.0, float(BASIC_SHINE_CHARGE_MIN_TILES) - local_len)
+                        come_in_running_needs_speed = True
+
                 is_basic = False
-                if normal_entry and normal_exit:
+                if (normal_entry or come_in_running_min is not None) and normal_exit:
                     ctx = _EvalCtx(
                         self._max_basic_inv, all_obstacles, all_door_ids,
                         from_node, ignore_obstacles=True,
@@ -851,6 +904,8 @@ class RoomLogicIndex:
                     is_basic=is_basic,
                     farm_cycle_drops=farm_drops,
                     cycle_frames=cycle_frames,
+                    come_in_running_min_tiles=come_in_running_min,
+                    come_in_running_needs_speed=come_in_running_needs_speed,
                 )
                 strats.append(strat)
                 if is_basic:
@@ -869,6 +924,7 @@ class RoomLogicIndex:
                 strats=tuple(strats),
                 basic_strats=tuple(basic_strats),
                 item_coords_blocks=_match_frg_item_coords(item_nodes, frg_items_by_snes.get(snes_room_id, [])),
+                leave_runway_tiles=leave_runway_tiles,
             )
             self._rooms_by_snes[snes_room_id] = room
             self._rooms_by_mr[mr_id] = room
@@ -1097,8 +1153,17 @@ class RoomLogicIndex:
             if "canShinespark" not in self.basic_techs:
                 return _EvalResult(ok=False, missing=("tech:canShinespark",))
             frames = max(0, self._resolve_numeric(val.get("frames", 0), 0)) if isinstance(val, dict) else 0
-            ok, miss = _energy_budget_ok(inv, heat_frames=0, energy_damage=frames, require_spark_floor=frames > 0)
-            return _EvalResult(ok=True, energy_damage=frames) if ok else _EvalResult(ok=False, missing=(miss or "ETank",))
+            excess = max(0, self._resolve_numeric(val.get("excessFrames", 0), 0)) if isinstance(val, dict) else 0
+            min_frames = max(0, frames - excess)
+            # Shinespark drains main energy down to 29 HP (never triggers Auto-Reserve).
+            # Succeeds when main energy covers ``frames - excessFrames`` above 29 HP;
+            # actual drain is capped by main energy above 29 HP (up to ``frames``).
+            main_e = int(inv.energy)
+            if min_frames > 0 and main_e < _SHINESPARK_MIN_REMAINING_HP + min_frames:
+                return _EvalResult(ok=False, missing=("ETank",))
+            actual_drain = min(frames, max(0, main_e - _SHINESPARK_MIN_REMAINING_HP)) if frames > 0 else 0
+            ok, miss = _energy_budget_ok(inv, heat_frames=0, energy_damage=actual_drain, require_spark_floor=actual_drain > 0)
+            return _EvalResult(ok=True, energy_damage=actual_drain) if ok else _EvalResult(ok=False, missing=(miss or "ETank",))
 
         if key in {"canShineCharge", "getBlueSpeed"}:
             if "SpeedBooster" not in inv.items:
@@ -1340,25 +1405,39 @@ class RoomLogicIndex:
         cleared_obstacles: frozenset[str],
         initial_unlocked: frozenset[int],
         entry_node_id: int,
+        entry_runway_tiles: float = 0.0,
     ) -> dict[tuple[int, frozenset[str]], tuple[int, int, int, int, int, tuple[str, ...]]]:
         """Dijkstra over (node_id, obstacles_cleared) using room.basic_strats."""
         strats_by_from: dict[int, list[StratModel]] = {}
         for s in room.basic_strats:
+            if s.come_in_running_min_tiles is not None:
+                if s.from_node != entry_node_id or entry_runway_tiles < s.come_in_running_min_tiles:
+                    continue
+                if s.come_in_running_needs_speed and "SpeedBooster" not in inv.items:
+                    continue
             strats_by_from.setdefault(s.from_node, []).append(s)
 
         start_state = (start_node_id, cleared_obstacles)
         best: dict[tuple[int, frozenset[str]], tuple[int, int, int, int, int, tuple[str, ...]]] = {
             start_state: (0, 0, 0, 0, 0, ())
         }
-        pq: list[tuple[int, int, int, int, int, frozenset[str]]] = [(0, 0, 0, 0, start_node_id, cleared_obstacles)]
+        # Weight scarce Power Bombs above moderate contact damage so Bomb-less rooms
+        # like Morph Ball Room prefer 1-PB Run Through over 3-PB Sidehopper Kill.
+        def _rank(e_d: int, h_f: int, m_c: int, s_c: int, pb_c: int, hops_n: int) -> tuple[int, int, int, int, int]:
+            w_cost = e_d + 35 * pb_c + 8 * s_c + 2 * m_c
+            return (w_cost, e_d, m_c + s_c + pb_c, h_f, hops_n)
+
+        pq: list[tuple[int, int, int, int, int, int, frozenset[str]]] = [
+            (0, 0, 0, 0, 0, start_node_id, cleared_obstacles)
+        ]
 
         while pq:
-            e_tot, ammo_tot, heat_f, hops, u, obs = heapq.heappop(pq)
+            w_c, e_tot, ammo_tot, heat_f, hops, u, obs = heapq.heappop(pq)
             cur = best.get((u, obs))
             if cur is None:
                 continue
             cur_e, cur_h, cur_m, cur_s, cur_pb, cur_names = cur
-            if (e_tot, ammo_tot, heat_f, hops) > (cur_e, cur_m + cur_s + cur_pb, cur_h, len(cur_names)):
+            if (w_c, e_tot, ammo_tot, heat_f, hops) > _rank(cur_e, cur_h, cur_m, cur_s, cur_pb, len(cur_names)):
                 continue
 
             ctx = _EvalCtx(inv, obs, initial_unlocked, entry_node_id)
@@ -1382,10 +1461,10 @@ class RoomLogicIndex:
                     continue
 
                 new_names = cur_names + (strat.name,)
-                new_key = (new_e, new_m + new_s + new_pb, new_h, len(new_names))
+                new_key = _rank(new_e, new_h, new_m, new_s, new_pb, len(new_names))
                 nxt_state = (strat.to_node, next_obs)
                 prev = best.get(nxt_state)
-                if prev is None or new_key < (prev[0], prev[2] + prev[3] + prev[4], prev[1], len(prev[5])):
+                if prev is None or new_key < _rank(prev[0], prev[1], prev[2], prev[3], prev[4], len(prev[5])):
                     best[nxt_state] = (new_e, new_h, new_m, new_s, new_pb, new_names)
                     heapq.heappush(pq, (*new_key, strat.to_node, next_obs))
 
@@ -1409,6 +1488,8 @@ class RoomLogicIndex:
             return None
         strats_by_from: dict[int, list[StratModel]] = {}
         for s in room.basic_strats:
+            if s.come_in_running_min_tiles is not None:
+                continue
             if s.from_node != s.to_node:
                 strats_by_from.setdefault(s.from_node, []).append(s)
 
@@ -1454,8 +1535,18 @@ class RoomLogicIndex:
         *,
         door_locks: Mapping[int, str] | None = None,
         cleared_obstacles: frozenset[str] = frozenset(),
+        return_analysis: str = "all",
+        compute_blocked: bool = True,
+        entry_runway_tiles: float = 0.0,
     ) -> RoomReachability:
-        """Compute Basic Map Rando reachability, returnability, and blockers inside one room."""
+        """Compute Basic Map Rando reachability, returnability, and blockers inside one room.
+
+        ``return_analysis`` controls per-node return Dijkstra cost:
+          - ``"all"`` (default): analyze returnability for every reached node.
+          - ``"items"``: analyze returnability only for item nodes (used by global planners
+            that compute cross-room returnability via their own reverse Dijkstra).
+          - ``"none"``: skip per-node returnability checks (used by door-only return probes).
+        """
         room = self._get_room(room_id)
         if room is None:
             return RoomReachability(int(room_id), int(entry_node_id), {}, {})
@@ -1483,6 +1574,7 @@ class RoomLogicIndex:
             cleared_obstacles=cleared_obstacles,
             initial_unlocked=initial_unlocked,
             entry_node_id=entry_node_id,
+            entry_runway_tiles=entry_runway_tiles,
         )
         # Once Mother Brain is defeated, all Zebetites and Mother Brain are gone and
         # the Left Blast Door (n1) escape exit is directly reachable from anywhere in 0xDD58.
@@ -1556,6 +1648,10 @@ class RoomLogicIndex:
                     )
                 )
                 can_return = True
+            elif return_analysis == "none" or (return_analysis == "items" and node.node_type != "item"):
+                return_to_entry = False
+                return_exit_nodes = ()
+                can_return = True
             else:
                 return_to_entry, return_exit_nodes = self._analyze_return_from(
                     room, nid, states_by_node[nid], inv,
@@ -1573,12 +1669,15 @@ class RoomLogicIndex:
                     can_return = return_to_entry or bool(return_exit_nodes)
 
             if node.node_type == "item" and not can_return:
-                esc_missing = self._cheapest_missing_path(
-                    room, nid, frozenset(d for d in all_exit_doors if d != nid), inv,
-                    cleared_obstacles=obs, unlocked_doors=initial_unlocked,
-                    entry_node_id=entry_node_id, door_locks=door_locks, check_target_lock=True,
-                )
-                blocked_nodes[nid] = esc_missing if esc_missing else ("no_return_path",)
+                if compute_blocked:
+                    esc_missing = self._cheapest_missing_path(
+                        room, nid, frozenset(d for d in all_exit_doors if d != nid), inv,
+                        cleared_obstacles=obs, unlocked_doors=initial_unlocked,
+                        entry_node_id=entry_node_id, door_locks=door_locks, check_target_lock=True,
+                    )
+                    blocked_nodes[nid] = esc_missing if esc_missing else ("no_return_path",)
+                else:
+                    blocked_nodes[nid] = ("no_return_path",)
                 continue
 
             ammo_out = {
@@ -1600,26 +1699,27 @@ class RoomLogicIndex:
                 min_energy_damage=e_dmg + unlock_extra.energy_damage,
             )
 
-        for nid, node in room.nodes.items():
-            if nid in reachable_nodes or nid in blocked_nodes:
-                continue
-            if node.node_type not in _DOOR_NODE_TYPES and node.node_type != "item":
-                continue
-            fwd_missing = self._cheapest_missing_path(
-                room, entry_node_id, frozenset({nid}), inv,
-                cleared_obstacles=cleared_obstacles, unlocked_doors=initial_unlocked,
-                entry_node_id=entry_node_id, door_locks=door_locks, check_target_lock=True,
-            )
-            combined = list(fwd_missing or ())
-            if node.node_type == "item":
-                esc_missing = self._cheapest_missing_path(
-                    room, nid, frozenset(d for d in all_exit_doors if d != nid), inv,
+        if compute_blocked:
+            for nid, node in room.nodes.items():
+                if nid in reachable_nodes or nid in blocked_nodes:
+                    continue
+                if node.node_type not in _DOOR_NODE_TYPES and node.node_type != "item":
+                    continue
+                fwd_missing = self._cheapest_missing_path(
+                    room, entry_node_id, frozenset({nid}), inv,
                     cleared_obstacles=cleared_obstacles, unlocked_doors=initial_unlocked,
                     entry_node_id=entry_node_id, door_locks=door_locks, check_target_lock=True,
                 )
-                if esc_missing and _is_basic_friendly_missing(esc_missing):
-                    combined.extend(esc_missing)
-            blocked_nodes[nid] = _dedup_missing(combined) if combined else ("unreachable",)
+                combined = list(fwd_missing or ())
+                if node.node_type == "item":
+                    esc_missing = self._cheapest_missing_path(
+                        room, nid, frozenset(d for d in all_exit_doors if d != nid), inv,
+                        cleared_obstacles=cleared_obstacles, unlocked_doors=initial_unlocked,
+                        entry_node_id=entry_node_id, door_locks=door_locks, check_target_lock=True,
+                    )
+                    if esc_missing and _is_basic_friendly_missing(esc_missing):
+                        combined.extend(esc_missing)
+                blocked_nodes[nid] = _dedup_missing(combined) if combined else ("unreachable",)
 
         return RoomReachability(room.snes_room_id, entry_node_id, reachable_nodes, blocked_nodes)
 

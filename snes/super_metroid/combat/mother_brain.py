@@ -49,6 +49,8 @@ PHASE_MB2 = "mb2"
 PHASE_MB3 = "mb3"
 ROOM_FIRST_ESCAPE = 0xDE4D
 HYPER_BEAM_EQUIPPED = 0x1009
+ADDR_HYPER_BEAM = 0x0A76
+HYPER_BEAM_ACTIVE_MASK = 0x8000
 ENEMY_SLOT_SIZE = 0x40
 ENEMY_ID_BASE = 0x0F78
 BABY_METROID_ENEMY_ID = 0xECBF
@@ -623,7 +625,7 @@ def play_mother_brain_closeout(session: ControllerSession, *, lookahead: bool = 
         for _ in range(8500):
             state = session.state
             if (
-                state.equipped_beams == HYPER_BEAM_EQUIPPED
+                bool(read_wram_u16(env, ADDR_HYPER_BEAM) & HYPER_BEAM_ACTIVE_MASK)
                 and state.pose not in (0xE9, 0xEB)
                 and all(
                     read_wram_u16(env, ENEMY_ID_BASE + slot * ENEMY_SLOT_SIZE)
@@ -1373,12 +1375,18 @@ def play_mb1_standing_r(session: ControllerSession, *, live_mode: bool = False) 
         if live_mode:
             wram7e = _mb_wram7e(env)
             path_blocked = False
+            sx_m, sy_m = int(s.samus_x), int(s.samus_y)
             for slot in range(16):
                 base = 0x0F78 + slot * 0x40
-                if _mb_u16(wram7e, base) == 0xD23F:
+                if _mb_u16(wram7e, base) == 0xD23F and _mb_u16(wram7e, base + 0x14) > 0:
                     rx = _mb_u16(wram7e, base + 2)
                     ry = _mb_u16(wram7e, base + 6)
-                    if 132 <= rx <= int(s.samus_x) + 4 and 80 <= ry <= int(s.samus_y) + 4:
+                    if 85 <= rx <= sx_m + 4 and abs(ry - ((sy_m - 20) - max(0, sx_m - 10 - rx))) <= 26:
+                        path_blocked = True
+                        break
+            if not path_blocked:
+                for pid, px, py in _mb_active_projs(env):
+                    if pid == 0xC18C and 85 <= px <= sx_m + 6 and abs(py - ((sy_m - 20) - max(0, sx_m - 10 - px))) <= 24:
                         path_blocked = True
                         break
             can_shoot = (
@@ -1386,7 +1394,6 @@ def play_mb1_standing_r(session: ControllerSession, *, live_mode: bool = False) 
                 and s.vertical_direction == 0
                 and not _mb_missile_in_flight(env)
                 and not path_blocked
-                and s.invincibility_timer == 0
             )
         else:
             can_shoot = (
@@ -1526,7 +1533,8 @@ def _find_mb2_shot(
     """Return the soonest shot pattern that lands a charged hit within 32f without immediate damage."""
     snap = env.em.get_state()  # type: ignore[attr-defined]
     _, _, e0, _, _, _, _, hp0, _, _ = _read_mb2_fast(env)
-    need = min(250, hp0)
+    eq_beams = _mb_u16(_mb_wram7e(env), 0x09A6)
+    need = min(250 if (eq_beams & 0x0008) else 120, hp0)
     pats = (_MB2_WIDE_GROUND if wide else _MB2_FAST_GROUND) if vdir == 0 else (_MB2_WIDE_AIR if wide else _MB2_FAST_AIR)
     for name, pat in pats:
         if vdir == 0 and face != 4 and name in ("R1", "DR1", "R2", "cDR"):

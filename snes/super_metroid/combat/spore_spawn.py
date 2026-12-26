@@ -49,7 +49,9 @@ from super_metroid.routes.controller_common import (
 from super_metroid.routes.runtime import ControllerSession, hold
 
 ROOM_SPORE_SPAWN = 0x9DC7
+WEAPON_BEAM = 0
 WEAPON_MISSILES = 1
+WEAPON_SUPERS = 2
 
 # Human-tape morph seat (left corner of the raised pit ledge).
 SEAT_X = 21
@@ -255,9 +257,425 @@ def fight_spore_spawn_action(
     return ()
 
 
+# Open Map Rando bottom-door pit (cols 6..9 = x 96..159, row 46 = y 736).
+# On first visit (door_bit == 0), PLM 0xFA0C leaves row 46 as open air above the 0x9 exit door.
+_PIT_X_LEFT = 90
+_PIT_X_RIGHT = 166
+_HATCH_TILE_RAM_OFF = 0x10002 + 2 * (46 * 16 + 7)
+_ITEM_SPACE_JUMP = 0x0200
+
+
 def _dead(session: ControllerSession) -> bool:
     st = session.state
     return int(st.health) == 0 or st.phase is GameplayPhase.DEATH_OR_GAME_OVER
+
+
+def _bottom_hatch_open(session: ControllerSession) -> bool:
+    """True when 0x9DC7's bottom floor hatch (cols 6..9, row 46) is open air without a fast-closing cap."""
+    env = getattr(session, "env", None)
+    if env is None or int(session.state.room_id) != ROOM_SPORE_SPAWN:
+        return False
+    try:
+        ram = env.wram if hasattr(env, "wram") else env.get_ram()
+        if len(ram) <= _HATCH_TILE_RAM_OFF + 1:
+            return False
+        tile = int(ram[_HATCH_TILE_RAM_OFF]) | (int(ram[_HATCH_TILE_RAM_OFF + 1]) << 8)
+        if (tile >> 12) != 0:
+            return False
+        # Standard blue closing cap PLM 0xC8C2 at 0x5CC closes into solid floor on frame 11 (db=0xFF);
+        # Map Rando's 0xFA0C green cap leaves row 46 open air when door_bit == 0.
+        for s in range(40):
+            pid = int(ram[0x1C37 + 2 * s]) | (int(ram[0x1C38 + 2 * s]) << 8)
+            if pid == 0xC8C2:
+                loc = int(ram[0x1C87 + 2 * s]) | (int(ram[0x1C88 + 2 * s]) << 8)
+                if loc == 0x05CC:
+                    return False
+        return True
+    except Exception:
+        return False
+
+
+def _has_space_jump(state: SuperMetroidState) -> bool:
+    items = int(getattr(state, "equipped_items", 0) or 0) | int(getattr(state, "collected_items", 0) or 0)
+    return bool(items & _ITEM_SPACE_JUMP)
+
+
+def _escape_open_bottom_hatch(session: ControllerSession) -> None:
+    """Immediately steer/somersault clear of an open bottom hatch onto solid left/right floor."""
+    if not _bottom_hatch_open(session):
+        return
+    st0 = session.state
+    if not (_PIT_X_LEFT <= int(st0.samus_x) <= _PIT_X_RIGHT and int(st0.samus_y) >= 660):
+        return
+    esc_dir = "RIGHT" if int(st0.samus_x) >= 124 else "LEFT"
+    for f in range(55):
+        st = session.state
+        if _dead(session) or int(st.room_id) != ROOM_SPORE_SPAWN:
+            return
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        if (sx <= _PIT_X_LEFT or sx >= _PIT_X_RIGHT) and int(st.vertical_direction) == 0:
+            return
+        if is_morph(int(st.pose)):
+            hold(session, 1, esc_dir, "UP", reason="spore_pit_unmorph")
+            continue
+        has_sj = _has_space_jump(st)
+        # First 6f of pose 81/82: holding (esc_dir, "A") transitions into somersault and clears
+        # col 10 (x=160) onto solid right floor even with zero movement upgrades.
+        if f < 6:
+            hold(session, 1, esc_dir, "A", reason="spore_pit_escape")
+        elif has_sj and int(st.vertical_direction) == 2 and sy > 680 and f % 2 == 0:
+            hold(session, 1, esc_dir, "B", "A", reason="spore_pit_escape_sj")
+        else:
+            hold(session, 1, esc_dir, "B", reason="spore_pit_escape")
+
+
+def _cross_open_hatch(session: ControllerSession, direction: str) -> None:
+    """Jump cleanly across the 4-tile open bottom hatch (x=96..159) onto opposite solid floor."""
+    if not _bottom_hatch_open(session):
+        return
+    if is_morph(int(session.state.pose)):
+        unmorph(session)
+    if direction == "LEFT":
+        # Build run-up on solid right floor (x=160..207, y>=FLOOR_Y) before leaping left over x=96..159.
+        for _ in range(45):
+            st = session.state
+            if _dead(session) or int(st.room_id) != ROOM_SPORE_SPAWN or int(st.samus_x) <= _PIT_X_LEFT:
+                return
+            if int(st.samus_y) >= FLOOR_Y and int(st.samus_x) >= 186 and int(st.vertical_direction) == 0:
+                break
+            if int(st.vertical_direction) != 0 and _PIT_X_LEFT <= int(st.samus_x) <= _PIT_X_RIGHT:
+                _escape_open_bottom_hatch(session)
+                continue
+            if int(st.samus_x) > 204 and int(st.samus_y) < FLOOR_Y:
+                hold(session, 1, "LEFT", reason="spore_pit_drop_r")
+            else:
+                hold(session, 1, "RIGHT", "B", reason="spore_pit_runup_r")
+        jumped = False
+        for f in range(90):
+            st = session.state
+            if _dead(session) or int(st.room_id) != ROOM_SPORE_SPAWN:
+                return
+            sx, sy = int(st.samus_x), int(st.samus_y)
+            if sx <= _PIT_X_LEFT and (int(st.vertical_direction) == 0 or sy <= LEDGE_Y_MAX):
+                return
+            has_sj = _has_space_jump(st)
+            if not jumped:
+                if sx <= 176 and int(st.vertical_direction) == 0 and sy >= FLOOR_Y:
+                    jumped = True
+                    hold(session, 1, "LEFT", "B", "A", reason="spore_pit_jump_l")
+                else:
+                    hold(session, 1, "LEFT", "B", reason="spore_pit_run_l")
+            else:
+                if int(st.vertical_direction) == 1 and sy > 600:
+                    hold(session, 1, "LEFT", "B", "A", reason="spore_pit_air_l")
+                elif has_sj and int(st.vertical_direction) == 2 and sx > _PIT_X_LEFT and sy > 670 and f % 2 == 0:
+                    hold(session, 1, "LEFT", "B", "A", reason="spore_pit_air_l_sj")
+                else:
+                    hold(session, 1, "LEFT", "B", reason="spore_pit_air_l")
+    else:
+        # First drop from left ledge onto solid left floor (y>=FLOOR_Y, x<=72) before leaping right!
+        for _ in range(55):
+            st = session.state
+            if _dead(session) or int(st.room_id) != ROOM_SPORE_SPAWN or int(st.samus_x) >= _PIT_X_RIGHT:
+                return
+            sx, sy = int(st.samus_x), int(st.samus_y)
+            if sy >= FLOOR_Y and sx <= 72 and int(st.vertical_direction) == 0:
+                break
+            if int(st.vertical_direction) != 0 and _PIT_X_LEFT <= sx <= _PIT_X_RIGHT:
+                _escape_open_bottom_hatch(session)
+                continue
+            if sy < FLOOR_Y or sx < 52:
+                hold(session, 1, "RIGHT", reason="spore_pit_drop_l")
+            else:
+                hold(session, 1, "LEFT", "B", reason="spore_pit_runup_l")
+        jumped = False
+        for f in range(90):
+            st = session.state
+            if _dead(session) or int(st.room_id) != ROOM_SPORE_SPAWN:
+                return
+            sx, sy = int(st.samus_x), int(st.samus_y)
+            if sx >= _PIT_X_RIGHT and (int(st.vertical_direction) == 0 or sy <= LEDGE_Y_MAX):
+                return
+            has_sj = _has_space_jump(st)
+            if not jumped:
+                if sx >= 74 and int(st.vertical_direction) == 0 and sy >= FLOOR_Y:
+                    jumped = True
+                    hold(session, 1, "RIGHT", "B", "A", reason="spore_pit_jump_r")
+                else:
+                    hold(session, 1, "RIGHT", "B", reason="spore_pit_run_r")
+            else:
+                if int(st.vertical_direction) == 1 and sy > 600:
+                    hold(session, 1, "RIGHT", "B", "A", reason="spore_pit_air_r")
+                elif has_sj and int(st.vertical_direction) == 2 and sx < _PIT_X_RIGHT and sy > 670 and f % 2 == 0:
+                    hold(session, 1, "RIGHT", "B", "A", reason="spore_pit_air_r_sj")
+                else:
+                    hold(session, 1, "RIGHT", "B", reason="spore_pit_air_r")
+
+
+def _seated_right(state: SuperMetroidState) -> bool:
+    """Morphed in the right floor corner (x>=196, y>=710) — 0 dmg, zero pit crossings."""
+    return is_morph(int(state.pose)) and int(state.samus_x) >= 196 and int(state.samus_y) >= FLOOR_Y
+
+
+def _go_to_right_seat(session: ControllerSession) -> None:
+    """Stay strictly on solid right floor (x>=166) and morph in the 0-dmg right corner (203, 729)."""
+    _escape_open_bottom_hatch(session)
+    for _ in range(90):
+        st = session.state
+        if _dead(session) or _seated_right(st) or st.enemy0_hp == 0 or int(st.room_id) != ROOM_SPORE_SPAWN:
+            return
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        if _PIT_X_LEFT <= sx <= _PIT_X_RIGHT and sy >= 660:
+            _escape_open_bottom_hatch(session)
+            continue
+        if sx < _PIT_X_LEFT:
+            _cross_open_hatch(session, "RIGHT")
+            continue
+        if sy < FLOOR_Y and sx > 204:
+            hold(session, 1, "LEFT", reason="spore_rseat_drop")
+            continue
+        if sx < 198:
+            if is_morph(int(st.pose)):
+                hold(session, 1, "RIGHT", reason="spore_rseat_roll")
+            else:
+                hold(session, 1, "RIGHT", "B", reason="spore_rseat_walk")
+            continue
+        if int(st.vertical_direction) != 0:
+            hold(session, 1, "RIGHT", reason="spore_rseat_land")
+            continue
+        if not is_morph(int(st.pose)):
+            try:
+                ensure_morph(session)
+            except TimeoutError:
+                return
+        return
+
+
+def _fire_window_right_side(
+    session: ControllerSession, strategy: SporeSpawnStrategy
+) -> int:
+    """Open-hatch safe window: ping-pong jump arc between solid left (x<=88) and right (x>=168) floors.
+
+    - If the open eye sits over solid right floor (ex >= 166) and Samus is on the right side,
+      hops straight up on solid right floor (0 pit crossings).
+    - If the open eye sits over the open bottom-door pit (ex < 166), leaps continuously from
+      one solid floor to the opposite solid floor while firing straight-UP under the live eye
+      at apex (holding horizontal momentum so Samus NEVER stops or falls over x=96..159!),
+      then morphs in the 0-damage corner on whichever solid side she landed on.
+    """
+    if is_morph(int(session.state.pose)):
+        unmorph(session)
+    supers_avail = int(getattr(session.state, "super_missiles", 0) or 0)
+    missiles_avail = int(getattr(session.state, "missiles", 0) or 0)
+    if supers_avail > 0:
+        want_w = WEAPON_SUPERS
+    elif missiles_avail > 0:
+        want_w = WEAPON_MISSILES
+    else:
+        return 0
+    try:
+        ensure_weapon(session, want_w)
+    except RuntimeError:
+        if want_w == WEAPON_SUPERS and missiles_avail > 0:
+            want_w = WEAPON_MISSILES
+            try:
+                ensure_weapon(session, want_w)
+            except RuntimeError:
+                return 0
+        else:
+            return 0
+
+    # Wait briefly on solid floor until eye is fully open (avoid launching during closing/swing).
+    for _ in range(110):
+        st = session.state
+        if _dead(session) or st.enemy0_hp == 0 or int(st.room_id) != ROOM_SPORE_SPAWN:
+            return 0
+        if eye_fully_open(st):
+            break
+        if not mouth_open(st):
+            break
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        if _PIT_X_LEFT <= sx <= _PIT_X_RIGHT and sy >= 660:
+            _escape_open_bottom_hatch(session)
+            continue
+        # Pre-position on solid floor for a clean run-up.
+        if sx >= _PIT_X_RIGHT:
+            if sy < FLOOR_Y and sx > 204:
+                hold(session, 1, "LEFT", reason="spore_oh_prep")
+            elif sx < 194:
+                hold(session, 1, "RIGHT", "B", reason="spore_oh_prep")
+            else:
+                hold(session, 1, reason="spore_oh_prep")
+        else:
+            if sy < FLOOR_Y or sx < 52:
+                hold(session, 1, "RIGHT", reason="spore_oh_prep")
+            elif sx > 64:
+                hold(session, 1, "LEFT", "B", reason="spore_oh_prep")
+            else:
+                hold(session, 1, reason="spore_oh_prep")
+
+    st0 = session.state
+    if _dead(session) or st0.enemy0_hp == 0 or int(st0.room_id) != ROOM_SPORE_SPAWN or not mouth_open(st0):
+        return 0
+
+    shots = 0
+    last_spend = -99
+    hurt = frozenset({81, 83, 84, 109, 143, 158, 159, 160})
+    cd_gap = 20 if want_w == WEAPON_SUPERS else 10
+    left = strategy.fire_x_left
+    right = strategy.fire_x_right
+    ex0 = int(st0.enemy0_x)
+
+    # Case A: Eye parked directly over solid right floor (ex >= 166) and Samus is on right floor!
+    if ex0 >= 166 and int(st0.samus_x) >= _PIT_X_RIGHT:
+        jump_hold = 0
+        for idx in range(180):
+            st = session.state
+            if st.enemy0_hp == 0 or _dead(session) or int(st.room_id) != ROOM_SPORE_SPAWN:
+                break
+            sx, sy = int(st.samus_x), int(st.samus_y)
+            if _PIT_X_LEFT <= sx <= _PIT_X_RIGHT and sy >= 660:
+                _escape_open_bottom_hatch(session)
+                break
+            ammo_left = int(getattr(st, "super_missiles", 0) or 0) if want_w == WEAPON_SUPERS else int(st.missiles)
+            if ammo_left <= 0 or (idx >= 30 and not mouth_open(st)):
+                break
+            ex, ey = int(st.enemy0_x), int(st.enemy0_y)
+            on_floor = sy >= FLOOR_Y and int(st.vertical_direction) == 0
+            if on_floor and jump_hold == 0 and mouth_open(st):
+                jump_hold = 52
+            hold_jump = jump_hold > 0 and (on_floor or sy > ey + 12)
+            jump_hold = max(0, jump_hold - 1)
+            fire = (
+                under_eye(st, left=left, right=right)
+                and in_fire_height(st)
+                and eye_fully_open(st)
+                and int(st.pose) not in hurt
+                and ammo_left > 0
+                and shots < strategy.missiles_per_window
+            )
+            tap_x = fire and (session.frame - last_spend) >= cd_gap
+            if fire and tap_x:
+                names = ["UP", "A", "X"]
+            elif fire:
+                names = ["UP", "A"]
+            elif on_floor:
+                tdir = "LEFT" if sx > ex + 8 and sx > _PIT_X_RIGHT + 10 else "RIGHT"
+                names = [tdir, "B", "A"]
+            else:
+                names = ["UP"]
+                if sx < ex - left:
+                    names.insert(0, "RIGHT")
+                elif sx > ex + right and sx > _PIT_X_RIGHT + 8:
+                    names.insert(0, "LEFT")
+                if hold_jump and int(st.vertical_direction) == 1:
+                    names.extend(("A", "B"))
+                elif _has_space_jump(st) and int(st.vertical_direction) == 2 and sy > ey + 28 and idx % 2 == 0:
+                    names.append("A")
+            ms_before = ammo_left
+            hold(session, 1, *tuple(dict.fromkeys(names)), reason="spore_oh_right")
+            ammo_after = int(getattr(session.state, "super_missiles", 0) or 0) if want_w == WEAPON_SUPERS else int(session.state.missiles)
+            if ammo_after < ms_before:
+                shots += 1
+                last_spend = session.frame
+            if shots >= strategy.missiles_per_window:
+                break
+        return shots
+
+    # Case B: Ping-pong arc jump across the open hatch (from solid floor to opposite solid floor),
+    # firing straight-UP under the live eye as Samus sails through x=ex at apex!
+    for pass_i in range(2):
+        st = session.state
+        if _dead(session) or st.enemy0_hp == 0 or int(st.room_id) != ROOM_SPORE_SPAWN:
+            break
+        if shots >= strategy.missiles_per_window or not mouth_open(st):
+            break
+        ammo_left = int(getattr(st, "super_missiles", 0) or 0) if want_w == WEAPON_SUPERS else int(st.missiles)
+        if ammo_left <= 0:
+            break
+        go_left = int(st.samus_x) >= 128
+        move_dir = "LEFT" if go_left else "RIGHT"
+        # Step 1: get clean grounded run-up on current solid floor.
+        for _ in range(45):
+            st = session.state
+            if _dead(session) or st.enemy0_hp == 0 or int(st.room_id) != ROOM_SPORE_SPAWN:
+                return shots
+            sx, sy = int(st.samus_x), int(st.samus_y)
+            if _PIT_X_LEFT <= sx <= _PIT_X_RIGHT and sy >= 660:
+                _escape_open_bottom_hatch(session)
+                continue
+            if go_left:
+                if sy >= FLOOR_Y and sx >= 190 and int(st.vertical_direction) == 0:
+                    break
+                hold(session, 1, "LEFT" if (sy < FLOOR_Y and sx > 204) else "RIGHT", "B", reason="spore_oh_runup")
+            else:
+                if sy >= FLOOR_Y and sx <= 64 and int(st.vertical_direction) == 0:
+                    break
+                if sy < FLOOR_Y or sx < 52:
+                    hold(session, 1, "RIGHT", reason="spore_oh_runup")
+                else:
+                    hold(session, 1, "LEFT", "B", reason="spore_oh_runup")
+        # Step 2: sprint to takeoff edge and leap across the open pit, tapping UP+X under the eye!
+        jumped = False
+        for f in range(95):
+            st = session.state
+            if _dead(session) or st.enemy0_hp == 0 or int(st.room_id) != ROOM_SPORE_SPAWN:
+                return shots
+            sx, sy = int(st.samus_x), int(st.samus_y)
+            if jumped and ((go_left and sx <= _PIT_X_LEFT) or ((not go_left) and sx >= _PIT_X_RIGHT)):
+                if int(st.vertical_direction) == 0 or sy <= LEDGE_Y_MAX:
+                    break
+            ammo_left = int(getattr(st, "super_missiles", 0) or 0) if want_w == WEAPON_SUPERS else int(st.missiles)
+            ey = int(st.enemy0_y)
+            has_sj = _has_space_jump(st)
+            if not jumped:
+                takeoff = (sx <= 176) if go_left else (sx >= 74)
+                if takeoff and sy >= FLOOR_Y and int(st.vertical_direction) == 0:
+                    jumped = True
+                    hold(session, 1, move_dir, "B", "A", reason="spore_oh_leap")
+                else:
+                    hold(session, 1, move_dir, "B", reason="spore_oh_sprint")
+                continue
+
+            fire = (
+                under_eye(st, left=left, right=right)
+                and in_fire_height(st, below=30)
+                and eye_fully_open(st)
+                and int(st.pose) not in hurt
+                and ammo_left > 0
+                and shots < strategy.missiles_per_window
+            )
+            tap_x = fire and (session.frame - last_spend) >= cd_gap
+            if fire:
+                # NEVER hold LEFT/RIGHT on the fire frame — horizontal d-pad aims diagonally into the shell!
+                # Samus keeps her airborne horizontal momentum across the pit during the 1-2f straight-UP shot.
+                names = ["UP"]
+                if sy > ey + 12 and int(st.vertical_direction) == 1:
+                    names.append("A")
+                if tap_x:
+                    names.append("X")
+            else:
+                names = [move_dir, "B"]
+                # Hold jump while rising to clear the 4-tile pit & reach eye height; hold UP near eye.
+                if int(st.vertical_direction) == 1 and sy > max(595, ey + 10):
+                    names.append("A")
+                elif has_sj and int(st.vertical_direction) == 2 and sy > 665 and (
+                    (go_left and sx > _PIT_X_LEFT) or ((not go_left) and sx < _PIT_X_RIGHT)
+                ) and f % 2 == 0:
+                    names.append("A")
+                if abs(sx - int(st.enemy0_x)) <= 24 and sy <= ey + 38 and eye_fully_open(st):
+                    names = ["UP"]
+                    if sy > ey + 12 and int(st.vertical_direction) == 1:
+                        names.append("A")
+            ms_before = ammo_left
+            hold(session, 1, *tuple(dict.fromkeys(names)), reason="spore_oh_arc")
+            ammo_after = int(getattr(session.state, "super_missiles", 0) or 0) if want_w == WEAPON_SUPERS else int(session.state.missiles)
+            if ammo_after < ms_before:
+                shots += 1
+                last_spend = session.frame
+        if shots >= strategy.missiles_per_window or not eye_fully_open(session.state):
+            break
+    return shots
 
 
 def _morph_in_corner(session: ControllerSession, strategy: SporeSpawnStrategy) -> None:
@@ -285,26 +703,47 @@ def _go_to_seat(session: ControllerSession, strategy: SporeSpawnStrategy) -> Non
 
     Tune-hop from the enter pin: LEFT+A ×8 at x≈74 lands (21, 697) pose 65.
     Holding A against the left wall (x<50) wall-jumps out of the pit.
+    Also handles Map Rando top-door (n1, x=216, y=139) entry by walking LEFT off the top ledge
+    and Map Rando open bottom-door pit (door_bit=0, x=96..159).
     """
+    open_hatch = _bottom_hatch_open(session)
+    if open_hatch:
+        _escape_open_bottom_hatch(session)
     if session.state.samus_y < 500:
-        for _ in range(180):
-            if session.state.samus_y >= LEDGE_Y_MIN or _dead(session):
+        for _ in range(300):
+            st_f = session.state
+            if st_f.samus_y >= LEDGE_Y_MIN or _dead(session):
                 break
-            hold(session, 1, reason="spore_fall_in")
+            if st_f.samus_y < 240 and st_f.samus_x > 140:
+                hold(session, 1, "LEFT", "B", reason="spore_drop_n1")
+            else:
+                hold(session, 1, reason="spore_fall_in")
+    if open_hatch:
+        _escape_open_bottom_hatch(session)
     settle_standing(session, min_y=LEDGE_Y_MIN, max_frames=80, reason="spore_land")
     if seated(session.state, strategy) or _dead(session) or session.state.enemy0_hp == 0:
         return
     if on_left_ledge(session.state):
         _morph_in_corner(session, strategy)
         return
+    if open_hatch and int(session.state.samus_x) > _PIT_X_LEFT:
+        _cross_open_hatch(session, "LEFT")
+        if seated(session.state, strategy) or _dead(session) or session.state.enemy0_hp == 0:
+            return
+        if on_left_ledge(session.state):
+            _morph_in_corner(session, strategy)
+            return
 
     for _ in range(90):
         st = session.state
-        if _dead(session) or seated(st, strategy) or st.enemy0_hp == 0:
+        if _dead(session) or seated(st, strategy) or st.enemy0_hp == 0 or int(st.room_id) != ROOM_SPORE_SPAWN:
             return
         if on_left_ledge(st):
             _morph_in_corner(session, strategy)
             return
+        if open_hatch and int(st.samus_x) > _PIT_X_LEFT:
+            _cross_open_hatch(session, "LEFT")
+            continue
         if st.samus_y < LEDGE_Y_MIN:
             hold(session, 1, reason="spore_fall_in")
             continue
@@ -347,7 +786,10 @@ def _keep_seat(session: ControllerSession, strategy: SporeSpawnStrategy) -> None
         if st.samus_x > strategy.seat_x_max:
             hold(session, 4, "LEFT", reason="spore_seat_nudge")
         if not is_morph(session.state.pose):
-            ensure_morph(session)
+            try:
+                ensure_morph(session)
+            except TimeoutError:
+                return
         return
     _go_to_seat(session, strategy)
 
@@ -363,30 +805,56 @@ def _fire_window(
     required: standing hops stall at y≈660. Take off from ~30px left of
     the eye so the bounce peaks underneath.
     """
+    open_hatch = _bottom_hatch_open(session)
     if is_morph(session.state.pose):
         unmorph(session)
-    if session.state.missiles <= 0:
+    supers_avail = int(getattr(session.state, "super_missiles", 0) or 0)
+    missiles_avail = int(getattr(session.state, "missiles", 0) or 0)
+    if supers_avail > 0:
+        want_w = WEAPON_SUPERS
+    elif missiles_avail > 0:
+        want_w = WEAPON_MISSILES
+    else:
         return 0
     try:
-        ensure_weapon(session, WEAPON_MISSILES)
+        ensure_weapon(session, want_w)
     except RuntimeError:
-        return 0
+        if want_w == WEAPON_SUPERS and missiles_avail > 0:
+            want_w = WEAPON_MISSILES
+            try:
+                ensure_weapon(session, want_w)
+            except RuntimeError:
+                return 0
+        else:
+            return 0
 
     left = strategy.fire_x_left
     right = strategy.fire_x_right
     bias = strategy.fire_x_bias
+    if open_hatch and int(session.state.samus_x) <= _PIT_X_LEFT:
+        # Jump cleanly across the open bottom hatch onto solid right floor (x>=166).
+        _cross_open_hatch(session, "RIGHT")
+
     for _ in range(100):
         st = session.state
-        if _dead(session) or st.enemy0_hp == 0:
+        if _dead(session) or st.enemy0_hp == 0 or int(st.room_id) != ROOM_SPORE_SPAWN:
             return 0
+        if open_hatch and _PIT_X_LEFT <= int(st.samus_x) <= _PIT_X_RIGHT and int(st.samus_y) >= 675:
+            _escape_open_bottom_hatch(session)
+            continue
         if st.samus_x < 55:
             hold(session, 1, "RIGHT", reason="spore_off_wall")
             continue
         target = _fire_target_x(st, bias)
+        if open_hatch:
+            # Stay on solid right floor (x>=168) when approaching; never walk into x=96..159.
+            target = max(_PIT_X_RIGHT + 2, target)
         close = 40 if _high_right_park(st) else 12 if _low_floor_park(st) else 18
         if st.samus_y >= FLOOR_Y and abs(st.samus_x - target) <= close:
             break
         face = "RIGHT" if st.samus_x < target else "LEFT"
+        if open_hatch and st.samus_y >= FLOOR_Y and st.samus_x >= _PIT_X_RIGHT and face == "LEFT" and st.samus_x <= _PIT_X_RIGHT + 4:
+            break
         if st.samus_y >= FLOOR_Y:
             # Dash only while far — a long run-up through a low park
             # overlaps the body (pose 143) and skips the fire frame.
@@ -402,9 +870,20 @@ def _fire_window(
     hurt = frozenset({81, 83, 84, 109, 143, 158, 159, 160})
     for _index in range(220):
         st = session.state
-        if st.enemy0_hp == 0 or _dead(session):
+        if st.enemy0_hp == 0 or _dead(session) or int(st.room_id) != ROOM_SPORE_SPAWN:
             break
         on_floor = st.samus_y >= FLOOR_Y
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        # Open bottom-hatch safety guard: never fall into x=96..159 at y>=675!
+        if open_hatch and _PIT_X_LEFT <= sx <= _PIT_X_RIGHT and sy >= 675 and int(st.vertical_direction) == 2:
+            esc = "RIGHT" if sx >= 128 else "LEFT"
+            has_sj = _has_space_jump(st)
+            if has_sj and _index % 2 == 0:
+                hold(session, 1, esc, "B", "A", reason="spore_pit_guard_sj")
+            else:
+                hold(session, 1, esc, "B", reason="spore_pit_guard")
+            jump_hold = 0
+            continue
         if st.samus_x < 55:
             jump_hold = 0
             hold(session, 1, "RIGHT", reason="spore_off_wall")
@@ -413,6 +892,11 @@ def _fire_window(
         # target; using it here leaves a dead zone at x=157 vs eye 142
         # (inside ±(eye+6) so no steer, outside ±eye so no fire).
         aim = int(st.enemy0_x)
+        if open_hatch and aim < _PIT_X_RIGHT - 16:
+            # Eye moved over/left of the open floor hatch: don't step into x=96..159; wait on solid right floor.
+            if on_floor and sx >= _PIT_X_RIGHT:
+                break
+            aim = _PIT_X_RIGHT + 14
         dx = st.samus_x - aim
         if dx < -left:
             jump_dir = "RIGHT"
@@ -420,6 +904,13 @@ def _fire_window(
             jump_dir = "LEFT"
         else:
             jump_dir = ""
+        # With open floor hatch, clamp grounded & airborne steering strictly onto solid right floor (x>=168).
+        edge_jump = False
+        if open_hatch:
+            if sx <= _PIT_X_RIGHT + 6 and jump_dir == "LEFT":
+                jump_dir = ""
+            if sx < _PIT_X_RIGHT:
+                jump_dir = "RIGHT"
         if on_floor and jump_hold == 0:
             if _low_floor_park(st):
                 # Short hop: 18f peaks above the eye (y≈651) and contacts.
@@ -432,15 +923,17 @@ def _fire_window(
         if not on_floor and st.samus_y <= int(st.enemy0_y) + 12:
             hold_jump = False
         jump_hold = max(0, jump_hold - 1)
+        ammo_left = int(getattr(st, "super_missiles", 0) or 0) if want_w == WEAPON_SUPERS else int(st.missiles)
         fire = (
             under_eye(st, left=left, right=right)
             and in_fire_height(st)
             and mouth_open(st)
             and st.pose not in hurt
-            and st.missiles > 0
+            and ammo_left > 0
             and shots < strategy.missiles_per_window
         )
-        tap_x = fire and (session.frame - last_spend) >= 10
+        cd_gap = 20 if want_w == WEAPON_SUPERS else 10
+        tap_x = fire and (session.frame - last_spend) >= cd_gap
         if fire and tap_x:
             names_list = ["UP", "A", "X"]
         elif fire:
@@ -449,10 +942,15 @@ def _fire_window(
             # slop, `fire` drops and the airborne steer tracks it.
             names_list = ["UP", "A"]
         elif on_floor:
-            if _low_floor_park(st):
-                names_list = [jump_dir or "RIGHT"]
-                if hold_jump:
-                    names_list.append("A")
+            if edge_jump:
+                names_list = [jump_dir, "B", "A"]
+            elif _low_floor_park(st):
+                if open_hatch and ((sx >= _PIT_X_RIGHT and jump_dir == "LEFT") or (sx <= _PIT_X_LEFT and jump_dir == "RIGHT")):
+                    names_list = [jump_dir, "B", "A"]
+                else:
+                    names_list = [jump_dir or "RIGHT"]
+                    if hold_jump:
+                        names_list.append("A")
             else:
                 names_list = [jump_dir or "RIGHT", "A"]
                 if hold_jump:
@@ -465,19 +963,26 @@ def _fire_window(
                 names_list.append("A")
                 if not _low_floor_park(st):
                     names_list.append("B")
-        ms_before = st.missiles
+        ms_before = ammo_left
         hold(session, 1, *tuple(dict.fromkeys(names_list)), reason="spore_eye_shot")
-        if session.state.missiles < ms_before:
+        ammo_after = int(getattr(session.state, "super_missiles", 0) or 0) if want_w == WEAPON_SUPERS else int(session.state.missiles)
+        if ammo_after < ms_before:
             shots += 1
             last_spend = session.frame
         if shots >= strategy.missiles_per_window:
             break
 
-    if not _dead(session) and session.state.enemy0_hp > 0:
+    if not _dead(session) and session.state.enemy0_hp > 0 and int(session.state.room_id) == ROOM_SPORE_SPAWN:
+        if open_hatch:
+            _escape_open_bottom_hatch(session)
         for _ in range(24):
             if session.state.pose not in hurt:
                 break
-            hold(session, 1, reason="spore_land")
+            if open_hatch and _PIT_X_LEFT <= int(session.state.samus_x) <= _PIT_X_RIGHT:
+                esc = "RIGHT" if int(session.state.samus_x) >= 128 else "LEFT"
+                hold(session, 1, esc, "B", reason="spore_land_pit")
+            else:
+                hold(session, 1, reason="spore_land")
         _go_to_seat(session, strategy)
         if not seated(session.state, strategy) and not _dead(session):
             _go_to_seat(session, strategy)
@@ -504,6 +1009,7 @@ def _farm_drops(session: ControllerSession, strategy: SporeSpawnStrategy) -> int
     ammo raises — stay on beam until missiles > 0.
     """
     start = session.frame
+    open_hatch = _bottom_hatch_open(session)
     want = min(strategy.farm_until, int(session.state.max_missiles) or strategy.farm_until)
     if is_morph(session.state.pose):
         unmorph(session)
@@ -515,19 +1021,34 @@ def _farm_drops(session: ControllerSession, strategy: SporeSpawnStrategy) -> int
     walk_right = True
     for index in range(strategy.farm_sweep_frames):
         st = session.state
-        if _dead(session) or st.enemy0_hp == 0 or st.missiles >= want:
+        if _dead(session) or st.enemy0_hp == 0 or st.missiles >= want or int(st.room_id) != ROOM_SPORE_SPAWN:
             break
+        if open_hatch and _PIT_X_LEFT <= int(st.samus_x) <= _PIT_X_RIGHT and int(st.samus_y) >= 675:
+            _escape_open_bottom_hatch(session)
+            continue
         if st.samus_y < 500:
             hold(session, 1, reason="spore_farm_fall")
             continue
         drops = list_pickups(env)
-        missiles = [d for d in drops if d.kind == PICKUP_MISSILE]
+        missiles = [
+            d for d in drops
+            if d.kind == PICKUP_MISSILE
+            and (
+                not open_hatch
+                or (int(st.samus_x) <= _PIT_X_LEFT and d.x <= _PIT_X_LEFT - 4)
+                or (int(st.samus_x) >= _PIT_X_RIGHT and d.x >= _PIT_X_RIGHT + 4)
+            )
+        ]
         if missiles:
             _walk_toward_x(session, missiles[0].x, 6)
             continue
-        if st.samus_x >= 200:
+        if open_hatch:
+            lo_x, hi_x = (50, _PIT_X_LEFT - 6) if int(st.samus_x) <= _PIT_X_LEFT else (_PIT_X_RIGHT + 6, 200)
+        else:
+            lo_x, hi_x = 50, 200
+        if st.samus_x >= hi_x:
             walk_right = False
-        elif st.samus_x <= 50:
+        elif st.samus_x <= lo_x:
             walk_right = True
         face = "RIGHT" if walk_right else "LEFT"
         names = [face, "UP"]
@@ -541,7 +1062,10 @@ def _farm_drops(session: ControllerSession, strategy: SporeSpawnStrategy) -> int
             ensure_weapon(session, WEAPON_MISSILES)
         except RuntimeError:
             pass
-    _go_to_seat(session, strategy)
+    if open_hatch:
+        _go_to_right_seat(session)
+    else:
+        _go_to_seat(session, strategy)
     return session.frame - start
 
 
@@ -560,12 +1084,20 @@ def play_spore_spawn_fight(
             f"got 0x{session.state.room_id:04X}"
         )
 
+    # Clear an open Map Rando bottom-door pit (door_bit=0) BEFORE idling in ensure_weapon!
+    open_hatch = _bottom_hatch_open(session)
+    if open_hatch:
+        _escape_open_bottom_hatch(session)
+
     if session.state.missiles > 0:
         try:
             ensure_weapon(session, WEAPON_MISSILES)
         except RuntimeError:
             pass
-    _go_to_seat(session, strategy)
+    if open_hatch:
+        _go_to_right_seat(session)
+    else:
+        _go_to_seat(session, strategy)
 
     peak_hp = session.state.enemy0_hp
     min_hp = session.state.enemy0_hp
@@ -580,10 +1112,17 @@ def play_spore_spawn_fight(
 
     for _ in range(strategy.max_fight_frames):
         state = session.state
+        # One iteration can run a whole seat/fire routine: bound real frames too,
+        # or an unreachable seat spins for millions of frames (Map Rando Seed 1).
+        if session.frame - start >= strategy.max_fight_frames:
+            break
         if state.room_id != ROOM_SPORE_SPAWN:
             break
         if _dead(session):
             break
+        # Re-check dynamically: Map Rando's 0xFA0C bottom cap closes into solid floor (C555)
+        # once Samus clears the bottom screen / lands Window 1, unlocking full floor mobility!
+        open_hatch = _bottom_hatch_open(session)
         peak_hp = max(peak_hp, state.enemy0_hp)
         min_hp = min(min_hp, state.enemy0_hp)
         if mouth_open(state):
@@ -603,11 +1142,41 @@ def play_spore_spawn_fight(
                 break
             if session.frame - defeat_frame >= strategy.boss_bit_grace_frames:
                 break
-            hold(session, 1, reason="spore_death_anim")
+            if open_hatch and _PIT_X_LEFT <= int(state.samus_x) <= _PIT_X_RIGHT:
+                _escape_open_bottom_hatch(session)
+            else:
+                hold(session, 1, reason="spore_death_anim")
             continue
 
-        if state.missiles < strategy.min_missiles_to_fire:
+        has_ammo_now = (
+            int(getattr(state, "super_missiles", 0) or 0) > 0
+            or int(state.missiles) >= strategy.min_missiles_to_fire
+        )
+        if not has_ammo_now:
             farm_frames += _farm_drops(session, strategy)
+            continue
+
+        if open_hatch:
+            # Open bottom-door pit (door_bit=0): park in the 0-dmg corner on whichever solid side
+            # Samus is on (left corner (21,697) or right corner (203,729)) and ping-pong jump over
+            # x=96..159 whenever the eye opens!
+            if mouth_open(state) and state.enemy0_x >= 100 and has_ammo_now:
+                windows += 1
+                shots_fired += _fire_window_right_side(session, strategy)
+                continue
+            sx_cur = int(state.samus_x)
+            if _PIT_X_LEFT <= sx_cur <= _PIT_X_RIGHT:
+                _escape_open_bottom_hatch(session)
+            elif sx_cur >= _PIT_X_RIGHT:
+                if not _seated_right(state):
+                    _go_to_right_seat(session)
+                else:
+                    hold(session, 1, reason="spore_wait_eye")
+            else:
+                if not seated(state, strategy):
+                    _keep_seat(session, strategy)
+                else:
+                    hold(session, 1, reason="spore_wait_eye")
             continue
 
         # Leave the ball on the first vulnerable spritemap of the right-wall open.
@@ -616,7 +1185,7 @@ def play_spore_spawn_fight(
         ready = (
             mouth_open(state)
             and state.enemy0_x >= 120
-            and state.missiles >= strategy.min_missiles_to_fire
+            and has_ammo_now
             and (seated(state, strategy) or on_left_ledge(state))
         )
         if ready:

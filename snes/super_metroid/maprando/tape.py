@@ -58,10 +58,16 @@ class RouteTape:
     def append(self, action: np.ndarray) -> None:
         self.frames.append(np.array(action, dtype=np.uint8, copy=True))
 
-    def _compact_checkpoint(self, end_frame: int, checkpoint: dict[str, Any]) -> dict[str, Any]:
+    def _compact_checkpoint(
+        self,
+        end_frame: int,
+        checkpoint: dict[str, Any],
+        *,
+        boundary_index: int | None = None,
+    ) -> dict[str, Any]:
         """Store a compact forkable snapshot without duplicating the cumulative ``steps`` log."""
         steps = checkpoint.get("steps", ())
-        return {
+        out: dict[str, Any] = {
             "end_frame": int(end_frame),
             "world": deepcopy(checkpoint["world"]),
             "location": deepcopy(checkpoint["location"]),
@@ -70,23 +76,34 @@ class RouteTape:
             "bosses": deepcopy(list(checkpoint.get("bosses", ()))),
             "step_count": len(steps),
         }
+        if boundary_index is not None:
+            out["boundary_index"] = int(boundary_index)
+        return out
 
     def load_checkpoint_at(self, boundary_index: int) -> dict[str, Any] | None:
         """Reconstruct a full checkpoint dict at ``boundary_index``, if stored."""
         if boundary_index < 0 or boundary_index >= len(self.boundaries):
             raise IndexError(f"boundary_index out of range: {boundary_index}")
         end_frame = self.boundaries[boundary_index]["end_frame"]
+        exact: dict[str, Any] | None = None
+        last_frame_match: dict[str, Any] | None = None
         for snap in self.step_checkpoints:
+            if snap.get("boundary_index") is not None and int(snap["boundary_index"]) == int(boundary_index):
+                exact = snap
+                break
             if int(snap["end_frame"]) == int(end_frame):
-                step_count = int(snap.get("step_count", 0))
-                return {
-                    "world": snap["world"],
-                    "location": snap["location"],
-                    "steps": list(self.checkpoint.get("steps", ()))[:step_count],
-                    "total_frames": snap["total_frames"],
-                    "items": list(snap.get("items", ())),
-                    "bosses": list(snap.get("bosses", ())),
-                }
+                last_frame_match = snap
+        chosen = exact if exact is not None else last_frame_match
+        if chosen is not None:
+            step_count = int(chosen.get("step_count", 0))
+            return {
+                "world": chosen["world"],
+                "location": chosen["location"],
+                "steps": list(self.checkpoint.get("steps", ()))[:step_count],
+                "total_frames": chosen["total_frames"],
+                "items": list(chosen.get("items", ())),
+                "bosses": list(chosen.get("bosses", ())),
+            }
         if boundary_index == len(self.boundaries) - 1 and self.checkpoint:
             return dict(self.checkpoint)
         return None
@@ -127,7 +144,13 @@ class RouteTape:
         self.boundaries.append(boundary)
         self.checkpoint = checkpoint
         if save_fork_checkpoint and "world" in checkpoint and "location" in checkpoint and "total_frames" in checkpoint:
-            self.step_checkpoints.append(self._compact_checkpoint(len(self.frames), checkpoint))
+            self.step_checkpoints.append(
+                self._compact_checkpoint(
+                    len(self.frames),
+                    checkpoint,
+                    boundary_index=len(self.boundaries) - 1,
+                )
+            )
         self._write_npz()
 
     def fork(
@@ -151,7 +174,12 @@ class RouteTape:
         forked.frames = [np.array(a, dtype=np.uint8, copy=True) for a in self.frames[:end_frame]]
         forked.boundaries = [dict(b) for b in self.boundaries[: idx + 1]]
         forked.checkpoint = fork_ckpt
-        forked.step_checkpoints = [dict(c) for c in self.step_checkpoints if int(c["end_frame"]) <= end_frame]
+        forked.step_checkpoints = [
+            dict(c)
+            for c in self.step_checkpoints
+            if int(c["end_frame"]) <= end_frame
+            and (c.get("boundary_index") is None or int(c["boundary_index"]) <= idx)
+        ]
         forked._write_npz()
         return forked
 
@@ -174,7 +202,10 @@ class RouteTape:
         del self.frames[end_frame:]
         self.boundaries = [dict(b) for b in self.boundaries[: idx + 1]]
         self.step_checkpoints = [
-            deepcopy(c) for c in self.step_checkpoints if int(c["end_frame"]) <= end_frame
+            deepcopy(c)
+            for c in self.step_checkpoints
+            if int(c["end_frame"]) <= end_frame
+            and (c.get("boundary_index") is None or int(c["boundary_index"]) <= idx)
         ]
         self.checkpoint = deepcopy(ckpt)
         self._write_npz()
@@ -195,7 +226,11 @@ class RouteTape:
         for snap in self.step_checkpoints:
             sc = int(snap.get("step_count", -1))
             ef = int(snap.get("end_frame", -1))
-            idx = end_to_idx.get(ef)
+            b_idx = snap.get("boundary_index")
+            if b_idx is not None and 0 <= int(b_idx) < len(self.boundaries):
+                idx = int(b_idx)
+            else:
+                idx = end_to_idx.get(ef)
             if idx is None:
                 continue
             if sc == target:

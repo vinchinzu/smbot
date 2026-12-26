@@ -1839,10 +1839,10 @@ def test_no_reachable_goals_hops_open_door_to_farm_drops(
     reset_calls: list[list[str]] = []
     orig_reset = BlindWorldGraph.reset_failures_on_inventory_gain
 
-    def _track_reset(self: BlindWorldGraph, gained: Any = None) -> None:
+    def _track_reset(self: BlindWorldGraph, gained: Any = None, **kwargs: Any) -> None:
         if gained is not None:
             reset_calls.append(list(gained))
-        orig_reset(self, gained)
+        orig_reset(self, gained, **kwargs)
 
     monkeypatch.setattr(mr_runner, "navigate_in_room", _fake_nav)
     monkeypatch.setattr(mr_runner.skills, "farm_health_or_ammo", _fake_farm)
@@ -3145,3 +3145,1298 @@ def test_same_room_door_transition_accepted_by_runner(
 
 
 
+
+
+def test_dead_end_forgives_accumulated_bans_but_keeps_callers() -> None:
+    from super_metroid.maprando.runner import _plan_without_soft_failures
+    from super_metroid.maprando.world import BlindWorldGraph
+
+    world = BlindWorldGraph(SimpleNamespace())
+    world.failed_attempts[(1, 1, 2)] = 99  # soft (backtrack) ban
+    world.ban_edge(1, 2, 3)
+
+    plan = _plan_without_soft_failures(world, lambda: "route", keep=[(1, 2, 3)])
+    assert plan == "route"
+    assert set(world.failed_attempts) == {(1, 2, 3)}
+
+    world.failed_attempts[(1, 1, 2)] = 99
+    assert _plan_without_soft_failures(world, lambda: None, keep=[(1, 2, 3)]) is None
+    assert set(world.failed_attempts) == {(1, 1, 2), (1, 2, 3)}
+
+
+def test_tape_checkpoint_exact_boundary_index_and_truncate_prune(tmp_path: Path) -> None:
+    from super_metroid.maprando.tape import RouteTape
+
+    rom = tmp_path / "seed.sfc"
+    rom.write_bytes(b"TAPE_DUP_FRAME_ROM")
+    tape = RouteTape(tmp_path / "run.npz", rom)
+
+    wram = bytearray(0x20000)
+
+    class _StubEnv:
+        def __init__(self) -> None:
+            self.em = self
+
+        def get_ram(self) -> np.ndarray:
+            return np.frombuffer(wram, dtype=np.uint8)
+
+    env = _StubEnv()
+    base_ckpt = lambda sc, tf: {
+        "world": {"rooms": [sc]},
+        "location": [0x91F8, 0, 5],
+        "steps": [{"step_index": i + 1, "success": True} for i in range(sc)],
+        "total_frames": tf,
+        "items": [],
+        "bosses": [],
+    }
+    tape.save(env, base_ckpt(0, 0), save_fork_checkpoint=True)
+    # Two boundaries at the exact same end_frame=0 (e.g. rolled-back failed step).
+    tape.save(env, base_ckpt(1, 0), save_fork_checkpoint=True)
+    tape.frames.append(np.zeros(12, dtype=np.uint8))
+    wram[0x10] = 7
+    tape.save(env, base_ckpt(2, 1), save_fork_checkpoint=True)
+
+    c0 = tape.load_checkpoint_at(0)
+    c1 = tape.load_checkpoint_at(1)
+    assert c0 is not None and c0["world"] == {"rooms": [0]}
+    assert c1 is not None and c1["world"] == {"rooms": [1]}
+    assert tape.find_boundary_for_step(0) == 0
+    assert tape.find_boundary_for_step(1) == 1
+
+    restored = tape.truncate_to_boundary(0)
+    assert restored["world"] == {"rooms": [0]}
+    assert len(tape.boundaries) == 1
+    assert len(tape.step_checkpoints) == 1
+    assert tape.step_checkpoints[0]["boundary_index"] == 0
+
+
+def test_read_defeated_flags_preserves_bosses_and_tube() -> None:
+    wram = bytearray(0x20000)
+    # Set Kraid defeated bit (boss_bits[1] |= 0x01 at WRAM 0xD829) and Maridia Tube Broken event bit!
+    wram[ram.ADDR_BOSS_BITS + 1] = 0x01
+    wram[ram.ADDR_EVENT_FLAGS + 1] |= 0x08
+
+    class _FlagEnv:
+        def __init__(self) -> None:
+            self.wram = wram
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+
+        def get_ram(self) -> np.ndarray:
+            return np.frombuffer(self.wram, dtype=np.uint8)
+
+    flags = mr_runner._read_defeated_flags(_FlagEnv(), room_id=0x91F8)
+    assert "f_DefeatedKraid" in flags
+    assert "f_MaridiaTubeBroken" in flags
+
+
+def test_local_detour_step_time_cap_suppresses_item_across_nodes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"LOCAL_DETOUR_CAP_ROM")
+    state_path = tmp_path / "start.state"
+
+    # Landing Site room with two items (n3 and n4) and ship (n5).
+    wram = _make_wram_room(room_id=0x91F8, width=144, height=80, samus_x=1152, samus_y=592)
+
+    class _DetourEnv:
+        def __init__(self) -> None:
+            self.wram = bytearray(wram)
+            self.em = self
+
+        def get_ram(self) -> np.ndarray:
+            return np.frombuffer(self.wram, dtype=np.uint8)
+
+        def get_state(self) -> bytes:
+            return bytes(self.wram)
+
+        def set_state(self, data: bytes) -> None:
+            self.wram = bytearray(data)
+
+        def reset(self) -> tuple[None, dict[str, Any]]:
+            return None, {}
+
+        def step(self, action: Any) -> tuple[None, float, bool, bool, dict[str, Any]]:
+            return None, 0.0, False, False, {}
+
+        def close(self) -> None:
+            pass
+
+    live_env = _DetourEnv()
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    orig_perceive = mr_runner.perceive_room
+
+    def _fake_perceive(env: Any, logic: Any, **kw: Any) -> Any:
+        p = orig_perceive(env, logic, **kw)
+        p.item_positions_px[4] = (1200, 592)
+        p.item_plm_slots[4] = 0
+        p.visible_items[4] = "reserve_tank"
+        return p
+
+    monkeypatch.setattr(mr_runner, "perceive_room", _fake_perceive)
+
+    seen_fails: list[dict[tuple[int, int, int], int]] = []
+
+    def _choose(self: BlindWorldGraph, room_id: int, node_id: int, *a: Any, **kw: Any) -> Any:
+        seen_fails.append(dict(self.failed_attempts))
+        if self.failed_attempts.get((0x91F8, 4, 4), 0) < 2 and self.failed_attempts.get((0x91F8, 5, 4), 0) < 2:
+            return mr_runner.ExplorationPlan(
+                goal_kind="item", target_room=0x91F8, target_node=4,
+                steps=(GoalStep(room_id=0x91F8, from_node=5, to_node=4, kind="intra_item"),),
+                cost=1.0, reason="guided collect ReserveTank (local-detour) in Landing Site (0x91F8:n4)",
+                can_return=True,
+            )
+        return None
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", lambda *a, **kw: (False, 10, "step_time_cap"))
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=5, max_retries=2, auto_backtrack=False,
+    )
+    # Must stop after ONE step_time_cap on local-detour (not burn 2 retries on the same alcove)!
+    assert len(report.steps) == 1
+    assert report.steps[0].detail == "step_time_cap"
+    assert seen_fails[-1].get((0x91F8, 4, 4), 0) >= 2
+    assert seen_fails[-1].get((0x91F8, 5, 4), 0) >= 2
+
+
+def test_macro_search_rewind_restores_session_frames_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.maprando import macro_search
+
+    wram = _make_wram_room(room_id=0x91F8, width=32, height=32, samus_x=128, samus_y=128)
+
+    class _MacroEnv:
+        def __init__(self) -> None:
+            self.wram = bytearray(wram)
+            self.em = self
+
+        def get_ram(self) -> np.ndarray:
+            return np.frombuffer(self.wram, dtype=np.uint8)
+
+        def get_state(self) -> bytes:
+            return bytes(self.wram)
+
+        def set_state(self, data: bytes) -> None:
+            self.wram = bytearray(data)
+
+        def step(self, action: Any) -> tuple[None, float, bool, bool, dict[str, Any]]:
+            # Move 1 px right each frame to trigger finisher attempt.
+            cur_x = int.from_bytes(self.wram[ram.ADDR_SAMUS_X : ram.ADDR_SAMUS_X + 2], "little")
+            _put_u16(self.wram, ram.ADDR_SAMUS_X, cur_x + 2)
+            return None, 0.0, False, False, {}
+
+    class _FakeSession:
+        def __init__(self, env: _MacroEnv) -> None:
+            self.env = env
+            self.frame = 3
+            self.frames = [np.zeros(12, dtype=np.uint8) for _ in range(3)]
+            self.state = ram.parse_env_state(env)
+
+        def step(self, act: np.ndarray, label: str = "") -> None:
+            self.env.step(act)
+            self.frames.append(act)
+            self.frame += 1
+
+        def sync_state(self) -> Any:
+            self.state = ram.parse_env_state(self.env)
+            return self.state
+
+    env = _MacroEnv()
+    root_copy = bytes(env.wram)
+    sess = _FakeSession(env)
+    dist_grid = np.zeros((32, 32), dtype=np.float32)
+    for x in range(32):
+        dist_grid[:, x] = max(0.0, 20.0 - x)
+    monkeypatch.setattr(macro_search, "climb_distance_field", lambda *a, **kw: dist_grid)
+    monkeypatch.setattr(macro_search, "shot_block_cells", lambda *a, **kw: [])
+
+    def _boom_finisher() -> bool:
+        sess.step(np.ones(12, dtype=np.uint8), "finisher")
+        raise RuntimeError("finisher_error")
+
+    ok = macro_search.search_macro_path(
+        sess, (320, 128), _boom_finisher, goal_kind="door",
+        macros=(("hold", ("RIGHT",)),), max_nodes=4, max_seconds=2.0, min_gain_tiles=0.5,
+    )
+    assert ok is False
+    assert sess.frame == 3
+    assert len(sess.frames) == 3
+    assert bytes(env.wram) == root_copy
+
+
+def test_resource_trap_unsafe_plan_triggers_auto_backtrack_and_prefers_safe_refill(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Depleted PB=0 (no Bombs) with only an unsafe plan backtracks instead of trapping (Seed 7)."""
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"RESOURCE_TRAP_ROM")
+    state_path = tmp_path / "start.state"
+    env_cls = _make_two_branch_hub_env(rom_path)
+    live_env = env_cls()
+    # Start in Landing Site with Morph + PowerBomb (5/5, no Bombs) and E=299/299.
+    _put_u16(live_env.wram, ram.ADDR_EQUIPPED_ITEMS, 0x0004)  # Morph only
+    _put_u16(live_env.wram, ram.ADDR_COLLECTED_ITEMS, 0x0004)
+    _put_u16(live_env.wram, ram.ADDR_HEALTH, 299)
+    _put_u16(live_env.wram, ram.ADDR_MAX_HEALTH, 299)
+    _put_u16(live_env.wram, ram.ADDR_POWER_BOMBS, 5)
+    _put_u16(live_env.wram, ram.ADDR_MAX_POWER_BOMBS, 5)
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    def _trap_choose(
+        self: BlindWorldGraph, room_id: int, node_id: int, inv: Any, *a: Any, **kw: Any
+    ) -> Any:
+        req_safe = kw.get("require_safe_return", True)
+        req_ammo = kw.get("need_ammo_refill", False)
+        if room_id == 0x91F8:
+            if not self.is_edge_banned(0x91F8, 5, 2):
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=2,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=5, to_node=2, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=2, to_node=2, kind="cross_door"),
+                    ),
+                    cost=1.0, reason="dive_into_pb_trap", can_return=True,
+                )
+            if not self.is_edge_banned(0x91F8, 5, 4):
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=4,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=5, to_node=4, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=4, to_node=4, kind="cross_door"),
+                    ),
+                    cost=2.0, reason="safe_branch_n4", can_return=True,
+                )
+            return None
+        if room_id == 0x9879:
+            # No safe return (even with need_ammo_refill=True); only an unsafe item exists!
+            if req_safe:
+                return None
+            return mr_runner.ExplorationPlan(
+                goal_kind="item", target_room=0x9879, target_node=2,
+                steps=(GoalStep(room_id=0x9879, from_node=node_id, to_node=2, kind="intra_item"),),
+                cost=1.0, reason="unsafe_trap_item", can_return=False,
+            )
+        return None
+
+    def _trap_nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        act = np.zeros(12, dtype=np.uint8)
+        if target_px[0] < 500:
+            act[6] = 1  # enter Flyway (0x9879) and drain PB 5->0, HP 299->31
+            session.step(act, "enter_trap")
+            _put_u16(live_env.wram, ram.ADDR_EQUIPPED_ITEMS, 0x0004)
+            _put_u16(live_env.wram, ram.ADDR_COLLECTED_ITEMS, 0x0004)
+            _put_u16(live_env.wram, ram.ADDR_HEALTH, 31)
+            _put_u16(live_env.wram, ram.ADDR_MAX_HEALTH, 299)
+            _put_u16(live_env.wram, ram.ADDR_POWER_BOMBS, 0)
+            _put_u16(live_env.wram, ram.ADDR_MAX_POWER_BOMBS, 5)
+            session.sync_state()
+        else:
+            act[7] = 1  # enter Moat (0x95FF) safely
+            session.step(act, "enter_safe")
+            _put_u16(live_env.wram, ram.ADDR_HEALTH, 299)
+            _put_u16(live_env.wram, ram.ADDR_MAX_HEALTH, 299)
+            _put_u16(live_env.wram, ram.ADDR_POWER_BOMBS, 5)
+            _put_u16(live_env.wram, ram.ADDR_MAX_POWER_BOMBS, 5)
+            session.sync_state()
+        return True, 1, "ok"
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _trap_choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _trap_nav)
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=4, auto_backtrack=True,
+    )
+    assert report.execution_summary["backtracks_performed"] == 1
+    assert report.execution_summary["backtrack_events"][0]["reason"] in ("critical_energy", "resource_trap")
+    assert report.final_room_id == 0x95FF
+
+
+def test_door_step_time_cap_charges_target_door_across_entry_nodes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """step_time_cap reaching a door charges (room, dst, dst) so hub does not hop out/in to retry (Seed 8)."""
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"DOOR_CAP_ROM")
+    state_path = tmp_path / "start.state"
+    env_cls = _make_two_branch_hub_env(rom_path)
+    live_env = env_cls()
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    seen_fails: list[dict[tuple[int, int, int], int]] = []
+
+    def _choose(self: BlindWorldGraph, room_id: int, node_id: int, *a: Any, **kw: Any) -> Any:
+        seen_fails.append(dict(self.failed_attempts))
+        if self.failed_attempts.get((0x91F8, 2, 2), 0) < 2:
+            return mr_runner.ExplorationPlan(
+                goal_kind="door", target_room=0x91F8, target_node=2,
+                steps=(
+                    GoalStep(room_id=0x91F8, from_node=5, to_node=2, kind="intra_door"),
+                    GoalStep(room_id=0x91F8, from_node=2, to_node=2, kind="cross_door"),
+                ),
+                cost=1.0, reason="try_shinespark_exit_n2", can_return=True,
+            )
+        return None
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", lambda *a, **kw: (False, 10, "step_time_cap"))
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=6, max_retries=2, auto_backtrack=False,
+    )
+    assert len(report.steps) == 2
+    assert seen_fails[-1].get((0x91F8, 2, 2), 0) == 2
+    assert seen_fails[-1].get((0x91F8, 5, 2), 0) == 2
+
+
+def test_backtrack_persists_dead_edges_across_recollected_key_move(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Re-collecting the exact same movement upgrade after backtrack keeps its proven dead edges (Seed 6)."""
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"RECOLLECT_MORPH_ROM")
+    state_path = tmp_path / "start.state"
+    env_cls = _make_two_branch_hub_env(rom_path)
+    live_env = env_cls()
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    orig_perceive = mr_runner.perceive_room
+
+    def _fake_perceive(env: Any, logic: Any, **kw: Any) -> Any:
+        p = orig_perceive(env, logic, **kw)
+        if p.room_id == 0x9879:
+            p.item_positions_px[2] = (128, 128)
+            p.item_plm_slots[2] = 0
+            p.visible_items[2] = "morph_ball"
+        return p
+
+    monkeypatch.setattr(mr_runner, "perceive_room", _fake_perceive)
+    monkeypatch.setattr(mr_runner, "_verify_step_item_collected", lambda *a, **kw: True)
+
+    fail_counts_with_morph: list[int] = []
+
+    def _choose(self: BlindWorldGraph, room_id: int, node_id: int, inv: Any, *a: Any, **kw: Any) -> Any:
+        if room_id == 0x91F8:
+            if not self.is_edge_banned(0x91F8, 5, 2):
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=2,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=5, to_node=2, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=2, to_node=2, kind="cross_door"),
+                    ),
+                    cost=1.0, reason="enter_trap_room", can_return=True,
+                )
+            if not self.is_edge_banned(0x91F8, 5, 4):
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=4,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=5, to_node=4, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=4, to_node=4, kind="cross_door"),
+                    ),
+                    cost=2.0, reason="escape_to_moat", can_return=True,
+                )
+            return None
+        if room_id == 0x9879:
+            if "Morph" not in inv.items:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="item", target_room=0x9879, target_node=2,
+                    steps=(GoalStep(room_id=0x9879, from_node=node_id, to_node=2, kind="intra_item"),),
+                    cost=1.0, reason="collect_morph_in_trap", can_return=True,
+                )
+            # With Morph, try exiting via (0x9879, 2, 99) until banned!
+            fc = self.failed_attempts.get((0x9879, 2, 99), 0)
+            fail_counts_with_morph.append(fc)
+            if fc < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x9879, target_node=99,
+                    steps=(GoalStep(room_id=0x9879, from_node=2, to_node=99, kind="intra_door"),),
+                    cost=1.0, reason="climb_out_trap", can_return=True,
+                )
+            return None
+        return None
+
+    def _nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        gkind = kw.get("goal_kind")
+        if int(session.state.room_id) == 0x91F8:
+            act = np.zeros(12, dtype=np.uint8)
+            act[6 if target_px[0] < 500 else 7] = 1
+            session.step(act, "hub")
+            return True, 1, "ok"
+        if gkind == "item":
+            _put_u16(live_env.wram, ram.ADDR_EQUIPPED_ITEMS, 0x0004)  # Morph
+            _put_u16(live_env.wram, ram.ADDR_COLLECTED_ITEMS, 0x0004)
+            session.sync_state()
+            return True, 1, "ok"
+        return False, 5, "stalled"
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _nav)
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=12, max_retries=2, auto_backtrack=True,
+    )
+    # Must unwind all the way out of the Morph trap to Landing Site -> Moat (0x95FF) cleanly!
+    assert report.final_room_id == 0x95FF
+    assert report.execution_summary["backtracks_performed"] >= 1
+
+
+def test_plan_needs_leave_with_runway_detects_come_in_running_next_step() -> None:
+    from super_metroid.maprando.logic import InventorySnapshot
+    from super_metroid.maprando.world import GoalStep
+
+    logic = RoomLogicIndex.load_default()
+    # Cover all #10 cross-room runway-carry families: comeInRunning (any & yes),
+    # comeInGettingBlueSpeed (Botwoon ETank 4->1), and comeInShinecharging (Main Street 2->6).
+    runway_cases = [
+        (0x95FF, 1, 3, "intra_item", "Run Through Door"),
+        (0xD7E4, 4, 1, "intra_door", "Run Through"),
+        (0xCFC9, 2, 6, "intra_item", "Come in Shinecharging, Shinespark"),
+        (0xAFFB, 1, 2, "intra_door", "Running Space Jump (1-tile runway)"),
+        (0xAFFB, 1, 2, "intra_door", "Speedy Running Space Jump (17-tile runway)"),
+        (0xB236, 2, 4, "intra_door", "Space Jump (Come In Running)"),
+    ]
+    for dst_r, fn, tn, kind, strat in runway_cases:
+        plan_run = mr_runner.ExplorationPlan(
+            goal_kind="item" if kind == "intra_item" else "door",
+            target_room=dst_r,
+            target_node=tn,
+            steps=(
+                GoalStep(room_id=0x91F8, from_node=5, to_node=4, kind="intra_door"),
+                GoalStep(room_id=0x91F8, from_node=4, to_node=4, kind="cross_door", target_room=dst_r, target_node=fn),
+                GoalStep(room_id=dst_r, from_node=fn, to_node=tn, kind=kind, strat_names=(strat,)),
+            ),
+            cost=2.0, reason=f"runway_{strat}", can_return=True,
+        )
+        assert mr_runner._plan_needs_leave_with_runway(logic, plan_run, collapse_cross=True) is True, (dst_r, strat)
+        assert mr_runner._plan_needs_leave_with_runway(logic, plan_run, collapse_cross=False) is False
+
+    # Verify logic.py gates comeInGettingBlueSpeed & comeInShinecharging on SpeedBooster + runway tiles!
+    inv_no_sb = InventorySnapshot(items=frozenset({"Gravity", "Morph", "SpaceJump"}), energy=199, max_energy=199)
+    inv_sb = inv_no_sb.with_item("SpeedBooster")
+    assert 1 not in logic.reachable_in_room(0xD7E4, 4, inv_no_sb, entry_runway_tiles=20.0).reachable_nodes
+    assert 1 not in logic.reachable_in_room(0xD7E4, 4, inv_sb, entry_runway_tiles=5.0).reachable_nodes
+    assert 1 in logic.reachable_in_room(0xD7E4, 4, inv_sb, entry_runway_tiles=12.0).reachable_nodes
+    assert 6 not in logic.reachable_in_room(0xCFC9, 2, inv_sb, entry_runway_tiles=10.0).reachable_nodes
+    assert 6 in logic.reachable_in_room(0xCFC9, 2, inv_sb, entry_runway_tiles=30.0).reachable_nodes
+
+    plan_normal = mr_runner.ExplorationPlan(
+        goal_kind="item", target_room=0x95FF, target_node=3,
+        steps=(
+            GoalStep(room_id=0x91F8, from_node=5, to_node=4, kind="intra_door"),
+            GoalStep(room_id=0x91F8, from_node=4, to_node=4, kind="cross_door", target_room=0x95FF, target_node=1),
+            GoalStep(room_id=0x95FF, from_node=1, to_node=3, kind="intra_item", strat_names=("Space Jump",)),
+        ),
+        cost=2.0, reason="moat_sj", can_return=True,
+    )
+    assert mr_runner._plan_needs_leave_with_runway(logic, plan_normal, collapse_cross=True) is False
+
+
+def test_effective_step_seconds_tiers_optional_vs_mandatory_and_escape() -> None:
+    from super_metroid.maprando.world import GoalStep
+
+    mk = lambda kind, reason: mr_runner.ExplorationPlan(
+        goal_kind=kind, target_room=0x91F8, target_node=2,
+        steps=(GoalStep(room_id=0x91F8, from_node=5, to_node=2, kind="intra_item"),),
+        cost=1.0, reason=reason, can_return=True,
+    )
+    detour = mk("item", "guided collect ReserveTank (local-detour) in Hi Jump Energy Tank Room (0xAA41:n4)")
+    core = mk("item", "guided collect Gravity (S5) in First Missile Room (0xA107:n2)")
+    farm = mk("farm", "guided farm Super in Boyon Gate Hall")
+
+    # Optional local detour tightens to 25s when other branches exist.
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=detour, step_kind="intra_item", retry_n=0, escape_active=False, has_other_branch=True
+    ) == 25.0
+    # Farm/utility tightens to 35s try 0, 60s retry.
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=farm, step_kind="farm", retry_n=0, escape_active=False, has_other_branch=True
+    ) == 35.0
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=farm, step_kind="farm", retry_n=1, escape_active=False, has_other_branch=True
+    ) == 60.0
+    # Core try 0 tightens to 55s; core retry gets full 120s for reachability!
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=core, step_kind="intra_door", retry_n=0, escape_active=False, has_other_branch=True
+    ) == 55.0
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=core, step_kind="intra_door", retry_n=1, escape_active=False, has_other_branch=True
+    ) == 120.0
+    # Escape or sole remaining branch always gets full 120s!
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=detour, step_kind="intra_item", retry_n=0, escape_active=True, has_other_branch=True
+    ) == 120.0
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=core, step_kind="intra_door", retry_n=0, escape_active=False, has_other_branch=False
+    ) == 120.0
+    # Never exceeds explicit small step_seconds.
+    assert mr_runner._effective_step_seconds(
+        8.0, plan=core, step_kind="intra_door", retry_n=0, escape_active=False, has_other_branch=True
+    ) == 8.0
+    # Sole exit of a 1-door dead-end room (e.g. Crateria Power Bomb Room 0x93AA n2->n1)
+    # gets full step budget even when the outer plan is a utility refill (Seed 13 #38).
+    util = mr_runner.ExplorationPlan(
+        goal_kind="utility", target_room=0x91F8, target_node=5, steps=(), cost=1.0,
+        reason="guided refill ship in Landing Site (0x91F8:n5)", can_return=True,
+    )
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=util, step_kind="intra_door", retry_n=0, escape_active=False, has_other_branch=True, sole_room_exit=True
+    ) == 120.0
+    assert mr_runner._effective_step_seconds(
+        120.0, plan=util, step_kind="intra_door", retry_n=1, escape_active=False, has_other_branch=True, sole_room_exit=True
+    ) == 120.0
+
+    # Verify _is_sole_room_exit on both a 1-door room (0x93AA Crateria Power Bomb Room)
+    # and a 2-door room (0x9879 Flyway) when the second door is locked or failed.
+    from super_metroid.maprando.logic import InventorySnapshot
+
+    logic = RoomLogicIndex.load_default()
+    world = BlindWorldGraph(logic)
+    inv_sj = InventorySnapshot(items=frozenset({"SpaceJump"}), energy=49, max_energy=99)
+    assert mr_runner._is_sole_room_exit(logic, world, 0x93AA, 2, "intra_door", inv_sj) is True
+    assert mr_runner._is_sole_room_exit(logic, world, 0x93AA, 2, "intra_item", inv_sj) is False
+    # 0x9879 Flyway has 2 blue doors (n1, n2); both open -> False, gray-locking n2 -> True.
+    world.door_locks[(0x9879, 1)] = "blue"
+    world.door_locks[(0x9879, 2)] = "blue"
+    assert mr_runner._is_sole_room_exit(logic, world, 0x9879, 1, "intra_door", inv_sj) is False
+    world.door_locks[(0x9879, 2)] = "gray"
+    assert mr_runner._is_sole_room_exit(logic, world, 0x9879, 1, "intra_door", inv_sj) is True
+    world.door_locks[(0x9879, 2)] = "blue"
+    world.failed_attempts[(0x9879, 1, 2)] = 2
+    assert mr_runner._is_sole_room_exit(logic, world, 0x9879, 1, "intra_door", inv_sj, max_retries=2) is True
+
+
+def test_board_escape_ship_preserves_error_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    """_board_escape_ship_and_credits must preserve the truncated exception message in detail."""
+    def _boom(session: Any, **kw: Any) -> None:
+        session.frame += 12
+        raise RuntimeError("play_ship_boarding: Samus died at frame 1230")
+
+    monkeypatch.setattr(mr_runner.combat_adapter, "play_escape_ship_and_credits", _boom)
+    sess = SimpleNamespace(frame=100, env=None)
+    ok, used, detail = mr_runner._board_escape_ship_and_credits(sess)
+    assert ok is False
+    assert used == 12
+    assert detail == "escape_ship_error:RuntimeError:play_ship_boarding: Samus died at frame 1230"
+
+
+def test_escape_timer_decode_and_backtrack_never_rewinds_across_mother_brain(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """During escape, auto-backtrack must never rewind to a pre-Mother Brain checkpoint."""
+    from super_metroid.maprando.world import GoalStep
+
+    # 1. Verify BCD escape timer decoding (02:45.30 -> 165.5s).
+    w_t = bytearray(0x20000)
+    w_t[ram.ADDR_TIMER_TYPE] = 3
+    w_t[ram.ADDR_ESCAPE_TIMER_MINUTES] = 0x02
+    w_t[ram.ADDR_ESCAPE_TIMER_SECONDS] = 0x45
+    w_t[ram.ADDR_ESCAPE_TIMER_FRAMES] = 0x30
+
+    class _TimerEnv:
+        def __init__(self) -> None:
+            self.wram = w_t
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: w_t}))
+
+        def get_ram(self) -> np.ndarray:
+            return np.frombuffer(self.wram, dtype=np.uint8)
+
+    assert abs(mr_runner._read_escape_timer_seconds(_TimerEnv()) - 165.5) < 0.01
+
+    # 2. Step 1 starts pre-escape (Landing Site n5 -> Flyway), activates escape timer on arrival,
+    # then hits no_reachable_goals during escape -> must NOT rewind back to pre-escape step 0!
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"ESCAPE_GUARD_ROM")
+    state_path = tmp_path / "start.state"
+    env_cls = _make_two_branch_hub_env(rom_path)
+    live_env = env_cls()
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    def _esc_choose(self: BlindWorldGraph, room_id: int, node_id: int, *a: Any, **kw: Any) -> Any:
+        if room_id == 0x91F8 and not kw.get("escape_active"):
+            return mr_runner.ExplorationPlan(
+                goal_kind="door", target_room=0x91F8, target_node=2,
+                steps=(
+                    GoalStep(room_id=0x91F8, from_node=5, to_node=2, kind="intra_door"),
+                    GoalStep(room_id=0x91F8, from_node=2, to_node=2, kind="cross_door"),
+                ),
+                cost=1.0, reason="enter_escape_room", can_return=True,
+            )
+        return None
+
+    def _esc_nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        act = np.zeros(12, dtype=np.uint8)
+        act[6] = 1  # enters Flyway (0x9879)
+        session.step(act, "enter")
+        live_env.wram[ram.ADDR_TIMER_TYPE] = 3
+        live_env.wram[ram.ADDR_ESCAPE_TIMER_MINUTES] = 0x02
+        live_env.wram[ram.ADDR_ESCAPE_TIMER_SECONDS] = 0x30
+        session.sync_state()
+        return True, 1, "ok"
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _esc_choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _esc_nav)
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=4, auto_backtrack=True,
+    )
+    assert report.execution_summary["backtracks_performed"] == 0
+    assert report.final_room_id == 0x9879
+    assert report.stopped_reason == "no_reachable_goals"
+
+
+def test_soft_forgiveness_preserves_persistent_dead_edges_and_backtrack_avoids_critical_hp(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Tier-1 soft forgiveness must keep persistent_dead_edges intact (Seed 8 #45)."""
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"SOFT_FORGIVE_KEEP_DEAD")
+    state_path = tmp_path / "start.state"
+    env_cls = _make_two_branch_hub_env(rom_path)
+    live_env = env_cls()
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    # Branch A (n2 -> Flyway 0x9879) is a dead-end trap; Branch B (n4 -> Bomb Torizo 0x9804)
+    # fails once transiently (soft failure) then succeeds on retry.
+    # After Branch A triggers no_reachable_goals backtrack and gets recorded into
+    # persistent_dead_edges, forgiving soft failures must retry Branch B WITHOUT reopening Branch A!
+    flyway_entries = {"n": 0}
+    bt_attempts = {"n": 0}
+
+    def _choose(self: BlindWorldGraph, room_id: int, node_id: int, *a: Any, **kw: Any) -> Any:
+        if room_id == 0x91F8:
+            if self.failed_attempts.get((0x91F8, 5, 2), 0) < 2 and self.failed_attempts.get((0x91F8, 2, 2), 0) < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=2,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=5, to_node=2, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=2, to_node=2, kind="cross_door"),
+                    ),
+                    cost=1.0, reason="trap_branch_flyway", can_return=True,
+                )
+            if self.failed_attempts.get((0x91F8, 5, 4), 0) < 2 and self.failed_attempts.get((0x91F8, 4, 4), 0) < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=4,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=5, to_node=4, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=4, to_node=4, kind="cross_door"),
+                    ),
+                    cost=2.0, reason="good_branch_bt", can_return=True,
+                )
+        return None
+
+    def _nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        if target_px[0] < 500:  # n2 -> Flyway trap
+            flyway_entries["n"] += 1
+            act = np.zeros(12, dtype=np.uint8)
+            act[6] = 1
+            session.step(act, "enter_flyway")
+            return True, 1, "ok"
+        bt_attempts["n"] += 1
+        if bt_attempts["n"] <= 2:
+            # First two attempts soft-fail, exhausting n4 and triggering soft forgiveness on next loop.
+            return False, 1, "step_time_cap"
+        act = np.zeros(12, dtype=np.uint8)
+        act[7] = 1
+        session.step(act, "enter_bt")
+        return True, 1, "ok"
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _nav)
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=10, auto_backtrack=True, max_retries=2,
+    )
+    # Flyway trap must be entered ONLY ONCE (never reopened by soft failure forgiveness!).
+    assert flyway_entries["n"] == 1
+    assert report.execution_summary["backtracks_performed"] >= 1
+
+
+def test_auto_backtrack_never_bans_landing_site_ship_refill_edge(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Downstream no_reachable_goals backtrack must NEVER rewind before Ship refill and ban (0x91F8, *, 5) (#67)."""
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"NO_BAN_SHIP_REFILL")
+    state_path = tmp_path / "start.state"
+    env_cls = _make_two_branch_hub_env(rom_path)
+    live_env = env_cls()
+    # Start at Landing Site n4 (right door) with low HP so Step 1 refills at Ship (n4 -> n5),
+    # Step 2 takes trap branch n5 -> n2 -> Flyway (0x9879) and strands -> must rewind to n5 (NOT n4)
+    # and take n5 -> n4 -> Bomb Torizo WITHOUT ever banning (0x91F8, 4, 5)!
+    _put_u16(live_env.wram, ram.ADDR_SAMUS_X, 2260)
+    _put_u16(live_env.wram, ram.ADDR_SAMUS_Y, 1150)
+    _put_u16(live_env.wram, ram.ADDR_HEALTH, 50)
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    def _choose(self: BlindWorldGraph, room_id: int, node_id: int, inv: Any, *a: Any, **kw: Any) -> Any:
+        if room_id == 0x91F8:
+            if node_id != 5 and inv.energy < 99:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="utility", target_room=0x91F8, target_node=5,
+                    steps=(GoalStep(room_id=0x91F8, from_node=node_id, to_node=5, kind="intra_refill", node_sub_type="ship"),),
+                    cost=1.0, reason="refill_ship", can_return=True,
+                )
+            if self.failed_attempts.get((0x91F8, node_id, 2), 0) < 2 and self.failed_attempts.get((0x91F8, 2, 2), 0) < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=2,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=node_id, to_node=2, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=2, to_node=2, kind="cross_door"),
+                    ),
+                    cost=1.0, reason="trap_flyway", can_return=True,
+                )
+            if self.failed_attempts.get((0x91F8, node_id, 4), 0) < 2 and self.failed_attempts.get((0x91F8, 4, 4), 0) < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=4,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=node_id, to_node=4, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=4, to_node=4, kind="cross_door"),
+                    ),
+                    cost=2.0, reason="good_bt", can_return=True,
+                )
+        return None
+
+    def _nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        if kw.get("goal_kind") == "region":  # walk to Ship
+            _put_u16(session.env.wram, ram.ADDR_SAMUS_X, 1152)
+            _put_u16(session.env.wram, ram.ADDR_SAMUS_Y, 1088)
+            session.sync_state()
+            return True, 1, "ok"
+        act = np.zeros(12, dtype=np.uint8)
+        act[6 if target_px[0] < 500 else 7] = 1
+        session.step(act, "door")
+        return True, 1, "ok"
+
+    def _fake_refill(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        _put_u16(session.env.wram, ram.ADDR_HEALTH, 99)
+        session.sync_state()
+        return True, 1, "refilled"
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _nav)
+    monkeypatch.setattr(mr_runner.skills, "use_refill_station", _fake_refill)
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=6, auto_backtrack=True, max_retries=2,
+    )
+    assert report.execution_summary["backtracks_performed"] >= 1
+    assert report.final_room_id == 0x95FF
+    for ev in report.execution_summary.get("backtrack_events", []):
+        for r_b, _u_b, v_b in ev.get("banned_edges", []):
+            assert not (r_b == 0x91F8 and v_b == 5), f"Ship refill edge was banned: {ev}"
+
+
+def test_navigate_in_room_skips_solution_bank_when_leave_with_runway_true(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """leave_with_runway=True must skip stationary SolutionBank replay (#68)."""
+    wram = _make_wram_room(room_id=0x91F8, width=144, height=80, samus_x=1152, samus_y=1088, health=99)
+    fake_env = _FakeEnv(wram.copy(), rom_path=str(tmp_path / "seed.sfc"))
+    session = mr_runner.MapRandoSession(fake_env)
+    bank_called = {"n": 0}
+    approach_seen: list[bool] = []
+
+    def _fake_try_bank(*a: Any, **kw: Any) -> Any:
+        bank_called["n"] += 1
+        raise AssertionError("try_bank should not be called when leave_with_runway=True")
+
+    def _fake_approach(
+        sess: Any, target_px: tuple[int, int], *, leave_with_runway: bool = False, **kw: Any
+    ) -> tuple[str, int]:
+        approach_seen.append(bool(leave_with_runway))
+        # Simulate crossing into The Moat (0x95FF) via runway
+        _put_u16(sess.env.wram, ram.ADDR_ROOM_ID, 0x95FF)
+        sess.sync_state()
+        return "leave_with_runway", 10
+
+    monkeypatch.setattr(mr_runner, "try_bank", _fake_try_bank)
+    monkeypatch.setattr(mr_runner.skills, "prepare_room_approach", _fake_approach)
+    monkeypatch.setattr(mr_runner, "_plan_guide_legs", lambda *a, **kw: [])
+
+    ok, used, det = mr_runner.navigate_in_room(
+        session, (2280, 1152), goal_kind="door", bank=object(),  # type: ignore[arg-type]
+        leave_with_runway=True, door_direction="right",
+    )
+    assert ok is True and det == "ok" and used >= 10
+    assert bank_called["n"] == 0
+    assert approach_seen == [True]
+
+
+def test_ship_refill_ping_pong_cycle_triggers_backtrack_instead_of_looping(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Ship refills must NOT clear visit_counts_since_progress, breaking Seed 13 #75 ping-pong loops."""
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"SHIP_PING_PONG_BREAK")
+    state_path = tmp_path / "start.state"
+    env_cls = _make_two_branch_hub_env(rom_path)
+    live_env = env_cls()
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    flyway_entries = {"n": 0}
+
+    def _choose(self: BlindWorldGraph, room_id: int, node_id: int, inv: Any, *a: Any, **kw: Any) -> Any:
+        if room_id == 0x91F8:
+            if inv.energy < 99:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="utility", target_room=0x91F8, target_node=5,
+                    steps=(GoalStep(room_id=0x91F8, from_node=node_id, to_node=5, kind="intra_refill", node_sub_type="ship"),),
+                    cost=1.0, reason="refill_ship", can_return=True,
+                )
+            # Ping-pong branch: n5 -> n2 -> Flyway (drops HP 99->39, then Flyway immediately returns to Ship!)
+            if self.failed_attempts.get((0x91F8, node_id, 2), 0) < 2 and self.failed_attempts.get((0x91F8, 2, 2), 0) < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=2,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=node_id, to_node=2, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=2, to_node=2, kind="cross_door"),
+                    ),
+                    cost=1.0, reason="ping_pong_flyway", can_return=True,
+                )
+            # Good alternative branch: n5 -> n4 -> The Moat (0x95FF)
+            if self.failed_attempts.get((0x91F8, node_id, 4), 0) < 2 and self.failed_attempts.get((0x91F8, 4, 4), 0) < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=4,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=node_id, to_node=4, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=4, to_node=4, kind="cross_door"),
+                    ),
+                    cost=2.0, reason="alt_moat", can_return=True,
+                )
+        elif room_id == 0x9879:
+            # Flyway immediately turns back to Landing Site Ship at E=39!
+            return mr_runner.ExplorationPlan(
+                goal_kind="utility", target_room=0x91F8, target_node=5,
+                steps=(GoalStep(room_id=0x9879, from_node=1, to_node=1, kind="cross_door"),),
+                cost=1.0, reason="return_to_ship", can_return=True,
+            )
+        return None
+
+    def _nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        rid = int(session.state.room_id)
+        if kw.get("goal_kind") == "region":
+            _put_u16(session.env.wram, ram.ADDR_SAMUS_X, 1152)
+            _put_u16(session.env.wram, ram.ADDR_SAMUS_Y, 1088)
+            session.sync_state()
+            return True, 1, "ok"
+        if rid == 0x91F8 and target_px[0] < 500:
+            flyway_entries["n"] += 1
+            act = np.zeros(12, dtype=np.uint8)
+            act[6] = 1  # enter Flyway
+            session.step(act, "enter_flyway")
+            _put_u16(session.env.wram, ram.ADDR_HEALTH, 39)
+            session.sync_state()
+            return True, 1, "ok"
+        if rid == 0x9879:
+            # Return from Flyway back to Landing Site n2 at E=21
+            _put_u16(session.env.wram, ram.ADDR_ROOM_ID, 0x91F8)
+            _put_u16(session.env.wram, ram.ADDR_SAMUS_X, 32)
+            _put_u16(session.env.wram, ram.ADDR_SAMUS_Y, 1152)
+            _put_u16(session.env.wram, ram.ADDR_HEALTH, 21)
+            session.sync_state()
+            return True, 1, "ok"
+        act = np.zeros(12, dtype=np.uint8)
+        act[7] = 1  # enter The Moat (0x95FF)
+        session.step(act, "enter_moat")
+        return True, 1, "ok"
+
+    def _fake_refill(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        _put_u16(session.env.wram, ram.ADDR_HEALTH, 99)
+        session.sync_state()
+        return True, 1, "refilled"
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _nav)
+    monkeypatch.setattr(mr_runner.skills, "use_refill_station", _fake_refill)
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=20, auto_backtrack=True, max_retries=2,
+    )
+    # Cycle detector MUST break the Ship->Flyway ping-pong after 3 entries and route to The Moat!
+    assert flyway_entries["n"] == 3
+    assert report.final_room_id == 0x95FF
+    assert any(ev["reason"] == "no_progress_cycle" for ev in report.execution_summary.get("backtrack_events", []))
+
+
+def test_auto_backtrack_and_resume_never_permanently_ban_mother_brain_entrance(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Backtracking from Mother Brain boss_error must NEVER add the incoming door to banned_edges (#119)."""
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed.sfc"
+    rom_path.write_bytes(b"NO_PERM_BAN_MB_ENTRY")
+    state_path = tmp_path / "start.state"
+    # Hub env where n2 enters Mother Brain Room (0xDD58) and n4 enters The Moat (0x95FF).
+    base_cls = _make_two_branch_hub_env(rom_path)
+
+    class _MBHubEnv(base_cls):  # type: ignore[valid-type, misc]
+        def step(self, action: Any) -> Any:
+            rid_cur = int(self.wram[ram.ADDR_ROOM_ID]) | (int(self.wram[ram.ADDR_ROOM_ID + 1]) << 8)
+            if int(action[6]) == 1 and rid_cur == 0x91F8:
+                _put_u16(self.wram, ram.ADDR_ROOM_ID, 0xDD58)
+                _put_u16(self.wram, ram.ADDR_SAMUS_X, 200)
+                _put_u16(self.wram, ram.ADDR_SAMUS_Y, 128)
+                return None, 0.0, False, False, {}
+            return super().step(action)
+
+    live_env = _MBHubEnv()
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    saved_graph = tmp_path / "graph.json"
+
+    def _choose(self: BlindWorldGraph, room_id: int, node_id: int, *a: Any, **kw: Any) -> Any:
+        # Register (0x91F8, 2) -> (0xDD58, 2) as the Mother Brain entrance door!
+        self.door_links[(0x91F8, 2)] = (0xDD58, 2)
+        if room_id == 0x91F8:
+            if self.failed_attempts.get((0x91F8, 5, 2), 0) < 2 and self.failed_attempts.get((0x91F8, 2, 2), 0) < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="boss", target_room=0xDD58, target_node=2,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=5, to_node=2, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=2, to_node=2, kind="cross_door"),
+                    ),
+                    cost=1.0, reason="guided boss Mother Brain Room (0xDD58:n2)", can_return=True,
+                )
+            if self.failed_attempts.get((0x91F8, 5, 4), 0) < 2 and self.failed_attempts.get((0x91F8, 4, 4), 0) < 2:
+                return mr_runner.ExplorationPlan(
+                    goal_kind="door", target_room=0x91F8, target_node=4,
+                    steps=(
+                        GoalStep(room_id=0x91F8, from_node=5, to_node=4, kind="intra_door"),
+                        GoalStep(room_id=0x91F8, from_node=4, to_node=4, kind="cross_door"),
+                    ),
+                    cost=2.0, reason="alt_moat", can_return=True,
+                )
+        return None
+
+    def _nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        act = np.zeros(12, dtype=np.uint8)
+        act[6 if target_px[0] < 500 else 7] = 1
+        session.step(act, "door")
+        return True, 1, "ok"
+
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _nav)
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=6,
+        save_graph_path=saved_graph, auto_backtrack=True, max_retries=2,
+    )
+    assert report.execution_summary["backtracks_performed"] >= 1
+    assert report.final_room_id == 0x95FF
+    gdata = json.loads(saved_graph.read_text())
+    # Incoming Mother Brain door (0x91F8, 5, 2) / (0x91F8, 2, 2) must NOT be in permanent banned_edges!
+    for r_b, _u_b, v_b in gdata.get("banned_edges", []):
+        assert not (r_b == 0x91F8 and v_b == 2), f"MB entrance permanently banned: {gdata['banned_edges']}"
+
+    # Verify _is_boss_room_or_entry_edge helper directly too.
+    w_chk = BlindWorldGraph(RoomLogicIndex.load_default())
+    w_chk.door_links[(0x98E2, 1)] = (0xDD58, 2)
+    assert mr_runner._is_boss_room_or_entry_edge(w_chk, 0x98E2, 1) is True
+    assert mr_runner._is_boss_room_or_entry_edge(w_chk, 0xDD58, 2) is True
+    assert mr_runner._is_boss_room_or_entry_edge(w_chk, 0x98E2, 2) is False
+
+
+def test_passive_item_pickup_recorded_during_intra_door_exit(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Passively collecting an item during an intra_door exit records collection & resets lock failures (Seed 25)."""
+    from super_metroid.maprando.world import GoalStep
+
+    rom_path = tmp_path / "seed_passive.sfc"
+    rom_path.write_bytes(b"PASSIVE_ITEM_PICKUP")
+    state_path = tmp_path / "start.state"
+
+    # Room 0xCE40 (Gravity Suit Room): item n3 at PLM slot 0 with room_arg=0x0010 (byte 2, bit 0).
+    wram0 = _make_wram_room(room_id=0xCE40, width=16, height=16, samus_x=40, samus_y=120, health=199)
+    _put_u16(wram0, ram.ADDR_MAX_HEALTH, 199)
+    _put_u16(wram0, ram.ADDR_MAX_POWER_BOMBS, 0)
+    _put_u16(wram0, ram.ADDR_POWER_BOMBS, 0)
+    _put_u16(wram0, mr_runner.plm.ADDR_PLM_ID + 0, 0xEF27)
+    _put_u16(wram0, mr_runner.plm.ADDR_PLM_ROOM_ARG + 0, 0x0010)
+
+    class _PassivePickupEnv(_FakeEnv):
+        def step(self, action: Any) -> Any:
+            if int(action[7]) == 1:
+                # Passively collect Power Bomb (sets global WRAM item bit + max PBs) AND cross into 0x94FD.
+                self.wram[ram.ADDR_ITEM_BITS + 2] |= 0x01
+                _put_u16(self.wram, ram.ADDR_MAX_POWER_BOMBS, 5)
+                _put_u16(self.wram, ram.ADDR_POWER_BOMBS, 5)
+                _put_u16(self.wram, ram.ADDR_ROOM_ID, 0x94FD)
+                _put_u16(self.wram, ram.ADDR_SAMUS_X, 40)
+                _put_u16(self.wram, ram.ADDR_SAMUS_Y, 120)
+            return None, 0.0, False, False, {}
+
+    live_env = _PassivePickupEnv(wram0)
+    state_path.write_bytes(live_env.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: live_env)
+
+    saved_graph = tmp_path / "graph.json"
+
+    def _perceive(env: Any, logic: Any, **kw: Any) -> mr_runner.RoomPerception:
+        st = ram.parse_env_state(env)
+        if int(st.room_id) == 0xCE40:
+            return mr_runner.RoomPerception(
+                room_id=0xCE40,
+                room_name="Gravity Suit Room",
+                node_id=1,
+                samus_px=(40, 120),
+                width_blocks=16,
+                height_blocks=16,
+                door_locks={1: "blue", 2: "blue"},
+                door_positions_px={1: (24, 120), 2: (232, 120)},
+                visible_items={3: "power_bomb"},
+                item_positions_px={3: (128, 120)},
+                item_plm_slots={3: 0},
+                item_plm_args={3: 0x0010},
+                defeated_boss_flags=frozenset(),
+            )
+        return mr_runner.RoomPerception(
+            room_id=0x94FD,
+            room_name="East Ocean",
+            node_id=1,
+            samus_px=(40, 120),
+            width_blocks=16,
+            height_blocks=16,
+            door_locks={1: "blue"},
+            door_positions_px={1: (24, 120)},
+            visible_items={},
+            item_positions_px={},
+            item_plm_slots={},
+            item_plm_args={},
+            defeated_boss_flags=frozenset(),
+        )
+
+    def _choose(self: BlindWorldGraph, room_id: int, node_id: int, *a: Any, **kw: Any) -> Any:
+        if room_id == 0xCE40:
+            return mr_runner.ExplorationPlan(
+                goal_kind="door",
+                target_room=0xCE40,
+                target_node=2,
+                steps=(
+                    GoalStep(room_id=0xCE40, from_node=1, to_node=2, kind="intra_door"),
+                    GoalStep(room_id=0xCE40, from_node=2, to_node=2, kind="cross_door"),
+                ),
+                cost=1.0,
+                reason="exit_gravity_suit_room",
+                can_return=True,
+            )
+        return None
+
+    def _nav(session: Any, target_px: tuple[int, int], **kw: Any) -> tuple[bool, int, str]:
+        act = np.zeros(12, dtype=np.uint8)
+        act[7] = 1
+        session.step(act, "door")
+        return True, 5, "ok"
+
+    monkeypatch.setattr(mr_runner, "perceive_room", _perceive)
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", _choose)
+    monkeypatch.setattr(mr_runner, "navigate_in_room", _nav)
+
+    report = run_blind_maprando(
+        rom_path, start_state_path=state_path, max_steps=2,
+        save_graph_path=saved_graph, auto_backtrack=False,
+    )
+    assert report.final_room_id == 0x94FD
+    assert any(
+        it["room_id"] == 0xCE40 and it["node_id"] == 3 and it["item"] == "power_bomb"
+        for it in report.items_collected
+    ), report.items_collected
+    gdata = json.loads(saved_graph.read_text())
+    assert "0xCE40:n3" in gdata.get("collected_items", []), gdata.get("collected_items")
+
+
+def test_blue_door_metroid_room_triggers_room_clear_and_gt_tracks_n2_and_resume_clears_boss_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Wave 16: blue-door Metroid room auto-clears (#163), GT n1 boss tracks n2 (#153), and --resume clears boss/Metroid fails (#164)."""
+    from super_metroid.maprando.tape import RouteTape
+    from super_metroid.maprando.world import GoalStep
+
+    # 1. Blue-door Metroid Room 1 (0xDAE1) auto-clears when Ice+Missiles and live Metroids exist (#163).
+    rom_path = tmp_path / "seed_m1.sfc"
+    rom_path.write_bytes(b"METROID_BLUE_CLEAR")
+    state_path = tmp_path / "start_m1.state"
+    wram_m = _make_wram_room(
+        room_id=0xDAE1, width=96, height=16, samus_x=1495, samus_y=139, health=198,
+        collected_items=ram.SPACE_JUMP_MASK | ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+        collected_beams=ram.ICE_BEAM_MASK | ram.PLASMA_BEAM_MASK,
+    )
+    _put_u16(wram_m, ram.ADDR_MAX_HEALTH, 1199)
+    _put_u16(wram_m, ram.ADDR_MISSILES, 70)
+    _put_u16(wram_m, ram.ADDR_MAX_MISSILES, 70)
+    _put_u16(wram_m, ram.ADDR_SUPER_MISSILES, 17)
+    _put_u16(wram_m, ram.ADDR_MAX_SUPER_MISSILES, 17)
+    _put_u16(wram_m, 0x0E50, 0)  # enemies_killed
+    _put_u16(wram_m, 0x0E52, 4)  # enemies_to_kill
+    env_m = _FakeEnv(wram_m)
+    state_path.write_bytes(env_m.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: env_m)
+
+    metroid_alive = [True]
+    clear_calls: list[int] = []
+
+    def _fake_list_enemies(_sess: Any) -> tuple[Any, ...]:
+        if metroid_alive[0]:
+            return (SimpleNamespace(enemy_id=0xDD7F, hp=500, x=1197, y=140),)
+        return ()
+
+    def _fake_play_clear(sess: Any, rid: int, **kw: Any) -> Any:
+        clear_calls.append(int(rid))
+        metroid_alive[0] = False
+        _put_u16(sess.env.wram, 0x0E50, 4)
+        sess.step(np.zeros(12, dtype=np.uint8), "clear")
+        return sess.sync_state()
+
+    def _perceive_m(env: Any, logic: Any, **kw: Any) -> mr_runner.RoomPerception:
+        return mr_runner.RoomPerception(
+            room_id=0xDAE1,
+            room_name="Metroid Room 1",
+            node_id=2,
+            samus_px=(1495, 139),
+            width_blocks=96,
+            height_blocks=16,
+            door_locks={1: "blue", 2: "blue"},  # Map Rando randomized to blue (NO gray doors!)
+            door_positions_px={1: (24, 139), 2: (1512, 139)},
+            visible_items={},
+            item_positions_px={},
+            item_plm_slots={},
+            item_plm_args={},
+            defeated_boss_flags=frozenset(),
+        )
+
+    monkeypatch.setattr(mr_runner, "list_enemies", _fake_list_enemies)
+    monkeypatch.setattr(mr_runner.combat_adapter, "play_room_clear_combat", _fake_play_clear)
+    monkeypatch.setattr(mr_runner, "perceive_room", _perceive_m)
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", lambda *a, **kw: None)
+
+    rep_m = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=1, auto_backtrack=False)
+    assert clear_calls == [0xDAE1], clear_calls
+    assert rep_m.steps and rep_m.steps[0].action_kind == "room_clear" and rep_m.steps[0].success is True
+
+    # 2. Golden Torizo (0xB283) defeated from top-left n1 updates tracked post-boss node to n2 (#153).
+    wram_gt = _make_wram_room(
+        room_id=0xB283, width=32, height=32, samus_x=40, samus_y=120, health=499,
+        collected_items=ram.SPACE_JUMP_MASK | ram.MORPH_BALL_MASK | ram.VARIA_MASK,
+        collected_beams=ram.CHARGE_BEAM_MASK | ram.PLASMA_BEAM_MASK,
+    )
+    _put_u16(wram_gt, ram.ADDR_MAX_HEALTH, 499)
+    _put_u16(wram_gt, ram.ADDR_SUPER_MISSILES, 25)
+    _put_u16(wram_gt, ram.ADDR_MAX_SUPER_MISSILES, 25)
+    env_gt = _FakeEnv(wram_gt)
+    gt_state_path = tmp_path / "start_gt.state"
+    gt_state_path.write_bytes(env_gt.get_state())
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: env_gt)
+
+    gt_dead = [False]
+    monkeypatch.setattr(mr_runner.combat_adapter, "is_boss_defeated", lambda _e, r: gt_dead[0] and int(r) == 0xB283)
+
+    def _fake_play_gt(sess: Any, rid: int, **kw: Any) -> Any:
+        gt_dead[0] = True
+        _put_u16(sess.env.wram, ram.ADDR_SAMUS_X, 240)
+        _put_u16(sess.env.wram, ram.ADDR_SAMUS_Y, 410)
+        sess.step(np.zeros(12, dtype=np.uint8), "gt")
+        return sess.sync_state()
+
+    monkeypatch.setattr(mr_runner.combat_adapter, "play_boss_adaptive", _fake_play_gt)
+    monkeypatch.setattr(
+        mr_runner,
+        "perceive_room",
+        lambda env, logic, **kw: mr_runner.RoomPerception(
+            room_id=0xB283,
+            room_name="Golden Torizo's Room",
+            node_id=1,
+            samus_px=(40, 120),
+            width_blocks=32,
+            height_blocks=32,
+            door_locks={1: "blue", 2: "blue"},
+            door_positions_px={1: (24, 120), 2: (488, 410)},
+            visible_items={},
+            item_positions_px={},
+            item_plm_slots={},
+            item_plm_args={},
+            defeated_boss_flags=frozenset({"f_DefeatedGoldenTorizo"}) if gt_dead[0] else frozenset(),
+        ),
+    )
+    monkeypatch.setattr(
+        BlindWorldGraph,
+        "choose_next_goal",
+        lambda self, rid, nid, *a, **kw: (
+            mr_runner.ExplorationPlan(
+                goal_kind="boss", target_room=0xB283, target_node=1,
+                steps=(GoalStep(room_id=0xB283, from_node=1, to_node=1, kind="boss"),),
+                cost=1.0, reason="fight_gt", can_return=True,
+            )
+            if not gt_dead[0]
+            else None
+        ),
+    )
+    rep_gt = run_blind_maprando(rom_path, start_state_path=gt_state_path, max_steps=1, auto_backtrack=False)
+    assert rep_gt.steps and rep_gt.steps[0].action_kind == "boss" and rep_gt.steps[0].success is True
+    assert rep_gt.steps[0].from_node == 1 and rep_gt.steps[0].to_node == 2
+    assert rep_gt.final_node_id == 2
+
+    # 3. --resume clears stale failed_attempts & banned_edges on Spore Spawn (0x9DC7) & Metroid Room 1 (0xDAE1) (#164).
+    tape_path = tmp_path / "resume_boss.npz"
+    tape = RouteTape(tape_path, rom_path)
+    w_res = BlindWorldGraph(RoomLogicIndex.load_default())
+    w_res.door_links[(0x962A, 1)] = (0x9DC7, 2)
+    w_res.door_links[(0x9969, 1)] = (0xDAE1, 2)
+    w_res.ban_edge(0x9DC7, 2, 2, max_retries=99)
+    w_res.failed_attempts[(0x962A, 2, 1)] = 99
+    w_res.failed_attempts[(0xDAE1, 2, 1)] = 99
+    w_res.failed_attempts[(0x91F8, 5, 4)] = 3  # unrelated failure must stay intact!
+    tape.save(
+        env_m,
+        {
+            "world": w_res.to_dict(),
+            "location": (0xDAE1, 0, 2),
+            "total_frames": 0,
+            "steps": [],
+            "items": [],
+            "bosses": [],
+        },
+    )
+
+    saved_res_graph = tmp_path / "resumed_graph.json"
+    env_res = _FakeEnv(wram_m)
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: env_res)
+    monkeypatch.setattr(mr_runner, "list_enemies", lambda _s: ())
+    monkeypatch.setattr(mr_runner, "perceive_room", _perceive_m)
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", lambda *a, **kw: None)
+    run_blind_maprando(
+        rom_path, tape_path=tape_path, resume=True, max_steps=1,
+        save_graph_path=saved_res_graph, auto_backtrack=False,
+    )
+    g_res = json.loads(saved_res_graph.read_text())
+    assert g_res.get("banned_edges") == [], g_res.get("banned_edges")
+    fa_res = g_res.get("failed_attempts", [])
+    assert not any(int(e["room_id"]) in (0x9DC7, 0x962A, 0xDAE1) for e in fa_res), fa_res
+    assert any(
+        int(e["room_id"]) == 0x91F8 and int(e["from_node"]) == 5 and int(e["to_node"]) == 4 and int(e["count"]) == 3
+        for e in fa_res
+    ), fa_res

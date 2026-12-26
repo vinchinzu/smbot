@@ -278,15 +278,12 @@ def test_kraid_adaptive_quick_and_generic() -> None:
     assert r_qk.ready is True
     assert r_qk.strategy == "kraid_quick_kill_no_hijump"
 
-    # No Charge, 12 Missiles + 199 HP -> generic_variable
-    r_gen = boss_readiness(ROOM_KRAID, FakeInventory(energy=199, missiles=12))
-    assert r_gen.ready is True
-    assert r_gen.strategy == "generic_variable"
-
-    # No Charge, 12 Missiles but only 99 HP -> blocked
-    r_low = boss_readiness(ROOM_KRAID, FakeInventory(energy=99, missiles=12))
-    assert r_low.ready is False
-    assert r_low.strategy == "blocked"
+    # No Charge, Missiles only: Phase 2 cannot be won (Seed 2: 12 and 20 Missiles both stall),
+    # so the planner must fetch Supers or Charge first.
+    for missiles in (12, 20):
+        r_ms = boss_readiness(ROOM_KRAID, FakeInventory(energy=299, missiles=missiles))
+        assert r_ms.ready is False
+        assert r_ms.strategy == "blocked"
 
 
 def test_phantoon_charge_vs_missile_only_vs_charge_only() -> None:
@@ -1934,22 +1931,43 @@ def test_ridley_fast_floor_choice_matches_reactive_fighter_exact() -> None:
 def test_mb2_live_action_avoids_bomb_columns_and_respects_no_wave_pose() -> None:
     from super_metroid.maprando import combat_adapter as ca
 
-    # Bomb directly at x=232 -> safe_x stays >= 220 (picks 246), never flies left into MB2's head (<220)
+    # Bomb at x=212 -> safe_x stays >= 220 (picks 234), moves RIGHT away from bomb & MB2 head.
     st_floor = _make_sm_state(
         room_id=ROOM_MOTHER_BRAIN,
         items=ITEM_VARIA | ITEM_SPACE_JUMP,
         beams=BEAM_CHARGE | BEAM_PLASMA | BEAM_WAVE,
-        samus_x=232,
+        samus_x=224,
         samus_y=195,
         facing=4,
     )
     btns, _, reason, _ = ca._choose_mb2_live_action(
-        st_floor, [(0xCB59, 232, 180)], (110, 120), 60, False, has_sj=True, has_wave=True,
+        st_floor, [(0xCB59, 212, 180)], (110, 120), 60, False, has_sj=True, has_wave=True,
     )
     assert reason in ("turn_jump", "runup", "dodge_high", "pos_r")
     assert "RIGHT" in btns
 
-    # Without Wave Beam, charged shot at pose=1 (standing) aims R first instead of firing un-angled
+    # Pressed against the right arena wall (x=235, pose=137) under a bomb -> NEVER stalls running RIGHT!
+    st_wall = SuperMetroidState(
+        **{
+            **_make_sm_state(
+                room_id=ROOM_MOTHER_BRAIN,
+                items=ITEM_VARIA | ITEM_SPACE_JUMP,
+                beams=BEAM_CHARGE | BEAM_ICE | BEAM_SPAZER,
+                samus_x=235,
+                samus_y=195,
+                facing=8,
+                movement_type=21,
+            ).__dict__,
+            "pose": 137,
+        }
+    )
+    btns_w, _, reason_w, _ = ca._choose_mb2_live_action(
+        st_wall, [(0x966C, 225, 208)], (110, 120), 60, False, has_sj=True, has_wave=False,
+    )
+    assert "RIGHT" not in btns_w
+    assert reason_w in ("turn_jump", "dodge_high")
+
+    # Without Wave Beam, charged shot at pose=1 (standing) aims R first when aligned instead of firing un-angled
     st_nowave = _make_sm_state(
         room_id=ROOM_MOTHER_BRAIN,
         items=ITEM_VARIA | ITEM_SPACE_JUMP,
@@ -1959,7 +1977,7 @@ def test_mb2_live_action_avoids_bomb_columns_and_respects_no_wave_pose() -> None
         facing=4,
     )
     btns_nw, _, reason_nw, hold_nw = ca._choose_mb2_live_action(
-        st_nowave, [], (110, 65), 60, False, has_sj=True, has_wave=False,
+        st_nowave, [], (110, 73), 60, False, has_sj=True, has_wave=False,
     )
     assert reason_nw == "aim_r"
     assert btns_nw == ("R", "X")
@@ -2056,3 +2074,856 @@ def test_mother_brain_offline_fast_path_wins_and_restores_on_miss(monkeypatch: p
 
 
 
+
+
+def test_spore_spawn_fight_is_bounded_by_real_frames(monkeypatch) -> None:
+    """A seat routine that never seats Samus must not multiply the frame cap."""
+    from types import SimpleNamespace
+
+    from super_metroid.combat import spore_spawn
+
+    state = SimpleNamespace(
+        room_id=spore_spawn.ROOM_SPORE_SPAWN,
+        missiles=5,
+        enemy0_hp=960,
+        enemy0_x=0,
+        enemy0_spritemap=0,
+    )
+    session = SimpleNamespace(state=state, frame=0)
+
+    def slow_seat(sess, strategy) -> None:
+        sess.frame += 500
+
+    monkeypatch.setattr(spore_spawn, "_go_to_seat", slow_seat)
+    monkeypatch.setattr(spore_spawn, "_keep_seat", slow_seat)
+    monkeypatch.setattr(spore_spawn, "seated", lambda *a: False)
+    monkeypatch.setattr(spore_spawn, "on_left_ledge", lambda *a: False)
+    monkeypatch.setattr(spore_spawn, "mouth_open", lambda *a: False)
+    monkeypatch.setattr(spore_spawn, "ensure_weapon", lambda *a: None)
+    monkeypatch.setattr(spore_spawn, "_dead", lambda *a: False)
+
+    ev = spore_spawn.play_spore_spawn_fight(
+        session, strategy=spore_spawn.SporeSpawnStrategy(max_fight_frames=2_000)
+    )
+
+    assert ev.outcome == "timeout"
+    assert ev.action_frames <= 3_000
+
+
+def test_room_clear_step_action_guards_door_edges_and_metroid_shafts() -> None:
+    from super_metroid.maprando.combat_adapter import (
+        ROOM_METROID_2,
+        ROOM_PIT,
+        _room_clear_step_action,
+    )
+
+    # Near left door edge (sx=41) with enemy at x=104 (dist=63 < standoff=64): MUST NOT back left out door!
+    zeela = Enemy(slot=0, enemy_id=0xF653, x=104, y=128, hp=20, freeze_timer=0, x_radius=12, y_radius=12)
+    st_pit = _make_sm_state(
+        room_id=ROOM_PIT,
+        items=ITEM_SPACE_JUMP,
+        beams=BEAM_CHARGE,
+        samus_x=41,
+        samus_y=135,
+        facing=8,
+        supers=15,
+        selected_item=WEAPON_BEAM,
+    )
+    btns, reason = _room_clear_step_action(
+        st_pit, room_id=ROOM_PIT, enemies=(zeela,), frame_index=0, jump_held=False, room_w_px=768,
+    )
+    assert reason == "room_clear_fight"
+    assert "LEFT" not in btns
+    assert "X" in btns  # uses Beam on 20 HP enemy instead of wasting Supers
+
+    # Near right door edge (sx=216 in 256px Metroid 2 shaft) with Metroid below -> steer toward shaft center (LEFT), never RIGHT out door!
+    met_below = Enemy(slot=0, enemy_id=0xDD7F, x=152, y=277, hp=500, freeze_timer=0, x_radius=16, y_radius=16)
+    st_m2 = _make_sm_state(
+        room_id=ROOM_METROID_2,
+        items=ITEM_SPACE_JUMP,
+        beams=BEAM_ICE,
+        samus_x=216,
+        samus_y=139,
+        facing=4,
+        supers=10,
+        selected_item=WEAPON_BEAM,
+    )
+    btns_m2, reason_m2 = _room_clear_step_action(
+        st_m2, room_id=ROOM_METROID_2, enemies=(met_below,), frame_index=0, jump_held=False, room_w_px=256,
+    )
+    assert reason_m2 == "room_clear_shaft"
+    assert "LEFT" in btns_m2
+    assert "RIGHT" not in btns_m2
+
+    # Frozen Metroid with Super already in flight -> waits instead of dumping redundant Supers
+    met_frozen = Enemy(slot=0, enemy_id=0xDD7F, x=180, y=139, hp=500, freeze_timer=120, x_radius=16, y_radius=16)
+    st_m2_s = _make_sm_state(
+        room_id=ROOM_METROID_2,
+        beams=BEAM_ICE,
+        samus_x=110,
+        samus_y=151,
+        facing=8,
+        supers=10,
+        selected_item=WEAPON_SUPERS,
+    )
+    btns_w, reason_w = _room_clear_step_action(
+        st_m2_s,
+        room_id=ROOM_METROID_2,
+        enemies=(met_frozen,),
+        frame_index=0,
+        jump_held=False,
+        room_w_px=256,
+        ammo_in_flight=True,
+    )
+    assert reason_w == "room_clear_wait_flight"
+    assert "X" not in btns_w
+
+
+def test_play_boss_live_dispatches_all_minibosses_without_set_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.combat import botwoon, crocomire, golden_torizo, spore_spawn
+    from super_metroid.maprando import combat_adapter as ca
+
+    calls: list[str] = []
+
+    def _make_sess(room_id: int, **kw: Any) -> Any:
+        wram = bytearray(0x20000)
+
+        class FakeEnv:
+            def __init__(self) -> None:
+                self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+                self.em = SimpleNamespace(
+                    set_state=lambda *a, **k: (_ for _ in ()).throw(AssertionError("set_state forbidden in live mode"))
+                )
+
+            def get_ram(self) -> bytearray:
+                return wram
+
+        class FakeSession:
+            def __init__(self) -> None:
+                self.env = FakeEnv()
+                self.frame = 0
+                self.state = _make_sm_state(room_id=room_id, **kw)
+
+            def step(self, action: Any, reason: str = "") -> SuperMetroidState:
+                self.frame += 1
+                return self.state
+
+        return FakeSession()
+
+    def fake_bt(s: Any, *, max_frames: int = 7200) -> SuperMetroidState:
+        calls.append("bomb_torizo")
+        s.env.get_ram()[ADDR_BOSS_BITS + 0] = 0x04
+        return s.state
+
+    def fake_ss(s: Any) -> Any:
+        calls.append("spore_spawn")
+        s.env.get_ram()[ADDR_BOSS_BITS + 1] = 0x02
+        return SimpleNamespace(boss_bit_frame=10)
+
+    def fake_bw(s: Any) -> Any:
+        calls.append("botwoon")
+        s.env.get_ram()[ADDR_BOSS_BITS + 4] = 0x02
+        return SimpleNamespace(outcome="botwoon_cleared")
+
+    def fake_cr(s: Any) -> Any:
+        calls.append("crocomire")
+        s.env.get_ram()[ADDR_BOSS_BITS + 2] = 0x02
+        return SimpleNamespace(boss_bit_set=True)
+
+    def fake_gt_drop(s: Any) -> None:
+        calls.append("gt_drop")
+
+    def fake_gt(s: Any, **kw: Any) -> SuperMetroidState:
+        assert kw.get("_probe") is False
+        assert kw.get("exit_room") is False
+        calls.append("golden_torizo")
+        s.env.get_ram()[ADDR_BOSS_BITS + 2] = 0x04
+        return s.state
+
+    monkeypatch.setattr(ca, "play_bomb_torizo_maprando", fake_bt)
+    monkeypatch.setattr(spore_spawn, "play_spore_spawn_fight", fake_ss)
+    monkeypatch.setattr(botwoon, "play_botwoon_clean_fight", fake_bw)
+    monkeypatch.setattr(crocomire, "play_crocomire_fight", fake_cr)
+    monkeypatch.setattr(ca, "_drop_into_golden_torizo_pit", fake_gt_drop)
+    monkeypatch.setattr(golden_torizo, "play_golden_torizo_clean_room", fake_gt)
+
+    ca.play_boss_live(_make_sess(ROOM_BOMB_TORIZO, health=99), ROOM_BOMB_TORIZO)
+    ca.play_boss_live(_make_sess(ROOM_SPORE_SPAWN, items=ITEM_MORPH, health=99), ROOM_SPORE_SPAWN)
+    ca.play_boss_live(_make_sess(ROOM_BOTWOON, items=ITEM_GRAVITY, health=299), ROOM_BOTWOON)
+    ca.play_boss_live(_make_sess(ROOM_CROCOMIRE, items=ITEM_VARIA, health=399), ROOM_CROCOMIRE)
+    ca.play_boss_live(
+        _make_sess(ROOM_GOLDEN_TORIZO, items=ITEM_VARIA, beams=BEAM_CHARGE | BEAM_PLASMA, health=799),
+        ROOM_GOLDEN_TORIZO,
+    )
+    assert calls == ["bomb_torizo", "spore_spawn", "botwoon", "crocomire", "gt_drop", "golden_torizo"]
+
+
+def test_ridley_fast_beam_dispatch_skips_slow_search_on_fastcore(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.combat import ridley as ri_mod
+    from super_metroid.maprando import combat_adapter as ca
+
+    wram = bytearray(0x20000)
+    calls: list[str] = []
+
+    class FakeEm:
+        def get_state(self) -> bytes:
+            return bytes(wram[ADDR_BOSS_BITS : ADDR_BOSS_BITS + 8])
+
+        def set_state(self, snap: bytes) -> None:
+            wram[ADDR_BOSS_BITS : ADDR_BOSS_BITS + 8] = snap
+
+    class FakeFastEnv:
+        def __init__(self) -> None:
+            self.wram = wram
+            self.em = FakeEm()
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+
+        def get_ram(self) -> bytearray:
+            return wram
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.env = FakeFastEnv()
+            self.frame = 0
+            self.state = _make_sm_state(
+                room_id=ROOM_RIDLEY,
+                items=ITEM_VARIA,
+                beams=BEAM_CHARGE | BEAM_SPAZER,
+                health=499,
+                samus_x=220,
+                samus_y=411,
+            )
+
+        def sync_state(self) -> None:
+            pass
+
+    def fake_fast_beam(session: Any) -> SuperMetroidState:
+        calls.append("fast_beam")
+        raise TimeoutError("simulated fast-beam budget miss")
+
+    def fake_live(session: Any) -> SuperMetroidState:
+        calls.append("ridley_live")
+        wram[ADDR_BOSS_BITS + 2] = 0x01
+        return session.state
+
+    monkeypatch.setattr(ca, "_play_ridley_fast_beam", fake_fast_beam)
+    monkeypatch.setattr(ca, "_play_ridley_live_fight", fake_live)
+    # Keep real module name on play_ridley_search to exercise the fastcore path without invoking slow search
+    assert ri_mod.play_ridley_search.__module__ == "super_metroid.combat.ridley"
+
+    sess = FakeSession()
+    assert ca._dispatch_specialized(sess, ROOM_RIDLEY, "ridley_search", None) is True
+    assert calls == ["fast_beam", "ridley_live"]
+
+
+def test_crocomire_mouth_open_helper() -> None:
+    from super_metroid.combat.crocomire import _croc_mouth_open
+
+    st_open1 = SuperMetroidState(**{**_make_sm_state(room_id=ROOM_CROCOMIRE).__dict__, "enemy0_spritemap": 0xC5AE})
+    st_open2 = SuperMetroidState(**{**_make_sm_state(room_id=ROOM_CROCOMIRE).__dict__, "enemy0_spritemap": 0xC5E8})
+    st_closed = SuperMetroidState(**{**_make_sm_state(room_id=ROOM_CROCOMIRE).__dict__, "enemy0_spritemap": 0xC500})
+    assert _croc_mouth_open(None, st_open1) is True
+    assert _croc_mouth_open(None, st_open2) is True
+    assert _croc_mouth_open(None, st_closed) is False
+
+
+def test_kraid_seed17_space_charge_99e_readiness() -> None:
+    # Seed 17 Sphere 4 exact loadout: Morph+Bombs+SpaceJump+Charge+5M, E=99 -> ready via kraid_space_charge.
+    seed17 = FakeInventory(
+        items=ITEM_MORPH | ITEM_BOMBS | ITEM_SPACE_JUMP,
+        collected_beams=BEAM_CHARGE,
+        energy=99,
+        missiles=5,
+    )
+    r = boss_readiness(ROOM_KRAID, seed17)
+    assert r.ready is True
+    assert r.strategy == "kraid_space_charge"
+    assert r.min_energy == 99
+    assert r.min_ammo_eq == 500
+
+    # Without Space Jump at E=99 + 5M -> blocked.
+    no_sj = FakeInventory(items=ITEM_MORPH | ITEM_BOMBS, collected_beams=BEAM_CHARGE, energy=99, missiles=5)
+    assert boss_readiness(ROOM_KRAID, no_sj).ready is False
+
+    # With Space Jump + Charge at E=99 and 0 Missiles -> blocked (requires >=500 ammo_eq).
+    zero_m = FakeInventory(items=ITEM_MORPH | ITEM_BOMBS | ITEM_SPACE_JUMP, collected_beams=BEAM_CHARGE, energy=99)
+    assert boss_readiness(ROOM_KRAID, zero_m).ready is False
+
+
+def test_phantoon_no_charge_missile_floor_and_super_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
+    from super_metroid.combat import phantoon as ph_mod
+    from super_metroid.maprando import combat_adapter as ca
+
+    # Seed 7 repro: 10M+5S without Charge (2500 AmmoEq, but only 10 Missiles -> 0/3 on ROM) must be blocked.
+    r_10m5s = boss_readiness(ROOM_PHANTOON, FakeInventory(energy=179, missiles=10, supers=5))
+    assert r_10m5s.ready is False
+    assert r_10m5s.strategy == "blocked"
+
+    # 15M+5S without Charge is still below the >=20 Missile floor.
+    assert boss_readiness(ROOM_PHANTOON, FakeInventory(energy=179, missiles=15, supers=5)).ready is False
+
+    # 20M+5S without Charge meets missiles>=20 & ammo_eq>=2500 (3/3 on ROM).
+    r_20m5s = boss_readiness(ROOM_PHANTOON, FakeInventory(energy=199, missiles=20, supers=5))
+    assert r_20m5s.ready is True
+    assert r_20m5s.strategy == "generic_variable"
+
+    # choose_generic_weapon: with 0 Missiles and no Charge, must allow Supers on Phantoon instead of 0-dmg beam.
+    assert choose_generic_weapon(FakeInventory(missiles=0, supers=5), ROOM_PHANTOON, target_hp=1800) == WEAPON_SUPERS
+    # With Charge available and 0 Missiles, still prefer Beam over raging Phantoon above 600 HP.
+    assert (
+        choose_generic_weapon(
+            FakeInventory(collected_beams=BEAM_CHARGE, missiles=0, supers=5), ROOM_PHANTOON, target_hp=1800
+        )
+        == WEAPON_BEAM
+    )
+
+    # play_boss_adaptive routes 20M+5S no-Charge to play_phantoon_clean_fight before generic fallback.
+    wram = bytearray(0x20000)
+    called: list[str] = []
+
+    def fake_ph_clean(session: Any) -> Any:
+        called.append("phantoon_clean")
+        wram[ADDR_BOSS_BITS + 3] = 0x01
+        return SimpleNamespace(outcome="phantoon_defeated")
+
+    monkeypatch.setattr(ph_mod, "play_phantoon_clean_fight", fake_ph_clean)
+
+    class FakeEnv:
+        def __init__(self) -> None:
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+
+        def get_ram(self) -> bytearray:
+            return wram
+
+    class FakeSession:
+        def __init__(self) -> None:
+            self.env = FakeEnv()
+            self.frame = 0
+            self.state = _make_sm_state(room_id=ROOM_PHANTOON, health=199, missiles=20, supers=5)
+
+    ca.play_boss_adaptive(FakeSession(), ROOM_PHANTOON)
+    assert called == ["phantoon_clean"]
+
+
+def test_ship_board_buttons_waits_grounded_uncrouched_and_standing_still() -> None:
+    from super_metroid.maprando.combat_adapter import (
+        ROOM_LANDING_SITE,
+        SHIP_POS_PX,
+        _ship_board_buttons,
+    )
+
+    ship_x, ship_y = SHIP_POS_PX
+    base = _make_sm_state(room_id=ROOM_LANDING_SITE, samus_x=ship_x, samus_y=ship_y)
+
+    # Airborne over hatch -> wait grounded, never press DOWN.
+    st_air = SuperMetroidState(**{**base.__dict__, "vertical_direction": 2, "pose": 0x81})
+    assert _ship_board_buttons(st_air, down_held=False) == ()
+
+    # Grounded at ship_x but still running (Seed 5 step 314 bug: mtype=1 or velocity_x!=0) -> wait still!
+    st_run = SuperMetroidState(**{**base.__dict__, "movement_type": 1, "samus_x": ship_x + 2})
+    assert _ship_board_buttons(st_run, down_held=False) == ()
+    st_vel = SuperMetroidState(**{**base.__dict__, "movement_type": 0, "velocity_x": 1})
+    assert _ship_board_buttons(st_vel, down_held=False) == ()
+
+    # Crouched (pose=0x28, mtype=5) or Spring Ball morphed (pose=0x7A, mtype=17) -> tap UP (rising edge).
+    st_crouch = SuperMetroidState(**{**base.__dict__, "pose": 0x28, "movement_type": 5})
+    assert _ship_board_buttons(st_crouch, down_held=False, up_held=False) == ("UP",)
+    assert _ship_board_buttons(st_crouch, down_held=False, up_held=True) == ()
+
+    st_spring = SuperMetroidState(**{**base.__dict__, "pose": 0x7A, "movement_type": 17})
+    assert _ship_board_buttons(st_spring, down_held=False, up_held=False) == ("UP",)
+    assert _ship_board_buttons(st_spring, down_held=False, up_held=True) == ()
+
+    # Grounded, standing still (mtype=0, velocity_x=0), aligned within +-2 -> tap DOWN to board.
+    st_still = SuperMetroidState(**{**base.__dict__, "movement_type": 0, "velocity_x": 0, "pose": 1})
+    assert _ship_board_buttons(st_still, down_held=False) == ("DOWN",)
+    assert _ship_board_buttons(st_still, down_held=True) == ()
+
+
+def test_mother_brain_charge_wave_plasma_no_ice_not_mistaken_for_hyper_beam() -> None:
+    """Seed 17 regression: Charge+Wave+Plasma without Ice has equipped_beams==0x1009 before Hyper Beam."""
+    from super_metroid.maprando import combat_adapter as ca
+
+    wram = bytearray(0x20000)
+
+    class FakeEnv:
+        def __init__(self) -> None:
+            self.data = SimpleNamespace(memory=SimpleNamespace(blocks={0x7E0000: wram}))
+
+        def get_ram(self) -> bytearray:
+            return wram
+
+    env = FakeEnv()
+    assert (BEAM_CHARGE | BEAM_WAVE | BEAM_PLASMA) == ca._HYPER_BEAM_EQUIPPED
+    # WRAM $7E:0A76 == 0 -> Hyper Beam is NOT active even when equipped_beams == 0x1009.
+    assert ca._is_hyper_beam_active(env) is False
+    # WRAM $7E:0A76 == 0x8000 -> Hyper Beam IS active.
+    wram[ca._ADDR_HYPER_BEAM : ca._ADDR_HYPER_BEAM + 2] = (0x8000).to_bytes(2, "little")
+    assert ca._is_hyper_beam_active(env) is True
+    assert ca._is_hyper_beam_active(None) is False
+
+
+# ---------------------------------------------------------------------------
+# Real-ROM boss & kill-room integration tests (-m rom)
+# ---------------------------------------------------------------------------
+
+
+def _require_maprando_gym() -> Any:
+    from super_metroid.maprando import gym as gym_mod
+
+    if not gym_mod.DEFAULT_ROM.is_file() or not gym_mod.DEFAULT_TEMPLATE_TAPE.is_file():
+        pytest.skip("Map Rando Seed 5 ROM or template tape not present")
+    return gym_mod
+
+
+@pytest.mark.rom
+@pytest.mark.parametrize(
+    ("boss_id", "node_id", "loadout", "max_de"),
+    [
+        ("bomb_torizo", 1, "minimal", 50),
+        ("spore_spawn", 2, "minimal", 80),
+        ("kraid", 2, "normal", 0),
+        ("botwoon", 1, "weak", 100),
+        ("crocomire", 2, "weak", 80),
+        ("golden_torizo", 1, "strong", 200),
+        ("draygon", 2, "normal", 250),
+    ],
+)
+def test_rom_bosses_live_clear(boss_id: str, node_id: int, loadout: str, max_de: int) -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    gym_mod = _require_maprando_gym()
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        doors = gym_mod.boss_door_ptrs(g.rom_bytes, g.logic, g.templates, [boss_id], all_doors=True)
+        rid, dptr = next((r, p) for b, r, n, p in doors if b == boss_id and n == node_id)
+        g.warp_boss(dptr, rid, gym_mod.BOSS_LOADOUTS[loadout], rng_wait_frames=0)
+        ses = g.session()
+        hp0 = int(ses.state.health) + int(ses.state.reserve_health)
+        ca.play_boss_live(ses, rid, max_frames=12_000)
+        st1 = ses.sync_state()
+        assert ca.is_boss_defeated(g.env, rid) is True
+        assert ca._is_samus_dead(st1) is False
+        assert hp0 - (int(st1.health) + int(st1.reserve_health)) <= max_de
+    finally:
+        g.env.close()
+
+
+@pytest.mark.rom
+def test_rom_ridley_fast_beam_and_west_door_live() -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    gym_mod = _require_maprando_gym()
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        doors = gym_mod.boss_door_ptrs(g.rom_bytes, g.logic, g.templates, ["ridley"], all_doors=True)
+        rid, ptr_n2 = next((r, p) for b, r, n, p in doors if b == "ridley" and n == 2)
+        _, ptr_n1 = next((r, p) for b, r, n, p in doors if b == "ridley" and n == 1)
+
+        # Offline fast-beam on strong n2 clears cleanly with low damage
+        g.warp_boss(ptr_n2, rid, gym_mod.BOSS_LOADOUTS["strong"], rng_wait_frames=0)
+        ses_off = g.session()
+        ca.play_boss_adaptive(ses_off, rid, max_frames=12_000)
+        st_off = ses_off.sync_state()
+        assert ca.is_boss_defeated(g.env, rid) is True
+        assert ca._is_samus_dead(st_off) is False
+
+        # Restore-free live Ridley from alternate west door (n1) clears cleanly
+        g.warp_boss(ptr_n1, rid, gym_mod.BOSS_LOADOUTS["strong"], rng_wait_frames=0)
+        ses_live = g.session()
+        ca.play_boss_live(ses_live, rid, max_frames=12_000)
+        st_live = ses_live.sync_state()
+        assert ca.is_boss_defeated(g.env, rid) is True
+        assert ca._is_samus_dead(st_live) is False
+    finally:
+        g.env.close()
+
+
+@pytest.mark.rom
+def test_rom_mother_brain_strong_live_exits_room() -> None:
+    from super_metroid.maprando import combat_adapter as ca
+
+    gym_mod = _require_maprando_gym()
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        doors = gym_mod.boss_door_ptrs(g.rom_bytes, g.logic, g.templates, ["mother_brain"], all_doors=False)
+        rid, dptr = doors[0][1], doors[0][3]
+        g.warp_boss(dptr, rid, gym_mod.BOSS_LOADOUTS["strong"], rng_wait_frames=0)
+        ses = g.session()
+        ca.play_boss_live(ses, rid, max_frames=24_000)
+        st1 = ses.sync_state()
+        assert ca.is_boss_defeated(g.env, rid) is True
+        assert ca._is_samus_dead(st1) is False
+        assert int(st1.room_id) != rid
+    finally:
+        g.env.close()
+
+
+@pytest.mark.rom
+@pytest.mark.parametrize(
+    ("room_id", "door_idx", "loadout"),
+    [
+        (0x975C, 0, "normal"),  # Pit Room
+        (0xA521, 0, "normal"),  # Baby Kraid Room
+        (0xB62B, 0, "normal"),  # Metal Pirates (Super Missile timing)
+        (0xDB31, 0, "normal"),  # Metroid Room 2 (shaft + freeze + Super)
+    ],
+)
+def test_rom_mandatory_kill_rooms_clear(room_id: int, door_idx: int, loadout: str) -> None:
+    import numpy as np
+    from super_metroid import ram
+    from super_metroid.maprando import combat_adapter as ca
+    from super_metroid.maprando.skill_index import apply_mock_loadout
+
+    gym_mod = _require_maprando_gym()
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        dptrs = [
+            d
+            for d in g.door_ptrs()
+            if (g.rom_bytes[0x10000 + (d & 0xFFFF)] | (g.rom_bytes[0x10000 + (d & 0xFFFF) + 1] << 8)) == room_id
+        ]
+        dptr = dptrs[door_idx]
+        env = g.env
+        env.em.set_state(g.templates[gym_mod.door_group(g.rom_bytes, dptr)])
+        apply_mock_loadout(env, gym_mod.BOSS_LOADOUTS[loadout])
+        for area in range(8):
+            ram.write_wram_u8(env, ram.ADDR_BOSS_BITS + area, 0xFF)
+        for off in range(32):
+            ram.write_wram_u8(env, ram.ADDR_DOOR_BITS + off, 0xFF)
+        for off in range(8):
+            ram.write_wram_u8(env, ram.ADDR_EVENT_FLAGS + off, 0)
+        ram.write_wram_u8(env, ram.ADDR_EVENT_FLAGS + 1, 0x0C)
+        ram.write_wram_u16(env, ram.ADDR_DOOR_DEF_PTR, dptr)
+        idle = np.zeros(12, dtype=np.uint8)
+        for frame in range(900):
+            env.step(idle)
+            if (
+                frame > 20
+                and ram.read_wram_u16(env, ram.ADDR_GAME_STATE) == 8
+                and ram.read_wram_u16(env, ram.ADDR_DOOR_TRANSITION) == 0
+            ):
+                for _ in range(2):
+                    env.step(idle)
+                break
+        ses = g.session()
+        ca.play_room_clear_combat(ses, room_id, max_frames=2400)
+        assert ca.is_room_cleared(ses, room_id) or not ca.list_enemies(ses)
+    finally:
+        g.env.close()
+
+
+@pytest.mark.rom
+def test_rom_kraid_seed17_space_charge_99e_clear() -> None:
+    """Seed 17 Sphere 4 loadout (Bombs+Charge+Morph+SpaceJump+5M, E=99) clears Kraid from n1 & n2."""
+    from super_metroid.maprando import combat_adapter as ca
+    from super_metroid.maprando.skill_index import MockLoadout
+
+    gym_mod = _require_maprando_gym()
+    seed17_lo = MockLoadout(
+        items=("Morph", "Bombs", "SpaceJump"),
+        beams=("Charge",),
+        energy=99,
+        max_energy=99,
+        missiles=5,
+        max_missiles=5,
+    )
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        doors = gym_mod.boss_door_ptrs(g.rom_bytes, g.logic, g.templates, ["kraid"], all_doors=True)
+        for node_id in (1, 2):
+            rid, dptr = next((r, p) for b, r, n, p in doors if b == "kraid" and n == node_id)
+            g.warp_boss(dptr, rid, seed17_lo, rng_wait_frames=0)
+            ses = g.session()
+            ca.play_boss_adaptive(ses, rid, max_frames=12_000)
+            st1 = ses.sync_state()
+            assert ca.is_boss_defeated(g.env, rid) is True, f"Kraid n{node_id} not defeated"
+            assert ca._is_samus_dead(st1) is False, f"Samus died on Kraid n{node_id}"
+            assert int(st1.health) > 0
+    finally:
+        g.env.close()
+
+
+@pytest.mark.rom
+def test_rom_golden_torizo_normal_no_plasma_clear() -> None:
+    """Golden Torizo normal (Charge+Ice+Spazer, no Plasma, E=499) clears cleanly from n1 & n2."""
+    from super_metroid.maprando import combat_adapter as ca
+
+    gym_mod = _require_maprando_gym()
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        doors = gym_mod.boss_door_ptrs(g.rom_bytes, g.logic, g.templates, ["golden_torizo"], all_doors=True)
+        for node_id in (1, 2):
+            rid, dptr = next((r, p) for b, r, n, p in doors if b == "golden_torizo" and n == node_id)
+            g.warp_boss(dptr, rid, gym_mod.BOSS_LOADOUTS["normal"], rng_wait_frames=0)
+            ses = g.session()
+            hp0 = int(ses.state.health) + int(ses.state.reserve_health)
+            ca.play_boss_adaptive(ses, rid, max_frames=12_000)
+            st1 = ses.sync_state()
+            assert ca.is_boss_defeated(g.env, rid) is True, f"Golden Torizo normal n{node_id} not defeated"
+            assert ca._is_samus_dead(st1) is False, f"Samus died on Golden Torizo normal n{node_id}"
+            assert hp0 - (int(st1.health) + int(st1.reserve_health)) <= 300
+    finally:
+        g.env.close()
+
+
+@pytest.mark.rom
+def test_rom_draygon_seed17_bare_charge_clear() -> None:
+    """Seed 17 Draygon loadout (Gravity+SpaceJump+Morph+Bombs+Charge+10M+4S, E=328, no Varia/HiJump/Grapple) clears n1 & n2 live."""
+    from super_metroid.maprando import combat_adapter as ca
+    from super_metroid.maprando.skill_index import MockLoadout
+
+    gym_mod = _require_maprando_gym()
+    seed17_draygon = MockLoadout(
+        items=("Morph", "Bombs", "Gravity", "SpaceJump"),
+        beams=("Charge",),
+        energy=328,
+        max_energy=399,
+        missiles=10,
+        max_missiles=10,
+        supers=4,
+        max_supers=5,
+    )
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        doors = gym_mod.boss_door_ptrs(g.rom_bytes, g.logic, g.templates, ["draygon"], all_doors=True)
+        for node_id in (1, 2):
+            rid, dptr = next((r, p) for b, r, n, p in doors if b == "draygon" and n == node_id)
+            g.warp_boss(dptr, rid, seed17_draygon, rng_wait_frames=0)
+            ses = g.session()
+            ca.play_boss_live(ses, rid, max_frames=58_000)
+            st1 = ses.sync_state()
+            assert ca.is_boss_defeated(g.env, rid) is True, f"Draygon Seed 17 n{node_id} not defeated"
+            assert ca._is_samus_dead(st1) is False, f"Samus died on Draygon Seed 17 n{node_id}"
+            assert int(st1.health) > 0
+    finally:
+        g.env.close()
+
+
+@pytest.mark.rom
+def test_rom_mother_brain_charge_wave_plasma_no_ice_clear() -> None:
+    """Seed 17 MB regression: Charge+Wave+Plasma without Ice (0x1009) clears MB1/MB2/MB3 and exits to escape live."""
+    from super_metroid.maprando import combat_adapter as ca
+    from super_metroid.maprando.skill_index import MockLoadout
+
+    gym_mod = _require_maprando_gym()
+    lo_1009 = MockLoadout(
+        items=("Varia", "Gravity", "Morph", "Bombs", "SpaceJump", "SpeedBooster", "ScrewAttack"),
+        beams=("Charge", "Wave", "Plasma"),
+        energy=799,
+        max_energy=799,
+        missiles=25,
+        max_missiles=25,
+        supers=25,
+        max_supers=25,
+        power_bombs=5,
+        max_power_bombs=5,
+    )
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        doors = gym_mod.boss_door_ptrs(g.rom_bytes, g.logic, g.templates, ["mother_brain"], all_doors=False)
+        rid, dptr = doors[0][1], doors[0][3]
+        g.warp_boss(dptr, rid, lo_1009, rng_wait_frames=0)
+        ses = g.session()
+        ca.play_boss_live(ses, rid, max_frames=24_000)
+        st1 = ses.sync_state()
+        assert ca.is_boss_defeated(g.env, rid) is True
+        assert ca._is_samus_dead(st1) is False
+        assert int(st1.room_id) != rid
+    finally:
+        g.env.close()
+
+
+def test_spore_spawn_open_bottom_hatch_detection_and_metroid_acid_guard() -> None:
+    """Unit regression for #157 (0x9DC7 open bottom hatch PLM check) and #166 (0xDAE1 acid + frozen Metroid)."""
+    from super_metroid.combat import spore_spawn as ss
+    from super_metroid.maprando.combat_adapter import ROOM_METROID_1, _room_clear_step_action
+
+    # 1. Spore Spawn open bottom-hatch detection: row 46 col 7 air without 0xC8C2 cap at 0x05CC
+    wram = bytearray(0x20000)
+
+    class _FakeEnv:
+        def __init__(self, buf: bytearray) -> None:
+            self.wram = buf
+
+        def get_ram(self) -> bytearray:
+            return self.wram
+
+    st_ss = _make_sm_state(room_id=ss.ROOM_SPORE_SPAWN, samus_x=138, samus_y=713)
+    sess = SimpleNamespace(env=_FakeEnv(wram), state=st_ss)
+    assert ss._bottom_hatch_open(sess) is True
+
+    # Standard blue closing cap PLM 0xC8C2 at 0x05CC -> closes on frame 11 -> NOT an open Map Rando pit
+    wram[0x1C37:0x1C39] = (0xC8C2).to_bytes(2, "little")
+    wram[0x1C87:0x1C89] = (0x05CC).to_bytes(2, "little")
+    assert ss._bottom_hatch_open(sess) is False
+
+    # Clear 0xC8C2, set solid cap tile 0xC000 at (col=7, row=46) -> closed floor
+    wram[0x1C37:0x1C39] = (0xFA0C).to_bytes(2, "little")
+    wram[ss._HATCH_TILE_RAM_OFF : ss._HATCH_TILE_RAM_OFF + 2] = (0xC000).to_bytes(2, "little")
+    assert ss._bottom_hatch_open(sess) is False
+
+    # 2. Metroid Room 1 acid-pit escape & unfrozen 96px standoff
+    met_unfrozen = Enemy(slot=0, enemy_id=0xDD7F, x=900, y=160, hp=500, freeze_timer=0, x_radius=16, y_radius=16)
+    st_acid = _make_sm_state(
+        room_id=ROOM_METROID_1,
+        items=ITEM_SPACE_JUMP,
+        beams=BEAM_ICE,
+        samus_x=820,
+        samus_y=219,
+        facing=8,
+        supers=10,
+        selected_item=WEAPON_BEAM,
+    )
+    btns_acid, reason_acid = _room_clear_step_action(
+        st_acid,
+        room_id=ROOM_METROID_1,
+        enemies=(met_unfrozen,),
+        frame_index=0,
+        jump_held=False,
+        room_w_px=1536,
+        liquid_y=208,
+    )
+    assert reason_acid == "room_clear_fight"
+    assert "A" in btns_acid  # jumps immediately out of y=208 acid pit
+    assert "LEFT" in btns_acid  # dist_x=80 < 96 standoff backs off from unfrozen Metroid
+
+    # Frozen Metroid out of 45° angle (dist_x=90, gun_dy=-24): hops/closes to fire Super cleanly
+    met_frozen = Enemy(slot=0, enemy_id=0xDD7F, x=1230, y=135, hp=500, freeze_timer=300, x_radius=16, y_radius=16)
+    st_frz = _make_sm_state(
+        room_id=ROOM_METROID_1,
+        items=ITEM_SPACE_JUMP,
+        beams=BEAM_ICE,
+        samus_x=1320,
+        samus_y=171,
+        facing=4,
+        supers=16,
+        selected_item=WEAPON_SUPERS,
+    )
+    btns_frz, _ = _room_clear_step_action(
+        st_frz,
+        room_id=ROOM_METROID_1,
+        enemies=(met_frozen,),
+        frame_index=0,
+        jump_held=False,
+        room_w_px=1536,
+        liquid_y=208,
+    )
+    assert "A" in btns_frz or "LEFT" in btns_frz
+
+
+@pytest.mark.rom
+def test_rom_spore_spawn_open_bottom_hatch_first_visit() -> None:
+    """Seed 2/7/13 regression (#157): 0x9DC7 n2 with door_bits=0x00 (open 0xFA0C floor pit) clears live & adaptive."""
+    import numpy as np
+    from super_metroid import ram
+    from super_metroid.maprando import combat_adapter as ca
+    from super_metroid.maprando.skill_index import MockLoadout
+
+    gym_mod = _require_maprando_gym()
+    seed7_lo = MockLoadout(
+        items=("Bombs", "Grapple", "Gravity", "HiJump", "Morph", "SpaceJump", "SpeedBooster", "SpringBall", "Varia", "XRayScope"),
+        beams=("Charge", "Ice", "Plasma", "Wave"),
+        energy=112,
+        max_energy=1199,
+        missiles=70,
+        max_missiles=135,
+        supers=20,
+        max_supers=35,
+        power_bombs=17,
+        max_power_bombs=35,
+    )
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        doors = gym_mod.boss_door_ptrs(g.rom_bytes, g.logic, g.templates, ["spore_spawn"], all_doors=True)
+        rid, dptr = next((r, p) for b, r, n, p in doors if b == "spore_spawn" and n == 2)
+        idle = np.zeros(12, dtype=np.uint8)
+        for label, lo, live in [
+            ("minimal_live", gym_mod.BOSS_LOADOUTS["minimal"], True),
+            ("normal_live", gym_mod.BOSS_LOADOUTS["normal"], True),
+            ("seed7_adaptive", seed7_lo, False),
+        ]:
+            g.env.em.set_state(g.templates[gym_mod.door_group(g.rom_bytes, dptr)])
+            gym_mod.apply_mock_loadout(g.env, lo)
+            for area in range(8):
+                ram.write_wram_u8(g.env, ram.ADDR_BOSS_BITS + area, 0x00 if area == 1 else 0xFF)
+            for off in range(32):
+                ram.write_wram_u8(g.env, ram.ADDR_DOOR_BITS + off, 0x00)
+            ram.write_wram_u16(g.env, ram.ADDR_DOOR_DEF_PTR, dptr)
+            for frame in range(900):
+                g.env.step(idle)
+                if (
+                    frame > 20
+                    and ram.read_wram_u16(g.env, ram.ADDR_GAME_STATE) == ram.GS_ORDINARY
+                    and ram.read_wram_u16(g.env, ram.ADDR_DOOR_TRANSITION) == 0
+                    and ram.read_wram_u16(g.env, gym_mod._ADDR_ELEVATOR_STATUS) == 0
+                ):
+                    break
+            ses = g.session()
+            if live:
+                ca.play_boss_live(ses, rid, rom_path=str(gym_mod.DEFAULT_ROM))
+            else:
+                ca.play_boss_adaptive(ses, rid, rom_path=str(gym_mod.DEFAULT_ROM))
+            st1 = ses.sync_state()
+            assert ca.is_boss_defeated(g.env, rid) is True, f"Spore Spawn db=0x00 failed for {label}"
+            assert int(st1.room_id) == rid, f"Fell out bottom hatch for {label}: room=0x{st1.room_id:04X}"
+            assert ca._is_samus_dead(st1) is False, f"Samus died for {label}"
+    finally:
+        g.env.close()
+
+
+@pytest.mark.rom
+def test_rom_metroid_room_1_seed18_n2_clear() -> None:
+    """Seed 18 regression (#166): Metroid Room 1 (0xDAE1) east n2 entry at E=198 clears all 4 Metroids cleanly."""
+    import numpy as np
+    from super_metroid import ram
+    from super_metroid.maprando import combat_adapter as ca
+    from super_metroid.maprando.skill_index import MockLoadout
+
+    gym_mod = _require_maprando_gym()
+    s18_lo = MockLoadout(
+        items=("Bombs", "Grapple", "Gravity", "HiJump", "Morph", "SpaceJump", "SpeedBooster", "SpringBall", "Varia", "XRayScope"),
+        beams=("Charge", "Ice", "Plasma", "Wave"),
+        energy=198,
+        max_energy=1199,
+        missiles=70,
+        max_missiles=135,
+        supers=17,
+        max_supers=35,
+        power_bombs=15,
+        max_power_bombs=35,
+    )
+    g = gym_mod.RoomGym(gym_mod.DEFAULT_ROM)
+    try:
+        dptr = next(
+            n.door_ptr
+            for room in g.logic.rooms.values()
+            for n in room.nodes.values()
+            if n.door_ptr is not None
+            and int.from_bytes(g.rom_bytes[0x10000 + (n.door_ptr & 0xFFFF) : 0x10000 + (n.door_ptr & 0xFFFF) + 2], "little")
+            == ca.ROOM_METROID_1
+            and g.rom_bytes[0x10000 + (n.door_ptr & 0xFFFF) + 3] == 5  # east entry (n2)
+        )
+        idle = np.zeros(12, dtype=np.uint8)
+        g.env.em.set_state(g.templates[gym_mod.door_group(g.rom_bytes, dptr)])
+        gym_mod.apply_mock_loadout(g.env, s18_lo)
+        for off in range(8):
+            ram.write_wram_u8(g.env, ram.ADDR_EVENT_FLAGS + off, 0)
+        ram.write_wram_u16(g.env, ram.ADDR_DOOR_DEF_PTR, dptr)
+        for frame in range(900):
+            g.env.step(idle)
+            if (
+                frame > 20
+                and ram.read_wram_u16(g.env, ram.ADDR_GAME_STATE) == ram.GS_ORDINARY
+                and ram.read_wram_u16(g.env, ram.ADDR_DOOR_TRANSITION) == 0
+            ):
+                break
+        ses = g.session()
+        ca.play_room_clear_combat(ses, ca.ROOM_METROID_1, max_frames=3600)
+        st1 = ses.sync_state()
+        mets_left = [e for e in ca.list_enemies(ses) if int(e.enemy_id) == ca._ENEMY_ID_METROID]
+        assert ca._is_samus_dead(st1) is False
+        assert len(mets_left) == 0
+        assert ca.is_room_cleared(g.env, ca.ROOM_METROID_1) is True
+    finally:
+        g.env.close()

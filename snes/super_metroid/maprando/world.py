@@ -40,6 +40,24 @@ BOSS_ROOM_FLAGS: dict[int, str] = {
     0xDA60: "f_DefeatedDraygon",
     0xB32E: "f_DefeatedRidley",
 }
+_ALL_BOSS_ROOMS: frozenset[int] = frozenset(
+    {0x9804, 0x9DC7, 0xA59F, 0xCD13, 0xD95E, 0xDA60, 0xA98D, 0xB283, 0xB32E, 0xDD58}
+)
+_BOSS_COMBAT_UPGRADE_CAPS: frozenset[str] = frozenset(
+    {
+        "sm:etank",
+        "sm:reserve_tank",
+        "sm:varia",
+        "sm:gravity",
+        "sm:charge",
+        "sm:plasma",
+        "sm:spazer",
+        "sm:wave",
+        "sm:ice",
+        "sm:supers",
+        "sm:screw_attack",
+    }
+)
 ROOM_LANDING_SITE = 0x91F8
 SHIP_NODE_ID = 5
 ROOM_MARIDIA_TUBE = 0xCEFB
@@ -245,6 +263,7 @@ _ITEM_CAPABILITY_ALIASES: dict[str, str] = {
     "etank": "etank",
     "e_tank": "etank",
     "energytank": "etank",
+    "energy_tank": "etank",
     "reservetank": "reserve_tank",
     "reserve_tank": "reserve_tank",
 }
@@ -746,6 +765,7 @@ class EdgeExecutionStat:
     total_search_wall_s: float = 0.0
     total_controller_wall_s: float = 0.0
     energy_losses: list[int] = field(default_factory=list)
+    pb_losses: list[int] = field(default_factory=list)
 
     @property
     def success_rate(self) -> float:
@@ -770,6 +790,9 @@ class EdgeExecutionStat:
     def high_energy_loss(self, q: float = 0.80) -> float:
         return _percentile(self.energy_losses, q)
 
+    def high_pb_loss(self, q: float = 0.80) -> float:
+        return _percentile(self.pb_losses, q)
+
     @property
     def max_energy_loss(self) -> int:
         return max(self.energy_losses) if self.energy_losses else 0
@@ -782,6 +805,7 @@ class EdgeExecutionStat:
         controller_wall_s: float = 0.0,
         unrecoverable: bool = False,
         energy_loss: int | None = None,
+        pb_loss: int | None = None,
     ) -> None:
         self.attempts += 1
         if success:
@@ -796,6 +820,10 @@ class EdgeExecutionStat:
             self.energy_losses.append(max(0, int(energy_loss)))
             if len(self.energy_losses) > _MAX_ENERGY_LOSS_SAMPLES:
                 del self.energy_losses[:-_MAX_ENERGY_LOSS_SAMPLES]
+        if pb_loss is not None:
+            self.pb_losses.append(max(0, int(pb_loss)))
+            if len(self.pb_losses) > _MAX_ENERGY_LOSS_SAMPLES:
+                del self.pb_losses[:-_MAX_ENERGY_LOSS_SAMPLES]
 
     def merge(self, other: EdgeExecutionStat) -> None:
         """Pool another :class:`EdgeExecutionStat` into this record."""
@@ -809,6 +837,10 @@ class EdgeExecutionStat:
             self.energy_losses.extend(other.energy_losses)
             if len(self.energy_losses) > _MAX_ENERGY_LOSS_SAMPLES:
                 del self.energy_losses[:-_MAX_ENERGY_LOSS_SAMPLES]
+        if other.pb_losses:
+            self.pb_losses.extend(other.pb_losses)
+            if len(self.pb_losses) > _MAX_ENERGY_LOSS_SAMPLES:
+                del self.pb_losses[:-_MAX_ENERGY_LOSS_SAMPLES]
 
     def risk_penalty(self) -> float:
         """Convert reliability and search latency into an additive Dijkstra edge cost."""
@@ -831,11 +863,14 @@ class EdgeExecutionStat:
             out["energy_losses"] = list(self.energy_losses)
             out["mean_energy_loss"] = round(self.mean_energy_loss, 2)
             out["p80_energy_loss"] = round(self.high_energy_loss(0.80), 2)
+        if self.pb_losses:
+            out["pb_losses"] = list(self.pb_losses)
         return out
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> EdgeExecutionStat:
         raw_losses = data.get("energy_losses") or ()
+        raw_pb = data.get("pb_losses") or ()
         return cls(
             attempts=int(data.get("attempts", 0)),
             successes=int(data.get("successes", 0)),
@@ -844,6 +879,7 @@ class EdgeExecutionStat:
             total_search_wall_s=float(data.get("total_search_wall_s", 0.0)),
             total_controller_wall_s=float(data.get("total_controller_wall_s", 0.0)),
             energy_losses=[max(0, int(x)) for x in raw_losses][-_MAX_ENERGY_LOSS_SAMPLES:],
+            pb_losses=[max(0, int(x)) for x in raw_pb][-_MAX_ENERGY_LOSS_SAMPLES:],
         )
 
 
@@ -865,6 +901,7 @@ class ExecutionStats:
         controller_wall_s: float = 0.0,
         unrecoverable: bool | None = None,
         energy_loss: int | None = None,
+        pb_loss: int | None = None,
     ) -> None:
         rid = int(room_id)
         is_unrec = (not success) if unrecoverable is None else bool(unrecoverable)
@@ -885,6 +922,7 @@ class ExecutionStats:
                 controller_wall_s=controller_wall_s,
                 unrecoverable=is_unrec,
                 energy_loss=energy_loss,
+                pb_loss=pb_loss,
             )
 
     def merge(self, other: ExecutionStats) -> ExecutionStats:
@@ -933,6 +971,18 @@ class ExecutionStats:
                 and item_col not in ("etank", "energytank")
             ):
                 energy_loss = max(0, int(e_before) - int(e_after))
+            pb_loss: int | None = None
+            pb_before = s.get("power_bombs_before")
+            pb_after = s.get("power_bombs_after")
+            if (
+                success
+                and pb_before is not None
+                and pb_after is not None
+                and int(pb_before) > 0
+                and action_kind not in ("intra_refill", "boss", "farm", "escape_ship", "credits")
+                and item_col not in ("powerbomb", "powerbombs", "power_bomb", "power_bombs")
+            ):
+                pb_loss = max(0, int(pb_before) - int(pb_after))
             stats.record_step(
                 int(room_raw),
                 int(s["from_node"]) if s.get("from_node") is not None else None,
@@ -942,6 +992,7 @@ class ExecutionStats:
                 controller_wall_s=ctrl,
                 unrecoverable=(not success) and (not rec_ok),
                 energy_loss=energy_loss,
+                pb_loss=pb_loss,
             )
         return stats
 
@@ -994,6 +1045,20 @@ class ExecutionStats:
         room_stat = self.rooms.get(room_id)
         if room_stat is not None and room_stat.energy_losses:
             return int(math.ceil(0.5 * room_stat.high_energy_loss(q)))
+        return 0
+
+    def edge_high_pb_loss(
+        self,
+        room_id: int,
+        from_node: int,
+        to_node: int,
+        *,
+        q: float = 0.80,
+    ) -> int:
+        """Return observed high-percentile Power Bomb loss on a specific edge (0 if unseen)."""
+        edge_stat = self.edges.get((room_id, from_node, to_node))
+        if edge_stat is not None and edge_stat.pb_losses:
+            return int(math.ceil(edge_stat.high_pb_loss(q)))
         return 0
 
     def typical_step_damage(self, room_id: int | None = None, *, q: float = 0.80) -> int:
@@ -1316,8 +1381,14 @@ class BlindWorldGraph:
     def reset_failures_on_inventory_gain(
         self,
         gained_items: Iterable[str] | str | None = None,
+        *,
+        forgive_farms: bool = True,
     ) -> bool:
         """Clear execution-failure backoff after acquiring a new upgrade.
+
+        An ammo *refill* passes ``forgive_farms=False``: otherwise every farm that
+        works forgets every farm that dropped nothing, and the planner ping-pongs
+        between them forever.
 
         When ``gained_items`` is omitted (backward-compatible default) or includes a
         key movement upgrade (``SpaceJump``, ``HiJump``, ``Morph``, ``Bombs``,
@@ -1359,18 +1430,33 @@ class BlindWorldGraph:
                     cleared_any = True
 
         if gained_caps & _AMMO_BEAM_UNLOCK_CAPS:
-            if self.failed_farms:
+            if forgive_farms and self.failed_farms:
                 self.failed_farms.clear()
                 cleared_any = True
             for key in list(self.failed_attempts):
                 if key in self.banned_edges:
                     continue
                 r, u, v = key
+                # A boss fight failure is recorded as (boss_room, n, n); never confuse it
+                # with a colored door lock on the boss room's door when picking up Missiles.
+                if u == v and r in _ALL_BOSS_ROOMS:
+                    continue
                 if u == v or (r, v) in self.door_locks:
                     lock = self._door_lock_for(r, v)
                     if lock != "blue":
                         del self.failed_attempts[key]
                         cleared_any = True
+
+        if gained_caps & _BOSS_COMBAT_UPGRADE_CAPS:
+            for key in list(self.failed_attempts):
+                if key in self.banned_edges:
+                    continue
+                r, u, v = key
+                dst = self.door_links.get((r, v))
+                enters_boss = dst is not None and int(dst[0]) in _ALL_BOSS_ROOMS
+                if (u == v and r in _ALL_BOSS_ROOMS) or enters_boss:
+                    del self.failed_attempts[key]
+                    cleared_any = True
 
         return cleared_any
 
@@ -1409,8 +1495,8 @@ class BlindWorldGraph:
         *,
         entry_node: int | None = None,
     ) -> InventorySnapshotLike:
-        """Return ``inv`` with optimistic clear flags for Metroid kill rooms when clearable."""
-        flag = _METROID_KILL_ROOM_FLAGS.get(room_id)
+        """Return ``inv`` with optimistic clear flags for mandatory kill rooms when clearable."""
+        flag = _KILL_ROOM_CLEAR_FLAGS.get(room_id)
         if not flag or flag in getattr(inv, "flags", frozenset()):
             return inv
         if entry_node is not None and self.failed_attempts.get((room_id, entry_node, entry_node), 0) > 0:
@@ -2054,6 +2140,9 @@ class BlindWorldGraph:
             can_originate_door = (
                 src_node_model is not None and _is_traversable_door_node(src_node_model)
             ) if room is not None else True
+            if (room_id, node_id) == (0xD408, 2) and room_entry_node == 2:
+                # Toilet Bowl (0xD408) n2 has an unstoppable upward current (#72).
+                can_originate_door = False
             dest = self.door_links.get((room_id, node_id)) if can_originate_door else None
             if dest is not None:
                 cross_fails = self.failed_attempts.get((room_id, node_id, node_id), 0)
@@ -2597,8 +2686,11 @@ class BlindWorldGraph:
                             farm_tier = 1
                         farm_overhead = 2.0 if wanted_farm_resource == "PowerBomb" else 4.0
                         yield_bonus = min(2.0, 0.4 * best_spot.expected_yield)
+                        farm_local_bonus = (
+                            LOCAL_ROOM_BONUS if (r == current_room and n == current_node) else 0.0
+                        )
                         total_cost = node_cost + farm_overhead + 2.0 * farm_fails
-                        score_cost = max(0.0, total_cost - local_bonus - yield_bonus)
+                        score_cost = max(0.0, total_cost - farm_local_bonus - yield_bonus)
                         plan_obj = ExplorationPlan(
                             goal_kind="farm",
                             target_room=r,
@@ -2629,6 +2721,27 @@ class BlindWorldGraph:
                     _ignore_damage_gate=True,
                 )
             return None
+
+        # Never let risky enemy Energy farming preempt a reachable nearby safe Ship or
+        # Energy Station refill when critically low on HP (e.g. Bubble Mountain -> Ship).
+        if critically_low_energy and wanted_farm_resource == "Energy":
+            has_nearby_safe_energy_refill = any(
+                key[0] == 0
+                and key[1] == -1
+                and pl.goal_kind == "utility"
+                and pl.steps
+                and pl.steps[-1].kind == "intra_refill"
+                and pl.steps[-1].node_sub_type in ("ship", "energy")
+                and pl.cost <= 8.0
+                for key, pl in candidates
+            )
+            if has_nearby_safe_energy_refill:
+                candidates = [
+                    ((key[0], 0, key[2], key[3], key[4]), pl)
+                    if (key[1] == -1 and pl.goal_kind == "farm")
+                    else (key, pl)
+                    for key, pl in candidates
+                ]
 
         candidates.sort(key=lambda item: item[0])
         return candidates[0][1]

@@ -1,5 +1,28 @@
 # Super Metroid plan
 
+## Map Rando Basic · Waves 5–16 Verified Unattended Clears (**5 Clears across M1 + M2 + M3**) · 2026-12-26
+
+**Verified Milestone Progress (`verify_poweron.py --require-clear`, `0` state loads, `0` RAM writes, `0` opposing dpad):**
+All three unattended full-seed milestones (**M1 Dev 1–5**, **M2 Check 6–10**, **M3 Fresh Unseen 11–20**) are now **verified above 0%** (`5` independent power-on clears total; full scoreboard in [`MAPRANDO_STREAM_PLAN.md`](tasks/MAPRANDO_STREAM_PLAN.md)):
+
+| Milestone | Verified Clears | Independently Proven Tapes (`verify_poweron --require-clear`) |
+|---|---|---|
+| **M1 (Dev 1–5)** | **3 / 5 (60%)** | **Seed 5** (`283,276f`, 318/318 bounds, 6 bosses, 1-shot); **Seed 1** (`624,268f`, 852/852 bounds, 7 bosses, `1:18` left); **Seed 4** (`346,435f`, 458/458 bounds, 6 bosses, `1:33` left, **1-shot 29m38s without Space Jump**) |
+| **M2 (Check 6–10)** | **1 / 5 (20%)** | **Seed 7** (`1,134,465f`, 1,775/1,775 bounds, **all 10/10 Zebes bosses**, `0:02` left) |
+| **M3 (Unseen 11–20)** | **1 / 10 (10%)** | **Seed 17** (`443,270f`, 597/597 bounds, 8 bosses, `0:53` left); plus Seed 13 (`181r/77i/6 bosses`) & 0-exposure Seed 18 (all 4 major bosses dead, `112r/45i/6 bosses`) |
+| **Blind Holdouts (M4–M6, 1-shot 50m, 0 resumes/inspection)** | **0 / 13** | M4 `seed_21..25` (W14): `32r/12i/0b` → M5 `seed_26..30` (W15): **`92r (+2.9x) / 33i (+2.75x) / 3b`** → M6 `seed_31..33` (W16): `50r/20i` (`seed_31` `97.0%` ok, alive full 50m). Re-running `seed_28` on W16 jumped `51r/19i` → **`136r/69i/4 bosses` (`97.2%` ok, `4.49x` RT)** in one 50m shot. |
+
+**Verified Wave 16 Code Gates (`0` RAM writes in Clean paths, `compileall` PASS):**
+- **Room Gym (`wave15_all4_bank.jsonl` vs pre-swarm baseline, `3,440` shared):** **`+251` fixed, `0` broken** — `space` **`99.5%`** (`178/178 = 100%` space items), `early` **`86.6%`**, `morph` **`82.8%`**, `start` **`87.8%`**.
+- **Offline `SpoilerGuide` full-seed clears (`seed_1..25`):** **`25 / 25 (100%)`** (up from `15/20`).
+- **Automated test suites:** **`535+` non-ROM Map Rando unit tests passed (`0` failed)** and **`90 / 90` non-xfail `-m rom` tests across all 9 ROM test files passed (`11` census xfails, `0` failed)** (`test_maprando_combat.py` `19/19`, `test_maprando_room_combos.py` `26/26`, `test_maprando_runner.py` `4/4`, `test_maprando_skill_census.py` `33 pass / 11 xfail`).
+
+**Remaining Map Rando Work (Priority Order):**
+1. **Close near-clear late-game blockers (`seed_18`, `seed_2`, `seed_13`):** Harden `combat_adapter.play_room_clear_combat` in `Metroid Room 1 (0xDAE1 n2)` for live-RNG Rinka/Metroid convergence at `E~198` (unblocks 0-exposure Seed 18, all 4 major bosses dead; optional airborne Ice-freeze tap in `reactive_nav.py`), resolve Seed 2's residual `0x9DC7 Spore Spawn` failure (`s1005/s1007`, `E:776->776`), and fix `Climb (0x96BA n4->n3)` + `Big Boy Room (0xDCB1 n2->n1)` blocking Seed 13 (`181r/77i`).
+2. **Drive single-shot zero-exposure blind holdout win rate above 0%:** Close remaining `start` (`87.8%`) / `morph` (`82.8%`) / `early` (`86.6%`) non-SpaceJump shaft climbers (`Big Pink`, `Wrecked Ship Main Shaft`, `West Ocean n1->n4`, `Climb`, early Sphere-1 walls in `seed_27`/`seed_32`) and run an overnight bank pre-solve pass over `wave15_all4_bank.jsonl` failures.
+3. **Phase 4 local Rust MapRandomizer seed factory:** Wire local seed generation (reproducing the Basic preset + `spoiler.json`), budget-capped unattended solving, and automated failure mining.
+4. **24/7 verified stream queue:** Build the verified-tape queue (`verify_poweron.py --require-clear` gate), 60 Hz player, overlay, and watchdog targeting 12+ verified hours queued.
+
 ## PRKD v17 · VERIFIED SUB-40:22 RECORD **`40:21.68`** (Pass 1) · 2026-12-22
 
 **Verified Record:** [PRKD v17 pass 1](STATUS.md) · **40:21.68** matched Ceres control → boarding (`145,301f` matched / `145,941f` ledger **`40:32.35`** — **`-289f` / `-4.82s` vs v16 pass 1 `40:26.50`**, `v15 pass 3 -1,181f`, `v8 pass 1 -7,574f`, WR rooms **`+220f` matched / `+860f` ledger**). Power-on proof (`167,900f`, `credits_complete: true`, `proof_success: true`, `proven: true`, exact `640f` launch tail) and independent vanilla ROM audit BOTH **PASS** (`recordings/speed_benchmarks/prkd_v17/proof_v17_pass1.log` + `audit_v17_pass1.log`, snapshot `7122ac2d91f7…`, `0L/0W/0D`, `0` detours, `202/202` skill rows, `0f` stored buttons, full `bank check R001..R202` `0` diffs). Immutable record bank `prkd_v17_pass1_rows` (forked from `prkd_v16_p2_end_rows`), stem `speed_benchmarks/prkd_v17/prkd_v17_pass1_clean`. Strictly below the **WR room sum** (`145,081f`, `40:22.010` matched) now needs only **`-221f` (`-3.68s`)**!

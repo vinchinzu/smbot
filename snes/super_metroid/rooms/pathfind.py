@@ -332,7 +332,8 @@ def _classify_resolved_tile(
     if clip_val == 0xB:
         if bts_val is None or 0x00 <= bts_val <= 0x07:
             return True, 0.5, 0
-        if bts_val in (0x0E, 0x0F):
+        # 0x84/0x85: Brinstar's area-specific speed blocks (Dachora Room floor).
+        if bts_val in (0x0E, 0x0F, 0x84, 0x85):
             return caps.speed_booster, 60.0, _REQ_SPEED
         return False, 0.0, 0
     if clip_val == 0xC:
@@ -413,9 +414,9 @@ def _build_physics_grid(
     req = np.zeros((height, width), dtype=np.uint8)
 
     if res_bts is not None:
-        m_sand = (res_clip == 0x3) & (res_bts == 0x81)
+        m_sand = (res_clip == 0x3) & (res_bts >= 0x80) & (res_bts <= 0x85)
         if np.any(m_sand):
-            # Slow quicksand (3/81) severely slows movement and traps morph ball; prefer dry routes.
+            # Quicksand / falling sand (3/80..85) slows movement and traps morph ball; prefer dry routes.
             extra[m_sand] = 8.0
             if height > 1:
                 extra[:-1, :][m_sand[1:, :]] += 4.0
@@ -439,7 +440,7 @@ def _build_physics_grid(
     else:
         m_crumble = m_b & (res_bts <= 0x07)
         if caps.speed_booster:
-            m_b_speed = m_b & ((res_bts == 0x0E) | (res_bts == 0x0F))
+            m_b_speed = m_b & np.isin(res_bts, (0x0E, 0x0F, 0x84, 0x85))
             if np.any(m_b_speed):
                 base_open |= m_b_speed
                 extra[m_b_speed] = 60.0
@@ -598,8 +599,13 @@ def _build_physics_grid(
         near_wall[:, 2:] |= solid_wall[:, :-2]
         near_wall[:, :-2] |= solid_wall[:, 2:]
     if height > 1 and width > 1:
-        near_wall[1:, 1:] |= solid_wall[:-1, :-1]
-        near_wall[1:, :-1] |= solid_wall[:-1, 1:]
+        # Only count upper-diagonal corners as wall-jump walls when the tile directly
+        # above is open air; flat horizontal ceilings (e.g. The Moat, Swiss Cheese Room
+        # overhangs) are not climbable walls.
+        open_above = np.ones((height, width), dtype=bool)
+        open_above[1:, :] = ~solid_wall[:-1, :]
+        near_wall[1:, 1:] |= solid_wall[:-1, :-1] & open_above[1:, 1:]
+        near_wall[1:, :-1] |= solid_wall[:-1, 1:] & open_above[1:, :-1]
         near_wall[:-1, 1:] |= solid_wall[1:, :-1]
         near_wall[:-1, :-1] |= solid_wall[1:, 1:]
 

@@ -2404,3 +2404,104 @@ def test_shinespark_route_ok_enforces_main_energy_floor() -> None:
     assert _shinespark_route_ok(69, reserve_energy=0, strat_names=("Diagonal Shinespark to the Top",), energy_damage=40) is True
     assert _shinespark_route_ok(49, reserve_energy=0, strat_names=("Shinespark",), energy_damage=40) is False
 
+
+
+def test_ammo_refill_keeps_farm_failures() -> None:
+    from types import SimpleNamespace
+
+    world = BlindWorldGraph(SimpleNamespace(by_snes_room_id=lambda _r: None))
+    world.observe_farm_failure(1, 5)
+    world.reset_failures_on_inventory_gain(["PowerBomb"], forgive_farms=False)
+    assert world.farm_failures(1, 5) == 1
+    world.reset_failures_on_inventory_gain(["PowerBomb"])
+    assert world.farm_failures(1, 5) == 0
+
+
+def test_reset_failures_boss_vs_door_lock_and_etank_alias() -> None:
+    from types import SimpleNamespace
+
+    world = BlindWorldGraph(SimpleNamespace(by_snes_room_id=lambda _r: None))
+    # Boss room failure (Kraid 0xA59F) + door lock failure (0x91F8) + non-door nav failure (Bowling Alley 0xC98E).
+    world.door_locks[(0xA59F, 1)] = "red"
+    world.door_locks[(0x91F8, 2)] = "red"
+    world.observe_execution_failure(0xA59F, 1, 1)
+    world.observe_execution_failure(0x91F8, 2, 2)
+    world.observe_execution_failure(0xC98E, 2, 5)
+
+    # Missile pickup clears colored door failure (0x91F8, 2, 2), NOT Kraid boss failure or Bowling Alley nav!
+    world.reset_failures_on_inventory_gain(["Missile"], forgive_farms=False)
+    assert (0x91F8, 2, 2) not in world.failed_attempts
+    assert world.failed_attempts[(0xA59F, 1, 1)] == 1
+    assert world.failed_attempts[(0xC98E, 2, 5)] == 1
+
+    # energy_tank alias (sm:etank) clears boss combat failure AND incoming boss-entry door
+    # failure (Seed 17 #119 Pre-Map Flyway -> Mother Brain) while preserving unrelated nav failure!
+    world.door_links[(0x98E2, 1)] = (0xDD58, 2)
+    world.observe_execution_failure(0x98E2, 2, 1)
+    world.reset_failures_on_inventory_gain(["energy_tank"], forgive_farms=False)
+    assert (0xA59F, 1, 1) not in world.failed_attempts
+    assert (0x98E2, 2, 1) not in world.failed_attempts
+    assert world.failed_attempts[(0xC98E, 2, 5)] == 1
+
+
+def test_execution_stats_pb_loss_roundtrip_and_edge_scoping() -> None:
+    from super_metroid.maprando.world import ExecutionStats
+
+    stats = ExecutionStats()
+    stats.record_step(0x9D19, 8, 4, success=True, energy_loss=10, pb_loss=2)
+    stats.record_step(0x9D19, 8, 4, success=True, energy_loss=12, pb_loss=2)
+    stats.record_step(0x9D19, 5, 8, success=True, energy_loss=0, pb_loss=0)
+    assert stats.edge_high_pb_loss(0x9D19, 8, 4) == 2
+    assert stats.edge_high_pb_loss(0x9D19, 5, 8) == 0
+    # Unseen sibling edge in same room must NOT inherit room-wide PB loss.
+    assert stats.edge_high_pb_loss(0x9D19, 1, 2) == 0
+
+    reloaded = ExecutionStats.from_dict(stats.to_dict())
+    assert reloaded.edge_high_pb_loss(0x9D19, 8, 4) == 2
+    assert reloaded.edge_high_pb_loss(0x9D19, 1, 2) == 0
+
+    from_steps = ExecutionStats.from_steps(
+        [
+            {
+                "room_id": 0x9D19, "from_node": 8, "to_node": 4, "action_kind": "intra_door",
+                "success": True, "energy_before": 299, "energy_after": 299,
+                "power_bombs_before": 5, "power_bombs_after": 3,
+            }
+        ]
+    )
+    assert from_steps.edge_high_pb_loss(0x9D19, 8, 4) == 2
+
+
+def test_critical_energy_prefers_nearby_safe_ship_over_in_room_farm() -> None:
+    """At E=19 in Bubble Mountain 1 door from Ship, prefer Ship refill over Cacatac enemy farming (#134)."""
+    RoomLogicIndex, InventorySnapshot = _load_real_logic()
+    assert RoomLogicIndex is not None and InventorySnapshot is not None
+    logic = RoomLogicIndex.load_default()
+
+    r_ls = 0x91F8
+    r_bm = 0xACB3
+    world = BlindWorldGraph(logic)
+    world.observe_room(r_ls, 5)
+    world.observe_transition(r_ls, 2, r_bm, 6, bidirectional=True)
+    world.observe_room(r_bm, 6, door_locks={1: "yellow", 2: "red", 7: "blue"}, visible_items={8: "power_bomb"})
+    world.observe_item_collected(r_bm, 8, "power_bomb")
+
+    inv_crit = InventorySnapshot(
+        items=frozenset({"SpaceJump", "PowerBomb"}),
+        energy=19,
+        max_energy=99,
+        power_bombs=5,
+        max_power_bombs=5,
+    )
+    plan = world.choose_next_goal(r_bm, 8, inv_crit, require_safe_return=True, low_energy_threshold=98)
+    assert plan is not None
+    assert plan.goal_kind == "utility"
+    assert (plan.target_room, plan.target_node) == (r_ls, 5)
+    assert plan.steps[-1].kind == "intra_refill"
+
+    # When Ship is unavailable (already used), critical-energy enemy farm still serves as fallback.
+    world.observe_refill_used(r_ls, 5)
+    plan_fallback = world.choose_next_goal(r_bm, 8, inv_crit, require_safe_return=True, low_energy_threshold=98)
+    assert plan_fallback is not None
+    assert plan_fallback.goal_kind == "farm"
+    assert plan_fallback.steps[-1].node_sub_type == "Energy"
