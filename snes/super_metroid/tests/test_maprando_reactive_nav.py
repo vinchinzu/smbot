@@ -4664,6 +4664,100 @@ def test_wave15_lshape_doors_pedestal_quicksand_pistons_morph_unstuck_and_farm_m
     assert skills._enemy_bomb_vuln(mzoom_vuln, ram.MORPH_BALL_MASK) is False
 
 
+def test_wave17_wall_pinned_crumble_hop_overhang_edge_and_narrow_ledge_turn() -> None:
+    """Wave 17 movement guards: wall-pinned crumble-step hop (Early Supers),
+    leading-hitbox overhang_edge backup (GauntletEnt/CrateriaPB), and 1-frame
+    turn guard on narrow wall-side ledges (Big Pink)."""
+    # 1. Wall-pinned against a raised crumble block (by+1=7) while by=6 is air:
+    #    crumble-bridge sprint must NOT clear A=0; 1-tile pedestal hop must press A=1!
+    clip = np.zeros((12, 12), dtype=np.uint8)
+    clip[0, :] = 0x8
+    clip[8, 5:] = 0x8
+    clip[7, 4] = 0xB  # crumble block at foot/leg row (by+1)
+    clip[2:12, 3] = 0x8
+    bts = np.zeros_like(clip)
+    wram_pin = _make_corridor_wram(
+        width=12, height=12, samus_x=5 * 16 + 5, samus_y=6 * 16 + 11,
+        collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+    )
+    wram_pin[ram.ADDR_MOVEMENT_TYPE] = rnav._WALL_PINNED_MTYPE
+    wram_pin[ram.ADDR_SAMUS_FACING] = ram.FACING_LEFT
+    _put_u16(wram_pin, ram.ADDR_SAMUS_POSE, 0x8A)
+    st_pin = ram.parse_state(wram_pin)
+    caps_early = pathfind.inventory_caps_from_state(st_pin)
+    field = rnav.build_live_nav_field(clip, bts, caps_early, (4 * 16 + 8, 10 * 16 + 8))
+    ov_pin = rnav._OverlayState(gnd_still_frames=14)
+    out_pin = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_pin, caps_early,
+        dir_x=-0.65, dir_y=-0.75, target_px=(4 * 16 + 8, 10 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_pin, field=field,
+    )
+    assert out_pin[BTN["A"]] == 1 and out_pin[BTN["Left"]] == 1
+
+    # 2. Leading-hitbox overhang_edge near acid: at x=6*16+1 (left edge x-8 in tile 5 air!),
+    #    overhang_edge must keep steering RIGHT onto solid floor instead of turning back left.
+    clip_g = np.zeros((16, 16), dtype=np.uint8)
+    clip_g[9, 6:10] = 0x8  # solid platform at tiles 6..9, cliff at tile 5
+    bts_g = np.zeros_like(clip_g)
+    wram_g = _make_corridor_wram(
+        width=16, height=16, samus_x=6 * 16 + 1, samus_y=7 * 16 + 11,
+        collected_items=ram.SPACE_JUMP_MASK | ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+    )
+    wram_g[ram.ADDR_MOVEMENT_TYPE] = 0
+    wram_g[ram.ADDR_SAMUS_FACING] = ram.FACING_RIGHT
+    _put_u16(wram_g, ram.ADDR_SAMUS_POSE, 0x01)
+    st_g = ram.parse_state(wram_g)
+    caps_sj = pathfind.inventory_caps_from_state(st_g)
+    field_g = rnav.build_live_nav_field(
+        clip_g, bts_g, caps_sj, (1 * 16 + 8, 7 * 16 + 8), hazard_y_px=208,
+    )
+    ov_g = rnav._OverlayState()
+    out_g = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_g, caps_sj,
+        dir_x=-0.95, dir_y=0.0, target_px=(1 * 16 + 8, 7 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_g, field=field_g,
+    )
+    assert out_g[BTN["Right"]] == 1 and out_g[BTN["Left"]] == 0 and out_g[BTN["B"]] == 1
+
+    # 3. Narrow ledge against right wall (blocked_launch & not safe_back_floor) while facing right:
+    #    must execute a clean 1-frame turn away (Left only, A=0, B=0) before Spin Jump launch.
+    clip_bp = np.zeros((16, 12), dtype=np.uint8)
+    clip_bp[4:14, 7] = 0x8  # solid wall on right (x=7)
+    clip_bp[11, 6] = 0x8    # 1-tile standing ledge at (6, 11); tile (5, 11) is air
+    bts_bp = np.zeros_like(clip_bp)
+    wram_bp = _make_corridor_wram(
+        width=12, height=16, samus_x=6 * 16 + 6, samus_y=9 * 16 + 11,
+        collected_items=ram.MORPH_BALL_MASK | ram.BOMBS_MASK,
+    )
+    wram_bp[ram.ADDR_MOVEMENT_TYPE] = 0
+    wram_bp[ram.ADDR_SAMUS_FACING] = ram.FACING_RIGHT
+    _put_u16(wram_bp, ram.ADDR_SAMUS_POSE, 0x01)
+    st_bp = ram.parse_state(wram_bp)
+    field_bp = rnav.build_live_nav_field(clip_bp, bts_bp, caps_early, (4 * 16 + 8, 4 * 16 + 8))
+    ov_bp = rnav._OverlayState(gnd_still_frames=5)
+    out_bp_turn = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_bp, caps_early,
+        dir_x=0.10, dir_y=-0.95, target_px=(4 * 16 + 8, 4 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=0, ov=ov_bp, field=field_bp,
+    )
+    assert out_bp_turn[BTN["Left"]] == 1 and out_bp_turn[BTN["A"]] == 0 and out_bp_turn[BTN["B"]] == 0
+
+    wram_bp[ram.ADDR_SAMUS_FACING] = ram.FACING_LEFT
+    _put_u16(wram_bp, ram.ADDR_SAMUS_POSE, 0x02)
+    st_bp_left = ram.parse_state(wram_bp)
+    out_bp_jump = rnav._apply_overlays(
+        np.zeros(N_BUTTONS, dtype=np.int8), st_bp_left, caps_early,
+        dir_x=0.10, dir_y=-0.95, target_px=(4 * 16 + 8, 4 * 16 + 8), goal_kind="door",
+        lock_color=None, is_elevator=False, elevator_dir=None,
+        upcoming_req=0, step_idx=1, ov=ov_bp, field=field_bp,
+    )
+    assert out_bp_jump[BTN["Left"]] == 1 and out_bp_jump[BTN["A"]] == 1 and out_bp_jump[BTN["B"]] == 1
+
+
+
 
 
 

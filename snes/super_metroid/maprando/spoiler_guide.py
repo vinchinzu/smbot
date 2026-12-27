@@ -1464,6 +1464,7 @@ class SpoilerGuide:
                     and dst_room in combat_adapter.BOSS_ROOM_MAP
                     and dst_room != combat_adapter.ROOM_BOMB_TORIZO
                     and not (dst_room == combat_adapter.ROOM_GOLDEN_TORIZO and dst_node == 1)
+                    and not (dst_room == combat_adapter.ROOM_SPORE_SPAWN and dst_node == 1)
                     and not combat_adapter.is_boss_defeated(
                         type("_S", (), {"boss_bits": ()})(), dst_room
                     )
@@ -1945,6 +1946,8 @@ class SpoilerGuide:
                 r in combat_adapter.BOSS_ROOM_MAP
                 and r in boss_ready_rooms
                 and world._is_boss_room_active(r, inv, boss_ready_rooms)
+                and not (r == combat_adapter.ROOM_SPORE_SPAWN and n == 1)
+                and not (r == ROOM_MOTHER_BRAIN and n == 1)
                 and not (
                     r == current_room
                     and world.failed_attempts.get((r, current_node, current_node), 0) >= max_retries

@@ -180,10 +180,24 @@ All three unattended full-seed milestones (**M1 Dev 1–5**, **M2 Check 6–10**
   - `reactive_nav.py` / `skills.py`: exact NTSC single-wall + stepped-shaft wall-jump climber, un-gated non-SpaceJump mid-air morph (`elev_tunnel_ty`), L-shaped non-target door blocking (`0` `wrong_door` in Parlor), quicksand-exit sink guard, ROM `$A0`/`$B4` enemy drop/vulnerability decoding + pipe-spawner `farm_kill` (`6/6` real farm rooms `<= 2.2s`), and `RouteTape` snapshot-frame consistency fix.
   - `combat/*` / `combat_adapter.py`: hardened all 10 bosses + kill rooms + Gunship boarding (incl. `Spore Spawn 0x9DC7 n2` Map Rando open bottom-door pit, `Metroid Room 1 0xDAE1` clear, `Draygon`, `Ridley`, `Golden Torizo`, and no-Plasma `Mother Brain`).
 - **Verification Gates (`0` RAM writes in Clean paths, `compileall` PASS):** `535+` non-ROM unit tests passed (`0` failed); **all 9 `-m rom` test files `90/90` non-xfail passed (`11` census xfails, `0` failed)** (`test_maprando_combat.py` `19/19`, `test_maprando_room_combos.py` `26/26`, `test_maprando_runner.py` `4/4`).
+
+### Wave 17 progress (2026-12-27)
+
+Raised independently verified power-on clears from **5 → 7 (`4,671,883f` / ~21.6 h)** (`M1 Dev 4/5 = 80%`, `M2 Check 1/5 = 20%`, `M3 Unseen 2/10 = 20%`), jumped Room Gym `early`/`start`/`morph` by `+2.9..4.5%` (`+91` fixed / `0` broken vs Wave 15), and doubled zero-exposure blind holdout progression across `seed_21..33`:
+
+- **+2 Independently Verified Power-On Clears (`verify_poweron.py --require-clear`, `0` loads/writes/opposing dpad):**
+  6. **M3 #2 — Fresh Unseen Seed 18** (`seed18_w15_m3/run_w17.npz`): `786,680f`, `982/982` boundaries, `924/981` steps ok, `114` rooms, `45` items, `7` bosses (`golden_torizo, kraid, phantoon, ridley, crocomire, draygon, mother_brain`), `3.66x` RT, `1:18` escape left, `tape_sha256=4efd5dc76b93e398...`.
+  7. **M1 #4 — Dev Seed 2** (`seed2_w15_m1/run_w17_c2.npz`): `1,053,489f`, `1,445/1,445` boundaries, `1,397/1,444` steps ok, `194` rooms, `75` items, **all 10/10 Zebes bosses**, `2.57x` RT, `2:19` escape left, `tape_sha256=44de5949c100d8d4...`.
+- **Zero-Exposure Blind Holdouts (`seed_21..33`, single-shot 50m, 0 resumes, 0 inspection):** `0/13` credits within 50m, **`174r/65i/3b` → `342r (+97%) / 144i (+122%) / 10b (+3.3×)`** — `seed_28` hit **`137r/64i/4b` (`96.9%` ok)** and `seed_31` jumped `36r/12i/0b` → **`109r/46i/5b` (`95.7%` ok)**, both alive at the 50m cap; `seed_25` jumped `6r/2i` → `17r/6i` (alive full 50m); `seed_33` jumped `12r/8i` → `23r/10i`.
+- **Key Wave 17 Fixes (`combat_adapter.py`, `spore_spawn.py`, `reactive_nav.py`, `runner.py`, `skills.py`, `spoiler_guide.py`, `world.py`):**
+  - `0xDAE1` Metroid Room 1 live-RNG acid escape (`"room_clear_acid_escape"` running Spin/Space Jump out of acid), diagonal aim angle gating, and wide-room horizontal Ice focus (`0/12 → 12/12` on Seed 18's `0xDAE1` state at `E=198`, exiting at `E=276..426`).
+  - `0x9DC7` Spore Spawn first-visit open-hatch door-settle `RIGHT+B+A` preservation + sealed top-door `n1` (`y < 480`) exclusion in `spoiler_guide.py`, `world.py`, and `runner.py` (unblocked Spore Spawn first-try on both Seed 2 and Seed 13).
+  - `0xDCB1` Big Boy Room high-HP `max_frames=3600` (`skills.py`); `_run_boss_step` passive Chozo orb item pickup recording + movement-ban reset (`runner.py`); `reactive_nav.py` non-SJ shaft climbing (`feet_cleared_ledge`, rising-only `trail_tx`/`old_wall_capped` overhang clearance, `facing_away_bl` narrow-ledge spin launch, wall-pinned `by+1` crumble-step hop, leading-hitbox `lead_bx_s` acid-lip backup, and elevated 1-tile morph tunnel alignment).
+- **Wave 17b Room Gym (`wave17b_all4_bank.jsonl`, `3,462` attempts):** **`+91` fixed, `0` broken** vs Wave 15 (`+342` fixed, `0` broken vs pre-swarm baseline) — `space` **`99.59%`** (`178/178 = 100%` items), `early` **`91.1%`**, `start` **`90.7%`**, `morph` **`87.1%`** (`Big Pink` `58 → 27`).
+- **Verification Gates (`CLEAN_RAM_AUDIT_OK`, `compileall` PASS):** Harness **`533` passed**, Map Rando non-ROM **`528` passed**, all 8 Map Rando `-m rom` files + `test_search_env.py -m rom` **`100` passed / `11` census xfails / `0` failed**.
 - **Remaining Work to Reach 15–30% Single-Shot Blind Clear Rate & Live Stream:**
-  1. Harden `play_room_clear_combat` live-RNG survival in `Metroid Room 1 (0xDAE1 n2)` at `E~198` (unblocks 0-exposure Unseen Seed 18, all 4 major bosses already dead) + investigate Seed 2's residual `0x9DC7` Spore Spawn failure (`s1005/s1007`) and `Climb 0x96BA n4->n3` / `Big Boy 0xDCB1 n2->n1` (Seed 13).
-  2. Close remaining `start`/`morph`/`early` non-SpaceJump shaft-climbing gaps + run overnight bank pre-solve over `wave15_all4_bank.jsonl` failures so zero-exposure blind single-shot clears cross `> 0%`.
-  3. Build Phase 4 local Rust MapRandomizer seed factory + Phase 7 verified-tape 60 Hz stream queue (12+ hours buffered).
+  1. Close remaining `start`/`morph` Sphere-1 walls (`Big Pink`, `Parlor`, `Climb`, `Aqueduct`, `Single Chamber`, `Kronic Boost`, `West Ocean` + overnight bank pre-solve) and trim mid-run search latency so deep blind single-shots (`seed_28`, `seed_31`) clear within 50–90m; fix `Climb n4->n3` for Seed 13.
+  2. Build Phase 4 local Rust MapRandomizer seed factory + Phase 7 verified-tape 60 Hz stream queue (12+ hours buffered — 7 verified clears already total ~21.6 h).
 
 ## Plan, in order
 
@@ -232,14 +246,14 @@ become reasonable after step 3:
 
 ## Scoreboard
 
-| Metric | 2026-12-22 | 2026-12-23 (Wave 4) | 2026-12-26 (Wave 16) | To go live |
+| Metric | 2026-12-22 | 2026-12-23 (Wave 4) | 2026-12-27 (Wave 17) | To go live |
 |---|---|---|---|---|
-| Verified unattended clears (`verify_poweron --require-clear`) | 0 (1 assisted: Seed 5) | 0 (1 guided: Seed 5; Seeds 1/2/4/7 at 81–167 steps) | **5 total** — **M1 Dev 3/5 (60%)** (Seeds 5, 1, 4 [1-shot no-SJ]), **M2 Check 1/5 (20%)** (Seed 7, 10/10 bosses), **M3 Unseen 1/10 (10%)** (Seed 17); **Blind M4–M6 0/13** (`seed_28` W16 1-shot `136r/69i/4b`) | 15–30% blind 1-shot |
+| Verified unattended clears (`verify_poweron --require-clear`) | 0 (1 assisted: Seed 5) | 0 (1 guided: Seed 5; Seeds 1/2/4/7 at 81–167 steps) | **7 total** — **M1 Dev 4/5 (80%)** (Seeds 5, 1, 4 [1-shot], 2 [10/10 bosses]), **M2 Check 1/5 (20%)** (Seed 7, 10/10 bosses), **M3 Unseen 2/10 (20%)** (Seeds 17, 18); **Blind M4–M6 0/13** (`342r/144i/10b`: `seed_28` `137r/64i/4b`, `seed_31` `109r/46i/5b`) | 15–30% blind 1-shot |
 | Offline `SpoilerGuide` full-seed clears | — | 10/10 (Seeds 1–10) | **25/25 (100%, Seeds 1–25)** | 100% |
-| Gym edges cleared, `early` / `space` loadout | 51% / 83%, controller only | 73% / 96%, with bank (`space` items 95%) | **`86.6%` / `99.5%`**, with bank (`space` items **100%**, `+251` fixed / `0` broken) | 97% / 97%, with bank |
-| Solve speed, whole run | 0.58x | 1.3x–7.8x (guided w/ bank) / 25.9x–31.5x (live) | **2.1x–4.5x** (full verified clears & W16 1-shots) / **25.9x–31.5x** (live, `live_compliant=True`) | over 3x |
-| Bosses & ROM regression gate | 0 of 4 measured | 4 of 4 + MB (73% live / 76% offline) | **All 10/10 Zebes bosses proven in real clears**; **`90/90` `-m rom` PASS across all 9 files (`0` fail)** | 4 of 4 + MB, 0 ROM fails |
-| Verified hours in the queue | 0 | 0 | **0 queued** (5 verified clear tapes = `2,831,714f` / **~13.1 h**) | 12 |
+| Gym edges cleared, `early` / `space` loadout | 51% / 83%, controller only | 73% / 96%, with bank (`space` items 95%) | **`91.1%` / `99.59%`**, with bank (`start` **`90.7%`**, `morph` **`87.1%`**, `space` items **100%**, `+342` fixed / `0` broken) | 97% / 97%, with bank |
+| Solve speed, whole run | 0.58x | 1.3x–7.8x (guided w/ bank) / 25.9x–31.5x (live) | **2.1x–4.5x** (full verified clears & W17 1-shots) / **25.9x–31.5x** (live, `live_compliant=True`) | over 3x |
+| Bosses & ROM regression gate | 0 of 4 measured | 4 of 4 + MB (73% live / 76% offline) | **All 10/10 Zebes bosses proven in real clears**; **`100/100` `-m rom` PASS (`11` census xfails, `0` fail)** | 4 of 4 + MB, 0 ROM fails |
+| Verified hours in the queue | 0 | 0 | **0 queued** (7 verified clear tapes = `4,671,883f` / **~21.6 h**) | 12 |
 
 "To go live" values are proposals, not forecasts.
 

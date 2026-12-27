@@ -4440,3 +4440,113 @@ def test_blue_door_metroid_room_triggers_room_clear_and_gt_tracks_n2_and_resume_
         int(e["room_id"]) == 0x91F8 and int(e["from_node"]) == 5 and int(e["to_node"]) == 4 and int(e["count"]) == 3
         for e in fa_res
     ), fa_res
+
+
+def test_wave17_boss_passive_item_pickup_spore_top_guard_and_big_boy_cap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Wave 17 runner/skills guards:
+    1. _run_boss_step records passive Chozo orb pickup (e.g. Bomb Torizo SpaceJump)
+       into world.collected_items, items_collected, and StepRecord.item_collected.
+    2. Arriving at Spore Spawn (0x9DC7) sealed top door n1 (y<480) does NOT auto-trigger
+       boss combat while Spore Spawn is alive.
+    3. skills.cross_big_boy_room default max_frames >= 3600 (handles high-HP drain).
+    """
+    import inspect
+    from super_metroid.maprando import combat_adapter as ca, runner as mr_runner, skills as mr_skills
+
+    # 3. Big Boy Room high-HP default frame cap
+    sig_bb = inspect.signature(mr_skills.cross_big_boy_room)
+    assert int(sig_bb.parameters["max_frames"].default) >= 3600
+
+    rom_path = tmp_path / "dummy_w17.sfc"
+    rom_path.write_bytes(b"\x00" * 1024)
+    state_path = tmp_path / "bt_start.state"
+    state_path.write_bytes(b"state")
+
+    # 1. Bomb Torizo boss step collects SpaceJump (0x0200) inside Chozo orb PLM slot 38
+    wram_bt = _make_wram_room(
+        room_id=0x9804, width=24, height=16, samus_x=42, samus_y=143, health=99,
+    )
+    _put_u16(wram_bt, 0x1C37 + 2 * 38, 0xEF6F)  # SpaceJump orb PLM active
+
+    env_bt = _FakeEnv(wram_bt)
+    state_path.write_bytes(env_bt.get_state())
+    bt_dead = [False]
+
+    def _play_bt(session, rid, **kw):
+        assert rid == 0x9804
+        # Collect SpaceJump, set item bit 0 in $7E:D870, clear orb PLM, defeat Bomb Torizo
+        _put_u16(env_bt.wram, ram.ADDR_COLLECTED_ITEMS, ram.SPACE_JUMP_MASK)
+        _put_u16(env_bt.wram, ram.ADDR_EQUIPPED_ITEMS, ram.SPACE_JUMP_MASK)
+        env_bt.wram[0xD870] |= 0x01
+        _put_u16(env_bt.wram, 0x1C37 + 2 * 38, 0)
+        bt_dead[0] = True
+        session.sync_state()
+
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: env_bt)
+    monkeypatch.setattr(ca, "is_boss_defeated", lambda _e, rid: bt_dead[0] if rid == 0x9804 else False)
+    monkeypatch.setattr(ca, "play_boss_adaptive", _play_bt)
+    monkeypatch.setattr(mr_runner, "list_enemies", lambda _s: (type("E", (), {"enemy_id": 0xEEFF, "hp": 800})(),))
+    monkeypatch.setattr(
+        mr_runner,
+        "perceive_room",
+        lambda _e, _l, **kw: RoomPerception(
+            room_id=0x9804,
+            room_name="Bomb Torizo Room",
+            node_id=1,
+            samus_px=(42, 143),
+            width_blocks=24,
+            height_blocks=16,
+            door_locks={1: "blue"},
+            door_positions_px={1: (24, 143)},
+            visible_items={} if bt_dead[0] else {2: "space_jump"},
+            item_positions_px={} if bt_dead[0] else {2: (216, 171)},
+            item_plm_slots={} if bt_dead[0] else {2: 38},
+            item_plm_args={} if bt_dead[0] else {2: 0},
+            defeated_boss_flags=frozenset({"f_DefeatedBombTorizo"}) if bt_dead[0] else frozenset(),
+        ),
+    )
+    monkeypatch.setattr(BlindWorldGraph, "choose_next_goal", lambda *a, **kw: None)
+    rep_bt = run_blind_maprando(rom_path, start_state_path=state_path, max_steps=1, auto_backtrack=False)
+    assert rep_bt.steps and rep_bt.steps[0].action_kind == "boss" and rep_bt.steps[0].success is True
+    assert rep_bt.steps[0].item_collected == "space_jump"
+    assert any(it["item"] == "space_jump" and it["room_id"] == 0x9804 and it["node_id"] == 2 for it in rep_bt.items_collected)
+
+    # 2. Spore Spawn top sealed door n1 (y=139 < 480) must NOT auto-dispatch boss combat
+    wram_ss = _make_wram_room(
+        room_id=0x9DC7, width=16, height=48, samus_x=136, samus_y=139, health=499,
+        collected_beams=ram.CHARGE_BEAM_MASK,
+    )
+    _put_u16(wram_ss, ram.ADDR_MAX_HEALTH, 499)
+    _put_u16(wram_ss, ram.ADDR_MISSILES, 20)
+    _put_u16(wram_ss, ram.ADDR_MAX_MISSILES, 20)
+    env_ss = _FakeEnv(wram_ss)
+    ss_state_path = tmp_path / "ss_start.state"
+    ss_state_path.write_bytes(env_ss.get_state())
+    ss_fought = [False]
+    monkeypatch.setattr(mr_runner.common, "make_maprando_env", lambda p, **kw: env_ss)
+    monkeypatch.setattr(ca, "is_boss_defeated", lambda _e, _r: False)
+    monkeypatch.setattr(ca, "play_boss_adaptive", lambda *a, **kw: ss_fought.__setitem__(0, True))
+    monkeypatch.setattr(
+        mr_runner,
+        "perceive_room",
+        lambda _e, _l, **kw: RoomPerception(
+            room_id=0x9DC7,
+            room_name="Spore Spawn Room",
+            node_id=1,
+            samus_px=(136, 139),
+            width_blocks=16,
+            height_blocks=48,
+            door_locks={1: "blue", 2: "blue"},
+            door_positions_px={1: (136, 139), 2: (136, 713)},
+            visible_items={},
+            item_positions_px={},
+            item_plm_slots={},
+            item_plm_args={},
+            defeated_boss_flags=frozenset(),
+        ),
+    )
+    run_blind_maprando(rom_path, start_state_path=ss_state_path, max_steps=1, auto_backtrack=False)
+    assert ss_fought[0] is False
+

@@ -1825,3 +1825,62 @@ def test_golden_torizo_n1_drop_checks_n2_return_safety_without_blocking_n3(logic
         world, r_gt, 1, inv_pb, boss_ready_rooms={r_gt}, require_safe_return=True
     )
     assert p_pb is not None and p_pb.goal_kind == "boss" and p_pb.target_room == r_gt and p_pb.can_return is True
+
+
+def test_spore_spawn_sealed_top_door_excluded_while_alive() -> None:
+    """Spore Spawn (0x9DC7) top door n1 sits above solid ceiling y=480..511 while alive;
+    both SpoilerGuide and BlindWorldGraph must only target bottom arena door n2 for boss."""
+    logic = RoomLogicIndex.load_default()
+    r_ss = 0x9DC7
+    door_links = {
+        (ROOM_LANDING_SITE, 1): (r_ss, 1),
+        (r_ss, 1): (ROOM_LANDING_SITE, 1),
+        (ROOM_LANDING_SITE, 2): (r_ss, 2),
+        (r_ss, 2): (ROOM_LANDING_SITE, 2),
+    }
+    guide = SpoilerGuide(
+        logic,
+        door_links=door_links,
+        one_way_links=frozenset(),
+        door_locks={},
+        item_locations={},
+        item_spheres={},
+        objectives=("f_DefeatedKraid",),
+        escape_rooms=(),
+        refills={(ROOM_LANDING_SITE, SHIP_NODE_ID): "ship"},
+    )
+    world = BlindWorldGraph(logic)
+    guide.seed_world(world)
+    inv = InventorySnapshot(
+        items=frozenset({"SpaceJump", "Charge", "Varia", "Morph", "Bombs"}),
+        flags=frozenset(),
+        energy=499,
+        max_energy=499,
+        missiles=50,
+        max_missiles=50,
+        supers=10,
+        max_supers=10,
+    )
+    # 1. With both n1 and n2 reachable, SpoilerGuide must route to n2 (not sealed top n1).
+    plan_ok = guide.choose_next_goal(
+        world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv, boss_ready_rooms={r_ss}
+    )
+    assert plan_ok is not None and plan_ok.goal_kind == "boss"
+    assert plan_ok.target_room == r_ss and plan_ok.target_node == 2
+
+    # 2. If n2 is banned, neither SpoilerGuide nor BlindWorldGraph may dispatch boss at n1!
+    world.ban_edge(ROOM_LANDING_SITE, SHIP_NODE_ID, 2, max_retries=99)
+    world.ban_edge(r_ss, 2, 2, max_retries=99)
+    plan_guided = guide.choose_next_goal(
+        world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv, boss_ready_rooms={r_ss}
+    )
+    assert plan_guided is None or not (
+        plan_guided.goal_kind == "boss" and plan_guided.target_room == r_ss and plan_guided.target_node == 1
+    ), plan_guided
+    plan_blind = world.choose_next_goal(
+        ROOM_LANDING_SITE, SHIP_NODE_ID, inv, boss_ready_rooms={r_ss}
+    )
+    assert plan_blind is None or not (
+        plan_blind.goal_kind == "boss" and plan_blind.target_room == r_ss and plan_blind.target_node == 1
+    ), plan_blind
+

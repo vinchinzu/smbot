@@ -1402,8 +1402,21 @@ def _wait_door_transition_recorded(
             and int(st.door_transition) == 0
             and not elev_busy
         ):
+            settle_act = idle
+            if (
+                int(st.room_id) == 0x9DC7
+                and 90 <= int(st.samus_x) <= 166
+                and int(st.samus_y) >= 660
+                and int(st.vertical_direction) == 1
+            ):
+                # Spore Spawn bottom open-hatch arrival: keep holding RIGHT+B+A so Samus
+                # rides the upward door arc cleanly onto solid right floor.
+                settle_act = np.zeros(N_BUTTONS, dtype=np.int8)
+                settle_act[BTN["Right"]] = 1
+                settle_act[BTN["B"]] = 1
+                settle_act[BTN["A"]] = 1
             for _ in range(2):
-                _step_recorded(session, idle, recorded, "reactive_door_settle")
+                _step_recorded(session, settle_act, recorded, "reactive_door_settle")
                 frames += 1
             return True, frames
         if int(st.health) <= 0 or st.dead:
@@ -3188,8 +3201,8 @@ def _apply_overlays(
                 has_field
                 and not caps.screw_attack
                 and enemy_rel_px is not None
-                and abs(enemy_rel_px[0]) <= 36.0
-                and -64.0 <= enemy_rel_px[1] <= 16.0
+                and abs(enemy_rel_px[0]) <= 52.0
+                and -68.0 <= enemy_rel_px[1] <= 16.0
                 and dir_y <= -0.50
             ):
                 eb_y = max(0, min(fh - 1, int(sy + enemy_rel_px[1]) // TILE_PX))
@@ -3380,7 +3393,9 @@ def _apply_overlays(
                 action[BTN["R"]] = 0
                 if screw_block_ahead or not shot_aligned_ahead:
                     action[BTN["X"]] = 0
-                if int(state.movement_type) == 14 and abs(dir_x) < 0.50:
+                if int(state.movement_type) == 14 and (
+                    abs(dir_x) < 0.50 or near_hazard_liquid or in_hazard_liquid
+                ):
                     # Finish an in-progress turnaround instead of ping-ponging across a 1px seam.
                     steer_r = int(state.facing) == ram.FACING_RIGHT
                 elif abs(dir_x) <= 0.20 and has_field:
@@ -3417,14 +3432,24 @@ def _apply_overlays(
                     foot_by_s = min(fh - 1, (sy + 21) // TILE_PX)
                     cliff_ahead_s = not _tile_floor(bx + s_dir, foot_by_s)
                     floor_behind_s = _tile_floor(bx - s_dir, foot_by_s)
+                    lead_bx_s = max(0, min(fw - 1, (sx + s_dir * 8) // TILE_PX))
                     overhang_edge = (
                         (in_hazard_liquid or near_hazard_liquid)
                         and int(state.movement_type) == 0
                         and cliff_ahead_s
                         and floor_behind_s
-                        and (not _tile_floor(bx, foot_by_s) or in_hazard_liquid)
+                        and (not _tile_floor(lead_bx_s, foot_by_s) or in_hazard_liquid)
                     )
-                    if (abs(dir_x) <= 0.20 and cliff_ahead_s and floor_behind_s) or overhang_edge:
+                    at_cliff_half = (
+                        (sx % TILE_PX >= 10) if s_dir > 0 else (sx % TILE_PX <= 5)
+                    )
+                    if (
+                        abs(dir_x) <= 0.20
+                        and cliff_ahead_s
+                        and floor_behind_s
+                        and int(state.movement_type) != _RUNNING_MTYPE
+                        and at_cliff_half
+                    ) or overhang_edge:
                         steer_r = not steer_r
                 action[BTN["Right"]] = 1 if steer_r else 0
                 action[BTN["Left"]] = 0 if steer_r else 1
@@ -4198,13 +4223,17 @@ def _apply_overlays(
                     action[BTN["Left"]] = 1 if uw_spin_dir < 0 else 0
                     action[BTN["B"]] = 1
                     action[BTN["A"]] = 1 if not ceil_blocked else 0
-            # If Samus has cleared a solid ledge top beside her that is strictly closer
-            # to the goal, steer straight onto that ledge and exit single-wall cycling!
+            # If Samus has cleared a solid ledge top beside her (feet actually above the ledge
+            # top, sy <= (by+1)*16 - 14!) that is strictly closer to the goal, steer straight
+            # onto that ledge and exit single-wall cycling!
             cleared_ledge_dir = 0
-            if dir_y < (0.35 if sy <= target_px[1] + 48 else -0.15):
+            feet_cleared_ledge = sy <= (by + 1) * TILE_PX - 14
+            if feet_cleared_ledge and dir_y < (0.35 if sy <= target_px[1] + 48 else -0.15):
                 cur_d_wj = float(field.dist_grid[by, bx])
                 cand_lds = (step_x, -step_x) if step_x != 0 else (-1, 1)
                 for ld_x in cand_lds:
+                    if ov.wj_away_ticks > 0 and ld_x == ov.wj_wall_side:
+                        continue
                     nx_l = bx + ld_x
                     if (
                         0 <= nx_l < fw
@@ -4262,43 +4291,54 @@ def _apply_overlays(
                         for wd in range(1, max_tiles + 1)
                     )
 
-                def _wall_overhang_above(away_d: int) -> bool:
+                def _overhead_blocked_at(tx_o: int, max_ck: int = 4) -> bool:
+                    return any(
+                        by >= ck
+                        and (
+                            int(field.res_clip[by - ck, tx_o]) in (0x8, 0xA, 0xE)
+                            or bool(field.ceil_slope[by - ck, tx_o])
+                        )
+                        for ck in range(1, max_ck + 1)
+                    )
+
+                def _wall_overhang_above(
+                    away_d: int,
+                    *,
+                    require_wall_touch: bool = True,
+                    include_trail: bool = True,
+                ) -> bool:
                     # True when a non-breakable solid or ceiling-slope overhang lip sits directly
-                    # above Samus on the wall she is climbing while open sky lies 1-3 tiles in
-                    # away_d (e.g. Big Pink (61,80) 1:92, Parlor (30,45) 1:92, Climb (28,6) 1:82).
-                    return (
-                        0 <= bx - away_d < fw
-                        and _tile_solid(bx - away_d, by)
-                        and any(
-                            by >= ck
-                            and (
-                                int(field.res_clip[by - ck, bx]) in (0x8, 0xA, 0xE)
-                                or bool(field.ceil_slope[by - ck, bx])
-                            )
-                            for ck in (1, 2, 3)
-                        )
-                        and any(
-                            0 <= bx + away_d * sd < fw
-                            and not any(
-                                by >= ck
-                                and (
-                                    _tile_solid(bx + away_d * sd, by - ck)
-                                    or bool(field.ceil_slope[by - ck, bx + away_d * sd])
-                                )
-                                for ck in (1, 2, 3)
-                            )
-                            for sd in (1, 2, 3)
-                        )
+                    # above Samus's center OR (while rising) trailing shoulder (sx - away_d*9)
+                    # within a wall-jump height (4 tiles) while open sky lies 1-3 tiles further in away_d.
+                    if require_wall_touch and not (
+                        0 <= bx - away_d < fw and _tile_solid(bx - away_d, by)
+                    ):
+                        return False
+                    trail_tx = max(0, min(fw - 1, (sx - away_d * 9) // TILE_PX))
+                    blocked_here = _overhead_blocked_at(bx, 4) or (
+                        include_trail
+                        and trail_tx != bx
+                        and not _tile_solid(trail_tx, by)
+                        and _overhead_blocked_at(trail_tx, 4)
+                    )
+                    if not blocked_here:
+                        return False
+                    return any(
+                        0 <= bx + away_d * sd < fw
+                        and not _tile_solid(bx + away_d * sd, by)
+                        and not _overhead_blocked_at(bx + away_d * sd, 3)
+                        for sd in (1, 2, 3)
                     )
 
                 def _commit_wj_kick(kdir: int) -> None:
                     # Exact NTSC wall-jump kick (matches skills._try_closed_loop_walljump_climb):
-                    # NO B button in air so single-wall arcs stay tight (~12px) and snap right
-                    # back onto the same wall +56px higher!
-                    overhang_k = _wall_overhang_above(kdir)
+                    # NO B button in air on clean single-wall climbs so arcs stay tight (~12px)
+                    # and snap back onto the same wall +56px higher; hold B when kicking past a
+                    # 1-2 tile ceiling overhang so Samus clears into open sky before reversing.
+                    overhang_k = _wall_overhang_above(kdir, require_wall_touch=True)
                     action[BTN["Right"]] = 1 if kdir > 0 else 0
                     action[BTN["Left"]] = 1 if kdir < 0 else 0
-                    action[BTN["B"]] = 0
+                    action[BTN["B"]] = 1 if overhang_k else 0
                     action[BTN["A"]] = 1
                     action[BTN["Up"]] = 0
                     action[BTN["Down"]] = 0
@@ -4308,7 +4348,7 @@ def _apply_overlays(
                     ov.wj_kick_cooldown = 9
                     if overhang_k:
                         ov.wj_wall_side = -kdir
-                        ov.wj_away_ticks = 12
+                        ov.wj_away_ticks = 7
                     elif not _has_wall_within(kdir, 2):
                         ov.wj_wall_side = -kdir
                         ov.wj_away_ticks = 6
@@ -4386,17 +4426,50 @@ def _apply_overlays(
                     elif ov.wj_wall_side != 0:
                         # Single-wall climbing: hold away+A (no B) for wj_away_ticks, then
                         # immediately reverse back onto the same wall holding A (no B)!
-                        # When kicking out from a wall overhang (wj_away_ticks > 6), hold B
-                        # briefly so Samus clears multi-tile ceiling lips cleanly.
-                        overhang_now = _wall_overhang_above(-ov.wj_wall_side)
-                        if ov.wj_away_ticks > 0 or overhang_now:
+                        # When kicking out past a 1-2 tile ceiling overhang (overhang_now or
+                        # wj_away_ticks > 10), hold B so Samus actually clears into open sky.
+                        # Once clear of an overhang whose roof still caps the old wall column,
+                        # do NOT reverse back under the overhang—fly into the chute/opposite wall!
+                        rising_wj = int(state.vertical_direction) == 1
+                        overhang_now = _wall_overhang_above(
+                            -ov.wj_wall_side,
+                            require_wall_touch=False,
+                            include_trail=rising_wj,
+                        )
+                        old_col_tx = bx + ov.wj_wall_side
+                        opp_chute_wall = any(
+                            0 <= bx - ov.wj_wall_side * wd < fw
+                            and by >= 2
+                            and _tile_solid(bx - ov.wj_wall_side * wd, by - 1)
+                            and _tile_solid(bx - ov.wj_wall_side * wd, by - 2)
+                            for wd in range(1, 5)
+                        )
+                        old_wall_capped = (
+                            rising_wj
+                            and not overhang_now
+                            and 0 <= old_col_tx < fw
+                            and not _tile_solid(old_col_tx, by)
+                            and _overhead_blocked_at(old_col_tx, 3)
+                            and not _overhead_blocked_at(bx, 3)
+                            and opp_chute_wall
+                        )
+                        if old_wall_capped:
                             steer_sw = -ov.wj_wall_side
+                            ov.wj_wall_side = 0
+                            ov.wj_away_ticks = 0
+                            action[BTN["Right"]] = 1 if steer_sw > 0 else 0
+                            action[BTN["Left"]] = 1 if steer_sw < 0 else 0
+                            action[BTN["B"]] = 1
+                            action[BTN["A"]] = 1
                         else:
-                            steer_sw = ov.wj_wall_side
-                        action[BTN["Right"]] = 1 if steer_sw > 0 else 0
-                        action[BTN["Left"]] = 1 if steer_sw < 0 else 0
-                        action[BTN["B"]] = 0
-                        action[BTN["A"]] = 1
+                            if ov.wj_away_ticks > 0 or overhang_now:
+                                steer_sw = -ov.wj_wall_side
+                            else:
+                                steer_sw = ov.wj_wall_side
+                            action[BTN["Right"]] = 1 if steer_sw > 0 else 0
+                            action[BTN["Left"]] = 1 if steer_sw < 0 else 0
+                            action[BTN["B"]] = 1 if overhang_now else 0
+                            action[BTN["A"]] = 1
                     elif (
                         (abs(dir_x) <= 0.45 or (dir_y <= -0.60 and abs(dir_x) <= 0.70))
                         and not (
@@ -4572,7 +4645,17 @@ def _apply_overlays(
             and by >= 1
             and not _tile_solid(bx, by - 1)
             and 0 <= bx + step_x < fw
-            and _tile_solid(bx + step_x, by)
+            and (
+                _tile_solid(bx + step_x, by)
+                or (
+                    mtype_wj == _WALL_PINNED_MTYPE
+                    and by + 1 < fh
+                    and (
+                        _tile_solid(bx + step_x, by + 1)
+                        or bool(field.crumble_mask[by + 1, bx + step_x])
+                    )
+                )
+            )
             and not _tile_solid(bx + step_x, by - 1)
         ):
             # Pinned horizontally against a 1-tile step/pedestal (e.g. Early Supers B:45
@@ -4650,15 +4733,22 @@ def _apply_overlays(
                 action[BTN["Down"]] = 0
                 action[BTN["X"]] = 0
             elif blocked_launch and not safe_back_floor and (0 <= bx - launch_dir < fw and not _tile_solid(bx - launch_dir, by)):
-                # Narrow ledge against a wall: jump away from the wall into Spin Jump so single-wall
-                # wall-jump immediately catches the wall on the upswing without walking off the ledge!
-                action[BTN["Right"]] = 1 if -launch_dir > 0 else 0
-                action[BTN["Left"]] = 1 if -launch_dir < 0 else 0
-                action[BTN["B"]] = 1
+                # Narrow ledge against a wall: turn away from the wall first (1 frame) then
+                # jump away into Spin Jump so single-wall wall-jump immediately catches the
+                # wall on the upswing without launching a non-spinning turnaround plain jump!
+                away_dir_bl = -launch_dir
+                facing_away_bl = (int(state.facing) == ram.FACING_RIGHT) == (away_dir_bl > 0)
+                action[BTN["Right"]] = 1 if away_dir_bl > 0 else 0
+                action[BTN["Left"]] = 1 if away_dir_bl < 0 else 0
                 action[BTN["Up"]] = 0
                 action[BTN["Down"]] = 0
                 action[BTN["X"]] = 0
-                action[BTN["A"]] = 1 if not ov.prev_a_held else 0
+                if not facing_away_bl:
+                    action[BTN["B"]] = 0
+                    action[BTN["A"]] = 0
+                else:
+                    action[BTN["B"]] = 1
+                    action[BTN["A"]] = 1 if not ov.prev_a_held else 0
             else:
                 if in_narrow_pit and ov.gnd_still_frames >= 3:
                     # Both walls pinch Samus inside a 1-tile chimney so _RUNNING_MTYPE cannot
@@ -4888,6 +4978,7 @@ def _apply_overlays(
         and crumble_ahead
         and step_x != 0
         and not wall_ahead
+        and int(state.movement_type) != _WALL_PINNED_MTYPE
         and bomb_target_blk is None
         and super_block_blk is None
         and not solid_blocker_ahead
@@ -5193,13 +5284,12 @@ def _apply_overlays(
                 ):
                     morph_chimney_dir = cd_m
                     break
-        # Also detect a 1-tile morph step-up under a 2-tile ceiling even when step_x == 0
-        # (e.g. mid-bounce at by=4 rising toward (nx_c, 3)).
+        # Also detect a 1-tile morph step-up under a 2-tile ceiling OR entering an adjacent
+        # 1-tile-tall morph tunnel one tile above the floor (e.g. Climb n4 y=118 from y=119).
         morph_step1_dir = 0
         if (
             morph_chimney_dir == 0
             and not chimney_climb
-            and center_ceil_2tile_blocked
             and can_morph_bounce
             and by - 1 >= 0
             and not _tile_solid(bx, by - 1)
@@ -5211,12 +5301,41 @@ def _apply_overlays(
                     0 <= nx_c < fw
                     and _tile_solid(nx_c, by)
                     and not _tile_solid(nx_c, by - 1)
+                    and (center_ceil_2tile_blocked or (by >= 2 and _tile_solid(nx_c, by - 2)))
                     and bool(field.traversable[by - 1, nx_c])
                     and float(field.dist_grid[by - 1, nx_c]) < cur_d_here
                 ):
                     morph_step1_dir = cd_m
                     break
-        if morph_chimney_dir != 0 or morph_step1_dir != 0:
+        # Also detect an adjacent 1-tile morph tunnel at our CURRENT row (e.g. mid-bomb-bounce
+        # at Climb n4 (37, 118) aligned with tunnel (36, 118)) so we hold straight into it
+        # without ever letting centering logic yank Samus back out of the 1px window!
+        morph_in_tunnel_align_dir = 0
+        if (
+            morph_chimney_dir == 0
+            and morph_step1_dir == 0
+            and int(state.vertical_direction) != 0
+            and by >= 1
+            and by + 1 < fh
+        ):
+            for cd_m in ((step_x,) if step_x != 0 else (-1, 1)):
+                nx_c = bx + cd_m
+                if (
+                    0 <= nx_c < fw
+                    and not _tile_solid(nx_c, by)
+                    and _tile_solid(nx_c, by - 1)
+                    and _tile_solid(nx_c, by + 1)
+                    and bool(field.traversable[by, nx_c])
+                    and float(field.dist_grid[by, nx_c]) < cur_d_here
+                ):
+                    morph_in_tunnel_align_dir = cd_m
+                    break
+        if morph_in_tunnel_align_dir != 0:
+            action[BTN["Up"]] = 0
+            action[BTN["Down"]] = 0
+            action[BTN["Left"]] = 1 if morph_in_tunnel_align_dir < 0 else 0
+            action[BTN["Right"]] = 1 if morph_in_tunnel_align_dir > 0 else 0
+        elif morph_chimney_dir != 0 or morph_step1_dir != 0:
             ms_dir = morph_chimney_dir if morph_chimney_dir != 0 else morph_step1_dir
             is_two_tile = morph_chimney_dir != 0
             action[BTN["Up"]] = 0

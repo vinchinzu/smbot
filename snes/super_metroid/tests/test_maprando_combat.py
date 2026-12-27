@@ -2763,20 +2763,21 @@ def test_spore_spawn_open_bottom_hatch_detection_and_metroid_acid_guard() -> Non
     wram[ss._HATCH_TILE_RAM_OFF : ss._HATCH_TILE_RAM_OFF + 2] = (0xC000).to_bytes(2, "little")
     assert ss._bottom_hatch_open(sess) is False
 
-    # 2. Metroid Room 1 acid-pit escape & unfrozen 96px standoff
+    # 2. Metroid Room 1 acid-pit escape: running spin/Space Jump launch with no aim/shoot buttons
     met_unfrozen = Enemy(slot=0, enemy_id=0xDD7F, x=900, y=160, hp=500, freeze_timer=0, x_radius=16, y_radius=16)
-    st_acid = _make_sm_state(
+    st_acid_stand = _make_sm_state(
         room_id=ROOM_METROID_1,
         items=ITEM_SPACE_JUMP,
         beams=BEAM_ICE,
         samus_x=820,
         samus_y=219,
         facing=8,
+        movement_type=0,
         supers=10,
         selected_item=WEAPON_BEAM,
     )
-    btns_acid, reason_acid = _room_clear_step_action(
-        st_acid,
+    btns_stand, reason_stand = _room_clear_step_action(
+        st_acid_stand,
         room_id=ROOM_METROID_1,
         enemies=(met_unfrozen,),
         frame_index=0,
@@ -2784,9 +2785,33 @@ def test_spore_spawn_open_bottom_hatch_detection_and_metroid_acid_guard() -> Non
         room_w_px=1536,
         liquid_y=208,
     )
-    assert reason_acid == "room_clear_fight"
-    assert "A" in btns_acid  # jumps immediately out of y=208 acid pit
-    assert "LEFT" in btns_acid  # dist_x=80 < 96 standoff backs off from unfrozen Metroid
+    assert reason_stand == "room_clear_acid_escape"
+    assert "LEFT" in btns_stand and "B" in btns_stand
+    assert "A" not in btns_stand and "X" not in btns_stand and "R" not in btns_stand
+
+    st_acid_run = _make_sm_state(
+        room_id=ROOM_METROID_1,
+        items=ITEM_SPACE_JUMP,
+        beams=BEAM_ICE,
+        samus_x=820,
+        samus_y=219,
+        facing=8,
+        movement_type=1,
+        supers=10,
+        selected_item=WEAPON_BEAM,
+    )
+    btns_acid, reason_acid = _room_clear_step_action(
+        st_acid_run,
+        room_id=ROOM_METROID_1,
+        enemies=(met_unfrozen,),
+        frame_index=0,
+        jump_held=False,
+        room_w_px=1536,
+        liquid_y=208,
+    )
+    assert reason_acid == "room_clear_acid_escape"
+    assert "A" in btns_acid and "LEFT" in btns_acid and "B" in btns_acid
+    assert "X" not in btns_acid and "R" not in btns_acid and "L" not in btns_acid
 
     # Frozen Metroid out of 45° angle (dist_x=90, gun_dy=-24): hops/closes to fire Super cleanly
     met_frozen = Enemy(slot=0, enemy_id=0xDD7F, x=1230, y=135, hp=500, freeze_timer=300, x_radius=16, y_radius=16)

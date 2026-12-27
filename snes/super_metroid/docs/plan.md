@@ -1,27 +1,28 @@
 # Super Metroid plan
 
-## Map Rando Basic · Waves 5–16 Verified Unattended Clears (**5 Clears across M1 + M2 + M3**) · 2026-12-26
+## Map Rando Basic · Waves 5–17 Verified Unattended Clears (**7 Clears across M1 + M2 + M3**) · 2026-12-27
 
 **Verified Milestone Progress (`verify_poweron.py --require-clear`, `0` state loads, `0` RAM writes, `0` opposing dpad):**
-All three unattended full-seed milestones (**M1 Dev 1–5**, **M2 Check 6–10**, **M3 Fresh Unseen 11–20**) are now **verified above 0%** (`5` independent power-on clears total; full scoreboard in [`MAPRANDO_STREAM_PLAN.md`](tasks/MAPRANDO_STREAM_PLAN.md)):
+All three unattended full-seed milestones (**M1 Dev 1–5**, **M2 Check 6–10**, **M3 Fresh Unseen 11–20**) are **verified ≥20%** (`7` independent power-on clears totaling `4,671,883` frames / **~21.6 hours** of verified gameplay; full scoreboard in [`MAPRANDO_STREAM_PLAN.md`](tasks/MAPRANDO_STREAM_PLAN.md)):
 
 | Milestone | Verified Clears | Independently Proven Tapes (`verify_poweron --require-clear`) |
 |---|---|---|
-| **M1 (Dev 1–5)** | **3 / 5 (60%)** | **Seed 5** (`283,276f`, 318/318 bounds, 6 bosses, 1-shot); **Seed 1** (`624,268f`, 852/852 bounds, 7 bosses, `1:18` left); **Seed 4** (`346,435f`, 458/458 bounds, 6 bosses, `1:33` left, **1-shot 29m38s without Space Jump**) |
+| **M1 (Dev 1–5)** | **4 / 5 (80%)** | **Seed 5** (`283,276f`, 318/318 bounds, 6 bosses, 1-shot); **Seed 1** (`624,268f`, 852/852 bounds, 7 bosses, `1:18` left); **Seed 4** (`346,435f`, 458/458 bounds, 6 bosses, `1:33` left, **1-shot 29m38s**); **Seed 2** (`1,053,489f`, 1,445/1,445 bounds, **all 10/10 Zebes bosses**, `2:19` left) |
 | **M2 (Check 6–10)** | **1 / 5 (20%)** | **Seed 7** (`1,134,465f`, 1,775/1,775 bounds, **all 10/10 Zebes bosses**, `0:02` left) |
-| **M3 (Unseen 11–20)** | **1 / 10 (10%)** | **Seed 17** (`443,270f`, 597/597 bounds, 8 bosses, `0:53` left); plus Seed 13 (`181r/77i/6 bosses`) & 0-exposure Seed 18 (all 4 major bosses dead, `112r/45i/6 bosses`) |
-| **Blind Holdouts (M4–M6, 1-shot 50m, 0 resumes/inspection)** | **0 / 13** | M4 `seed_21..25` (W14): `32r/12i/0b` → M5 `seed_26..30` (W15): **`92r (+2.9x) / 33i (+2.75x) / 3b`** → M6 `seed_31..33` (W16): `50r/20i` (`seed_31` `97.0%` ok, alive full 50m). Re-running `seed_28` on W16 jumped `51r/19i` → **`136r/69i/4 bosses` (`97.2%` ok, `4.49x` RT)** in one 50m shot. |
+| **M3 (Unseen 11–20)** | **2 / 10 (20%)** | **Seed 17** (`443,270f`, 597/597 bounds, 8 bosses, `0:53` left); **Seed 18** (`786,680f`, 982/982 bounds, 7 bosses, `1:18` left, 0-exposure `0xDAE1` clear); plus Seed 13 (`182r/77i/7 bosses` incl. `Spore Spawn`) |
+| **Blind Holdouts (M4–M6, 1-shot 50m, 0 resumes/inspection)** | **0 / 13** | Wave 17 nearly doubled blind progression across `seed_21..33`: `174r/65i/3b` → **`342r (+97%) / 144i (+122%) / 10b (+3.3×)`** — `seed_28` **`137r/64i/4b` (`96.9%` ok)** and `seed_31` **`109r/46i/5b` (`95.7%` ok, up from `36r/12i/0b`)** both ran alive to the 50m cap; `seed_25` jumped `6r/2i` → `17r/6i` (full 50m); `seed_33` jumped `12r/8i` → `23r/10i`. |
 
-**Verified Wave 16 Code Gates (`0` RAM writes in Clean paths, `compileall` PASS):**
-- **Room Gym (`wave15_all4_bank.jsonl` vs pre-swarm baseline, `3,440` shared):** **`+251` fixed, `0` broken** — `space` **`99.5%`** (`178/178 = 100%` space items), `early` **`86.6%`**, `morph` **`82.8%`**, `start` **`87.8%`**.
-- **Offline `SpoilerGuide` full-seed clears (`seed_1..25`):** **`25 / 25 (100%)`** (up from `15/20`).
-- **Automated test suites:** **`535+` non-ROM Map Rando unit tests passed (`0` failed)** and **`90 / 90` non-xfail `-m rom` tests across all 9 ROM test files passed (`11` census xfails, `0` failed)** (`test_maprando_combat.py` `19/19`, `test_maprando_room_combos.py` `26/26`, `test_maprando_runner.py` `4/4`, `test_maprando_skill_census.py` `33 pass / 11 xfail`).
+**Verified Wave 17 Code Gates (`0` RAM writes outside `gym.py`, `compileall` PASS):**
+- **Room Gym (`wave17b_all4_bank.jsonl`, `3,462` attempts):** **`+91` fixed, `0` broken** vs `wave15_all4_bank.jsonl` (**`+342` fixed, `0` broken** vs pre-swarm baseline) — `space` **`99.59%`** (`178/178 = 100%` space items), `early` **`91.1%`**, `start` **`90.7%`**, `morph` **`87.1%`** (`Big Pink` failures cut `58 → 27`; `solutions.sqlite` = `13,186+` rows).
+- **Offline `SpoilerGuide` full-seed clears (`seed_1..25`):** **`25 / 25 (100%)`**.
+- **Automated test suites:** Harness core **`533` passed (`0` failed)**, Map Rando non-ROM unit suite **`528` passed (`0` failed)**, and **`100` passed / `11` census xfails / `0` failed** across all 8 Map Rando `-m rom` test files + `test_search_env.py -m rom` (`test_maprando_combat.py` `19/19`, `test_maprando_room_combos.py` `26/26`, `test_maprando_runner.py` `4/4`, `test_maprando_skill_census.py` `33 pass / 11 xfail`, `test_search_env.py` `11/11`).
 
 **Remaining Map Rando Work (Priority Order):**
-1. **Close near-clear late-game blockers (`seed_18`, `seed_2`, `seed_13`):** Harden `combat_adapter.play_room_clear_combat` in `Metroid Room 1 (0xDAE1 n2)` for live-RNG Rinka/Metroid convergence at `E~198` (unblocks 0-exposure Seed 18, all 4 major bosses dead; optional airborne Ice-freeze tap in `reactive_nav.py`), resolve Seed 2's residual `0x9DC7 Spore Spawn` failure (`s1005/s1007`, `E:776->776`), and fix `Climb (0x96BA n4->n3)` + `Big Boy Room (0xDCB1 n2->n1)` blocking Seed 13 (`181r/77i`).
-2. **Drive single-shot zero-exposure blind holdout win rate above 0%:** Close remaining `start` (`87.8%`) / `morph` (`82.8%`) / `early` (`86.6%`) non-SpaceJump shaft climbers (`Big Pink`, `Wrecked Ship Main Shaft`, `West Ocean n1->n4`, `Climb`, early Sphere-1 walls in `seed_27`/`seed_32`) and run an overnight bank pre-solve pass over `wave15_all4_bank.jsonl` failures.
-3. **Phase 4 local Rust MapRandomizer seed factory:** Wire local seed generation (reproducing the Basic preset + `spoiler.json`), budget-capped unattended solving, and automated failure mining.
-4. **24/7 verified stream queue:** Build the verified-tape queue (`verify_poweron.py --require-clear` gate), 60 Hz player, overlay, and watchdog targeting 12+ verified hours queued.
+1. **Drive single-shot zero-exposure blind holdouts (`seed_21..33`) to ≥15–30% clears:**
+   - Close the remaining `start`/`morph` Sphere-1 walls causing 3–9m `no_reachable_goals` exits (use M2/M3 seeds `seed_6, 9, 11, 14, 15, 20` + Room Gym `Big Pink` [27], `Parlor` [23], `Climb` [11], `Aqueduct` [11], `Single Chamber` [9], `Kronic Boost` [8], `West Ocean` [7] + overnight bank pre-solve).
+   - Trim mid-run search latency so deep single-shot blind runs (`seed_28` `137r/64i/4b`, `seed_31` `109r/46i/5b`) finish within 50–90m, and fix `Climb (0x96BA n4->n3)` to close Seed 13 (`182r/77i/7 bosses`).
+2. **Phase 4 local Rust MapRandomizer seed factory:** Wire local seed generation (reproducing the Basic preset + `spoiler.json`), budget-capped unattended solving, and automated failure mining.
+3. **24/7 verified stream queue:** Build the verified-tape queue (`verify_poweron.py --require-clear` gate — already ~21.6 h across 7 verified clear tapes), 60 Hz player, overlay, and watchdog targeting 12+ verified hours queued.
 
 ## PRKD v17 · VERIFIED SUB-40:22 RECORD **`40:21.68`** (Pass 1) · 2026-12-22
 

@@ -2573,6 +2573,8 @@ class BlindWorldGraph:
                 if (
                     not escape_active
                     and self._is_boss_room_active(r, inv, boss_ready_rooms)
+                    and not (r == 0x9DC7 and n == 1)
+                    and not (r == ROOM_MOTHER_BRAIN and n == 1)
                     and self_fails < max_retries
                 ):
                     room_has_boss_node = any(_is_boss_node(nd) for nd in room.nodes.values())

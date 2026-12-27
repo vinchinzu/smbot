@@ -319,10 +319,11 @@ def _escape_open_bottom_hatch(session: ControllerSession) -> None:
             hold(session, 1, esc_dir, "UP", reason="spore_pit_unmorph")
             continue
         has_sj = _has_space_jump(st)
-        # First 6f of pose 81/82: holding (esc_dir, "A") transitions into somersault and clears
-        # col 10 (x=160) onto solid right floor even with zero movement upgrades.
-        if f < 6:
-            hold(session, 1, esc_dir, "A", reason="spore_pit_escape")
+        # While rising out of the upward bottom door (vertical_direction == 1) or during the
+        # first 6f of pose 81/82, hold (esc_dir, "B", "A") continuously so Samus rides the full
+        # upward arc onto solid floor (x>=166 or x<=90) with zero movement upgrades.
+        if int(st.vertical_direction) == 1 or f < 6:
+            hold(session, 1, esc_dir, "B", "A", reason="spore_pit_escape")
         elif has_sj and int(st.vertical_direction) == 2 and sy > 680 and f % 2 == 0:
             hold(session, 1, esc_dir, "B", "A", reason="spore_pit_escape_sj")
         else:

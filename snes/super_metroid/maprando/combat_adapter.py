@@ -3741,7 +3741,12 @@ def _room_clear_step_action(
     # Never spin-jump endlessly while trying to shoot a nearby/frozen Metroid!
     spinning = int(state.movement_type) in (3, 20)
     approach_dist = standoff + (56 if (is_metroid and target.freeze_timer == 0) else 80)
-    if dist_x < standoff and not away_blocked and not (is_metroid and target.freeze_timer > 0):
+    if (
+        dist_x < standoff
+        and not away_blocked
+        and not (is_metroid and target.freeze_timer > 0)
+        and not (is_metroid and target.freeze_timer == 0 and has_ice and room_w_px > 320)
+    ):
         btns.append(away)
         if state.vertical_direction == 0:
             btns.append("B")
@@ -3757,7 +3762,37 @@ def _room_clear_step_action(
     # Only jump when climbing to a higher enemy, escaping acid, or matching frozen Metroid height;
     # avoid spinning when already aligned to fire!
     gun_dy = target.y - (sy - 12)
-    in_acid = is_metroid and liquid_y < 0x1000 and sy >= liquid_y - 4
+    spinning = int(state.movement_type) in (3, 20)
+    in_acid = is_metroid and liquid_y < 0x1000 and (
+        sy >= liquid_y - 16
+        or (spinning and state.vertical_direction != 0 and sy >= liquid_y - 54)
+    )
+    if in_acid:
+        # Escape Tourian acid immediately with a real running Spin/Space Jump!
+        # Climb clear of acid (sy < liquid_y - 54) before breaking spin.
+        # Avoid bonking directly underneath a frozen Metroid solid hitbox!
+        under_frozen_met = target.freeze_timer > 0 and abs(sx - target.x) <= 44 and sy > target.y
+        if under_frozen_met:
+            esc_dir = away if not away_blocked else toward
+        else:
+            esc_dir = toward if (target.freeze_timer > 0 or away_blocked) else away
+        esc_btns: list[str] = [esc_dir, "B"]
+        if has_space_jump:
+            if state.vertical_direction == 0:
+                if int(state.movement_type) == 1 and not jump_held:
+                    esc_btns.append("A")
+            elif spinning:
+                if space_jump_want_a(state, jump_held):
+                    esc_btns.append("A")
+            elif state.vertical_direction == 1:
+                esc_btns.append("A")
+        elif state.vertical_direction == 0:
+            if int(state.movement_type) == 1 and not jump_held:
+                esc_btns.append("A")
+        elif state.vertical_direction == 1:
+            esc_btns.append("A")
+        return tuple(dict.fromkeys(esc_btns)), "room_clear_acid_escape"
+
     need_frozen_hop = (
         is_metroid
         and target.freeze_timer > 0
@@ -3775,17 +3810,19 @@ def _room_clear_step_action(
         btns.append("A")
 
     aim_btn: str | None = None
-    if dist_x <= 24 and gun_dy < -14:
+    if gun_dy < -18 and dist_x <= max(24, int(abs(gun_dy) * 0.40)):
         aim_btn = "UP"
-    elif gun_dy < -18 and dist_x > 16:
+    elif gun_dy < -20 and abs(gun_dy) >= max(20, int(dist_x * 0.42)):
         aim_btn = "R"
-    elif gun_dy > 20 and dist_x > 16:
+    elif gun_dy > 22 and abs(gun_dy) >= max(22, int(dist_x * 0.42)):
         aim_btn = "L"
     if aim_btn is not None:
         btns.append(aim_btn)
 
     # Break spin jump so Beam/Super shots actually fire when lined up on the target!
-    if spinning and (not in_acid) and abs(dy) <= 44 and dist_x <= 150:
+    # Never break spin jump over Tourian acid while still far from the target.
+    over_acid_air = is_metroid and liquid_y < 0x1000 and state.vertical_direction != 0 and sy >= liquid_y - 54
+    if spinning and (not in_acid) and (not over_acid_air) and abs(dy) <= 44 and dist_x <= (125 if target.freeze_timer > 0 else 150):
         btns = [b for b in btns if b != "A"]
         if aim_btn is None:
             btns.append("R" if gun_dy <= 0 else "L")
@@ -4190,6 +4227,7 @@ def play_room_clear_combat(
                 else:
                     # $0CEE is the hardware Power Bomb active flag (0xFFFF while fuse/blast active,
                     # 0x0000 once finished; $0CE2/$0CE6 persist non-zero after the first PB!).
+                    # 1 Power Bomb detaches a latched Metroid in ~105f vs 4-5 normal bombs (~250f).
                     pb_active = (read_wram_u16(env, 0x0CEE) != 0) if env is not None else False
                     want_pb = int(st.power_bombs) > 0 and not pb_active
                     want_sel = 3 if want_pb else WEAPON_BEAM
@@ -4252,13 +4290,21 @@ def play_room_clear_combat(
             if is_met_room:
                 # Never walk blind into an UNFROZEN Metroid (reactive_nav doesn't shoot Ice Beam!):
                 # stop at 155px standoff while unfrozen; allow 68px approach over pillars once frozen!
-                # Also skip reactive_nav in narrow vertical Metroid shafts (<=320px) where room_clear_shaft
-                # handles vertical movement without accidentally crossing exit doors (e.g. 0xDBCD).
-                if room_w_px <= 320:
+                # Also skip reactive_nav while inside Tourian acid (let room_clear_acid_escape jump
+                # cleanly out first) or in narrow vertical Metroid shafts (<=320px).
+                met_in_acid_now = False
+                if int(room_id) in (ROOM_METROID_1, ROOM_METROID_3):
+                    try:
+                        fy_chk = read_wram_u16(env, 0x1978)
+                        if 0 < fy_chk < 0x1000 and sy >= fy_chk - 36:
+                            met_in_acid_now = True
+                    except Exception:
+                        pass
+                if room_w_px <= 320 or met_in_acid_now:
                     need_nav = False
                     nav_radius = 155.0
                 elif tgt.freeze_timer > 0:
-                    need_nav = dist > 110.0 and stall_frames >= 45
+                    need_nav = (dist > 150.0 and stall_frames >= 12) or (dist > 110.0 and stall_frames >= 45)
                     nav_radius = 68.0
                 else:
                     need_nav = (dist > 220.0 and stall_frames >= 12) or (dist > 155.0 and stall_frames >= 75)

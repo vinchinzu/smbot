@@ -752,8 +752,19 @@ def _wait_door_transition(
             and st.game_state == ram.GS_ORDINARY
             and st.door_transition == 0
         ):
+            settle_act = step_act
+            if (
+                hold_action is None
+                and int(st.room_id) == 0x9DC7
+                and 90 <= int(st.samus_x) <= 166
+                and int(st.samus_y) >= 660
+                and int(st.vertical_direction) == 1
+            ):
+                # Spore Spawn bottom open-hatch arrival: never release A on the first
+                # ordinary frames or Samus cancels her upward door jump and falls back out!
+                settle_act = buttons("RIGHT", "B", "A")
             for _ in range(max(0, int(settle_frames))):
-                session.step(step_act, "maprando_door_settle")
+                session.step(settle_act, "maprando_door_settle")
                 frames += 1
             return True, frames
         if st.health <= 0 or st.dead:
@@ -1978,9 +1989,13 @@ def navigate_in_room(
         clipdata = ram.read_room_clipdata(env)
         rx_stall = 450 if (clipdata.width >= 48 or clipdata.height >= 48) else 135
         rx_max_frames = max(
-            3000
-            if (clipdata.width >= 96 or clipdata.height >= 96)
-            else (2400 if (clipdata.width >= 64 or clipdata.height >= 64) else 1400),
+            3600
+            if (clipdata.width >= 128 or clipdata.height >= 128)
+            else (
+                3000
+                if (clipdata.width >= 96 or clipdata.height >= 96)
+                else (2400 if (clipdata.width >= 64 or clipdata.height >= 64) else 1400)
+            ),
             max_frames_per_leg,
         )
         rres = reactive_nav.run_reactive_nav(
@@ -2398,9 +2413,13 @@ def navigate_in_room(
         rx_start_hp = int(ram.parse_env_state(env).health)
         rx_stall = 450 if (clipdata.width >= 48 or clipdata.height >= 48) else 135
         rx_max_frames = max(
-            3000
-            if (clipdata.width >= 96 or clipdata.height >= 96)
-            else (2400 if (clipdata.width >= 64 or clipdata.height >= 64) else 1400),
+            3600
+            if (clipdata.width >= 128 or clipdata.height >= 128)
+            else (
+                3000
+                if (clipdata.width >= 96 or clipdata.height >= 96)
+                else (2400 if (clipdata.width >= 64 or clipdata.height >= 64) else 1400)
+            ),
             max_frames_per_leg,
         )
         if nav_meta is not None:
@@ -3839,6 +3858,61 @@ def run_blind_maprando(
         rec_ok = rec_node is not None and int(session.state.health) > 0 and not session.state.dead
         return actual_frames, 1, rec_ok
 
+    def _record_item_collected_world(
+        rid: int,
+        rname: str,
+        nid: int,
+        it_name: str | None,
+        frames_used: int,
+        post_st: ram.SuperMetroidState,
+        *,
+        pre_inv: InventorySnapshot,
+        defeated_flags: frozenset[str],
+    ) -> None:
+        world.observe_item_collected(rid, nid, it_name)
+        if it_name:
+            norm_it = str(it_name).strip().lower().replace("-", "_").replace(" ", "_")
+            is_repeat_ammo = (
+                (norm_it in ("missile", "missiles") and pre_inv.max_missiles > 0)
+                or (norm_it in ("super", "supers", "super_missile", "super_missiles") and pre_inv.max_supers > 0)
+                or (norm_it in ("power_bomb", "power_bombs", "powerbomb") and pre_inv.max_power_bombs > 0)
+            )
+            is_key_move = norm_it in (
+                "space_jump", "spacejump", "hi_jump", "hijump",
+                "morph", "morph_ball", "morphball", "bombs", "bomb",
+                "speed_booster", "speedbooster", "gravity", "gravity_suit",
+                "gravitysuit", "grapple", "grapple_beam", "grapplebeam",
+            )
+            if is_key_move:
+                # A genuine movement upgrade can unblock earlier backtrack-banned hubs
+                # (always preserve explicit CLI --ban-edge entries). Do NOT clear
+                # persistent_dead_edges: it is keyed by exact item set so genuinely
+                # new inventories start fresh while re-collecting the same item after
+                # a backtrack remembers its proven dead ends (Seed 6 0xB6EE -> Morph).
+                world.banned_edges.intersection_update(initial_banned_edges)
+            world.reset_failures_on_inventory_gain(
+                [it_name],
+                forgive_farms=not is_repeat_ammo,
+            )
+        else:
+            world.reset_failures_on_inventory_gain()
+        post_inv_items = frozenset(
+            InventorySnapshot.from_state(post_st, flags=defeated_flags).items
+        )
+        for r_d, u_d, v_d in persistent_dead_edges.get(post_inv_items, ()):
+            world.failed_attempts[(r_d, u_d, v_d)] = max(
+                world.failed_attempts.get((r_d, u_d, v_d), 0), max_retries
+            )
+        for r_f, n_f in persistent_dead_farms.get(post_inv_items, ()):
+            world.failed_farms[(r_f, n_f)] = max(
+                world.failed_farms.get((r_f, n_f), 0), max_retries
+            )
+        items_collected_log.append({
+            "room_id": rid, "room_hex": f"0x{rid:04X}",
+            "room_name": rname, "node_id": nid,
+            "item": it_name, "frames": frames_used,
+        })
+
     def _run_boss_step(
         step_idx: int, perc_obj: RoomPerception, cur_node: int, cur_inv: InventorySnapshot,
         step_t0: float, energy_before: int,
@@ -3850,6 +3924,26 @@ def run_blind_maprando(
         b_frame0 = session.frame
         prev_ptr = int(session.state.door_def_ptr)
         retry_n = world.failed_attempts.get((rid, cur_node, cur_node), 0)
+        boss_item_baselines: list[tuple[int, str | None, dict[str, Any]]] = []
+        if perc_obj.visible_items:
+            st_b0 = session.sync_state()
+            for p_nid, p_name in sorted(perc_obj.visible_items.items()):
+                if (rid, p_nid) in world.collected_items:
+                    continue
+                boss_item_baselines.append(
+                    (
+                        p_nid,
+                        p_name,
+                        _capture_step_item_baseline(
+                            env,
+                            st_b0,
+                            room_id=rid,
+                            slot=perc_obj.item_plm_slots.get(p_nid),
+                            item_arg=perc_obj.item_plm_args.get(p_nid),
+                            item_name=p_name,
+                        ),
+                    )
+                )
         boss_meta: dict[str, Any] = {"attempted_controller": "live_boss" if live_mode else "boss_adaptive"}
         _emit_progress(
             perc_obj, cur_node, cur_inv, in_progress=True,
@@ -3899,6 +3993,19 @@ def run_blind_maprando(
                 else:
                     world.retry_failed_edges(room_id=rid)
                 post_state = session.sync_state()
+                boss_item_picked: str | None = None
+                if boss_item_baselines:
+                    post_boss_flags = frozenset(perc_obj.defeated_boss_flags) | {meta.flag_name}
+                    for p_nid, p_name, p_base in boss_item_baselines:
+                        if (rid, p_nid) in world.collected_items:
+                            continue
+                        if _verify_passive_item_collected(env, post_state, p_base):
+                            _record_item_collected_world(
+                                rid, perc_obj.room_name, p_nid, p_name, used, post_state,
+                                pre_inv=cur_inv, defeated_flags=post_boss_flags,
+                            )
+                            if boss_item_picked is None:
+                                boss_item_picked = p_name
                 if int(post_state.room_id) != rid:
                     # Boss controllers (Mother Brain, Botwoon, Draygon, Ridley) may exit through a door.
                     fallback_exit = 1 if rid == combat_adapter.ROOM_MOTHER_BRAIN else cur_node
@@ -3926,7 +4033,8 @@ def run_blind_maprando(
                         step_idx, "boss", perc_obj, cur_node, cur_node, True, used, f"defeated_{meta.boss_id}",
                         step_t0=step_t0, energy_before=energy_before, retry_attempt=retry_n,
                         nav_meta=boss_meta, dst_room_id=dst_room, dst_room_name=arrival.room_name,
-                        dst_node=dst_node, observed_exit_node=observed_exit, inv_snapshot=cur_inv,
+                        dst_node=dst_node, item_collected=boss_item_picked,
+                        observed_exit_node=observed_exit, inv_snapshot=cur_inv,
                     )
                     previous_room, previous_door_ptr, tracked_node = rid, int(post_state.door_def_ptr), dst_node
                 else:
@@ -3939,7 +4047,7 @@ def run_blind_maprando(
                     )
                     _append_step(step_idx, "boss", perc_obj, cur_node, post_boss_node, True, used, f"defeated_{meta.boss_id}",
                                  step_t0=step_t0, energy_before=energy_before, retry_attempt=retry_n,
-                                 nav_meta=boss_meta, inv_snapshot=cur_inv)
+                                 nav_meta=boss_meta, item_collected=boss_item_picked, inv_snapshot=cur_inv)
                     previous_room, tracked_node = rid, post_boss_node
                 return True
             if live_mode:
@@ -4672,10 +4780,15 @@ def run_blind_maprando(
             and current_node in (1, 3)
             and int(state.samus_y) < 280
         )
+        spore_spawn_sealed_top = (
+            room_id == combat_adapter.ROOM_SPORE_SPAWN
+            and (current_node == 1 or int(state.samus_y) < 480)
+        )
         if (
             room_id in combat_adapter.BOSS_ROOM_MAP
             and not combat_adapter.is_boss_defeated(env, room_id)
             and not gt_safe_top_ledge
+            and not spore_spawn_sealed_top
             and (bt_ready_to_wake or (room_id != combat_adapter.ROOM_BOMB_TORIZO and combat_adapter.boss_readiness(room_id, state).ready))
             and world.failed_attempts.get((room_id, current_node, current_node), 0) == 0
         ):
@@ -5187,7 +5300,7 @@ def run_blind_maprando(
         pre_state = None if live_mode else env.em.get_state()
         pre_frame = session.frame
 
-        def _record_item_collected_world(
+        def _record_step_item_collected(
             rid: int,
             rname: str,
             nid: int,
@@ -5195,49 +5308,10 @@ def run_blind_maprando(
             frames_used: int,
             post_st: ram.SuperMetroidState,
         ) -> None:
-            world.observe_item_collected(rid, nid, it_name)
-            if it_name:
-                norm_it = str(it_name).strip().lower().replace("-", "_").replace(" ", "_")
-                is_repeat_ammo = (
-                    (norm_it in ("missile", "missiles") and inv.max_missiles > 0)
-                    or (norm_it in ("super", "supers", "super_missile", "super_missiles") and inv.max_supers > 0)
-                    or (norm_it in ("power_bomb", "power_bombs", "powerbomb") and inv.max_power_bombs > 0)
-                )
-                is_key_move = norm_it in (
-                    "space_jump", "spacejump", "hi_jump", "hijump",
-                    "morph", "morph_ball", "morphball", "bombs", "bomb",
-                    "speed_booster", "speedbooster", "gravity", "gravity_suit",
-                    "gravitysuit", "grapple", "grapple_beam", "grapplebeam",
-                )
-                if is_key_move:
-                    # A genuine movement upgrade can unblock earlier backtrack-banned hubs
-                    # (always preserve explicit CLI --ban-edge entries). Do NOT clear
-                    # persistent_dead_edges: it is keyed by exact item set so genuinely
-                    # new inventories start fresh while re-collecting the same item after
-                    # a backtrack remembers its proven dead ends (Seed 6 0xB6EE -> Morph).
-                    world.banned_edges.intersection_update(initial_banned_edges)
-                world.reset_failures_on_inventory_gain(
-                    [it_name],
-                    forgive_farms=not is_repeat_ammo,
-                )
-            else:
-                world.reset_failures_on_inventory_gain()
-            post_inv_items = frozenset(
-                InventorySnapshot.from_state(post_st, flags=perc.defeated_boss_flags).items
+            _record_item_collected_world(
+                rid, rname, nid, it_name, frames_used, post_st,
+                pre_inv=inv, defeated_flags=perc.defeated_boss_flags,
             )
-            for r_d, u_d, v_d in persistent_dead_edges.get(post_inv_items, ()):
-                world.failed_attempts[(r_d, u_d, v_d)] = max(
-                    world.failed_attempts.get((r_d, u_d, v_d), 0), max_retries
-                )
-            for r_f, n_f in persistent_dead_farms.get(post_inv_items, ()):
-                world.failed_farms[(r_f, n_f)] = max(
-                    world.failed_farms.get((r_f, n_f), 0), max_retries
-                )
-            items_collected_log.append({
-                "room_id": rid, "room_hex": f"0x{rid:04X}",
-                "room_name": rname, "node_id": nid,
-                "item": it_name, "frames": frames_used,
-            })
 
         passive_item_baselines: list[tuple[int, str | None, dict[str, Any]]] = []
         if step.kind != "intra_item" and perc.visible_items:
@@ -5266,7 +5340,7 @@ def run_blind_maprando(
                 if (room_id, p_nid) in world.collected_items:
                     continue
                 if _verify_passive_item_collected(env, post_st, p_base):
-                    _record_item_collected_world(
+                    _record_step_item_collected(
                         room_id, perc.room_name, p_nid, p_name, frames_used, post_st
                     )
 
@@ -5314,7 +5388,7 @@ def run_blind_maprando(
                 if ok and _verify_step_item_collected(env, post_item_state, item_base):
                     total_frames += used
                     _store_solution("item", target_px, pre_state, pre_frame, nav_meta)
-                    _record_item_collected_world(
+                    _record_step_item_collected(
                         room_id, perc.room_name, target_node, item_name, used, post_item_state
                     )
                     _append_step(

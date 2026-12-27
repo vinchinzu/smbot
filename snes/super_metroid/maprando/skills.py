@@ -4448,7 +4448,7 @@ def open_green_gate_switch(
 def cross_big_boy_room(
     session: Any,
     *,
-    max_frames: int = 1600,
+    max_frames: int = 3600,
     deadline: float | None = None,
 ) -> tuple[bool, int, str]:
     """Cross ``Big Boy Room`` (``0xDCB1``) ``n2 -> n1`` through the Baby Metroid drain cutscene.
