@@ -378,6 +378,8 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
     missing: list[str] = []
 
     if room_id == ROOM_BOMB_TORIZO:
+        if total_hp < 50:
+            missing.append("Energy>=50")
         has_offense = (
             missiles >= 10
             or ammo_eq >= 1000
@@ -398,13 +400,15 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
             ready=not missing,
             strategy=strategy,
             missing_requirements=tuple(missing),
-            min_energy=99,
+            min_energy=50,
             min_ammo_eq=0 if (has_charge or has_space_jump) else (500 if has_morph else 1000),
         )
 
     if room_id == ROOM_SPORE_SPAWN:
         if not has_morph:
             missing.append("Morph")
+        if total_hp < 99:
+            missing.append("Energy>=99")
         if not (missiles >= 10 or supers >= 4 or has_charge):
             missing.append("Missiles>=10 or Supers>=4 or Charge")
         if not missing:
@@ -562,8 +566,10 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
         )
 
     if room_id == ROOM_CROCOMIRE:
-        if not (has_varia or total_hp >= 399):
-            missing.append("Varia or Energy>=399")
+        # Crocomire's Room (0xA98D) is unheated; suitless fights with 99+ HP are valid in Basic v123
+        # (e.g., Seed 25 places Varia inside Crocomire's Room n3 behind zero heated rooms).
+        if total_hp < 99:
+            missing.append("Energy>=99")
         if not (has_charge or missiles >= 15 or supers >= 5):
             missing.append("Charge or Missiles>=15 or Supers>=5")
         if not missing:
@@ -577,7 +583,7 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
             ready=not missing,
             strategy=strategy,
             missing_requirements=tuple(missing),
-            min_energy=99 if has_varia else 399,
+            min_energy=99,
             min_ammo_eq=0 if has_charge else 1500,
         )
 
@@ -2620,7 +2626,8 @@ def _play_kraid_fast_beam(
     width: int = 2,
     chunk: int = 200,
     max_chunks: int = 48,
-    max_wall_s: float = 45.0,
+    max_sim_frames: int | None = None,
+    max_wall_s: float | None = 240.0,
 ) -> SuperMetroidState:
     """Fast single-env fastcore micro-beam for Phase-2 Charge+SpaceJump Kraid (offline mode).
 
@@ -2805,12 +2812,15 @@ def _play_kraid_fast_beam(
     frame0 = int(session.frame)
     win_path: tuple[int, ...] | None = None
     t0 = _time.monotonic()
+    sim_frames = 0
     beam: list[tuple[float, bytes, int, tuple[int, int, int], tuple[int, ...]]] = [
         (0.0, snap0, frame0, (0, 0, 0), ())
     ]
     try:
         for _ in range(max_chunks):
-            if _time.monotonic() - t0 > max_wall_s:
+            if max_sim_frames is not None and sim_frames >= max_sim_frames:
+                break
+            if max_wall_s is not None and max_wall_s > 0.0 and (_time.monotonic() - t0) > max_wall_s:
                 break
             cands: list[tuple[float, bytes, int, tuple[int, int, int], tuple[int, ...]]] = []
             for _, s_blob, fr_i, _, path in beam:
@@ -2818,6 +2828,7 @@ def _play_kraid_fast_beam(
                     env.em.set_state(s_blob)
                     scratch = _ScratchEnvSession(env, fr_i)
                     won = _step_kraid_p2_chunk(scratch, mode, chunk)
+                    sim_frames += max(0, int(scratch.frame) - fr_i)
                     st_c = scratch.state
                     if _is_samus_dead(st_c) or int(st_c.room_id) != ROOM_KRAID or int(st_c.door_transition) != 0:
                         continue
@@ -2871,7 +2882,11 @@ def _play_kraid_fast_beam(
             session.sync_state()
 
     if win_path is None:
-        raise TimeoutError(f"kraid_fast_beam: did not defeat Kraid within {max_wall_s:.0f}s")
+        wall_note = f"{max_wall_s:.0f}s" if max_wall_s is not None else "none"
+        raise TimeoutError(
+            f"kraid_fast_beam: did not defeat Kraid (max_chunks={max_chunks}, "
+            f"sim_frames={sim_frames}, max_wall_s={wall_note})"
+        )
 
     # Replay winning macro path cleanly onto the live recording session.
     for mode in win_path:
@@ -3124,7 +3139,8 @@ def _play_gt_fast_beam(
     width: int = 2,
     chunk: int = 220,
     max_chunks: int = 52,
-    max_wall_s: float = 45.0,
+    max_sim_frames: int | None = None,
+    max_wall_s: float | None = 300.0,
 ) -> SuperMetroidState:
     """Fast single-env fastcore micro-beam for non-Plasma Golden Torizo (offline mode).
 
@@ -3166,14 +3182,22 @@ def _play_gt_fast_beam(
     snap0 = env.em.get_state()
     frame0 = int(session.frame)
     win_path: tuple[int, ...] | None = None
+    total_sim_frames = 0
     try:
-        for try_w, try_wall in ((width, max_wall_s), (max(width + 1, 3), max(max_wall_s, 60.0))):
+        pass_specs: tuple[tuple[int, float | None], ...] = (
+            (width, max_wall_s),
+            (max(width + 1, 3), max_wall_s),
+        )
+        for try_w, try_wall in pass_specs:
             t0 = _time.monotonic()
+            pass_sim_frames = 0
             beam: list[tuple[float, bytes, int, tuple[int, int], tuple[int, ...]]] = [
                 (0.0, snap0, frame0, (0, 0), ())
             ]
             for _ in range(max_chunks):
-                if _time.monotonic() - t0 > try_wall:
+                if max_sim_frames is not None and pass_sim_frames >= max_sim_frames:
+                    break
+                if try_wall is not None and try_wall > 0.0 and (_time.monotonic() - t0) > try_wall:
                     break
                 cands: list[tuple[float, bytes, int, tuple[int, int], tuple[int, ...]]] = []
                 for _, s_blob, fr_i, _, path in beam:
@@ -3181,6 +3205,9 @@ def _play_gt_fast_beam(
                         env.em.set_state(s_blob)
                         scratch = _ScratchEnvSession(env, fr_i)
                         killed = _step_gt_beam_chunk(scratch, woke_frame, mode, chunk)
+                        delta_f = max(0, int(scratch.frame) - fr_i)
+                        pass_sim_frames += delta_f
+                        total_sim_frames += delta_f
                         st_c = scratch.state
                         if (
                             _is_samus_dead(st_c)
@@ -3225,7 +3252,11 @@ def _play_gt_fast_beam(
             session.sync_state()
 
     if win_path is None:
-        raise TimeoutError(f"gt_fast_beam: did not defeat Golden Torizo within {max_wall_s:.0f}s")
+        wall_note = f"{max_wall_s:.0f}s" if max_wall_s is not None else "none"
+        raise TimeoutError(
+            f"gt_fast_beam: did not defeat Golden Torizo (max_chunks={max_chunks}, "
+            f"sim_frames={total_sim_frames}, max_wall_s={wall_note})"
+        )
 
     # Replay winning macro path cleanly onto the live recording session.
     for mode in win_path:
@@ -5628,7 +5659,8 @@ def _play_ridley_fast_beam(
     width: int = 6,
     chunk: int = 15,
     max_chunks: int = 420,
-    max_wall_s: float = 95.0,
+    max_sim_frames: int | None = None,
+    max_wall_s: float | None = 180.0,
 ) -> SuperMetroidState:
     """Fast single-env fastcore beam search for offline Map Rando Ridley (east or west entry).
 
@@ -5672,18 +5704,24 @@ def _play_ridley_fast_beam(
             else:
                 hold(session, 1, "RIGHT", "B", "X", reason="ridley_fb_n1_hop")
         st0 = session.state
+    start_hp = int(st0.health) + int(getattr(st0, "reserve_health", 0) or 0)
+    hi_kill_hp = min(220, max(120, start_hp // 2))
     has_plasma = bool((int(st0.equipped_beams) | int(st0.collected_beams)) & BEAM_PLASMA)
     chg_eff_w = 13.0 if has_plasma else 4.85
+    hp_preserve_w = 12.0 if has_plasma else 24.0
     macros = (1, 2, 3, 4, 7, 8, 10, 12, 13)
     snap0 = env.em.get_state()
     frontier: list[tuple[bytes, tuple[int, ...]]] = [(snap0, ())]
     best_win: tuple[tuple[int, int, int], tuple[int, ...], tuple[int, ...]] | None = None
     first_kill: int | None = None
+    sim_frames = 0
     t0 = _time.monotonic()
 
     try:
         for step_idx in range(1, max_chunks + 1):
-            if _time.monotonic() - t0 > max_wall_s:
+            if max_sim_frames is not None and sim_frames >= max_sim_frames:
+                break
+            if max_wall_s is not None and max_wall_s > 0.0 and (_time.monotonic() - t0) > max_wall_s:
                 break
             cands: list[tuple[float, float, int, int, tuple[int, ...], tuple[int, ...]]] = []
             for p_idx, (s_blob, path) in enumerate(frontier):
@@ -5693,19 +5731,24 @@ def _play_ridley_fast_beam(
                         r0 = ri_mod._live_ram(env)
                         if ri_mod._ru16(r0, 0x09CA) == 0 and ri_mod._ru16(r0, 0x09C6) == 0:
                             continue
-                    _, alive, done = ri_mod._run_ridley_macro(env, mid, chunk)
+                    seq_m, alive, done = ri_mod._run_ridley_macro(env, mid, chunk)
+                    sim_frames += len(seq_m)
                     if not alive:
                         continue
                     obs = ri_mod._read_ridley_obs(env)
                     new_path = path + (mid,)
                     killed_now = done or (obs[12] == 0 and obs[13] >= ri_mod.AI_INTRO_MAX)
                     if killed_now:
-                        rk = (0 if obs[2] >= 120 else (1 if obs[2] >= 60 else 2), len(new_path) * chunk, -obs[2])
+                        rk = (
+                            0 if obs[2] >= hi_kill_hp else (1 if obs[2] >= 90 else 2),
+                            len(new_path) * chunk,
+                            -obs[2],
+                        )
                         if best_win is None or rk < best_win[0]:
                             best_win = (rk, new_path, obs)
                         first_kill = step_idx if first_kill is None else first_kill
                     else:
-                        sc = ri_mod._eval_ridley_obs(obs, has_plasma=has_plasma)
+                        sc = ri_mod._eval_ridley_obs(obs, has_plasma=has_plasma) + hp_preserve_w * obs[2]
                         eff = ri_mod._ridley_eff_rhp(obs, chg_eff_w, False)
                         cands.append((sc, eff, p_idx, mid, new_path, obs))
             if best_win is not None and (best_win[0][0] == 0 or (first_kill is not None and step_idx >= first_kill + 2) or not cands):
@@ -5717,9 +5760,9 @@ def _play_ridley_fast_beam(
             seen_keys: set[tuple[int, int, int]] = set()
             picked_ids: set[int] = set()
             for ordered, cap in (
-                (sorted(cands, key=lambda x: (x[5][2], -x[1]), reverse=True), max(1, width // 4)),
-                (sorted(cands, key=lambda x: (x[1], -x[5][2])), max(3, (width * 2) // 3)),
-                (sorted(cands, key=lambda x: x[0], reverse=True), width),
+                (sorted(cands, key=lambda x: (x[5][2], -x[1]), reverse=True), max(2, width // 3)),
+                (sorted(cands, key=lambda x: x[0], reverse=True), max(4, (width * 2) // 3)),
+                (sorted(cands, key=lambda x: (x[1], -x[5][2])), width),
             ):
                 for item in ordered:
                     if len(chosen) >= cap or len(chosen) >= width:
@@ -5746,7 +5789,11 @@ def _play_ridley_fast_beam(
             session.sync_state()
 
     if best_win is None:
-        raise TimeoutError(f"ridley_fast_beam: did not kill Ridley within {max_wall_s:.0f}s")
+        wall_note = f"{max_wall_s:.0f}s" if max_wall_s is not None else "none"
+        raise TimeoutError(
+            f"ridley_fast_beam: did not kill Ridley (max_chunks={max_chunks}, "
+            f"sim_frames={sim_frames}, max_wall_s={wall_note})"
+        )
 
     # Replay winning macro sequence cleanly onto the live recording session.
     win_actions: list[tuple[str, ...]] = []

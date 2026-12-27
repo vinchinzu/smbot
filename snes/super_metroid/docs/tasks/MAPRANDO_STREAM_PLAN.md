@@ -181,7 +181,55 @@ All three unattended full-seed milestones (**M1 Dev 1–5**, **M2 Check 6–10**
   - `combat/*` / `combat_adapter.py`: hardened all 10 bosses + kill rooms + Gunship boarding (incl. `Spore Spawn 0x9DC7 n2` Map Rando open bottom-door pit, `Metroid Room 1 0xDAE1` clear, `Draygon`, `Ridley`, `Golden Torizo`, and no-Plasma `Mother Brain`).
 - **Verification Gates (`0` RAM writes in Clean paths, `compileall` PASS):** `535+` non-ROM unit tests passed (`0` failed); **all 9 `-m rom` test files `90/90` non-xfail passed (`11` census xfails, `0` failed)** (`test_maprando_combat.py` `19/19`, `test_maprando_room_combos.py` `26/26`, `test_maprando_runner.py` `4/4`).
 
-### Wave 17 progress (2026-12-27)
+### Review of the numbers and the approach (2026-12-26)
+
+Read this before quoting anything from Waves 5-17.
+
+**What the old figures left out.** A rewind truncates the tape, the step log and the world
+graph, so speed and "% ok" described only the branch that survived.
+
+- True speed (game time kept / wall time) of W17 blind runs: seed 28 2.65x, seed 31 2.18x,
+  seed 33 0.40x, seed 26 0.34x, seed 29 0.17x. The step log said 2.4x-28x.
+- Two of the seven clears are one process from power-on: seeds 4 (3.24x) and 5 (2.69x).
+  Seeds 1, 2, 7, 17 and 18 were resumed across code changes.
+- Blind holdouts are 0/13. The "+97% rooms" came almost entirely from seeds 28 and 31; the median hardly moved.
+  Seeds 21-33 had been run in earlier waves and could replay their own bank rows, so they
+  are no longer unseen. The next blind figure needs new seeds.
+- Gym pass rate does not predict runs: 201 of 229 real failures (88%) were on edges the gym
+  marks as cleared. It enters by doors, with good energy and blue doors.
+
+**What was changed.**
+
+- `maprando/ledger.py`: a log that rewinds cannot touch, provenance inside the tape
+  (`single_shot` in `verify_poweron.py`), and the entry state of every failed edge.
+- Search budget per problem: 15 s, 60 s, then the step cap. 97.5% of 11,193 successful steps
+  take under 15 s, while failures ran to the cap and took 73% of the wall time. Edges cut
+  short are reopened before a rewind; with nothing left, the cap doubles instead of the run ending.
+- Tape and progress writes are limited to about 4% of the time each. Every step rewrote
+  everything: 5.7 s a save at step 1,444. A killed process can lose the last couple of
+  minutes of a long run; the file on disk is always a complete older tape.
+- Tools: `bench --record-dir`, `bench --report`, `gym cases`, `--holdout` (see `AGENTS.md`).
+
+**What it did.** Seeds 3 6 9 11 14 15 16 20, power-on, 20 min, 4 jobs each, same bank snapshot, one run per side:
+
+| | Old | New |
+|---|---:|---:|
+| Rooms / items / bosses at the end | 116 / 54 / 1 | 114 / 55 / 0 |
+| Steps attempted | 1,175 | 1,682 |
+| Game time kept | 101 min | 146 min |
+
+More work per hour, no more progress. The runs stop at the same moves whatever the budget,
+so **movement skill is the limit, not search time**. Of the failed search time, 61% goes to
+moves that end on a higher screen. `gym cases` at the bank tier clears 10 of the 102
+recorded failures; 54 of the rest stall and 20 abort on damage.
+
+Seeds 23, 24, 27, 30 and 32 (totals only, 10 min cap): the old code quits four of them after
+3 min; the new code uses the whole budget on all five, but those four got no further.
+
+The 102 recorded failures are in `recordings/maprando_bench/walls_2026-12-26/`. Replay them with
+`gym cases` to measure a movement fix in about a minute.
+
+### Wave 17 progress (2026-12-26)
 
 Raised independently verified power-on clears from **5 → 7 (`4,671,883f` / ~21.6 h)** (`M1 Dev 4/5 = 80%`, `M2 Check 1/5 = 20%`, `M3 Unseen 2/10 = 20%`), jumped Room Gym `early`/`start`/`morph` by `+2.9..4.5%` (`+91` fixed / `0` broken vs Wave 15), and doubled zero-exposure blind holdout progression across `seed_21..33`:
 
@@ -198,6 +246,43 @@ Raised independently verified power-on clears from **5 → 7 (`4,671,883f` / ~21
 - **Remaining Work to Reach 15–30% Single-Shot Blind Clear Rate & Live Stream:**
   1. Close remaining `start`/`morph` Sphere-1 walls (`Big Pink`, `Parlor`, `Climb`, `Aqueduct`, `Single Chamber`, `Kronic Boost`, `West Ocean` + overnight bank pre-solve) and trim mid-run search latency so deep blind single-shots (`seed_28`, `seed_31`) clear within 50–90m; fix `Climb n4->n3` for Seed 13.
   2. Build Phase 4 local Rust MapRandomizer seed factory + Phase 7 verified-tape 60 Hz stream queue (12+ hours buffered — 7 verified clears already total ~21.6 h).
+
+### Waves 18–22 & M7–M9 Local Blind Holdouts (2026-12-26 – 2026-12-27)
+
+Built the local Rust `MapRandomizer v123b` seed factory (`maprando/seed_factory.py`, minting `seed_34..53` with `seed_49..53` strictly untouched for M10), attacked the recorded failure frontier directly (`walls_2026-12-26`, M7, M8), aligned `logic.py`/`spoiler_guide.py` with Rust `MapRandomizer` Basic v123, and landed our **first two 100%-blind single-shot power-on clears (`seed_36` & `seed_44`)** under the strict ledger/provenance accounting introduced above (all speeds below are **true realtime = game time kept / wall time**; `holdout: true`, `seen_rows: 0`, zero spoiler reads):
+
+- **+2 Independently Verified 100%-Blind Single-Shot Power-On Clears (`verify_poweron.py --require-clear`, `single_shot: true`, `segments: 1`, `holdout: true`, `seen_rows: 0`, `0` loads/writes/opposing dpad):**
+  8. **M7 Blind Clear — `seed_36`** (`blind_m7_s34_38_w20/seed_36/run.npz`): **`28.9m`** wall (`1,735.9s`) for **`123.3m`** game (`443,783f`, `612/612` matched bounds, `code: 68dc32f / 1deb26d690ff0e5c`) = **`4.26x` true RT**, `611/614` steps, only **`1` backtrack**, **`114` rooms / `36` items / `6` bosses** (`phantoon, crocomire, draygon, ridley, kraid, mother_brain`), `1:35` escape left, final HP `765/799`, `tape_sha256=36e298fc0f87f747...`, `rom_sha256=a0daae7d5e261843...`.
+  9. **M9 Blind Clear — `seed_44`** (`blind_m9_s44_48_w22/seed_44/run.npz`): **`22.9m`** wall (`1,375.7s`) for **`166.5m`** game (`599,236f`, `876/876` matched bounds, `code: 68dc32f / a46081cac4b3722a`) = **`7.26x` true RT**, `875/925` steps, `11` backtracks, **`0` `step_time_cap` failures**, **`105` rooms / `37` items / `7` bosses** (`kraid, phantoon, crocomire, draygon, ridley, bomb_torizo, mother_brain`), `1:53` escape left, final HP `599/599`, `tape_sha256=cf5fcb38cfc469da...`, `rom_sha256=c08580311b632ce5...`.
+  - **Side-by-side full-run showcase (1080p60 H.264 + stereo AAC, `2h 46m 32s`, `599,536f`, power-on → Credits, bit-exact `RetroEmulator` WRAM parity):** `recordings/maprando_bench/blind_side_by_side_seed36_seed44_full.mp4` (`seed_36` clears at `2:03:16` / `37%` and holds while `seed_44` clears at `2:46:27` / `38%`; live boss timestamps, major-upgrade grid, and outer scrolling SNES input rolls).
+- **Honest 8-Seed 20m Power-On Dev Bench (`seeds 3,6,9,11,14,15,16,20`, `swarm_8seed_w19`, `8/8` single-shot, `holdout=False`, frozen `14,402`-row bank):**
+  - Baseline Old (`116r / 54i / 1b`, `1,175` steps, `101m` kept) & New (`114r / 55i / 0b`, `1,682` steps, `146m` kept) → **W19 `205r (+80%) / 87i (+58%) / 4b`** (`seed_3 kraid`, `seed_9 spore_spawn`, `seed_11 bomb_torizo`, `seed_20 kraid`), `2,005` steps attempted (`1,300` kept, `95` bt), **`207.7m`** kept (`747,621f`, `1.30x` avg true RT).
+- **15-Seed Zero-Exposure Local Blind Holdouts (`M7–M9 = seeds 34–48`, 50m single-shot, `--holdout`, `seen_rows=0`, zero spoiler inspection; `seed_49..53` untouched for M10):**
+
+| Campaign (Wave / Frozen Bank) | Seeds | Verified Clears | Rooms / Items / Bosses (per seed) | Highlights & Defects Surfaced |
+|---|---|---:|---|---|
+| Prior M4–M6 (W14–17, web seeds) | `21..33` (13) | `0/13` | `342 / 144 / 10` (`26.3 / 11.1 / 0.77`) | `seed_28` `137r/64i/4b` (`2.65x`), `seed_31` `109r/46i/5b` (`2.18x`) |
+| **M7** (W20, `15,072`-row snap) | `34..38` (5) | **`1/5 (20%)`** | `255 / 103 / 9` (`51.0 / 20.6 / 1.80`) | **`seed_36` CLEAR** (`28.9m`, `4.26x` RT); `seed_37` `61r/27i/1b` (`1.40x`); median `43r/22i/2b` (`seed_35`) |
+| **M8** (W21, `16,037`-row snap) | `39..43` (5) | `0/5` | `199 / 82 / 7` (`39.8 / 16.4 / 1.40`) | `seed_40` `112r/40i/4b` (`3.04x`, GT pit trap); `seed_41` 5,000-step loop & `seed_43` 706s overrun (all fixed in W22) |
+| **M9** (W22, `16,843`-row snap) | `44..48` (5) | **`1/5 (20%)`** | **`280 / 119 / 11` (`56.0 / 23.8 / 2.20`)** | **`seed_44` CLEAR** (`22.9m`, **`7.26x` RT**); `seed_45` `109r/47i/3b` (`2.58x`); **`0` 5,000-step loops & `0` deadline overruns** |
+| **Combined M7–M9 Blind** | **`34..48` (15)** | **`2/15 (13.3%)`** | **`734 / 304 / 27` (`48.9 / 20.3 / 1.80`)** | **`+86%` rooms, `+83%` items, `+134%` bosses vs M4–M6; 4/15 seeds reached `105+` rooms** |
+
+- **Real Failure Replay Scoreboards (`gym cases`, strictly RO bank copies, `0` broken):**
+  - `walls_2026-12-26` (`102` cases, `cases_wave22c_bank_live.jsonl`): **`10 → 81/102`** (**`8.1×` baseline**; `59` controller, `22` bank).
+  - `blind_m7_s34_38_w20` (`111` cases, honest `0` `seed_34..43` rows): **`86/111 (77.5%)`** (`49` ctrl, `37` bank).
+  - `blind_m8_s39_43_w21` (`76` cases, honest `0` `seed_39..53` rows): **`62/76 (81.6%)`** (`38` ctrl, `24` bank).
+- **4-Loadout Room Gym (`wave22c_all4_bank.jsonl`, `3,340` attempts):** **`3,255 / 3,340 (97.46%)`** (`+115` fixed, **`0` broken** vs `wave17b` on `3,330` shared; only `85` failures left across 33 rooms) — `space` **`99.84%`** (`1,213/1,215`, `2` fails, `100%` items), `start` **`97.01%`** (`455/469`, `14` fails), `early` **`96.36%`** (`927/962`, `35` fails), `morph` **`95.10%`** (`660/694`, `34` fails, `+8.0%` vs `wave17b`).
+- **Solution Bank (`solutions.sqlite`, post-M9 import):** **`18,013`** rows (**`+3,748` / `+26.3%`** net vs pre-swarm `14,265`), **`254`** distinct rooms (`+3`), **`665`** distinct edges (`+3`), **`13,189`** distinct `(edge, entry)` pairs (`+2,695`), `3,105` `origin='gym'` rows (`+142`), `0` blank origins, **`0` rows from untouched `seed_49..53`**; clean backups at `solutions_backup_20261226_pre_swarm.sqlite` (`14,265` rows) and `solutions_backup_20261227_post_swarm.sqlite` (`18,013` rows).
+- **Key Wave 18–22 Engineering Landings (all Clean RAM `0` hits):**
+  - **Movement & climbing (`reactive_nav.py`, `pathfind.py`):** Non-SJ single-wall & stepped-shaft wall-jump climber, interior 2-wide scroll doors (`Green Brinstar Main Shaft`, `Pants Room`), breakable grapple blocks (`0xE:0x01/0x02`), mid-air PB over rising Acid / elevated shaft tunnels (`Gauntlet`, `Climb`), Oum pit-floor dodge + `0xD53F` shutter return, Space Jump ceiling-slope/quicksand launches (`Botwoon E-Tank`), and non-SJ Lava/Acid jump-out (`32/32` `test_maprando_nav_climb.py`).
+  - **Search, bank & runner (`runner.py`, `solution_bank.py`, `skills.py`):** Multi-hop donor stitching + near-cap locked-door unlock, real-run (`live_mode=False`) 15s bank share + bounded `live_recovery+reactive` retry (`40/76` M8 cases on first 15s step, `max_wall_s=15.51s`), escalated budget cap (`<= 240s` & `<= 35%` remaining budget) + exhaustive failure settlement (eliminated `seed_43` `706s`/`1920s` overruns), budget-aware beam width everywhere, locked-door Super/beam watches, and `already_collected_transit` + 3x zero-progress repeat breaker.
+  - **Logic, planner & combat (`logic.py`, `world.py`, `spoiler_guide.py`, `combat_adapter.py`):** Full Rust `MapRandomizer` Basic v123 alignment (`heatFrames * 4.0`, unscaled `simpleHeatFrames`, nerfed Gravity `0.5x`, `_BASIC_NOTABLES`, QoL overrides, `acidFrames`/`lavaFrames`/`metroidFrames` 4x), `Big Boy Room 0xDCB1` drain + `Spore Spawn`/`Bomb Torizo` min HP, phantom-refill cascade suppression, `Cosine Room 0xAB3B` collected-item farm collapse (eliminated `seed_41` 4,942-step loop), `Golden Torizo 0xB283:n4` locked-door item check + separate `boss_is_safe` (eliminated `seed_40` 3x pit trap), position-invariant `entry_node` farm-failure check (eliminated `seed_39`/`seed_42` cross-door farm ping-pongs), and **45/45 (100%)** offline `SpoilerGuide` Credits (`seed_1..25` + blind `seed_34..53`).
+- **Final Verification Gates (100% GREEN, `0` failed, `0` broken, `0` RAM writes outside `gym.py`/`skill_index.py`, `compileall` PASS):** Harness core **`533/533`**, full SM offline (`-m "not rom and not ml"`) **`2,073/2,073`** (`+102` new offline tests vs pre-swarm `1,971`), and all 10 `-m rom` test files (sequential, clean CPU) **`101/101` passed (`11` census xfails, `0` failed)** (`test_search_env` `11/11`, `test_maprando_seed_factory` `1/1`, `test_maprando_gym` `2/2`, `test_maprando_plumbing` `2/2`, `test_maprando_reactive_nav` `2/2`, `test_maprando_skills` `1/1`, `test_maprando_skill_census` `33` pass / `11` xfail, `test_maprando_runner` `4/4`, `test_maprando_room_combos` `26/26`, `test_maprando_combat` `19/19`).
+- **Next-Wave Priorities (Checkpoint → M9 Frontier → M10 `seed_49..53`):**
+  1. **Commit verified Wave 22c checkpoint:** Add `**/super_metroid/refs/MapRandomizer/` to `.gitignore`, review diff, and commit cleanly.
+  2. **M9 movement walls (`76` cases in `blind_m9_s44_48_w22/seed_*/run.cases/`):** #1 wall non-SJ **`Red Tower n3/n4->n5/n1`** (`1,769s` / `29.5m`, 90 attempts across `step_time_cap` + `leg_1_walljump_no_hit`), then `Screw Attack Room n1->n2` (`691s`), `Plasma Room n2->n1` (`608s`), `Bowling Alley n3->n4` (`565s`), `Climb Supers n1->n3` (`415s`), `Bubble Mountain n1->n6` (`302s`), `Main Street n5->n7` (`283s`), `Metroid Room 3 n2->n1` (`208s`), `Cathedral n2->n1` (`151s`), plus closing the last `2` `space` Room Gym fails (`Worst Room`).
+  3. **Endgame budget & M10 blind check:** Give `seed_40`/`seed_45`-class endgame runs a **90m** single-shot budget (and check `leave_door_with_runway` on short 4–5 tile doors like `0xA7DE n1->0xB37A n2`), then evaluate on strictly untouched **`seed_49..53 --holdout`** at 90m.
+  4. **Phase 7 24/7 stream queue:** Wire the verified-tape 60 Hz queue player, overlay, and watchdog (`~26.5 h` already verified across 9 clear tapes, incl. 4 true single-shots).
 
 ## Plan, in order
 
@@ -246,14 +331,15 @@ become reasonable after step 3:
 
 ## Scoreboard
 
-| Metric | 2026-12-22 | 2026-12-23 (Wave 4) | 2026-12-27 (Wave 17) | To go live |
-|---|---|---|---|---|
-| Verified unattended clears (`verify_poweron --require-clear`) | 0 (1 assisted: Seed 5) | 0 (1 guided: Seed 5; Seeds 1/2/4/7 at 81–167 steps) | **7 total** — **M1 Dev 4/5 (80%)** (Seeds 5, 1, 4 [1-shot], 2 [10/10 bosses]), **M2 Check 1/5 (20%)** (Seed 7, 10/10 bosses), **M3 Unseen 2/10 (20%)** (Seeds 17, 18); **Blind M4–M6 0/13** (`342r/144i/10b`: `seed_28` `137r/64i/4b`, `seed_31` `109r/46i/5b`) | 15–30% blind 1-shot |
-| Offline `SpoilerGuide` full-seed clears | — | 10/10 (Seeds 1–10) | **25/25 (100%, Seeds 1–25)** | 100% |
-| Gym edges cleared, `early` / `space` loadout | 51% / 83%, controller only | 73% / 96%, with bank (`space` items 95%) | **`91.1%` / `99.59%`**, with bank (`start` **`90.7%`**, `morph` **`87.1%`**, `space` items **100%**, `+342` fixed / `0` broken) | 97% / 97%, with bank |
-| Solve speed, whole run | 0.58x | 1.3x–7.8x (guided w/ bank) / 25.9x–31.5x (live) | **2.1x–4.5x** (full verified clears & W17 1-shots) / **25.9x–31.5x** (live, `live_compliant=True`) | over 3x |
-| Bosses & ROM regression gate | 0 of 4 measured | 4 of 4 + MB (73% live / 76% offline) | **All 10/10 Zebes bosses proven in real clears**; **`100/100` `-m rom` PASS (`11` census xfails, `0` fail)** | 4 of 4 + MB, 0 ROM fails |
-| Verified hours in the queue | 0 | 0 | **0 queued** (7 verified clear tapes = `4,671,883f` / **~21.6 h**) | 12 |
+| Metric | 2026-12-22 | 2026-12-23 (Wave 4) | 2026-12-26 (Wave 17) | 2026-12-27 (Wave 22 / M7–M9) | To go live |
+|---|---|---|---|---|---|
+| Verified clears (`verify_poweron --require-clear`, `0` loads/writes) | 0 (1 assisted: Seed 5) | 0 (1 guided: Seed 5) | **7 total** (2 single-shot: Seeds 4, 5; 5 resumed: Seeds 1, 2, 7, 17, 18); Blind M4–M6 `0/13` (`26.3r/11.1i/0.77b` avg) | **9 total** (**4 single-shot**): M1–M3 `7/20` + **Blind M7–M9 `2/15 (13.3%)`** (**`seed_36` `28.9m` `4.26x` RT**, **`seed_44` `22.9m` `7.26x` RT**; M7–M9 avg **`48.9r/20.3i/1.80b`**, M9 **`56.0r/23.8i/2.20b`**; `seed_49..53` untouched) | 15–30% blind 1-shot |
+| Offline `SpoilerGuide` full-seed clears | — | 10/10 (Seeds 1–10) | 25/25 (100%, Seeds 1–25) | **45/45 (100%: `25/25` `seed_1..25` + `20/20` blind `seed_34..53`)** | 100% |
+| Gym edges cleared, `early` / `space` loadout (with bank) | 51% / 83%, ctrl only | 73% / 96% (`space` items 95%) | `91.1%` / `99.59%` (`start` `90.7%`, `morph` `87.1%`) | **`96.36%` / `99.84%`** (`wave22c`, **`3,255/3,340 = 97.46%`** overall, `+115/-0` vs `wave17b`; `start` **`97.01%`**, `morph` **`95.10%`** [`+8.0%`], `space` items **100%**, bank `18,013` rows) | 97% / 97%, with bank |
+| Real failure replay (`walls_2026-12-26`, 102 cases, RO bank) | — | — | `8/102` ctrl / `10/102` bank | **`81/102`** (`59` ctrl, `22` bank — **`8.1×` baseline**, `cases_wave22c_bank_live.jsonl`); plus M7 **`86/111 (77.5%)`** & M8 **`62/76 (81.6%)`** honest RO | — |
+| Solve speed, whole run (true RT = game kept / wall) | 0.58x | 1.3x–7.8x (guided) / 25.9x–31.5x (live) | `2.69x–3.24x` true (Seeds 5, 4); W17 blind `0.17x–2.65x` true / `25.9x–31.5x` live | **`4.26x` (`seed_36`) & `7.26x` (`seed_44`) true RT** on blind 1-shot clears; endgame near-clears `2.58x–3.04x` true RT; 8-seed dev bench `1.30x` avg | over 3x |
+| Bosses & ROM regression gate | 0 of 4 measured | 4 of 4 + MB (73% live / 76% offline) | All 10/10 Zebes bosses proven; `100/100` `-m rom` PASS (`11` xfail) | **All 10/10 bosses proven** (`seed_36` 6b, `seed_44` 7b blind 1-shot); **`533/533` core + `2,073/2,073` SM offline + `101/101` `-m rom` PASS (`11` xfail, `0` fail)** | 4 of 4 + MB, 0 ROM fails |
+| Verified hours in the queue | 0 | 0 | 0 queued (7 tapes = ~21.6 h) | **0 queued** (**9 verified clear tapes = `5,714,902f` / ~26.5 h**, incl. 4 single-shots) | 12 |
 
 "To go live" values are proposals, not forecasts.
 

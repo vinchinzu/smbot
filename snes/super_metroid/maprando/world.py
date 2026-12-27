@@ -33,6 +33,8 @@ from retro_harness.adventure.progression import (
     TRUE_REQUIREMENT,
 )
 
+from super_metroid.maprando.logic import BASIC_HEAT_MARGIN_HP, heat_frames_to_hp
+
 # Canonical SNES boss room IDs -> Map Rando objective flags.
 BOSS_ROOM_FLAGS: dict[int, str] = {
     0xA59F: "f_DefeatedKraid",
@@ -126,8 +128,17 @@ def _can_auto_clear_kill_room(room_id: int, inv: InventorySnapshotLike) -> bool:
 ROOM_MOTHER_BRAIN = 0xDD58
 FLAG_MOTHER_BRAIN = "f_DefeatedMotherBrain"
 _MOTHER_BRAIN_DEFEATED_FLAGS: frozenset[str] = frozenset({FLAG_MOTHER_BRAIN, "f_BeatSuperMetroid"})
+# Boss room doors sealed off from the boss arena by solid terrain while the boss is alive
+# (entering them cannot engage the boss in Basic logic; verified via live ROM clipdata).
+_SEALED_BOSS_BACK_DOORS: frozenset[tuple[int, int]] = frozenset(
+    {
+        (0x9DC7, 1),             # Spore Spawn Top Right Door (solid ceiling row 30 while alive)
+        (0xA98D, 1),             # Crocomire Left Door (solid west wall cols 34-35 while alive)
+        (0xD95E, 2),             # Botwoon Right Door (solid east wall col 15 while alive)
+        (ROOM_MOTHER_BRAIN, 1),  # Mother Brain Left Blast Door (escape exit only)
+    }
+)
 _DOOR_NODE_TYPES: frozenset[str] = frozenset({"door", "exit", "entrance"})
-BASIC_HEAT_MARGIN_HP = 25
 SHINESPARK_MIN_FLOOR_HP = 29
 
 CROSS_DOOR_COST = 1.2
@@ -691,9 +702,8 @@ def _energy_route_ok(
 ) -> bool:
     if heat_frames <= 0 and energy_damage <= 0:
         return True
-    heat_hp = 0 if (heat_frames <= 0 or has_varia) else math.ceil(heat_frames * 0.25)
-    margin = BASIC_HEAT_MARGIN_HP if (heat_frames > 0 and not has_varia) else 0
-    return effective_energy >= heat_hp + energy_damage + margin + 1
+    heat_hp = 0 if (heat_frames <= 0 or has_varia) else heat_frames_to_hp(heat_frames)
+    return effective_energy >= heat_hp + energy_damage + 1
 
 
 def _shinespark_route_ok(
@@ -2057,7 +2067,7 @@ class BlindWorldGraph:
                     ):
                         continue
                     if not _shinespark_route_ok(
-                        effective_energy - cur_dmg - (0 if (cur_heat <= 0 or has_varia) else math.ceil(cur_heat * 0.25)),
+                        effective_energy - cur_dmg - (0 if (cur_heat <= 0 or has_varia) else heat_frames_to_hp(cur_heat)),
                         reserve_energy=int(getattr(inv, "reserve_energy", 0)),
                         strat_names=getattr(node_reach, "strat_names", ()) or (),
                         energy_damage=logic_dmg,
@@ -2110,6 +2120,8 @@ class BlindWorldGraph:
                         best_cost[next_state] = next_cost
                         state_resources[next_state] = next_res
                         step_kind = self._intra_step_kind(target_node_model)
+                        if step_kind == "intra_item" and (room_id, target_id) in self.collected_items:
+                            step_kind = "intra_waypoint"
                         strat_names = tuple(
                             str(s) for s in (getattr(node_reach, "strat_names", ()) or ())
                         )
@@ -2154,6 +2166,26 @@ class BlindWorldGraph:
                 else:
                     reached_open_nodes.add((room_id, node_id))
                     dst_room, dst_node = dest
+                    dst_room_model = self.logic.by_snes_room_id(dst_room)
+                    dst_node_model = (
+                        dst_room_model.nodes.get(dst_node)
+                        if dst_room_model is not None
+                        else None
+                    )
+                    if (
+                        not escape_active
+                        and not has_varia
+                        and dst_room_model is not None
+                        and bool(getattr(dst_room_model, "heated", False))
+                        and _refill_kind_for(dst_room, dst_node, dst_node_model) not in ("ship", "energy")
+                        and not _energy_route_ok(
+                            effective_energy,
+                            has_varia=False,
+                            heat_frames=max(cur_heat, BASIC_HEAT_MARGIN_HP),
+                            energy_damage=cur_dmg,
+                        )
+                    ):
+                        continue
                     door_returnable = (
                         (room_id, node_id) not in self.one_way_links
                         and self.door_links.get((dst_room, dst_node)) == (room_id, node_id)
@@ -2255,8 +2287,8 @@ class BlindWorldGraph:
             if active_stats is not None
             else low_energy_threshold
         )
-        needs_energy = energy <= eff_low_energy_threshold and energy < max_energy
-        critically_low_energy = energy <= CRITICAL_ENERGY_THRESHOLD and energy < max_energy
+        needs_energy = effective_energy <= eff_low_energy_threshold and energy < max_energy
+        critically_low_energy = effective_energy <= CRITICAL_ENERGY_THRESHOLD and energy < max_energy
         missiles_below = max_missiles > 0 and missiles < max_missiles
         any_ammo_below = (
             missiles_below
@@ -2573,8 +2605,7 @@ class BlindWorldGraph:
                 if (
                     not escape_active
                     and self._is_boss_room_active(r, inv, boss_ready_rooms)
-                    and not (r == 0x9DC7 and n == 1)
-                    and not (r == ROOM_MOTHER_BRAIN and n == 1)
+                    and (r, n) not in _SEALED_BOSS_BACK_DOORS
                     and self_fails < max_retries
                 ):
                     room_has_boss_node = any(_is_boss_node(nd) for nd in room.nodes.values())

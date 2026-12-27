@@ -972,7 +972,7 @@ def test_maprando_logic_unlocks_runway_shinespark_and_pb_preference(logic: RoomL
     assert 5 in mb_r.reachable_nodes
     assert mb_r.reachable_nodes[5].min_ammo.get("PowerBomb", 0) <= 2
     pb1_inv = InventorySnapshot(
-        items=frozenset({"Morph", "PowerBomb", "Gravity"}),
+        items=frozenset({"Morph", "PowerBomb", "Varia", "Gravity"}),
         flags=frozenset({"f_TourianOpen"}),
         energy=199, max_energy=199, power_bombs=1, max_power_bombs=5,
     )
@@ -1399,12 +1399,13 @@ def test_observed_heat_run_drain_marks_unsafe_even_under_ignore_stats(logic: Roo
     # At E=199 without Varia, 130 HP in + 130 HP back is unsafe even when falling back to _ignore_stats.
     assert guide.choose_next_goal(world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv_199, require_safe_return=True) is None
 
-    # With another ETank (E=299) OR Varia, 0xB40A:n3 becomes safe again!
-    inv_299 = InventorySnapshot(
-        items=inv_199.items, energy=299, max_energy=299, missiles=10, max_missiles=10, supers=10, max_supers=10,
+    # Under Basic 4.0x heatFrames (Mickey Mouse n2->n3 290f + n3->n2 370f = 660 HP),
+    # sufficient HP (E=799) OR Varia makes 0xB40A:n3 safe again!
+    inv_799 = InventorySnapshot(
+        items=inv_199.items, energy=799, max_energy=799, missiles=10, max_missiles=10, supers=10, max_supers=10,
     )
-    p_299 = guide.choose_next_goal(world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv_299, require_safe_return=True)
-    assert p_299 is not None and p_299.target_room == r_mm and p_299.target_node == 3
+    p_799 = guide.choose_next_goal(world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv_799, require_safe_return=True)
+    assert p_799 is not None and p_799.target_room == r_mm and p_799.target_node == 3
 
     inv_varia = inv_199.with_item("Varia")
     p_varia = guide.choose_next_goal(world, ROOM_LANDING_SITE, SHIP_NODE_ID, inv_varia, require_safe_return=True)
@@ -1475,7 +1476,7 @@ def test_heated_elevator_ride_without_varia_requires_extra_hp(logic: RoomLogicIn
     p_varia = guide.choose_next_goal(world, r_mh, 2, inv_varia, require_safe_return=True)
     assert p_varia is not None and p_varia.target_room == r_goal and p_varia.target_node == 2
 
-    inv_high = InventorySnapshot(items=base_items, energy=499, max_energy=499)
+    inv_high = InventorySnapshot(items=base_items, energy=799, max_energy=799)
     p_high = guide.choose_next_goal(world, r_mh, 2, inv_high, require_safe_return=True)
     assert p_high is not None and p_high.target_room == r_goal and p_high.target_node == 2
 
@@ -1539,7 +1540,7 @@ def test_reserve_energy_counts_against_low_energy_refill_abort(logic: RoomLogicI
 
     inv_res = InventorySnapshot(
         items=frozenset({"Morph", "SpaceJump", "PowerBomb", "ReserveTank"}),
-        energy=39, max_energy=99, reserve_energy=100,
+        energy=39, max_energy=99, reserve_energy=300,
         power_bombs=4, max_power_bombs=5,
     )
     plan = guide.choose_next_goal(world, r_gbt, 2, inv_res, low_energy_threshold=40, require_safe_return=True)

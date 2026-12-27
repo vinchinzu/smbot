@@ -237,6 +237,7 @@ class _PhysicsGrid:
     near_wall: np.ndarray
     max_jump_tiles: int
     downward_only: np.ndarray
+    crumble_hext: np.ndarray | None = None
 
 
 def inventory_caps_from_state(state: Any) -> InventoryCaps:
@@ -244,10 +245,11 @@ def inventory_caps_from_state(state: Any) -> InventoryCaps:
     items = int(getattr(state, "collected_items", 0)) | int(getattr(state, "equipped_items", 0))
     beams = int(getattr(state, "collected_beams", 0)) | int(getattr(state, "equipped_beams", 0))
     hyper_beam = int(getattr(state, "timer_type", 0)) in (4, 6)
+    has_morph = bool(items & _ITEM_MORPH)
     return InventoryCaps(
-        morph=bool(items & _ITEM_MORPH),
-        bombs=bool(items & _ITEM_BOMBS),
-        power_bombs=int(getattr(state, "power_bombs", 0)) > 0,
+        morph=has_morph,
+        bombs=has_morph and bool(items & _ITEM_BOMBS),
+        power_bombs=has_morph and int(getattr(state, "power_bombs", 0)) > 0,
         missiles=int(getattr(state, "missiles", 0)) > 0,
         supers=int(getattr(state, "super_missiles", 0)) > 0,
         speed_booster=bool(items & _ITEM_SPEED_BOOSTER),
@@ -358,7 +360,7 @@ def _classify_resolved_tile(
             return caps.grapple, 3.0, _REQ_GRAPPLE
         return False, 0.0, 0
     if clip_val == 0xF:
-        if bts_val == 0x07 and caps.screw_attack:
+        if bts_val in (0x01, 0x03, 0x07) and caps.screw_attack:
             return True, 2.5, 0
         if bts_val is None or 0x00 <= bts_val <= 0x07:
             if caps.hyper_beam:
@@ -537,11 +539,24 @@ def _build_physics_grid(
                     req[m_bomb] = _REQ_PB
 
     if caps.screw_attack and res_bts is not None:
-        # Pillar Room's BTS 07 blocks and their extensions break on spin contact.
-        m_screw = (res_clip == 0xF) & (res_bts == 0x07)
-        base_open |= m_screw
-        extra[m_screw] = 2.5
-        req[m_screw] = 0
+        # Never-respawning 0xF bomb blocks (bts 0x01/0x03/0x07, e.g. Parlor F:01/F:03,
+        # Pillar Room F:07) and their extensions break on Screw Attack spin contact —
+        # unless pinched inside a 1-tile-tall morph tunnel (solid 0x8 directly above &
+        # below) where Samus cannot spin-jump and must still use Bombs/PB.
+        m_screw = (res_clip == 0xF) & (
+            (res_bts == 0x01) | (res_bts == 0x03) | (res_bts == 0x07)
+        )
+        if np.any(m_screw):
+            pinched_1tile = np.zeros((height, width), dtype=bool)
+            if height > 2:
+                pinched_1tile[1:-1, :] = (
+                    (res_clip[:-2, :] == 0x8) & (res_clip[2:, :] == 0x8)
+                )
+            m_screw_open = m_screw & (~pinched_1tile)
+            if np.any(m_screw_open):
+                base_open |= m_screw_open
+                extra[m_screw_open] = 2.5
+                req[m_screw_open] = 0
 
     above_blocked = np.ones((height, width), dtype=bool)
     if height > 1:
@@ -577,6 +592,9 @@ def _build_physics_grid(
         is_floor_slope = (res_clip == 0x1) & ((res_bts & 0x80) == 0)
 
     support_tile = (~base_open) | _FLOOR_SUPPORT_LUT[res_clip & 0xF]
+    if not allow_spikes:
+        # Floor spikes (0xA) deal 60 contact damage on landing; never treat them as safe footing.
+        support_tile = support_tile & (res_clip != 0xA)
     below_support = np.ones((height, width), dtype=bool)
     if height > 1:
         below_support[:-1, :] = support_tile[1:, :]
@@ -590,24 +608,26 @@ def _build_physics_grid(
         air_height[y] = np.where(in_air, air_height[y + 1] + 1, 0)
 
     # Solid/climbable wall within 1-2 tiles horizontally (plus 1-tile diagonal ledge/overhang corners).
+    # Exclude spikes (0xA) when allow_spikes=False so climbing paths do not hug spike walls.
     solid_wall = ~base_open
+    climb_wall = solid_wall & (res_clip != 0xA) if not allow_spikes else solid_wall
     near_wall = np.zeros((height, width), dtype=bool)
     if width > 1:
-        near_wall[:, 1:] |= solid_wall[:, :-1]
-        near_wall[:, :-1] |= solid_wall[:, 1:]
+        near_wall[:, 1:] |= climb_wall[:, :-1]
+        near_wall[:, :-1] |= climb_wall[:, 1:]
     if width > 2:
-        near_wall[:, 2:] |= solid_wall[:, :-2]
-        near_wall[:, :-2] |= solid_wall[:, 2:]
+        near_wall[:, 2:] |= climb_wall[:, :-2]
+        near_wall[:, :-2] |= climb_wall[:, 2:]
     if height > 1 and width > 1:
         # Only count upper-diagonal corners as wall-jump walls when the tile directly
         # above is open air; flat horizontal ceilings (e.g. The Moat, Swiss Cheese Room
         # overhangs) are not climbable walls.
         open_above = np.ones((height, width), dtype=bool)
         open_above[1:, :] = ~solid_wall[:-1, :]
-        near_wall[1:, 1:] |= solid_wall[:-1, :-1] & open_above[1:, 1:]
-        near_wall[1:, :-1] |= solid_wall[:-1, 1:] & open_above[1:, :-1]
-        near_wall[:-1, 1:] |= solid_wall[1:, :-1]
-        near_wall[:-1, :-1] |= solid_wall[1:, 1:]
+        near_wall[1:, 1:] |= climb_wall[:-1, :-1] & open_above[1:, 1:]
+        near_wall[1:, :-1] |= climb_wall[:-1, 1:] & open_above[1:, :-1]
+        near_wall[:-1, 1:] |= climb_wall[1:, :-1]
+        near_wall[:-1, :-1] |= climb_wall[1:, 1:]
 
     if res_bts is not None:
         solid_or_ceil = solid_wall | ((res_clip == 0x1) & ((res_bts & 0x80) != 0))
@@ -710,6 +730,7 @@ def _build_physics_grid(
         near_wall=near_wall,
         max_jump_tiles=max_jump_tiles,
         downward_only=m_crumble,
+        crumble_hext=(m_crumble & (clip_arr == 0x5)),
     )
 
 
@@ -1005,6 +1026,7 @@ def _dijkstra_grid(
     *,
     fall_cost: np.ndarray | None = None,
     downward_only: np.ndarray | None = None,
+    crumble_hext: np.ndarray | None = None,
 ) -> list[tuple[int, int]] | None:
     source = _nearest_traversable(traversable, start)
     goal = _nearest_traversable(traversable, target)
@@ -1019,6 +1041,7 @@ def _dijkstra_grid(
     sc = step_cost.ravel().tolist()
     fc = sc if fall_cost is None else fall_cost.ravel().tolist()
     dw = None if downward_only is None else downward_only.ravel().tolist()
+    hext = None if crumble_hext is None else crumble_hext.ravel().tolist()
 
     src_idx = source[1] * width + source[0]
     dst_idx = goal[1] * width + goal[0]
@@ -1039,9 +1062,10 @@ def _dijkstra_grid(
         if cost > dist[u]:
             continue
         x = u % width
+        dw_u = dw is not None and dw[u]
         if x:
             v = u - 1
-            if tr[v] and (dw is None or not dw[v]):
+            if tr[v] and (dw is None or not dw[v] or (dw_u and hext is not None and (hext[v] or hext[u]))):
                 nc = cost + sc[v]
                 if nc < dist[v]:
                     dist[v] = nc
@@ -1049,7 +1073,7 @@ def _dijkstra_grid(
                     heappush(heap, (nc, v))
         if x < wm1:
             v = u + 1
-            if tr[v] and (dw is None or not dw[v]):
+            if tr[v] and (dw is None or not dw[v] or (dw_u and hext is not None and (hext[v] or hext[u]))):
                 nc = cost + sc[v]
                 if nc < dist[v]:
                     dist[v] = nc
@@ -1113,6 +1137,7 @@ def compute_distance_field(
     sc = grid.step_cost.ravel().tolist()
     fc = grid.fall_cost.ravel().tolist()
     dw = grid.downward_only.ravel().tolist()
+    hext = None if grid.crumble_hext is None else grid.crumble_hext.ravel().tolist()
 
     dst_idx = goal[1] * width + goal[0]
     inf = float("inf")
@@ -1125,7 +1150,8 @@ def compute_distance_field(
     nw = n - width
 
     # Reverse edges v -> u:
-    # - horizontal (v = u - 1 or u + 1) and upward (v = u + width) use sc[u] (blocked into crumble blocks)
+    # - horizontal (v = u - 1 or u + 1) and upward (v = u + width) use sc[u] (blocked into crumble blocks,
+    #   except stepping horizontally across a multi-tile crumble block's 0x5 extension once on it)
     # - downward fall (v = u - width -> u) uses fc[u]
     while heap:
         cost, u = heappop(heap)
@@ -1147,6 +1173,18 @@ def compute_distance_field(
             if u < nw:
                 v = u + width
                 if tr[v] and cs < dist[v]:
+                    dist[v] = cs
+                    heappush(heap, (cs, v))
+        elif hext is not None:
+            cs = cost + sc[u]
+            if x:
+                v = u - 1
+                if tr[v] and dw[v] and (hext[u] or hext[v]) and cs < dist[v]:
+                    dist[v] = cs
+                    heappush(heap, (cs, v))
+            if x < wm1:
+                v = u + 1
+                if tr[v] and dw[v] and (hext[u] or hext[v]) and cs < dist[v]:
                     dist[v] = cs
                     heappush(heap, (cs, v))
         if u >= width:
@@ -1179,6 +1217,7 @@ def grid_path_inventory(
         target,
         fall_cost=grid.fall_cost,
         downward_only=grid.downward_only,
+        crumble_hext=grid.crumble_hext,
     )
 
 
@@ -1277,6 +1316,7 @@ def build_guide_legs(
         target_blk,
         fall_cost=grid.fall_cost,
         downward_only=grid.downward_only,
+        crumble_hext=grid.crumble_hext,
     )
     if not tile_path:
         return []

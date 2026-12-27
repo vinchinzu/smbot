@@ -103,6 +103,11 @@ env $H $G report B.jsonl --baseline A.jsonl            # worst rooms, fixed and 
 env $H $G sweep --tier search --failed-in A.jsonl      # pre-solve failures into the bank (hours)
 env $H $G transfer TAPE.npz ...                        # share of real slow steps the bank clears
 env $H uv run python -m super_metroid.maprando --rom R --spoiler S --record T --bank --step-seconds 120
+# Many seeds, power-on, one directory each (tape, ledger, log, failure cases). Never resumes or overwrites.
+M="uv run python -m super_metroid.maprando.bench"
+env $H $M --seeds 6-9 --record-dir DIR --bank BANK --timeout 3000 --parallel 4 --jobs 16  # --jobs is the total; --holdout for blind seeds
+env $H $M --report DIR                 # true speed, attempts, resumes, wasted time. Quote these, not the step log
+env $H $G cases DIR --tier search      # replay the run's real failures from their entry states
 
 # One room from a save state, headed, for looking at a slow row
 uv run python snes/super_metroid/scripts/probe/kpdr.py pure <hop> --source <pin> --headed

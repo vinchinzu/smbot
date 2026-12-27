@@ -30,8 +30,9 @@ import zlib
 
 import numpy as np
 
-from super_metroid import ram
-from super_metroid.maprando import reactive_nav
+from super_metroid import plm, ram
+from super_metroid.maprando import reactive_nav, skills
+from super_metroid.routes.controller_common import MORPH_POSES
 
 DEFAULT_BANK_PATH = Path(__file__).resolve().parents[1] / "recordings" / "maprando_bank" / "solutions.sqlite"
 
@@ -41,16 +42,37 @@ MOVEMENT_ITEMS = (
     | ram.SPACE_JUMP_MASK | ram.SPEED_BOOSTER_MASK | ram.GRAVITY_MASK | ram.SCREW_ATTACK_MASK
     | ram.VARIA_MASK
 )
+#: Movement items whose absence in the live state usually invalidates open-loop replay.
+_CORE_PHYSICS_ITEMS = (
+    ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.SPRING_BALL_MASK | ram.HI_JUMP_MASK
+    | ram.SPACE_JUMP_MASK | ram.SPEED_BOOSTER_MASK
+)
+#: Extra items on the live state that noticeably alter jump height or run speed during replay.
+_EXTRA_DRIFT_ITEMS = ram.HI_JUMP_MASK | ram.SPACE_JUMP_MASK | ram.SPEED_BOOSTER_MASK
+_MINOR_MOVEMENT_ITEMS = ram.SCREW_ATTACK_MASK
+_MORPH_POSE_ARR = np.array(sorted(MORPH_POSES), dtype=np.int32)
+_SPRING_BALL_POSE_ARR = np.array([0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E], dtype=np.int32)
+_SPACE_JUMP_POSE_ARR = np.array([0x1B, 0x1C], dtype=np.int32)
+
+_ADDR_SAMUS_INPUT_HANDLER = 0x0A42
+_SAMUS_INPUT_LOCKED = 0xE8CD
+_ADDR_ELEVATOR_STATUS = 0x0E18
+_ADDR_FX1_LIQUID_Y = 0x195E
+_ADDR_FX1_TYPE = 0x1964
+_ADDR_FX1_KIND = 0x196E
+_LIQUID_FX_KINDS = frozenset({0x0002, 0x0004, 0x0006})
+_LOCKED_DOOR_COLORS = frozenset({"red", "green", "yellow", "charge", "ice", "wave", "spazer", "plasma", "gadora", "eye"})
 
 _TRACE_COLS = 6  # x, y, pose, velocity_x, velocity_y, controllable-in-room
 _WAITS = (0, 1, 2, 3, 5, 8, 13, 21)
-_MAX_JOIN_FRAME = 400
 _JOIN_REACH_PX = 64  # a donor that entered by another door cannot be joined
+_APPROACH_REACH_PX = 220  # max distance to bridge onto a donor trace via reactive_nav
+_FAR_APPROACH_REACH_PX = 2400  # fallback cross-room approach onto a compatible donor trace
 _JOINS_PER_DONOR = 6
 _DRIFT_PX = 96
 _DRIFT_CHECKS = 15
 _PER_LOADOUT_CAP = 12
-_MAX_DONORS = 6
+_MAX_DONORS = 8
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS solutions (
@@ -98,6 +120,7 @@ class Solution:
     tier: str = ""
     origin: str = ""
     row_id: int = 0
+    hits: int = 0
 
     @property
     def digest(self) -> str:
@@ -124,6 +147,7 @@ class BankAttempt:
     best_donor_guide_px: tuple[tuple[int, int], ...] = ()
     best_prefix_progress: float = 0.0
     best_donor_row_id: int = 0
+    best_donor_compatible: bool = True
 
     def to_meta(self) -> dict[str, Any]:
         meta: dict[str, Any] = {
@@ -190,6 +214,110 @@ class _Trial:
     frames: int
     energy_lost: int
     on_track: int  # inputs played before the rollout left the donor's path
+    on_track_donor_idx: int = 0
+    best_goal_dist: float = float("inf")
+    best_goal_frame: int = 0
+    best_goal_donor_idx: int = 0
+    safe_on_track: int = 0
+    safe_on_track_donor_idx: int = 0
+
+
+def _room_has_liquid(env: Any) -> bool:
+    """Return True if WRAM FX1 reports active lava, acid, or water in the current room."""
+    try:
+        fx_type = int(ram.read_wram_u16(env, _ADDR_FX1_TYPE))
+        fx_kind = int(ram.read_wram_u16(env, _ADDR_FX1_KIND))
+        liq_y = int(ram.read_wram_u16(env, _ADDR_FX1_LIQUID_Y))
+    except Exception:
+        return False
+    return fx_type != 0 and fx_kind in _LIQUID_FX_KINDS and 0 < liq_y < 0xFFFF
+
+
+def _effective_donor_items(donor: Solution) -> int:
+    """Drop items from ``donor.items`` that the donor's own trace proves were never used."""
+    eff = int(donor.items)
+    trace = donor.trace
+    if len(trace) == 0:
+        return eff
+    poses = trace[:, 2]
+    used_morph = donor.ammo_used[2] > 0 or bool(np.any(np.isin(poses, _MORPH_POSE_ARR)))
+    if not used_morph:
+        eff &= ~(ram.MORPH_BALL_MASK | ram.BOMBS_MASK | ram.SPRING_BALL_MASK)
+    elif not bool(np.any(np.isin(poses, _SPRING_BALL_POSE_ARR))):
+        eff &= ~ram.SPRING_BALL_MASK
+    if not bool(np.any(np.abs(trace[:, 3]) >= 5)):
+        eff &= ~ram.SPEED_BOOSTER_MASK
+    if (eff & ram.SPACE_JUMP_MASK) and len(trace) >= 4:
+        # Space Jump enters pose 0x1B/0x1C or triggers a mid-air falling->rising reversal
+        # (vy > 0 -> vy < 0). If neither ever occurred in-room, the donor never Space-Jumped.
+        in_room_pair = (trace[:-1, 5] != 0) & (trace[1:, 5] != 0)
+        if not bool(np.any(np.isin(poses, _SPACE_JUMP_POSE_ARR))) and not bool(
+            np.any(in_room_pair & (trace[:-1, 4] > 0) & (trace[1:, 4] < 0))
+        ):
+            eff &= ~ram.SPACE_JUMP_MASK
+    return eff
+
+
+def _detect_live_door_lock(env: Any, target_px: tuple[int, int], lock_color: str | None) -> str | None:
+    """Resolve live door PLM lock color near ``target_px`` when caller lacked settled PLMs."""
+    norm = (lock_color or "").strip().lower()
+    if norm and norm not in ("blue", "open", "none"):
+        return norm
+    try:
+        rbuf = np.asarray(env.get_ram(), dtype=np.uint8)
+        best: tuple[float, plm.DoorPlm] | None = None
+        for d in plm.door_plms(rbuf):
+            if d.color in ("blue", "gray"):
+                continue
+            dist = math.hypot(d.px - target_px[0], d.py - target_px[1])
+            if dist <= 72.0 and (best is None or dist < best[0]):
+                best = (dist, d)
+        if best is not None:
+            col = best[1].color
+            if col == "beam":
+                arg = best[1].arg
+                for mask, name in (
+                    (ram.CHARGE_BEAM_MASK, "charge"),
+                    (ram.ICE_BEAM_MASK, "ice"),
+                    (ram.WAVE_BEAM_MASK, "wave"),
+                    (ram.SPAZER_BEAM_MASK, "spazer"),
+                    (ram.PLASMA_BEAM_MASK, "plasma"),
+                ):
+                    if arg & mask:
+                        return name
+                return {0: "charge", 1: "ice", 2: "wave", 3: "spazer", 4: "plasma"}.get(arg, "charge")
+            return col
+    except Exception:
+        pass
+    return lock_color
+
+
+def _item_mismatch_penalty(
+    donor_items: int, cur_items: int, *, has_liquid: bool, raw_donor_items: int | None = None,
+) -> tuple[int, float]:
+    """Score movement-physics compatibility between ``donor_items`` and ``cur_items``.
+
+    Returns ``(lacks_core_count, penalty_px)``. In dry rooms Gravity changes zero movement
+    physics; Varia never changes movement physics. ``donor_items`` (trace-effective) checks
+    what the live state lacks, while ``raw_donor_items`` (equipped when recorded) checks
+    what extra physics items the live state has.
+    """
+    raw = donor_items if raw_donor_items is None else raw_donor_items
+    core = _CORE_PHYSICS_ITEMS | (ram.GRAVITY_MASK if has_liquid else 0)
+    drift = _EXTRA_DRIFT_ITEMS | (ram.GRAVITY_MASK if has_liquid else 0)
+    lacks_core = ((donor_items & ~cur_items) & core).bit_count()
+    lacks_minor = ((donor_items & ~cur_items) & _MINOR_MOVEMENT_ITEMS).bit_count()
+    extra_drift = ((cur_items & ~raw) & drift).bit_count()
+    extra_other = ((cur_items & ~raw) & ((core | _MINOR_MOVEMENT_ITEMS) & ~drift)).bit_count()
+    varia_diff = int(bool((cur_items ^ raw) & ram.VARIA_MASK))
+    penalty = (
+        384.0 * lacks_core
+        + 40.0 * lacks_minor
+        + 72.0 * extra_drift
+        + 12.0 * extra_other
+        + 4.0 * varia_diff
+    )
+    return lacks_core, penalty
 
 
 @dataclass(frozen=True)
@@ -286,6 +414,15 @@ class SolutionBank:
                     raise
                 time.sleep(0.1)
         self._db.execute("PRAGMA synchronous=NORMAL")
+        self._held_out_origin: str | None = None
+        self._held_out_through = 0
+
+    def hold_out(self, origin: str) -> int:
+        """Hide every row ``origin`` has now, so a re-run of that seed cannot replay itself."""
+        self._held_out_origin = origin
+        n, top = self._db.execute("SELECT COUNT(*), COALESCE(MAX(id), 0) FROM solutions WHERE origin=?", (origin,)).fetchone()
+        self._held_out_through = int(top)
+        return int(n)
 
     def close(self) -> None:
         self._db.close()
@@ -331,11 +468,23 @@ class SolutionBank:
             raise
 
     def lookup(
-        self, edge: EdgeKey, *, items: int, pos: tuple[int, int], limit: int = _MAX_DONORS, exclude_origin: str | None = None,
+        self,
+        edge: EdgeKey,
+        *,
+        items: int,
+        pos: tuple[int, int],
+        limit: int = _MAX_DONORS,
+        exclude_origin: str | None = None,
+        has_liquid: bool = True,
+        hp: int | None = None,
     ) -> list[Solution]:
-        """Donors for ``edge``, closest entry and most similar movement items first."""
+        """Donors for ``edge``, closest entry and most compatible movement items first.
+
+        ``exclude_origin`` hides one seed's rows. With ``hold_out`` only the rows that seed
+        already had are hidden, so a run may still reuse what it solves on the way.
+        """
         rows = self._db.execute(
-            "SELECT id, items, beams, actions, trace, exit_ptr, energy_lost, ammo_used, tier, origin, entry_x, entry_y"
+            "SELECT id, items, beams, actions, trace, exit_ptr, energy_lost, ammo_used, tier, origin, entry_x, entry_y, hits"
             " FROM solutions WHERE room=? AND kind=? AND tx=? AND ty=?",
             (edge.room_id, edge.kind, edge.tx, edge.ty),
         ).fetchall()
@@ -343,14 +492,19 @@ class SolutionBank:
         for r in rows:
             if exclude_origin is not None and r[9] == exclude_origin:
                 continue
-            lacks = ((r[1] & ~items) & MOVEMENT_ITEMS).bit_count()  # donor may have needed these
-            extra = ((items & ~r[1]) & MOVEMENT_ITEMS).bit_count()
-            ranked.append((abs(r[10] - pos[0]) + abs(r[11] - pos[1]) + 64 * lacks + 16 * extra, r[0], r))
+            if r[0] <= self._held_out_through and r[9] == self._held_out_origin:
+                continue
+            _lacks, item_pen = _item_mismatch_penalty(int(r[1]), int(items), has_liquid=has_liquid)
+            hits_bonus = min(int(r[12]), 20) * 16.0
+            eloss = int(r[6])
+            hp_pen = (240.0 if (hp is not None and eloss >= hp) else 0.0) + min(eloss, 120) * 0.4
+            ranked.append((abs(r[10] - pos[0]) + abs(r[11] - pos[1]) + item_pen + hp_pen - hits_bonus, r[0], r))
         ranked.sort(key=lambda t: t[:2])
         return [
             Solution(
                 edge=edge, items=r[1], beams=r[2], actions=unpack_actions(r[3]), trace=_unpack_trace(r[4]),
-                exit_ptr=r[5], energy_lost=r[6], ammo_used=tuple(json.loads(r[7])), tier=r[8], origin=r[9], row_id=r[0],
+                exit_ptr=r[5], energy_lost=r[6], ammo_used=tuple(json.loads(r[7])), tier=r[8], origin=r[9],
+                row_id=r[0], hits=int(r[12]),
             )
             for _, _, r in ranked[:limit]
         ]
@@ -377,27 +531,95 @@ class SolutionBank:
         }
 
 
-def _join_frames(entry: Sequence[int], trace: np.ndarray) -> list[int]:
-    """Donor frames whose pose, position and speed best match Samus now."""
-    n = min(len(trace) - 5, _MAX_JOIN_FRAME)
-    if n <= 0:
+def _join_frames_scored(
+    entry: Sequence[int],
+    trace: np.ndarray,
+    *,
+    reach_px: int = _JOIN_REACH_PX,
+    max_picks: int = _JOINS_PER_DONOR,
+    start_idx: int = 0,
+    end_idx: int | None = None,
+) -> list[tuple[int, int]]:
+    """Return ``[(join_idx, cost), ...]`` across ``trace`` within ``reach_px`` of ``entry``."""
+    stop = max(0, len(trace) - 5) if end_idx is None else min(max(0, len(trace) - 5), int(end_idx))
+    lo = max(0, int(start_idx))
+    if stop <= lo:
         return []
-    t = trace[:n]
+    t = trace[lo:stop]
+    manh = np.abs(t[:, 0] - entry[0]) + np.abs(t[:, 1] - entry[1])
     cost = (
         np.abs(t[:, 0] - entry[0]) + 2 * np.abs(t[:, 1] - entry[1])
         + 12 * (t[:, 2] != entry[2]) + 4 * np.abs(t[:, 3] - entry[3]) + 2 * np.abs(t[:, 4] - entry[4])
     ).astype(np.int64)
-    far = np.abs(t[:, 0] - entry[0]) + np.abs(t[:, 1] - entry[1]) > _JOIN_REACH_PX
-    cost[(t[:, 5] == 0) | far] = 1 << 30
-    picks: list[int] = []
-    for i in np.argsort(cost, kind="stable"):
-        if cost[i] >= 1 << 30:
+    cost[(t[:, 5] == 0) | (manh > reach_px)] = 1 << 30
+    picks: list[tuple[int, int]] = []
+    for rel_i in np.argsort(cost, kind="stable"):
+        c = int(cost[rel_i])
+        if c >= 1 << 30:
             break
-        if all(abs(int(i) - p) > 2 for p in picks):
-            picks.append(int(i))
-            if len(picks) >= _JOINS_PER_DONOR:
+        idx = lo + int(rel_i)
+        if all(abs(idx - p) > 2 for p, _ in picks):
+            picks.append((idx, c))
+            if len(picks) >= max_picks:
                 break
+    # When joining from room entry (start_idx == 0), never let mid-air pose coincidences at
+    # j=25..50 crowd out the donor's own earliest near-entry frame (e.g. Crab Shaft ceiling drop).
+    if lo == 0 and picks and max_picks >= 2:
+        early_end = min(len(t), 11)
+        early_valid = [
+            (i, int(cost[i]))
+            for i in range(early_end)
+            if t[i, 5] != 0 and int(manh[i]) <= min(reach_px, 40)
+        ]
+        if early_valid:
+            best_early_idx, best_early_cost = min(early_valid, key=lambda kv: (kv[1], kv[0]))
+            if all(abs(best_early_idx - p) > 2 for p, _ in picks):
+                if len(picks) >= max_picks:
+                    picks[-1] = (best_early_idx, best_early_cost)
+                else:
+                    picks.append((best_early_idx, best_early_cost))
+                # Keep picks[0] if it is an exact/tighter match; place early entry right behind it.
+                if best_early_cost < picks[0][1]:
+                    picks.sort(key=lambda kv: (kv[1], kv[0]))
+                else:
+                    picks[1:] = sorted(picks[1:], key=lambda kv: (0 if kv[0] == best_early_idx else 1, kv[1], kv[0]))
     return picks
+
+
+def _join_frames(
+    entry: Sequence[int],
+    trace: np.ndarray,
+    *,
+    reach_px: int = _JOIN_REACH_PX,
+    max_picks: int = _JOINS_PER_DONOR,
+    start_idx: int = 0,
+    end_idx: int | None = None,
+) -> list[int]:
+    """Donor frames whose pose, position and speed best match Samus now."""
+    return [
+        idx
+        for idx, _ in _join_frames_scored(
+            entry, trace, reach_px=reach_px, max_picks=max_picks, start_idx=start_idx, end_idx=end_idx,
+        )
+    ]
+
+
+def _nearest_trace_point(
+    pos: tuple[int, int], trace: np.ndarray, *, max_dist_px: int = _APPROACH_REACH_PX,
+) -> tuple[int, int] | None:
+    """Closest controllable frame ``(idx, manhattan_px)`` in ``trace`` within ``max_dist_px``."""
+    stop = max(0, len(trace) - 5)
+    if stop <= 0:
+        return None
+    t = trace[:stop]
+    ctrl = t[:, 5] != 0
+    if not np.any(ctrl):
+        return None
+    manh = np.abs(t[:, 0] - pos[0]) + np.abs(t[:, 1] - pos[1])
+    manh = np.where(ctrl, manh, 1 << 30)
+    idx = int(np.argmin(manh))
+    dist = int(manh[idx])
+    return (idx, dist) if dist <= max_dist_px else None
 
 
 def _goal_reached(env: Any, goal: _Goal) -> bool:
@@ -409,11 +631,121 @@ def _goal_reached(env: Any, goal: _Goal) -> bool:
     return math.hypot(x - goal.target_px[0], y - goal.target_px[1]) <= goal.region_radius_px
 
 
-def _rollout(env: Any, start: bytes, donor: Solution, join: int, wait: int, goal: _Goal) -> _Trial:
+def _settle_pending_entry(
+    env: Any, room: int, *, max_frames: int = 240, stop_at: float | None = None,
+) -> tuple[list[np.ndarray], bool]:
+    """Idle out an in-flight door transition, elevator arrival, or locked cutscene."""
+    r16 = ram.read_wram_u16
+
+    def _busy() -> bool:
+        gs = int(r16(env, ram.ADDR_GAME_STATE))
+        dt = int(r16(env, ram.ADDR_DOOR_TRANSITION))
+        elev = int(r16(env, _ADDR_ELEVATOR_STATUS))
+        inp = int(r16(env, _ADDR_SAMUS_INPUT_HANDLER))
+        return gs != ram.GS_ORDINARY or dt != 0 or elev == 3 or inp == _SAMUS_INPUT_LOCKED
+
+    if not _busy():
+        return [], True
+    idle = np.zeros(12, dtype=np.uint8)
+    played: list[np.ndarray] = []
+    for _ in range(max_frames):
+        if stop_at is not None and time.monotonic() >= stop_at:
+            return played, False
+        if not _busy():
+            break
+        if int(r16(env, ram.ADDR_HEALTH)) == 0:
+            return played, False
+        env.step(idle)
+        played.append(idle)
+    settled = (
+        not _busy()
+        and int(r16(env, ram.ADDR_HEALTH)) > 0
+        and int(r16(env, ram.ADDR_ROOM_ID)) == room
+    )
+    return played, settled
+
+
+def _sample_wait_entries(
+    env: Any, settled_start: bytes, room: int, *, max_wait: int = 36,
+) -> dict[int, tuple[int, int, int, int, int, int]]:
+    """Preview Samus's live ``_sample`` across idle wait offsets without mutating ``settled_start``."""
+    env.em.set_state(settled_start)
+    e0 = _sample(env, room)
+    out: dict[int, tuple[int, int, int, int, int, int]] = {0: e0}
+    idle = np.zeros(12, dtype=np.uint8)
+    r16 = ram.read_wram_u16
+    wants = set(_WAITS)
+    airborne0 = e0[4] != 0 or e0[3] != 0 or int(r16(env, ram.ADDR_VERTICAL_DIRECTION)) != 0
+    landed = not airborne0
+    limit = max_wait if airborne0 else max(_WAITS)
+    for w in range(1, limit + 1):
+        env.step(idle)
+        if int(r16(env, ram.ADDR_ROOM_ID)) != room or int(r16(env, ram.ADDR_HEALTH)) == 0:
+            break
+        ew = _sample(env, room)
+        if not landed and ew[5] and ew[4] == 0 and int(r16(env, ram.ADDR_VERTICAL_DIRECTION)) == 0:
+            out[w] = ew
+            landed = True
+            if w > max(_WAITS):
+                break
+        if w in wants and ew[5]:
+            out[w] = ew
+    env.em.set_state(settled_start)
+    return out
+
+
+def _find_nearby_door_cap_px(env: Any, target_px: tuple[int, int]) -> tuple[int, int]:
+    try:
+        rbuf = np.asarray(env.get_ram(), dtype=np.uint8)
+        best: tuple[float, int, int] | None = None
+        for d in plm.door_plms(rbuf):
+            dist = math.hypot(d.px - target_px[0], d.py - target_px[1])
+            if dist <= 72.0 and (best is None or dist < best[0]):
+                best = (dist, d.px, d.py)
+        if best is not None:
+            return best[1], best[2]
+    except Exception:
+        pass
+    return int(target_px[0]), int(target_px[1])
+
+
+def _infer_door_direction(
+    env: Any, cap_px: tuple[int, int], target_px: tuple[int, int], door_direction: str | None,
+) -> str | None:
+    if door_direction:
+        return door_direction.strip().lower()
+    if int(target_px[1]) <= 24 or int(cap_px[1]) <= 48:
+        return "up"
+    try:
+        h_blk = int(ram.read_wram_u16(env, ram.ADDR_ROOM_HEIGHT))
+        w_blk = int(ram.read_wram_u16(env, ram.ADDR_ROOM_WIDTH))
+        if h_blk > 0 and int(target_px[1]) >= h_blk * 16 - 24:
+            return "down"
+        if int(target_px[0]) <= 24:
+            return "left"
+        if w_blk > 0 and int(target_px[0]) >= w_blk * 16 - 24:
+            return "right"
+    except Exception:
+        pass
+    sx = int(ram.read_wram_u16(env, ram.ADDR_SAMUS_X))
+    return "right" if int(cap_px[0]) >= sx else "left"
+
+
+def _rollout(
+    env: Any,
+    start: bytes,
+    donor: Solution,
+    join: int,
+    wait: int,
+    goal: _Goal,
+    *,
+    allowed_energy_loss: int | None = None,
+) -> _Trial:
     """Play the donor from ``join`` after ``wait`` idle frames; stop on arrival, death or drift."""
     r16 = ram.read_wram_u16
     room = goal.edge.room_id
     is_door = goal.edge.kind == "door"
+    tx, ty = goal.target_px
     env.em.set_state(start)
     hp0 = _energy(env)
     idle = np.zeros(12, dtype=np.uint8)
@@ -421,7 +753,9 @@ def _rollout(env: Any, start: bytes, donor: Solution, join: int, wait: int, goal
     for _ in range(wait):
         env.step(idle)
     acts, trace = donor.actions[join:], donor.trace[join + 1:]
-    drift, on_track, left = 0, 0, False
+    drift, on_track, on_track_idx, left = 0, 0, join, False
+    safe_on_track, safe_on_track_idx = 0, join
+    best_dist, best_f, best_idx = float("inf"), 0, join
     for j in range(len(acts) + (400 if is_door else 60)):
         act = acts[j] if j < len(acts) else idle
         env.step(act)
@@ -435,24 +769,427 @@ def _rollout(env: Any, start: bytes, donor: Solution, join: int, wait: int, goal
                 break
             if r16(env, ram.ADDR_GAME_STATE) == ram.GS_ORDINARY and r16(env, ram.ADDR_DOOR_TRANSITION) == 0:
                 ptr = r16(env, ram.ADDR_DOOR_DEF_PTR)
-                ok = ptr == donor.exit_ptr and r16(env, ram.ADDR_HEALTH) > 0
-                return _Trial(played, ok, len(played), hp0 - _energy(env), on_track)
+                ok = (donor.exit_ptr == 0 or ptr == donor.exit_ptr) and r16(env, ram.ADDR_HEALTH) > 0
+                if ok and int(r16(env, ram.ADDR_HEALTH)) <= 3:
+                    for _ in range(2):
+                        env.step(idle)
+                        played.append(idle)
+                    ok = int(r16(env, ram.ADDR_HEALTH)) > 0
+                return _Trial(
+                    played, ok, len(played), hp0 - _energy(env), on_track, on_track_idx,
+                    best_dist, best_f, best_idx, safe_on_track, safe_on_track_idx,
+                )
             continue
         if r16(env, ram.ADDR_HEALTH) == 0:
             break
         in_play = r16(env, ram.ADDR_GAME_STATE) == ram.GS_ORDINARY
         if not is_door and _goal_reached(env, goal):
-            return _Trial(played, True, len(played), hp0 - _energy(env), on_track)
+            return _Trial(
+                played, True, len(played), hp0 - _energy(env), on_track, on_track_idx,
+                0.0, len(played), min(len(donor.trace) - 1, join + j + 1),
+                safe_on_track, safe_on_track_idx,
+            )
+        if in_play:
+            sx, sy = int(r16(env, ram.ADDR_SAMUS_X)), int(r16(env, ram.ADDR_SAMUS_Y))
+            gdist = math.hypot(sx - tx, sy - ty)
+            if gdist < best_dist:
+                best_dist = gdist
+                best_f = len(played)
+                best_idx = min(len(donor.trace) - 1, join + j + 1)
         if j < len(acts) and in_play and trace[j][5]:
             off = abs(r16(env, ram.ADDR_SAMUS_X) - int(trace[j][0])) + abs(r16(env, ram.ADDR_SAMUS_Y) - int(trace[j][1]))
             if off <= 32:
                 on_track = len(played)
+                on_track_idx = join + j + 1
+                if (
+                    r16(env, ram.ADDR_HEALTH) > 0
+                    and (allowed_energy_loss is None or hp0 - _energy(env) <= allowed_energy_loss)
+                ):
+                    safe_on_track = on_track
+                    safe_on_track_idx = on_track_idx
             drift = drift + 1 if off > _DRIFT_PX else 0
             if drift > _DRIFT_CHECKS // 4:
                 break
         elif j >= len(acts) + 90 and in_play:
             break
-    return _Trial(played, False, len(played), hp0 - _energy(env), on_track)
+    return _Trial(
+        played, False, len(played), hp0 - _energy(env), on_track, on_track_idx,
+        best_dist, best_f, best_idx, safe_on_track, safe_on_track_idx,
+    )
+
+
+def _door_exit_matches(env: Any, room: int, donor_exit_ptr: int) -> bool:
+    if int(ram.read_wram_u16(env, ram.ADDR_HEALTH)) == 0:
+        return False
+    if int(ram.read_wram_u16(env, ram.ADDR_ROOM_ID)) == room:
+        return False
+    return donor_exit_ptr == 0 or int(ram.read_wram_u16(env, ram.ADDR_DOOR_DEF_PTR)) == donor_exit_ptr
+
+
+def _unlock_and_finish_door(
+    session: Any,
+    donor: Solution,
+    donor_idx: int,
+    room: int,
+    goal: _Goal,
+    *,
+    lock_color: str,
+    door_direction: str | None,
+    hp0: int,
+    allowed: int,
+    stop_at: float,
+    out: BankAttempt,
+) -> bool:
+    """Unlock ``lock_color`` near ``goal.target_px`` and cross via donor tail or blue reactive nav."""
+    env = session.env
+    cap_px = _find_nearby_door_cap_px(env, goal.target_px)
+    eff_dir = _infer_door_direction(env, cap_px, goal.target_px, door_direction)
+    opened, _ = skills.open_locked_door_at_cap(
+        session, cap_px, lock_color, door_direction=eff_dir, max_frames=220, deadline=stop_at,
+    )
+    if (
+        not opened
+        and eff_dir in ("left", "right")
+        and time.monotonic() < stop_at
+        and int(ram.read_wram_u16(env, ram.ADDR_ROOM_ID)) == room
+        and int(ram.read_wram_u16(env, ram.ADDR_HEALTH)) > 0
+    ):
+        stage_x = max(16, int(cap_px[0]) + (28 if eff_dir == "left" else -28))
+        stage_y = int(cap_px[1]) + 24
+        nav_stage = reactive_nav.run_reactive_nav(
+            session, (stage_x, stage_y), goal_kind="region", goal_radius_px=24.0,
+            max_frames=240, stall_frames=70, restore_on_fail=False, capture_best_snapshot=False,
+            deadline=stop_at,
+        )
+        out.trials += 1
+        if (
+            time.monotonic() < stop_at
+            and int(ram.read_wram_u16(env, ram.ADDR_ROOM_ID)) == room
+            and int(ram.read_wram_u16(env, ram.ADDR_HEALTH)) > 0
+            and (
+                nav_stage.reached
+                or (
+                    abs(int(ram.read_wram_u16(env, ram.ADDR_SAMUS_X)) - cap_px[0]) <= 64
+                    and abs(int(ram.read_wram_u16(env, ram.ADDR_SAMUS_Y)) - stage_y) <= 36
+                )
+            )
+        ):
+            opened, _ = skills.open_locked_door_at_cap(
+                session, cap_px, lock_color, door_direction=eff_dir, max_frames=220, deadline=stop_at,
+            )
+    if not opened or time.monotonic() >= stop_at:
+        return False
+    if int(ram.read_wram_u16(env, ram.ADDR_ROOM_ID)) != room:
+        ok_w, _ = reactive_nav._wait_door_transition_recorded(session, room, [], deadline=stop_at)
+        return ok_w and _door_exit_matches(env, room, donor.exit_ptr) and hp0 - _energy(env) <= allowed
+
+    # First try re-joining the donor's own remaining exit actions now that the cap is open.
+    cur_snap = env.em.get_state()
+    cur_entry = _sample(env, room)
+    tail_joins = _join_frames(
+        cur_entry, donor.trace, reach_px=96, max_picks=3, start_idx=max(0, donor_idx - 48),
+    )
+    tail_hit: _Trial | None = None
+    for j_idx in tail_joins:
+        for w in (0, 2, 5):
+            if time.monotonic() >= stop_at:
+                break
+            tr = _rollout(env, cur_snap, donor, j_idx, w, goal)
+            out.trials += 1
+            out.simulated_frames += tr.frames
+            if tr.ok and hp0 - (_energy(env)) <= allowed:
+                tail_hit = tr
+                break
+        if tail_hit is not None:
+            break
+    env.em.set_state(cur_snap)
+    if hasattr(session, "sync_state"):
+        session.sync_state()
+    if tail_hit is not None:
+        _commit(session, tail_hit.actions, room, out)
+        ok_w, _ = reactive_nav._wait_door_transition_recorded(session, room, [], deadline=stop_at)
+        return ok_w and _door_exit_matches(env, room, donor.exit_ptr) and hp0 - _energy(env) <= allowed
+
+    nav = reactive_nav.run_reactive_nav(
+        session, goal.target_px, goal_kind="door", lock_color="blue",
+        max_frames=360, stall_frames=120, restore_on_fail=False, capture_best_snapshot=False,
+        deadline=stop_at,
+    )
+    out.trials += 1
+    if nav.reached and _door_exit_matches(env, room, donor.exit_ptr) and hp0 - _energy(env) <= allowed:
+        if nav.last_in_room_px is not None:
+            out.last_in_room_px = nav.last_in_room_px
+        return True
+    return False
+
+
+def _next_donor_anchor(
+    trace: np.ndarray,
+    cur_idx: int,
+    cur_px: tuple[int, int],
+    target_px: tuple[int, int],
+    *,
+    allow_airborne: bool = False,
+    max_dist: float = 220.0,
+) -> tuple[int, tuple[int, int]] | None:
+    """Pick a forward waypoint along ``trace[cur_idx:]`` reachable by a short bridge."""
+    stop = max(0, len(trace) - 3)
+    start = min(stop, max(0, cur_idx + 12))
+    if start >= stop:
+        return None
+    sx, sy = cur_px
+    far_pick: tuple[int, tuple[int, int]] | None = None
+    near_fallback: tuple[int, tuple[int, int]] | None = None
+    air_fallback: tuple[int, tuple[int, int]] | None = None
+    min_d = 44.0 if max_dist < 160.0 else 56.0
+    near_cap = max(max_dist + 100.0, 240.0)
+    for idx in range(start, stop):
+        if int(trace[idx, 5]) == 0:
+            continue
+        ax, ay = int(trace[idx, 0]), int(trace[idx, 1])
+        dist = math.hypot(ax - sx, ay - sy)
+        vy = abs(int(trace[idx, 4]))
+        if vy == 0 or allow_airborne:
+            if min_d <= dist <= max_dist:
+                far_pick = (idx, (ax, ay))
+            elif near_fallback is None and max_dist < dist <= near_cap:
+                near_fallback = (idx, (ax, ay))
+        elif vy <= 1 and min_d <= dist <= max_dist:
+            air_fallback = (idx, (ax, ay))
+    if far_pick is not None:
+        return far_pick
+    if near_fallback is not None:
+        return near_fallback
+    if air_fallback is not None:
+        return air_fallback
+    if math.hypot(target_px[0] - sx, target_px[1] - sy) <= max(240.0, max_dist):
+        return stop - 1, (int(target_px[0]), int(target_px[1]))
+    return None
+
+
+def _try_donor_stitch(
+    session: Any,
+    donor: Solution,
+    start_idx: int,
+    prefix_actions: Sequence[np.ndarray],
+    room: int,
+    goal: _Goal,
+    *,
+    item_plm_slot: int | None,
+    item_name: str | None,
+    lock_color: str | None,
+    door_direction: str | None,
+    is_elevator: bool,
+    elevator_direction: str | None,
+    hp0: int,
+    allowed: int,
+    stitch_deadline: float,
+    max_deadline: float | None = None,
+    out: BankAttempt,
+) -> bool:
+    """Bridge short drifts or entry offsets onto ``donor.trace`` and re-engage donor replay."""
+    env = session.env
+    r16 = ram.read_wram_u16
+    is_door = goal.edge.kind == "door"
+    is_locked = is_door and (lock_color or "").strip().lower() in _LOCKED_DOOR_COLORS
+    has_sj = bool(int(r16(env, ram.ADDR_EQUIPPED_ITEMS)) & ram.SPACE_JUMP_MASK)
+    max_dl = stitch_deadline if max_deadline is None else max(stitch_deadline, max_deadline)
+    hop_dl = min(max_dl, stitch_deadline)
+    rt_ceiling_tried = False
+    if prefix_actions:
+        _commit(session, prefix_actions, room, out)
+    cur_idx = max(0, int(start_idx))
+    for _hop in range(22):
+        if time.monotonic() >= hop_dl or int(r16(env, ram.ADDR_HEALTH)) == 0:
+            return False
+        if hp0 - _energy(env) > allowed:
+            return False
+        if int(r16(env, ram.ADDR_ROOM_ID)) != room:
+            if is_door:
+                ok_w, _ = reactive_nav._wait_door_transition_recorded(session, room, [], deadline=max_dl)
+                return ok_w and _door_exit_matches(env, room, donor.exit_ptr) and hp0 - _energy(env) <= allowed
+            return False
+        if not is_door and _goal_reached(env, goal):
+            if goal.edge.kind == "item":
+                reactive_nav._wait_item_fanfare_recorded(session, [], deadline=max_dl)
+            return hp0 - _energy(env) <= allowed
+
+        sx, sy = int(r16(env, ram.ADDR_SAMUS_X)), int(r16(env, ram.ADDR_SAMUS_Y))
+        # Red Tower (0xA253) top ceiling shot block blocks direct Space-Jump access to n5.
+        if (
+            not rt_ceiling_tried
+            and room == 0xA253
+            and has_sj
+            and goal.target_px[1] <= 176
+            and 164 < sy <= 460
+        ):
+            rt_ceiling_tried = True
+            rt_ok, _, _ = skills._climb_red_tower_top_ceiling(session, deadline=max_dl)
+            if rt_ok:
+                hop_dl = min(max_dl, max(hop_dl, time.monotonic() + 1.5))
+                continue
+
+        dist_goal = math.hypot(sx - goal.target_px[0], sy - goal.target_px[1])
+        if is_locked and dist_goal <= 128.0:
+            assert lock_color is not None
+            return _unlock_and_finish_door(
+                session, donor, cur_idx, room, goal,
+                lock_color=lock_color, door_direction=door_direction,
+                hp0=hp0, allowed=allowed, stop_at=max_dl, out=out,
+            )
+
+        if (
+            _hop == 0
+            and not prefix_actions
+            and cur_idx < len(donor.trace)
+            and math.hypot(int(donor.trace[cur_idx, 0]) - sx, int(donor.trace[cur_idx, 1]) - sy) > float(_JOIN_REACH_PX)
+        ):
+            anchor: tuple[int, tuple[int, int]] | None = (
+                cur_idx,
+                (int(donor.trace[cur_idx, 0]), int(donor.trace[cur_idx, 1])),
+            )
+        else:
+            anchor = _next_donor_anchor(donor.trace, cur_idx, (sx, sy), goal.target_px, allow_airborne=has_sj)
+        if anchor is None:
+            break
+        anchor_idx, anchor_px = anchor
+        near_end = (
+            anchor_idx >= len(donor.trace) - 20
+            or math.hypot(anchor_px[0] - goal.target_px[0], anchor_px[1] - goal.target_px[1]) <= 48.0
+        )
+        if near_end and not is_locked:
+            nav = reactive_nav.run_reactive_nav(
+                session, goal.target_px, goal_kind=goal.edge.kind, lock_color=lock_color,
+                item_plm_slot=item_plm_slot, item_name=item_name,
+                is_elevator=is_elevator, elevator_dir=elevator_direction,
+                max_frames=420, stall_frames=110, restore_on_fail=False, capture_best_snapshot=False,
+                deadline=hop_dl,
+            )
+            out.trials += 1
+            if nav.reached and hp0 - _energy(env) <= allowed and int(r16(env, ram.ADDR_HEALTH)) > 0:
+                if not is_door or _door_exit_matches(env, room, donor.exit_ptr):
+                    if nav.last_in_room_px is not None:
+                        out.last_in_room_px = nav.last_in_room_px
+                    return True
+            return False
+
+        hop_dist = math.hypot(anchor_px[0] - sx, anchor_px[1] - sy)
+        seg_hi = min(len(donor.trace), max(cur_idx + 1, anchor_idx + 1))
+        seg_uses_morph = bool(np.any(np.isin(donor.trace[cur_idx:seg_hi, 2], _MORPH_POSE_ARR)))
+        is_init_approach = _hop == 0 and not prefix_actions and hop_dist > 140.0
+        hop_max_f = 600 if is_init_approach else (540 if seg_uses_morph else 320)
+        hop_stall_f = 160 if is_init_approach else (170 if seg_uses_morph else 85)
+        nav_hop = reactive_nav.run_reactive_nav(
+            session, anchor_px, goal_kind="region", goal_radius_px=28.0,
+            max_frames=hop_max_f, stall_frames=hop_stall_f, restore_on_fail=False, capture_best_snapshot=False,
+            deadline=hop_dl,
+        )
+        out.trials += 1
+        if (
+            not nav_hop.reached
+            and hop_dist > 120.0
+            and time.monotonic() < hop_dl
+            and int(r16(env, ram.ADDR_ROOM_ID)) == room
+            and int(r16(env, ram.ADDR_HEALTH)) > 0
+            and hp0 - _energy(env) <= allowed
+        ):
+            sx2, sy2 = int(r16(env, ram.ADDR_SAMUS_X)), int(r16(env, ram.ADDR_SAMUS_Y))
+            short_anchor = _next_donor_anchor(
+                donor.trace, cur_idx, (sx2, sy2), goal.target_px, allow_airborne=has_sj, max_dist=128.0,
+            )
+            if short_anchor is not None and short_anchor[1] != anchor_px:
+                anchor_idx, anchor_px = short_anchor
+                seg_hi2 = min(len(donor.trace), max(cur_idx + 1, anchor_idx + 1))
+                seg_morph2 = bool(np.any(np.isin(donor.trace[cur_idx:seg_hi2, 2], _MORPH_POSE_ARR)))
+                nav_hop = reactive_nav.run_reactive_nav(
+                    session, anchor_px, goal_kind="region", goal_radius_px=28.0,
+                    max_frames=460 if seg_morph2 else 260, stall_frames=150 if seg_morph2 else 75,
+                    restore_on_fail=False, capture_best_snapshot=False,
+                    deadline=hop_dl,
+                )
+                out.trials += 1
+        if int(r16(env, ram.ADDR_HEALTH)) == 0 or hp0 - _energy(env) > allowed:
+            return False
+        if int(r16(env, ram.ADDR_ROOM_ID)) != room:
+            if is_door:
+                ok_w, _ = reactive_nav._wait_door_transition_recorded(session, room, [], deadline=max_dl)
+                return ok_w and _door_exit_matches(env, room, donor.exit_ptr) and hp0 - _energy(env) <= allowed
+            return False
+        if not is_door and _goal_reached(env, goal):
+            if goal.edge.kind == "item":
+                reactive_nav._wait_item_fanfare_recorded(session, [], deadline=max_dl)
+            return hp0 - _energy(env) <= allowed
+        if not nav_hop.reached:
+            if is_locked:
+                sx_post, sy_post = int(r16(env, ram.ADDR_SAMUS_X)), int(r16(env, ram.ADDR_SAMUS_Y))
+                if math.hypot(sx_post - goal.target_px[0], sy_post - goal.target_px[1]) <= 128.0:
+                    assert lock_color is not None
+                    return _unlock_and_finish_door(
+                        session, donor, anchor_idx, room, goal,
+                        lock_color=lock_color, door_direction=door_direction,
+                        hp0=hp0, allowed=allowed, stop_at=max_dl, out=out,
+                    )
+            return False
+        hop_dl = min(max_dl, max(hop_dl, time.monotonic() + 0.85))
+
+        # Re-engage open-loop donor replay from the new anchored state.
+        hop_snap = env.em.get_state()
+        hop_entry = _sample(env, room)
+        re_joins = _join_frames(
+            hop_entry, donor.trace, reach_px=_JOIN_REACH_PX, max_picks=3,
+            start_idx=max(0, anchor_idx - 30),
+        )
+        best_re: _Trial | None = None
+        best_re_track: _Trial | None = None
+        for rj in re_joins:
+            for rw in (0, 2, 5):
+                if time.monotonic() >= hop_dl:
+                    break
+                tr = _rollout(env, hop_snap, donor, rj, rw, goal)
+                out.trials += 1
+                out.simulated_frames += tr.frames
+                if tr.ok and hp0 - _energy(env) <= allowed:
+                    best_re = tr
+                    break
+                if tr.on_track > max(24, rw + 12) and (
+                    best_re_track is None or tr.on_track > best_re_track.on_track
+                ):
+                    best_re_track = tr
+                if is_locked and tr.best_goal_dist <= 128.0 and (
+                    best_re_track is None or tr.best_goal_dist < best_re_track.best_goal_dist
+                ):
+                    best_re_track = tr
+            if best_re is not None:
+                break
+        env.em.set_state(hop_snap)
+        if hasattr(session, "sync_state"):
+            session.sync_state()
+
+        if best_re is not None:
+            _commit(session, best_re.actions, room, out)
+            if goal.edge.kind == "item":
+                reactive_nav._wait_item_fanfare_recorded(session, [], deadline=max_dl)
+            elif is_door:
+                reactive_nav._wait_door_transition_recorded(session, room, [], deadline=max_dl)
+            return (
+                int(r16(env, ram.ADDR_HEALTH)) > 0
+                and hp0 - _energy(env) <= allowed
+                and (not is_door or _door_exit_matches(env, room, donor.exit_ptr))
+            )
+        if best_re_track is not None and is_locked and best_re_track.best_goal_dist <= 128.0:
+            assert lock_color is not None
+            _commit(session, best_re_track.actions[: max(1, best_re_track.best_goal_frame)], room, out)
+            return _unlock_and_finish_door(
+                session, donor, best_re_track.best_goal_donor_idx, room, goal,
+                lock_color=lock_color, door_direction=door_direction,
+                hp0=hp0, allowed=allowed, stop_at=max_dl, out=out,
+            )
+        if best_re_track is not None and best_re_track.on_track > 24:
+            _commit(session, best_re_track.actions[: max(1, best_re_track.on_track - 10)], room, out)
+            cur_idx = max(anchor_idx, best_re_track.on_track_donor_idx)
+        else:
+            cur_idx = anchor_idx
+    return False
 
 
 def try_bank(
@@ -464,6 +1201,7 @@ def try_bank(
     item_plm_slot: int | None = None,
     item_name: str | None = None,
     lock_color: str | None = None,
+    door_direction: str | None = None,
     is_elevator: bool = False,
     elevator_direction: str | None = None,
     max_energy_lost: int | None = None,
@@ -474,109 +1212,484 @@ def try_bank(
 ) -> BankAttempt:
     """Clear the edge from stored solutions, or leave the session exactly as it was.
 
-    First replays donors as they are. If none lands, plays the donor prefix that stayed on
-    its path the longest and lets the no-search controller finish the room.
+    Settles any pending door transition, replays physics-compatible donors with state-matched
+    waits, unlocks colored doors after donor approach, stitches short drifts along the donor's
+    proven trace, or falls back to prefix + controller while exposing a donor guide for repair.
     """
     t0 = time.monotonic()
     out = BankAttempt()
     env = session.env
+    start, frame0 = env.em.get_state(), int(getattr(session, "frame", 0))
+    hp = _energy(env)
+    stop_at = t0 + max_wall_s if deadline is None else min(deadline, t0 + max_wall_s)
+
+    state0 = ram.parse_env_state(env)
+    room = int(state0.room_id)
+    settle_actions, settled_ok = _settle_pending_entry(env, room, stop_at=stop_at)
+    if not settled_ok:
+        env.em.set_state(start)
+        if hasattr(session, "sync_state"):
+            session.sync_state()
+        out.wall_s = time.monotonic() - t0
+        return out
+    settled_start = env.em.get_state() if settle_actions else start
     state = ram.parse_env_state(env)
     room = int(state.room_id)
+    if goal_kind == "door":
+        lock_color = _detect_live_door_lock(env, target_px, lock_color)
     edge = EdgeKey.of(room, goal_kind, target_px)
-    entry = _sample(env, room)
-    donors, joins = [], []
-    for donor in bank.lookup(edge, items=int(state.equipped_items), pos=entry[:2], limit=40, exclude_origin=exclude_origin):
-        at = _join_frames(entry, donor.trace)
-        if at:
-            donors.append(donor)
-            joins.append(at)
+    items_now = int(state.equipped_items)
+    has_liquid = _room_has_liquid(env)
+    entry0 = _sample(env, room)
+
+    candidates = bank.lookup(
+        edge, items=items_now, pos=entry0[:2], limit=120, exclude_origin=exclude_origin,
+        has_liquid=has_liquid, hp=hp,
+    )
+    if not candidates:
+        if settle_actions:
+            env.em.set_state(start)
+            if hasattr(session, "sync_state"):
+                session.sync_state()
+        out.wall_s = time.monotonic() - t0
+        return out
+    wait_entries = _sample_wait_entries(env, settled_start, room)
+    entry = wait_entries[0]
+
+    # Score every donor across the full trace using both the full (join_at_0 x _WAITS) grid
+    # (critical for enemy/RNG phase offsets) and landing-matched waits for airborne entries.
+    # Prioritize loadout-compatible, survivable, and proven (hits > 0) donors while keeping diversity.
+    scored_donors: list[tuple[int, float, int, Solution, list[tuple[float, int, int]]]] = []
+    approach_cands: list[tuple[int, float, int, Solution, int]] = []
+    far_approach_cands: list[tuple[int, float, int, Solution, int]] = []
+    sorted_waits = sorted(wait_entries.items())
+    entry_airborne = entry[4] != 0 or entry[3] != 0
+    first_landed_w = next(
+        (w for w, w_entry in sorted_waits if w > 0 and w_entry[4] == 0 and w_entry[5] != 0),
+        None,
+    ) if entry_airborne else None
+    for donor in candidates:
+        eff_items = _effective_donor_items(donor)
+        lacks_core, item_pen = _item_mismatch_penalty(
+            eff_items, items_now, has_liquid=has_liquid, raw_donor_items=donor.items,
+        )
+        hits_bonus = min(int(donor.hits), 20) * 16.0
+        hp_pen = (240.0 if donor.energy_lost >= hp else 0.0) + min(int(donor.energy_lost), 120) * 0.4
+        pairs: list[tuple[float, int, int]] = []  # (score, join_idx, wait)
+        seen_jw: set[tuple[int, int]] = set()
+        best_pair_cost = 1 << 30
+        base_joins = _join_frames_scored(entry, donor.trace, max_picks=_JOINS_PER_DONOR)
+        for j_rank, (j_idx, j_cost) in enumerate(base_joins):
+            if j_cost < best_pair_cost:
+                best_pair_cost = j_cost
+            for w_i, w in enumerate(_WAITS):
+                if (j_idx, w) in seen_jw:
+                    continue
+                seen_jw.add((j_idx, w))
+                pairs.append((j_rank + w_i * 0.4, j_idx, w))
+        for w_i, (w, w_entry) in enumerate(sorted_waits):
+            if w == 0 or w_entry[:3] == entry[:3]:
+                continue
+            is_first_land = first_landed_w is not None and w == first_landed_w
+            max_wp = 4 if is_first_land else 2
+            for j_rank, (j_idx, j_cost) in enumerate(_join_frames_scored(w_entry, donor.trace, max_picks=max_wp)):
+                if (j_idx, w) in seen_jw:
+                    continue
+                seen_jw.add((j_idx, w))
+                if j_cost < best_pair_cost:
+                    best_pair_cost = j_cost
+                w_sc = (j_rank + 0.15) if is_first_land else (j_rank + w_i * 0.4 + 0.25)
+                pairs.append((w_sc, j_idx, w))
+        if pairs:
+            pairs.sort()
+            j0_best = pairs[0][1]
+            late_pen = 120.0 if (j0_best > 60 and donor.hits == 0) else 0.0
+            scored_donors.append(
+                (lacks_core, best_pair_cost + item_pen + hp_pen + late_pen - hits_bonus, donor.row_id, donor, pairs)
+            )
+        else:
+            near = _nearest_trace_point(entry[:2], donor.trace, max_dist_px=_APPROACH_REACH_PX)
+            if near is not None:
+                n_idx, n_dist = near
+                approach_cands.append((lacks_core, n_dist + item_pen + hp_pen - hits_bonus, donor.row_id, donor, n_idx))
+            elif lacks_core == 0:
+                far = _nearest_trace_point(entry[:2], donor.trace, max_dist_px=_FAR_APPROACH_REACH_PX)
+                if far is not None:
+                    f_idx, f_dist = far
+                    far_approach_cands.append((lacks_core, f_dist + item_pen + hp_pen - hits_bonus, donor.row_id, donor, f_idx))
+
+    scored_donors.sort(key=lambda t: (t[0], t[1], t[2]))
+    donors: list[Solution] = []
+    donor_lacks: list[int] = []
+    donor_pairs: list[list[tuple[float, int, int]]] = []
+    bucket_counts: dict[tuple[int, int, int], int] = {}
+    selected_ids: set[int] = set()
+    incompat_added = 0
+    late_added = 0
+    has_entry_donor = any(pairs[0][1] <= 60 for _, _, _, _, pairs in scored_donors)
+    proven_pool = sorted(
+        (t for t in scored_donors if t[3].hits > 0),
+        key=lambda t: (-int(t[3].hits), t[0], t[1], t[2]),
+    )
+    reserved_proven = min(2, len(proven_pool))
+    main_cap = _MAX_DONORS - reserved_proven
+
+    def _try_add_donor(lacks_core: int, donor: Solution, pairs: list[tuple[float, int, int]], *, force: bool = False) -> bool:
+        nonlocal incompat_added, late_added
+        if donor.row_id in selected_ids or len(donors) >= _MAX_DONORS:
+            return False
+        j0 = pairs[0][1]
+        if not force:
+            compat_added = sum(1 for lc in donor_lacks if lc == 0)
+            if lacks_core > 0 and donor.hits == 0 and incompat_added >= 4 and compat_added >= 4:
+                return False
+            if has_entry_donor and j0 > 60 and donor.hits == 0 and late_added >= 2:
+                return False
+            bucket = (donor.items, int(donor.trace[j0, 0]) // 32, int(donor.trace[j0, 1]) // 32)
+            if bucket_counts.get(bucket, 0) >= 2:
+                return False
+            bucket_counts[bucket] = bucket_counts.get(bucket, 0) + 1
+        selected_ids.add(donor.row_id)
+        donors.append(donor)
+        donor_lacks.append(lacks_core)
+        donor_pairs.append(pairs)
+        if lacks_core > 0:
+            incompat_added += 1
+        if j0 > 60 and donor.hits == 0:
+            late_added += 1
+        return True
+
+    for lacks_core, _sc, _rid, donor, pairs in scored_donors:
+        if len(donors) >= main_cap:
+            break
+        _try_add_donor(lacks_core, donor, pairs)
+    for lacks_core, _sc, _rid, donor, pairs in proven_pool:
         if len(donors) >= _MAX_DONORS:
             break
-    out.donors = len(donors)
-    if not donors:
+        _try_add_donor(lacks_core, donor, pairs, force=True)
+    for lacks_core, _sc, _rid, donor, pairs in scored_donors:
+        if len(donors) >= _MAX_DONORS:
+            break
+        _try_add_donor(lacks_core, donor, pairs)
+
+    approach_cands.sort(key=lambda t: (t[0], t[1], t[2]))
+    far_approach_cands.sort(key=lambda t: (t[0], t[1], t[2]))
+    out.donors = len(donors) if donors else (1 if (approach_cands or far_approach_cands) else 0)
+    if not donors and not approach_cands and not far_approach_cands:
+        env.em.set_state(start)
+        if hasattr(session, "sync_state"):
+            session.sync_state()
+        out.wall_s = time.monotonic() - t0
         return out
+
     goal = _Goal(
         edge=edge, target_px=(int(target_px[0]), int(target_px[1])),
         item_base=reactive_nav._capture_item_baseline(env, state, item_plm_slot=item_plm_slot, item_name=item_name)
         if goal_kind == "item" else None,
     )
-    start, frame0 = env.em.get_state(), int(getattr(session, "frame", 0))
-    hp = _energy(env)
     allowed = hp - 1 if max_energy_lost is None else min(hp - 1, max_energy_lost)
     good_enough = min(allowed, max(20, hp // 6))
-    stop_at = t0 + max_wall_s if deadline is None else min(deadline, t0 + max_wall_s)
+    replay_stop = min(stop_at, t0 + max(1.0, max_wall_s * 0.45))
 
+    has_compat = any(lc == 0 for lc in donor_lacks)
     plan: list[tuple[float, int, int, int]] = []
-    for di, frames in enumerate(joins):
-        for rank, join in enumerate(frames):
-            plan.extend((rank + w_i * 0.4 + di * 0.5, di, join, w) for w_i, w in enumerate(_WAITS))
+    for di, pairs in enumerate(donor_pairs):
+        is_late_unproven = has_entry_donor and pairs[0][1] > 60 and donors[di].hits == 0
+        if is_late_unproven:
+            per_donor_cap = 8
+        elif donor_lacks[di] == 0 or donors[di].hits > 0 or not has_compat:
+            per_donor_cap = 48
+        else:
+            per_donor_cap = 12
+        if donor_lacks[di] == 0:
+            # Keep same-tier proven bonus modest (<= 1.2) so every compatible donor tries
+            # its top (join, wait=0..2) pairs before any single donor burns 40+ trials.
+            tier_base = -min(int(donors[di].hits), 6) * 0.2
+        elif donors[di].hits > 0:
+            tier_base = donor_lacks[di] * 3.0 - min(int(donors[di].hits), 10) * 0.35
+        else:
+            tier_base = donor_lacks[di] * 4.5
+        di_pen = di * (0.2 if donors[di].hits > 0 else 0.5)
+        for p_score, join, wait in pairs[:per_donor_cap]:
+            plan.append((tier_base + p_score + di_pen, di, join, wait))
     plan.sort()
 
     best: tuple[_Trial, int] | None = None
-    prefixes: list[tuple[float, _Trial, int, int, int]] = []
+    prefixes: list[tuple[int, float, _Trial, int, int, int]] = []
+    near_locked: list[tuple[float, _Trial, int]] = []
+    skip_donor: set[int] = set()
+    donor_trials: dict[int, int] = {}
+    donor_best_track: dict[int, int] = {}
+    is_locked = goal_kind == "door" and (lock_color or "").strip().lower() in _LOCKED_DOOR_COLORS
+
     for _, di, join, wait in plan[:max_trials]:
-        if time.monotonic() >= stop_at:
+        if di in skip_donor:
+            continue
+        if time.monotonic() >= replay_stop:
             break
-        trial = _rollout(env, start, donors[di], join, wait, goal)
+        trial = _rollout(env, settled_start, donors[di], join, wait, goal, allowed_energy_loss=allowed)
         out.trials += 1
         out.simulated_frames += trial.frames
+        donor_trials[di] = donor_trials.get(di, 0) + 1
+        donor_best_track[di] = max(donor_best_track.get(di, 0), int(trial.on_track))
         if trial.ok and trial.energy_lost <= allowed:
             if best is None or trial.energy_lost < best[0].energy_lost:
                 best = (trial, di)
             if trial.energy_lost <= good_enough:
                 break
-        elif not trial.ok and trial.on_track > max(30, wait + 12):
-            prog = min(1.0, max(0.0, (trial.on_track - wait) / max(1, len(donors[di].actions) - join)))
-            prefixes.append((prog, trial, di, join, wait))
+        else:
+            use_track = trial.safe_on_track if trial.energy_lost > allowed else trial.on_track
+            if use_track > max(30, wait + 12):
+                prog = min(1.0, max(0.0, (use_track - wait) / max(1, len(donors[di].actions) - join)))
+                prefixes.append((donor_lacks[di], prog, trial, di, join, wait))
+            elif (
+                has_compat
+                and donor_lacks[di] > 0
+                and donors[di].hits == 0
+                and donor_trials[di] >= 4
+                and donor_best_track[di] < 20
+            ):
+                skip_donor.add(di)
+            if is_locked and trial.best_goal_dist <= 128.0 and trial.energy_lost <= allowed:
+                near_locked.append((trial.best_goal_dist, trial, di))
+
     env.em.set_state(start)
     if hasattr(session, "sync_state"):
         session.sync_state()
 
     if best is not None:
         trial, di = best
-        out.ok, out.how, out.row_id = True, "replay", donors[di].row_id
-        _commit(session, trial.actions, room, out)
+        _commit(session, settle_actions + trial.actions, room, out)
         if goal_kind == "item":
             reactive_nav._wait_item_fanfare_recorded(session, [], deadline=deadline)
         elif goal_kind == "door":
             reactive_nav._wait_door_transition_recorded(session, room, [], deadline=deadline)
-        out.frames = int(session.frame) - frame0
-    else:
-        prefixes.sort(key=lambda t: (-t[0], t[1].energy_lost, -t[1].on_track))
-        for _prog, trial, di, _join, _wait in prefixes[:3]:
-            if time.monotonic() >= stop_at:
-                break
-            # Step back a little: the last on-path frames often already carry the mistake.
-            _commit(session, trial.actions[: max(1, trial.on_track - 12)], room, out)
-            nav = reactive_nav.run_reactive_nav(
-                session, target_px, goal_kind=goal_kind, lock_color=lock_color,
-                item_plm_slot=item_plm_slot, item_name=item_name,
-                is_elevator=is_elevator, elevator_dir=elevator_direction,
-                max_frames=1400, stall_frames=135, restore_on_fail=False, capture_best_snapshot=False,
-                deadline=stop_at,
-            )
-            out.trials += 1
-            out.simulated_frames += int(session.frame) - frame0
-            if nav.reached and hp - _energy(env) <= allowed and ram.read_wram_u16(env, ram.ADDR_HEALTH) > 0:
-                out.ok, out.how, out.row_id = True, "prefix+controller", donors[di].row_id
-                out.frames = int(session.frame) - frame0
-                if nav.last_in_room_px is not None:
-                    out.last_in_room_px = nav.last_in_room_px
-                break
+        st_post = session.sync_state() if hasattr(session, "sync_state") else ram.parse_env_state(env)
+        survived = (
+            int(ram.read_wram_u16(env, ram.ADDR_HEALTH)) > 0
+            and not bool(getattr(st_post, "dead", False))
+            and hp - _energy(env) <= allowed
+            and (goal_kind != "door" or _door_exit_matches(env, room, donors[di].exit_ptr))
+        )
+        if survived:
+            out.ok, out.how, out.row_id = True, "replay", donors[di].row_id
+            out.frames = int(session.frame) - frame0
+        else:
             reactive_nav._restore_session_state(session, start, frame0)
-        if not out.ok and prefixes:
-            best_prog, best_trial, best_di, best_join, best_wait = prefixes[0]
-            prefix_len = max(1, best_trial.on_track - 12)
-            out.best_prefix_actions = tuple(
-                np.array(act, dtype=np.uint8, copy=True) for act in best_trial.actions[:prefix_len]
+            out.last_in_room_px = None
+    if not out.ok:
+        # 1. Locked-door unlock + finish when a donor already reached the door cap.
+        if is_locked and near_locked and time.monotonic() < stop_at:
+            assert lock_color is not None
+            near_locked.sort(key=lambda t: (t[0], t[1].energy_lost))
+            tried_unlock_donors: set[int] = set()
+            for _dist, trial, di in near_locked:
+                if di in tried_unlock_donors or len(tried_unlock_donors) >= 2:
+                    continue
+                if time.monotonic() >= stop_at:
+                    break
+                tried_unlock_donors.add(di)
+                _commit(session, settle_actions + trial.actions[: max(1, trial.best_goal_frame)], room, out)
+                if _unlock_and_finish_door(
+                    session, donors[di], trial.best_goal_donor_idx, room, goal,
+                    lock_color=lock_color, door_direction=door_direction,
+                    hp0=hp, allowed=allowed, stop_at=stop_at, out=out,
+                ):
+                    out.ok, out.how, out.row_id = True, "prefix+unlock", donors[di].row_id
+                    out.frames = int(session.frame) - frame0
+                    break
+                reactive_nav._restore_session_state(session, start, frame0)
+
+        def _try_prefix_controller(max_donors_ctrl: int, ctrl_stop: float) -> bool:
+            if not prefixes or time.monotonic() >= ctrl_stop:
+                return False
+            prefixes.sort(
+                key=lambda t: (int(t[2].energy_lost > allowed), -t[1], t[0], t[2].energy_lost, -t[2].safe_on_track)
             )
-            donor_played = max(0, prefix_len - best_wait)
-            trace_start = min(len(donors[best_di].trace) - 1, best_join + donor_played)
-            out.best_donor_guide_px = sample_donor_guide(
-                donors[best_di].trace, trace_start, goal.target_px,
+            tried_ctrl_donors: set[int] = set()
+            for _lc, _prog, trial, di, _join, _wait in prefixes:
+                if di in tried_ctrl_donors or len(tried_ctrl_donors) >= max_donors_ctrl:
+                    continue
+                if time.monotonic() >= ctrl_stop:
+                    break
+                tried_ctrl_donors.add(di)
+                use_tr = trial.safe_on_track if trial.energy_lost > allowed else trial.on_track
+                _commit(session, settle_actions + trial.actions[: max(1, use_tr - 12)], room, out)
+                nav = reactive_nav.run_reactive_nav(
+                    session, target_px, goal_kind=goal_kind, lock_color=lock_color,
+                    item_plm_slot=item_plm_slot, item_name=item_name,
+                    is_elevator=is_elevator, elevator_dir=elevator_direction,
+                    max_frames=1100, stall_frames=135, restore_on_fail=False, capture_best_snapshot=False,
+                    deadline=ctrl_stop,
+                )
+                out.trials += 1
+                out.simulated_frames += int(session.frame) - frame0
+                if (
+                    nav.reached
+                    and hp - _energy(env) <= allowed
+                    and ram.read_wram_u16(env, ram.ADDR_HEALTH) > 0
+                    and (goal_kind != "door" or _door_exit_matches(env, room, donors[di].exit_ptr))
+                ):
+                    out.ok, out.how, out.row_id = True, "prefix+controller", donors[di].row_id
+                    out.frames = int(session.frame) - frame0
+                    if nav.last_in_room_px is not None:
+                        out.last_in_room_px = nav.last_in_room_px
+                    return True
+                reactive_nav._restore_session_state(session, start, frame0)
+            return False
+
+        # 1b. Fast prefix+controller shortcut when a safe prefix already cleared >= 60% of the edge.
+        if not out.ok and prefixes and time.monotonic() < stop_at:
+            has_strong_prefix = any(
+                p_prog >= 0.60 and p_tr.energy_lost <= allowed
+                for _, p_prog, p_tr, _, _, _ in prefixes
             )
-            out.best_prefix_progress = float(best_prog)
-            out.best_donor_row_id = int(donors[best_di].row_id)
+            if has_strong_prefix:
+                _try_prefix_controller(1, min(stop_at, time.monotonic() + 1.2))
+
+        # 2. Donor-path stitching (bridges entry offsets, Speed/HJ drift, and enemy bumps).
+        # Reserve >= 0.9s for prefix+controller when viable prefixes exist so stitching never starves it.
+        if not out.ok and time.monotonic() < stop_at:
+            stitch_jobs: list[tuple[Solution, int, Sequence[np.ndarray], str]] = []
+            seen_stitch_ids: set[int] = set()
+            prefixes.sort(
+                key=lambda t: (t[0], int(t[2].energy_lost > allowed), -t[1], t[2].energy_lost, -t[2].safe_on_track)
+            )
+            for _lc, _prog, trial, di, _join, _wait in prefixes:
+                if donors[di].row_id in seen_stitch_ids:
+                    continue
+                seen_stitch_ids.add(donors[di].row_id)
+                use_tr = trial.safe_on_track if trial.energy_lost > allowed else trial.on_track
+                use_idx = trial.safe_on_track_donor_idx if trial.energy_lost > allowed else trial.on_track_donor_idx
+                prefix_len = max(1, use_tr - 12)
+                stitch_jobs.append((
+                    donors[di], use_idx, settle_actions + trial.actions[:prefix_len], "stitch+replay",
+                ))
+                if len(stitch_jobs) >= 2:
+                    break
+            if not stitch_jobs:
+                for di, donor in enumerate(donors):
+                    if donor_lacks[di] == 0 and donor.row_id not in seen_stitch_ids:
+                        seen_stitch_ids.add(donor.row_id)
+                        stitch_jobs.append((donor, donor_pairs[di][0][1], settle_actions, "stitch+replay"))
+                        if len(stitch_jobs) >= 2:
+                            break
+            if not stitch_jobs and approach_cands:
+                for _lc, _sc, _rid, donor, n_idx in approach_cands[:2]:
+                    stitch_jobs.append((donor, n_idx, settle_actions, "approach+replay"))
+
+            stitch_reserve = 0.9 if (prefixes and stop_at - time.monotonic() > 1.6) else 0.0
+            stitch_hard_stop = max(time.monotonic(), stop_at - stitch_reserve)
+            for donor, s_idx, p_acts, label in stitch_jobs[:2]:
+                if time.monotonic() >= stitch_hard_stop:
+                    break
+                stitch_dl = min(stitch_hard_stop, time.monotonic() + 2.0)
+                max_stitch_dl = min(stitch_hard_stop, time.monotonic() + 4.5)
+                if _try_donor_stitch(
+                    session, donor, s_idx, p_acts, room, goal,
+                    item_plm_slot=item_plm_slot, item_name=item_name,
+                    lock_color=lock_color, door_direction=door_direction,
+                    is_elevator=is_elevator, elevator_direction=elevator_direction,
+                    hp0=hp, allowed=allowed, stitch_deadline=stitch_dl,
+                    max_deadline=max_stitch_dl, out=out,
+                ):
+                    out.ok, out.how, out.row_id = True, label, donor.row_id
+                    out.frames = int(session.frame) - frame0
+                    break
+                reactive_nav._restore_session_state(session, start, frame0)
+
+        # 3. Direct prefix + reactive controller fallback.
+        if not out.ok and prefixes and time.monotonic() < stop_at:
+            _try_prefix_controller(2, stop_at)
+
+        # 3b. Cross-room approach+replay onto a compatible donor from another entry in the same room.
+        if not out.ok and far_approach_cands and time.monotonic() < stop_at:
+            for _lc, _sc, _rid, donor_f, f_idx in far_approach_cands[:2]:
+                if time.monotonic() >= stop_at:
+                    break
+                if settle_actions:
+                    _commit(session, settle_actions, room, out)
+                join_px = (int(donor_f.trace[f_idx, 0]), int(donor_f.trace[f_idx, 1]))
+                app_dl = min(stop_at, time.monotonic() + 2.4)
+                nav_app = reactive_nav.run_reactive_nav(
+                    session, join_px, goal_kind="region", goal_radius_px=36.0,
+                    max_frames=1200, stall_frames=260, restore_on_fail=False,
+                    capture_best_snapshot=False, deadline=app_dl,
+                )
+                out.trials += 1
+                out.simulated_frames += int(session.frame) - frame0
+                st_ok = (
+                    int(ram.read_wram_u16(env, ram.ADDR_ROOM_ID)) == room
+                    and int(ram.read_wram_u16(env, ram.ADDR_HEALTH)) > 0
+                    and hp - _energy(env) <= allowed
+                )
+                if nav_app.reached and st_ok and time.monotonic() < stop_at:
+                    if _try_donor_stitch(
+                        session, donor_f, f_idx, (), room, goal,
+                        item_plm_slot=item_plm_slot, item_name=item_name,
+                        lock_color=lock_color, door_direction=door_direction,
+                        is_elevator=is_elevator, elevator_direction=elevator_direction,
+                        hp0=hp, allowed=allowed,
+                        stitch_deadline=min(stop_at, time.monotonic() + 2.0),
+                        max_deadline=stop_at, out=out,
+                    ):
+                        out.ok, out.how, out.row_id = True, "approach+replay", donor_f.row_id
+                        out.frames = int(session.frame) - frame0
+                        break
+                reactive_nav._restore_session_state(session, start, frame0)
+
+        # 4. Expose the best donor prefix + proven guide polyline for bank-guided beam repair.
+        if not out.ok:
+            if prefixes:
+                prefixes.sort(
+                    key=lambda t: (t[0], int(t[2].energy_lost > allowed), -t[1], t[2].energy_lost, -t[2].safe_on_track)
+                )
+                best_lc, best_prog, best_trial, best_di, best_join, best_wait = prefixes[0]
+                use_tr = best_trial.safe_on_track if best_trial.energy_lost > allowed else best_trial.on_track
+                prefix_len = max(1, use_tr - 12)
+                out.best_prefix_actions = tuple(
+                    np.array(act, dtype=np.uint8, copy=True)
+                    for act in (settle_actions + best_trial.actions[:prefix_len])
+                )
+                donor_played = max(0, prefix_len - best_wait)
+                trace_start = min(len(donors[best_di].trace) - 1, best_join + donor_played)
+                out.best_donor_guide_px = sample_donor_guide(
+                    donors[best_di].trace, trace_start, goal.target_px,
+                )
+                out.best_prefix_progress = float(best_prog)
+                out.best_donor_row_id = int(donors[best_di].row_id)
+                out.best_donor_compatible = best_lc == 0
+            else:
+                # Even when open-loop drifted early (e.g. extra Speed/HJ or pose delta), expose a
+                # loadout-compatible donor trace so beam repair can follow its proven geometry.
+                compat_idx = next((i for i, lc in enumerate(donor_lacks) if lc == 0), None)
+                if compat_idx is not None:
+                    j0 = donor_pairs[compat_idx][0][1]
+                    out.best_prefix_actions = tuple(
+                        np.array(act, dtype=np.uint8, copy=True) for act in settle_actions
+                    )
+                    out.best_donor_guide_px = sample_donor_guide(
+                        donors[compat_idx].trace, j0, goal.target_px,
+                    )
+                    out.best_donor_row_id = int(donors[compat_idx].row_id)
+                    out.best_donor_compatible = True
+                elif approach_cands and approach_cands[0][0] == 0:
+                    donor_a, n_idx = approach_cands[0][3], approach_cands[0][4]
+                    out.best_prefix_actions = tuple(
+                        np.array(act, dtype=np.uint8, copy=True) for act in settle_actions
+                    )
+                    out.best_donor_guide_px = sample_donor_guide(donor_a.trace, n_idx, goal.target_px)
+                    out.best_donor_row_id = int(donor_a.row_id)
+                    out.best_donor_compatible = True
+                elif far_approach_cands and far_approach_cands[0][0] == 0:
+                    donor_f, f_idx = far_approach_cands[0][3], far_approach_cands[0][4]
+                    out.best_prefix_actions = tuple(
+                        np.array(act, dtype=np.uint8, copy=True) for act in settle_actions
+                    )
+                    out.best_donor_guide_px = sample_donor_guide(donor_f.trace, f_idx, goal.target_px)
+                    out.best_donor_row_id = int(donor_f.row_id)
+                    out.best_donor_compatible = True
+
     bank.note_use([d.row_id for d in donors], out.row_id)
     out.wall_s = time.monotonic() - t0
     return out

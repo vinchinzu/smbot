@@ -82,15 +82,57 @@ _ITEM_TO_CAPABILITY: dict[str, str] = {
 
 # Map Rando Basic settings constants.
 BASIC_HEAT_MARGIN_HP = 25
+BASIC_RESOURCE_MULTIPLIER = 4.0
 BASIC_SHINE_CHARGE_MIN_TILES = 33
 _SHINESPARK_MIN_REMAINING_HP = 29
 
-# Map Rando overrides for randomizer-dependent sm-json-data helpers:
-# - Gravity Suit does NOT protect against heat in Map Rando (only Varia does).
-# - All items are spawned immediately in Map Rando without requiring Zebes Awake / Phantoon.
+
+def heat_frames_to_hp(heat_frames: int) -> int:
+    """Convert regular sm-json-data ``heatFrames`` to HP drain under Basic ``resource_multiplier`` (4.0x)."""
+    if heat_frames <= 0:
+        return 0
+    return math.ceil(heat_frames * BASIC_RESOURCE_MULTIPLIER * 0.25)
+
+
+def simple_heat_frames_to_hp(heat_frames: int) -> int:
+    """Convert unscaled ``simpleHeatFrames`` (elevators/cutscenes) to HP drain (0.25 HP/frame)."""
+    if heat_frames <= 0:
+        return 0
+    return math.ceil(heat_frames * 0.25)
+
+
+# Notables enabled in Map Rando Basic preset (Basic.json).
+_BASIC_NOTABLES: frozenset[tuple[int, str]] = frozenset(
+    {
+        (0xD21C, "Gravity Space Jump Climb"),  # Crab Hole
+        (0xD8C5, "Reverse"),                   # Shaktool Room
+    }
+)
+
+# Maximum cross-room runway distance currently delivered by skills.leave_door_with_runway
+# (<= 120 px = 7.5 tiles backup, non-SpeedBooster). Covers short comeInRunning strats
+# (e.g. The Moat / Main Hall at 3.0 tiles) while preventing planners from scheduling
+# unexecutable multi-screen blue-speed cross-room runs (>= 9..31 tiles) from stationary rooms.
+EXECUTABLE_LEAVE_RUNWAY_MAX_TILES = 7.5
+
+# Map Rando overrides for randomizer-dependent sm-json-data helpers
+# (matching upstream MapRandomizer/sm-json-data/helpers.json + Basic v123 QoL settings):
+# - Gravity Suit does NOT protect against heat (only Varia does) and does NOT alone grant
+#   full lava immunity or 75% enemy damage reduction (both Varia and Gravity are required).
+# - Mt. Everest / Main Street morph tunnel doorway is expanded to normal height.
+# - remove_climb_lava, fast_elevators, acid_chozo, and all_items_spawn are enabled in Basic v123.
 _MAPRANDO_HELPER_OVERRIDES: dict[str, list[Any]] = {
     "h_heatProof": ["Varia"],
     "h_heatResistant": ["Varia"],
+    "h_lavaProof": ["Varia", "Gravity"],
+    "h_fullEnemyDamageReduction": ["Varia", "Gravity"],
+    "h_EverestMorphTunnelExpanded": [],
+    "h_ClimbWithoutLava": [],
+    "h_MainHallElevatorFrames": [{"simpleHeatFrames": 188}],
+    "h_LowerNorfairElevatorDownwardFrames": [{"simpleHeatFrames": 30}],
+    "h_LowerNorfairElevatorUpwardFrames": [{"simpleHeatFrames": 48}],
+    "h_activateAcidChozo": [],
+    "h_activateBombTorizo": [],
     "h_allItemsSpawned": [],
 }
 
@@ -272,7 +314,7 @@ class InventorySnapshot:
         ammo: Mapping[str, int] | None = None,
     ) -> InventorySnapshot:
         """Return a snapshot after spending energy and ammo (used for return-path checks)."""
-        heat_hp = 0 if (heat_frames <= 0 or "Varia" in self.items) else math.ceil(heat_frames * 0.25)
+        heat_hp = 0 if (heat_frames <= 0 or "Varia" in self.items) else heat_frames_to_hp(heat_frames)
         total_dmg = heat_hp + max(0, energy_damage)
         rem_energy, rem_reserve = self.energy, self.reserve_energy
         if total_dmg > 0:
@@ -409,11 +451,13 @@ class _EvalCtx:
     ignore_obstacles: bool = False
     visiting: frozenset[str] = frozenset()
     memo: dict[str, _EvalResult] = field(default_factory=dict)
+    room_id: int = 0
 
     def push(self, symbol: str) -> _EvalCtx:
         return _EvalCtx(
             self.inv, self.cleared_obstacles, self.unlocked_doors,
             self.entry_node_id, self.ignore_obstacles, self.visiting | {symbol}, self.memo,
+            self.room_id,
         )
 
 
@@ -511,6 +555,29 @@ def _door_lock_requirement(lock_type: str) -> list[Any] | None:
     return None
 
 
+def strat_requires_come_in_running(
+    room: RoomLogicModel | None,
+    from_node: int,
+    strat_name: str,
+) -> tuple[bool, bool]:
+    """Return ``(requires_runway, needs_speed)`` when ``strat_name`` from ``from_node`` has no stationary twin."""
+    if room is None or not strat_name:
+        return False, False
+    matching = [
+        st for st in getattr(room, "basic_strats", ())
+        if st.from_node == from_node and st.name == strat_name
+    ]
+    if not matching:
+        return False, False
+    if any(st.come_in_running_min_tiles is None for st in matching):
+        return False, False
+    cir_matches = [st for st in matching if st.come_in_running_min_tiles is not None]
+    if not cir_matches:
+        return False, False
+    needs_speed = all(bool(st.come_in_running_needs_speed) for st in cir_matches)
+    return True, needs_speed
+
+
 def _energy_budget_ok(
     inv: InventorySnapshot,
     *,
@@ -520,9 +587,8 @@ def _energy_budget_ok(
 ) -> tuple[bool, str | None]:
     """Verify Samus survives combined heat + direct energy loss under Basic rules."""
     has_varia = "Varia" in inv.items
-    heat_hp = 0 if (heat_frames <= 0 or has_varia) else math.ceil(heat_frames * 0.25)
-    margin = BASIC_HEAT_MARGIN_HP if (heat_frames > 0 and not has_varia) else 0
-    needed = heat_hp + energy_damage + margin + (_SHINESPARK_MIN_REMAINING_HP if require_spark_floor else 1)
+    heat_hp = 0 if (heat_frames <= 0 or has_varia) else heat_frames_to_hp(heat_frames)
+    needed = heat_hp + energy_damage + (_SHINESPARK_MIN_REMAINING_HP if require_spark_floor else 1)
     if inv.effective_energy >= needed:
         return True, None
     return (False, "Varia") if (heat_hp > 0 and not has_varia) else (False, "ETank")
@@ -843,7 +909,10 @@ class RoomLogicIndex:
                     rw = xc["leaveWithRunway"]
                     rw_len = float(rw.get("length", 0.0) or 0.0)
                     if rw_len > 0.0:
-                        rw_ctx = _EvalCtx(empty_inv, frozenset(), all_door_ids, from_node, ignore_obstacles=False)
+                        rw_ctx = _EvalCtx(
+                            empty_inv, frozenset(), all_door_ids, from_node,
+                            ignore_obstacles=False, room_id=snes_room_id,
+                        )
                         if self._eval_and(reqs, rw_ctx).ok:
                             leave_runway_tiles[from_node] = max(leave_runway_tiles.get(from_node, 0.0), rw_len)
 
@@ -872,7 +941,7 @@ class RoomLogicIndex:
                 if (normal_entry or come_in_running_min is not None) and normal_exit:
                     ctx = _EvalCtx(
                         self._max_basic_inv, all_obstacles, all_door_ids,
-                        from_node, ignore_obstacles=True,
+                        from_node, ignore_obstacles=True, room_id=snes_room_id,
                     )
                     is_basic = self._eval_and(reqs, ctx).ok
 
@@ -935,9 +1004,11 @@ class RoomLogicIndex:
 
     @staticmethod
     def _suit_damage_factor(inv: InventorySnapshot) -> float:
-        if "Gravity" in inv.items:
+        has_v = "Varia" in inv.items
+        has_g = "Gravity" in inv.items
+        if has_v and has_g:
             return 0.25
-        if "Varia" in inv.items:
+        if has_v or has_g:
             return 0.5
         return 1.0
 
@@ -975,6 +1046,7 @@ class RoomLogicIndex:
                         cur_ctx.ignore_obstacles,
                         cur_ctx.visiting,
                         {},
+                        cur_ctx.room_id,
                     )
 
         if not ok:
@@ -1003,7 +1075,7 @@ class RoomLogicIndex:
         for req in reqs:
             res = self._eval_req(req, ctx)
             if res.ok:
-                eff_heat = 0 if has_varia else math.ceil(res.heat_frames * 0.25)
+                eff_heat = 0 if has_varia else heat_frames_to_hp(res.heat_frames)
                 key = (
                     eff_heat + res.energy_damage,
                     res.power_bombs,
@@ -1087,6 +1159,8 @@ class RoomLogicIndex:
         if key == "tech":
             return self._eval_tech(str(val), ctx)
         if key == "notable":
+            if (ctx.room_id, str(val)) in _BASIC_NOTABLES:
+                return _EvalResult(ok=True)
             return _EvalResult(ok=False, missing=("notable",))
         if key in _ADVANCED_REQ_KEYS:
             return _EvalResult(ok=False, missing=("advanced",))
@@ -1106,7 +1180,18 @@ class RoomLogicIndex:
                 )
             return _EvalResult(ok=False, missing=(ammo_type,))
 
-        if key in {"heatFrames", "simpleHeatFrames", "gravitylessHeatFrames", "heatFramesWithEnergyDrops"}:
+        if key == "simpleHeatFrames":
+            frames = max(0, self._resolve_numeric(val.get("frames", 0) if isinstance(val, dict) else val, 0))
+            if frames == 0 or "Varia" in inv.items:
+                return _EvalResult(ok=True)
+            if "canHeatRun" not in self.basic_techs:
+                return _EvalResult(ok=False, missing=("Varia",))
+            hp = simple_heat_frames_to_hp(frames)
+            if inv.effective_energy >= hp + 1:
+                return _EvalResult(ok=True, energy_damage=hp)
+            return _EvalResult(ok=False, missing=("Varia",))
+
+        if key in {"heatFrames", "gravitylessHeatFrames", "heatFramesWithEnergyDrops"}:
             frames = max(0, self._resolve_numeric(val.get("frames", 0) if isinstance(val, dict) else val, 0))
             if frames == 0 or "Varia" in inv.items:
                 return _EvalResult(ok=True)
@@ -1117,8 +1202,12 @@ class RoomLogicIndex:
 
         if key == "suitlessHeatFrames":
             frames = max(0, self._resolve_numeric(val, 0))
-            hp = math.ceil(frames * 0.25)
-            if inv.effective_energy > hp + (BASIC_HEAT_MARGIN_HP if frames > 0 else 0):
+            if frames == 0:
+                return _EvalResult(ok=True)
+            if "canHeatRun" not in self.basic_techs:
+                return _EvalResult(ok=False, missing=("tech:canHeatRun",))
+            hp = heat_frames_to_hp(frames)
+            if inv.effective_energy >= hp + 1:
                 return _EvalResult(ok=True, energy_damage=hp)
             return _EvalResult(ok=False, missing=("ETank",))
 
@@ -1126,21 +1215,39 @@ class RoomLogicIndex:
             frames = max(0, self._resolve_numeric(val, 0))
             has_v = "Varia" in inv.items
             has_g = ("Gravity" in inv.items) and (key != "gravitylessAcidFrames")
-            rate = 0.375 if (has_v and has_g) else (0.75 if (has_v or has_g) else 1.5)
+            # Map Rando Basic applies resource_multiplier (4.0) to acidFrames / gravitylessAcidFrames.
+            rate = (0.375 if (has_v and has_g) else (0.75 if (has_v or has_g) else 1.5)) * BASIC_RESOURCE_MULTIPLIER
             dmg = math.ceil(frames * rate)
             return _EvalResult(ok=True, energy_damage=dmg) if inv.effective_energy > dmg else _EvalResult(ok=False, missing=("Gravity" if not has_g else "ETank",))
 
-        if key in {"lavaFrames", "gravitylessLavaFrames", "lavaFramesWithEnergyDrops"}:
+        if key in {"lavaFrames", "lavaFramesWithEnergyDrops"}:
             frames = max(0, self._resolve_numeric(val.get("frames", 0) if isinstance(val, dict) else val, 0))
-            if key != "gravitylessLavaFrames" and "Gravity" in inv.items:
+            has_v = "Varia" in inv.items
+            has_g = "Gravity" in inv.items
+            # Map Rando requires BOTH Gravity and Varia for lava immunity; otherwise requires
+            # canSuitlessLavaDive (False in Basic) and scales drain by resource_multiplier.
+            if frames == 0 or (has_v and has_g):
                 return _EvalResult(ok=True)
-            dmg = math.ceil(frames * (0.25 if "Varia" in inv.items else 0.5))
+            if "canSuitlessLavaDive" not in self.basic_techs:
+                return _EvalResult(ok=False, missing=("Gravity" if not has_g else "Varia",))
+            dmg = math.ceil(frames * BASIC_RESOURCE_MULTIPLIER * (0.25 if (has_v or has_g) else 0.5))
+            return _EvalResult(ok=True, energy_damage=dmg) if inv.effective_energy > dmg else _EvalResult(ok=False, missing=("Gravity" if not has_g else "Varia",))
+
+        if key == "gravitylessLavaFrames":
+            frames = max(0, self._resolve_numeric(val, 0))
+            dmg = math.ceil(frames * BASIC_RESOURCE_MULTIPLIER * (0.25 if "Varia" in inv.items else 0.5))
             return _EvalResult(ok=True, energy_damage=dmg) if inv.effective_energy > dmg else _EvalResult(ok=False, missing=("Gravity",))
 
+        if key == "metroidFrames":
+            frames = max(0, self._resolve_numeric(val, 0))
+            # Map Rando traverse.rs: ceil(frames * resource_multiplier * 0.75 / suit_damage_factor).
+            dmg = math.ceil(frames * BASIC_RESOURCE_MULTIPLIER * 0.75 * self._suit_damage_factor(inv))
+            return _EvalResult(ok=True, energy_damage=dmg) if inv.effective_energy > dmg else _EvalResult(ok=False, missing=("ETank",))
+
         _hazard_base = {
-            "spikeHits": 60.0, "thornHits": 16.0, "electricityHits": 16.0,
-            "hibashiHits": 30.0, "metroidFrames": 0.5, "draygonElectricityFrames": 0.5,
-            "samusEaterCycles": 20.0,
+            "spikeHits": 60.0, "thornHits": 16.0, "electricityHits": 30.0,
+            "hibashiHits": 30.0, "draygonElectricityFrames": 1.0,
+            "samusEaterCycles": 16.0,
         }
         if key in _hazard_base:
             n = max(0, self._resolve_numeric(val, 0))
@@ -1209,7 +1316,17 @@ class RoomLogicIndex:
 
         if key in {"resourceCapacity", "resourceAvailable", "resourceMaxCapacity"}:
             return self._eval_resource_min(val, inv, use_max=(key != "resourceAvailable"))
-        if key in {"resourceAtMost", "resourceMissingAtMost", "resourceConsumed"}:
+        if key == "resourceAtMost":
+            # Models forced regular-energy drain cutscenes (e.g. Big Boy Room 0xDCB1 n2->n1
+            # Baby Metroid draining main energy down to 1 HP without triggering Auto-Reserve).
+            drain = 0
+            for entry in (val if isinstance(val, list) else [val]):
+                if isinstance(entry, dict) and str(entry.get("type", "")) == "RegularEnergy":
+                    cap = max(0, self._resolve_numeric(entry.get("count", 0), 0))
+                    if inv.energy > cap:
+                        drain = max(drain, inv.energy - cap)
+            return _EvalResult(ok=True, energy_damage=drain)
+        if key in {"resourceMissingAtMost", "resourceConsumed"}:
             return _EvalResult(ok=True)
         if key == "itemCollectedAtNode":
             return _EvalResult(ok=False, missing=(f"item_collected:{val}",))
@@ -1421,10 +1538,14 @@ class RoomLogicIndex:
         best: dict[tuple[int, frozenset[str]], tuple[int, int, int, int, int, tuple[str, ...]]] = {
             start_state: (0, 0, 0, 0, 0, ())
         }
+        best_cir_pen: dict[tuple[int, frozenset[str]], int] = {start_state: 0}
         # Weight scarce Power Bombs above moderate contact damage so Bomb-less rooms
-        # like Morph Ball Room prefer 1-PB Run Through over 3-PB Sidehopper Kill.
-        def _rank(e_d: int, h_f: int, m_c: int, s_c: int, pb_c: int, hops_n: int) -> tuple[int, int, int, int, int]:
-            w_cost = e_d + 35 * pb_c + 8 * s_c + 2 * m_c
+        # like Morph Ball Room prefer 1-PB Run Through over 3-PB Sidehopper Kill, and
+        # prefer stationary strats over fragile comeInRunning strats when both are equal.
+        def _rank(
+            e_d: int, h_f: int, m_c: int, s_c: int, pb_c: int, hops_n: int, cir_pen: int = 0
+        ) -> tuple[int, int, int, int, int]:
+            w_cost = e_d + 45 * pb_c + 8 * s_c + 2 * m_c + cir_pen
             return (w_cost, e_d, m_c + s_c + pb_c, h_f, hops_n)
 
         pq: list[tuple[int, int, int, int, int, int, frozenset[str]]] = [
@@ -1437,10 +1558,13 @@ class RoomLogicIndex:
             if cur is None:
                 continue
             cur_e, cur_h, cur_m, cur_s, cur_pb, cur_names = cur
-            if (w_c, e_tot, ammo_tot, heat_f, hops) > _rank(cur_e, cur_h, cur_m, cur_s, cur_pb, len(cur_names)):
+            cur_cir_pen = best_cir_pen.get((u, obs), 0)
+            if (w_c, e_tot, ammo_tot, heat_f, hops) > _rank(
+                cur_e, cur_h, cur_m, cur_s, cur_pb, len(cur_names), cur_cir_pen
+            ):
                 continue
 
-            ctx = _EvalCtx(inv, obs, initial_unlocked, entry_node_id)
+            ctx = _EvalCtx(inv, obs, initial_unlocked, entry_node_id, room_id=room.snes_room_id)
             for strat in strats_by_from.get(u, ()):
                 next_obs = (obs | frozenset(strat.clears_obstacles)) - frozenset(strat.resets_obstacles)
                 if strat.to_node == u and next_obs == obs:
@@ -1460,12 +1584,21 @@ class RoomLogicIndex:
                 if not _energy_budget_ok(inv, heat_frames=new_h, energy_damage=new_e)[0]:
                     continue
 
+                step_cir_pen = (
+                    0
+                    if strat.come_in_running_min_tiles is None
+                    else (6 if strat.come_in_running_needs_speed else 1)
+                )
+                new_cir_pen = cur_cir_pen + step_cir_pen
                 new_names = cur_names + (strat.name,)
-                new_key = _rank(new_e, new_h, new_m, new_s, new_pb, len(new_names))
+                new_key = _rank(new_e, new_h, new_m, new_s, new_pb, len(new_names), new_cir_pen)
                 nxt_state = (strat.to_node, next_obs)
                 prev = best.get(nxt_state)
-                if prev is None or new_key < _rank(prev[0], prev[1], prev[2], prev[3], prev[4], len(prev[5])):
+                if prev is None or new_key < _rank(
+                    prev[0], prev[1], prev[2], prev[3], prev[4], len(prev[5]), best_cir_pen.get(nxt_state, 0)
+                ):
                     best[nxt_state] = (new_e, new_h, new_m, new_s, new_pb, new_names)
+                    best_cir_pen[nxt_state] = new_cir_pen
                     heapq.heappush(pq, (*new_key, strat.to_node, next_obs))
 
         return best
@@ -1493,7 +1626,10 @@ class RoomLogicIndex:
             if s.from_node != s.to_node:
                 strats_by_from.setdefault(s.from_node, []).append(s)
 
-        ctx = _EvalCtx(inv, cleared_obstacles, unlocked_doors, entry_node_id, ignore_obstacles=True)
+        ctx = _EvalCtx(
+            inv, cleared_obstacles, unlocked_doors, entry_node_id,
+            ignore_obstacles=True, room_id=room.snes_room_id,
+        )
         best_cost: dict[int, tuple[int, int, int, int]] = {start_node_id: (0, 0, 0, 0)}
         best_missing: dict[int, tuple[str, ...]] = {start_node_id: ()}
         pq: list[tuple[int, int, int, int, int]] = [(0, 0, 0, 0, start_node_id)]
@@ -1559,7 +1695,7 @@ class RoomLogicIndex:
                 {nid: ("invalid_entry_node",) for nid, n in room.nodes.items() if n.node_type in _DOOR_NODE_TYPES or n.node_type == "item"},
             )
 
-        init_ctx = _EvalCtx(inv, cleared_obstacles, frozenset({entry_node_id}), entry_node_id)
+        init_ctx = _EvalCtx(inv, cleared_obstacles, frozenset({entry_node_id}), entry_node_id, room_id=room.snes_room_id)
         initial_unlocked = frozenset(
             {entry_node_id}
             | {
@@ -1577,8 +1713,14 @@ class RoomLogicIndex:
             entry_runway_tiles=entry_runway_tiles,
         )
         # Once Mother Brain is defeated, all Zebetites and Mother Brain are gone and
-        # the Left Blast Door (n1) escape exit is directly reachable from anywhere in 0xDD58.
-        if room.snes_room_id == 0xDD58 and "f_DefeatedMotherBrain" in inv.flags and 1 in room.nodes:
+        # the Left Blast Door (n1) escape exit is directly reachable from inside the MB chamber
+        # (or from Right Door n2 when Samus has Morph to cross the two 1-tile corridor tunnels).
+        if (
+            room.snes_room_id == 0xDD58
+            and "f_DefeatedMotherBrain" in inv.flags
+            and 1 in room.nodes
+            and (entry_node_id != 2 or "Morph" in inv.items)
+        ):
             fwd.setdefault((1, cleared_obstacles), (0, 0, 0, 0, 0, ("MotherBrainEscape",)))
 
         states_by_node: dict[int, list[tuple[frozenset[str], tuple[int, int, int, int, int, tuple[str, ...]]]]] = {}
@@ -1602,7 +1744,7 @@ class RoomLogicIndex:
                 last_fail: tuple[str, ...] = ()
                 for obs, (e_dmg, h_f, m_c, s_c, pb_c, _) in states_by_node[nid]:
                     rem_inv = inv.spend(heat_frames=h_f, energy_damage=e_dmg, ammo={"Missile": m_c, "Super": s_c, "PowerBomb": pb_c})
-                    lk = self._eval_node_locks(node, _EvalCtx(rem_inv, obs, initial_unlocked, entry_node_id), door_locks=door_locks, room_id=room.snes_room_id)
+                    lk = self._eval_node_locks(node, _EvalCtx(rem_inv, obs, initial_unlocked, entry_node_id, room_id=room.snes_room_id), door_locks=door_locks, room_id=room.snes_room_id)
                     if lk.ok:
                         best_lk = lk
                         break
@@ -1613,7 +1755,7 @@ class RoomLogicIndex:
                     door_lock_failures[nid] = last_fail or ("locked_door",)
             elif node.node_type == "item":
                 obs = states_by_node[nid][0][0]
-                lk = self._eval_node_locks(node, _EvalCtx(inv, obs, initial_unlocked, entry_node_id), door_locks=None, room_id=room.snes_room_id)
+                lk = self._eval_node_locks(node, _EvalCtx(inv, obs, initial_unlocked, entry_node_id, room_id=room.snes_room_id), door_locks=None, room_id=room.snes_room_id)
                 if not lk.ok:
                     item_lock_failures[nid] = lk.missing
 
@@ -1648,7 +1790,10 @@ class RoomLogicIndex:
                     )
                 )
                 can_return = True
-            elif return_analysis == "none" or (return_analysis == "items" and node.node_type != "item"):
+            elif (
+                return_analysis == "none"
+                or (return_analysis == "items" and node.node_type != "item")
+            ) and not (node.node_type == "item" and door_lock_failures):
                 return_to_entry = False
                 return_exit_nodes = ()
                 can_return = True
@@ -1763,7 +1908,7 @@ class RoomLogicIndex:
                 post_inv = rem_inv.spend(heat_frames=rh_f, energy_damage=re_dmg, ammo={"Missile": rm_c, "Super": rs_c, "PowerBomb": rpb_c})
                 lk = self._eval_node_locks(
                     dest_node,
-                    _EvalCtx(post_inv, dest_obs, initial_unlocked, entry_node_id),
+                    _EvalCtx(post_inv, dest_obs, initial_unlocked, entry_node_id, room_id=room.snes_room_id),
                     door_locks=door_locks,
                     room_id=room.snes_room_id,
                     is_entry=is_entry,
@@ -1831,6 +1976,7 @@ class RoomLogicIndex:
             unlocked_doors=unlocked_doors | {int(entry_node_id)},
             entry_node_id=int(entry_node_id),
             ignore_obstacles=True,
+            room_id=room.snes_room_id,
         )
         spots: list[FarmSpot] = []
         for strat in room.basic_strats:

@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import atexit
 from collections.abc import Callable
 from copy import deepcopy
 from hashlib import sha256
 import json
 from pathlib import Path
 import tempfile
+import time
 from typing import Any
 
 import numpy as np
@@ -30,14 +32,37 @@ def opposing_dpad_frames(actions: np.ndarray | list[np.ndarray]) -> int:
     ))
 
 
+class WriteBudget:
+    """Lets a file that grows with the run be rewritten often, for a bounded share of the time.
+
+    Rewriting everything after each step costs a run of n steps O(n^2): by step 1,400 a tape
+    took 5.7 s to save, more than most steps take to play.
+    """
+
+    def __init__(self, share: float = 0.04, free_s: float = 0.1) -> None:
+        self.share, self.free_s = share, free_s
+        self.cost_s, self._ended = 0.0, 0.0
+
+    def due(self) -> bool:
+        return self.cost_s <= self.free_s or time.monotonic() - self._ended >= self.cost_s / self.share
+
+    def charge(self, t0: float) -> None:
+        self._ended = time.monotonic()
+        self.cost_s = self._ended - t0
+
+
 class RouteTape:
     def __init__(self, path: Path, rom: Path) -> None:
+        self._budget = WriteBudget()
+        self._unsaved = False
         self.path = path
         self.rom_sha256 = sha256(rom.read_bytes()).hexdigest()
         self.frames: list[np.ndarray] = []
         self.boundaries: list[dict[str, Any]] = []
         self.checkpoint: dict[str, Any] = {}
         self.step_checkpoints: list[dict[str, Any]] = []
+        #: One provenance record per process that extended this tape (``ledger.new_segment``).
+        self.segments: list[dict[str, Any]] = []
 
     def load(self) -> None:
         with np.load(self.path, allow_pickle=False) as tape:
@@ -54,6 +79,8 @@ class RouteTape:
         self.frames = list(frames)
         self.checkpoint = meta["checkpoint"]
         self.step_checkpoints = list(meta.get("step_checkpoints", ()))
+        # Tapes older than 2026-12-26 do not say how many processes made them.
+        self.segments = list(meta.get("segments", ({"unknown": True},)))
 
     def append(self, action: np.ndarray) -> None:
         self.frames.append(np.array(action, dtype=np.uint8, copy=True))
@@ -108,7 +135,28 @@ class RouteTape:
             return dict(self.checkpoint)
         return None
 
+    def _write_or_defer(self) -> None:
+        """Persist now if the write budget allows, else at a later save, :meth:`flush` or exit."""
+        if self._budget.due():
+            self._write_npz()
+        elif not self._unsaved:
+            self._unsaved = True
+            atexit.register(self.flush)
+
+    def flush(self) -> None:
+        """Write a deferred save. The file on disk is a complete, older tape until then."""
+        if self._unsaved:
+            self._write_npz()
+
+    def close(self) -> None:
+        """Write the final file, including what the run learned about itself after its last step."""
+        if self.boundaries:
+            self._write_npz()
+
     def _write_npz(self) -> None:
+        t0 = time.monotonic()
+        # The session appends to ``frames`` while a save is pending. A tape ends on a boundary.
+        frames = self.frames[:self.boundaries[-1]["end_frame"]] if self.boundaries else self.frames
         meta: dict[str, Any] = {
             "version": 1,
             "rom_sha256": self.rom_sha256,
@@ -117,18 +165,24 @@ class RouteTape:
         }
         if self.step_checkpoints:
             meta["step_checkpoints"] = self.step_checkpoints
+        if self.segments:
+            meta["segments"] = self.segments
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.NamedTemporaryFile(dir=self.path.parent, suffix=".npz", delete=False) as tmp:
             tmp_path = Path(tmp.name)
         try:
             np.savez_compressed(
                 tmp_path,
-                actions=np.asarray(self.frames, dtype=np.uint8).reshape(-1, 12),
+                actions=np.asarray(frames, dtype=np.uint8).reshape(-1, 12),
                 metadata=json.dumps(meta),
             )
             tmp_path.replace(self.path)
         finally:
             tmp_path.unlink(missing_ok=True)
+        self._budget.charge(t0)
+        if self._unsaved:
+            self._unsaved = False
+            atexit.unregister(self.flush)
 
     def save(
         self,
@@ -151,7 +205,7 @@ class RouteTape:
                     boundary_index=len(self.boundaries) - 1,
                 )
             )
-        self._write_npz()
+        self._write_or_defer()
 
     def fork(
         self,
@@ -169,11 +223,13 @@ class RouteTape:
             raise ValueError(f"No forkable checkpoint stored at boundary {idx} (end_frame={self.boundaries[idx]['end_frame']})")
         end_frame = int(self.boundaries[idx]["end_frame"])
         forked = RouteTape.__new__(RouteTape)
+        forked._budget, forked._unsaved = WriteBudget(), False
         forked.path = Path(dest_path)
         forked.rom_sha256 = self.rom_sha256
         forked.frames = [np.array(a, dtype=np.uint8, copy=True) for a in self.frames[:end_frame]]
         forked.boundaries = [dict(b) for b in self.boundaries[: idx + 1]]
         forked.checkpoint = fork_ckpt
+        forked.segments = [deepcopy(s) for s in self.segments if int(s.get("start_frame", 0)) <= end_frame]
         forked.step_checkpoints = [
             dict(c)
             for c in self.step_checkpoints
@@ -184,7 +240,7 @@ class RouteTape:
         return forked
 
     def truncate_to_boundary(self, boundary_index: int) -> dict[str, Any]:
-        """Truncate this tape in-place to ``boundary_index`` and persist atomically.
+        """Truncate this tape in-place to ``boundary_index``; the file follows within the write budget.
 
         Mutates ``self.frames`` in-place so any :class:`MapRandoSession` aliasing
         ``tape.frames`` stays synchronized. Returns a deep copy of the restored
@@ -208,7 +264,7 @@ class RouteTape:
             and (c.get("boundary_index") is None or int(c["boundary_index"]) <= idx)
         ]
         self.checkpoint = deepcopy(ckpt)
-        self._write_npz()
+        self._write_or_defer()
         return deepcopy(ckpt)
 
     def find_boundary_for_step(self, step_count: int) -> int:

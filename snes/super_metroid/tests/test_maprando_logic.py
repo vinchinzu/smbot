@@ -317,8 +317,14 @@ def test_heated_norfair_cathedral_varia_and_heat_run(
     assert r_varia.reachable_nodes[2].min_heat_frames == 0
     assert r_varia.reachable_nodes[2].can_return is True
 
-    # High HP heat run (499 HP, no Varia): right door (2) reachable & returnable with heat cost!
-    inv_high_hp = InventorySnapshot(energy=499, max_energy=499)
+    # High HP heat run under Basic 4.0x heatFrames (itemless Cathedral n1->n2 550f + n2->n1 690f + 60 Geruta dmg = 1300 HP):
+    # 599 HP can reach n2 one-way but cannot return; 1399 HP is reachable & returnable with heat cost!
+    inv_oneway = InventorySnapshot(energy=599, max_energy=599)
+    r_oneway = logic_index.reachable_in_room(0xA788, 1, inv_oneway)
+    assert 2 in r_oneway.reachable_nodes
+    assert r_oneway.reachable_nodes[2].can_return is False
+
+    inv_high_hp = InventorySnapshot(energy=1399, max_energy=1399)
     r_hp = logic_index.reachable_in_room(0xA788, 1, inv_high_hp)
     assert 2 in r_hp.reachable_nodes
     assert r_hp.reachable_nodes[2].min_heat_frames > 0

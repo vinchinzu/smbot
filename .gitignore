@@ -220,6 +220,7 @@ monitor_all_training.sh
 !**/super_metroid/human_tape/
 !**/super_metroid/human_tape/**/*.py
 **/super_metroid/refs/sm-json-data/
+**/super_metroid/refs/MapRandomizer/
 # YouTube reference VODs + frame/button extracts (local only; large media)
 **/super_metroid/refs/yt_reference/
 **/super_metroid/docs/tasks/logs/

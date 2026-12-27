@@ -29,6 +29,7 @@ import tempfile
 import time
 from typing import Any, Mapping, Sequence
 
+from super_metroid.maprando.ledger import find_tapes, format_report
 from super_metroid.maprando.live import (
     FPS_NOMINAL,
     classify_failure,
@@ -905,6 +906,69 @@ def run_seed_subprocess(
             ),
             payload,
         )
+
+
+@dataclass(frozen=True)
+class RecordOptions:
+    """A campaign: power-on tapes, ledgers and logs kept under ``out_dir/<seed>/``."""
+
+    out_dir: Path
+    bank: Path | None = None
+    step_seconds: float = 120.0
+    max_backtracks: int = 25
+    holdout: bool = False
+
+    def tape(self, target: SeedTarget) -> Path:
+        return self.out_dir / target.seed_id / "run.npz"
+
+
+def run_recorded_seed(
+    target: SeedTarget, rec: RecordOptions, *, steps: int, width: int, jobs: int, timeout: float,
+    spoiler_dir: Path | None = None, python_executable: str = sys.executable,
+) -> tuple[SeedBenchResult, dict[str, Any] | None]:
+    """Play one seed from power-on into its own directory. ``timeout`` is the solver's whole budget."""
+    tape = rec.tape(target)
+    if tape.exists():
+        raise FileExistsError(f"{tape}: a campaign never overwrites or resumes a tape")
+    tape.parent.mkdir(parents=True, exist_ok=True)
+    progress = tape.with_name("progress.json")
+    cmd = [
+        python_executable, "-m", "super_metroid.maprando", "--rom", str(target.rom_path), "--record", str(tape),
+        "--steps", str(steps), "--width", str(width), "--jobs", str(jobs), "--max-seconds", f"{timeout:.0f}",
+        "--step-seconds", f"{rec.step_seconds:g}", "--max-backtracks", str(rec.max_backtracks),
+        "--progress-file", str(progress),
+    ]
+    spoiler = _resolve_spoiler_override(target, spoiler_dir) or target.spoiler_path
+    if spoiler is not None:
+        cmd += ["--spoiler", str(spoiler)]
+    if rec.bank is not None:
+        cmd += ["--bank", str(rec.bank)]
+    if rec.holdout:
+        cmd.append("--holdout")
+    env = os.environ | {"QT_QPA_PLATFORM": "offscreen", "SDL_VIDEODRIVER": "dummy", "SDL_AUDIODRIVER": "dummy",
+                        "OMP_NUM_THREADS": "1"}
+    t0 = time.monotonic()
+    with tape.with_name("run.log").open("w", encoding="utf-8") as log:
+        proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+        try:
+            code = proc.wait(timeout=timeout + 300.0)  # boss fights and the final report may overrun the budget
+        except BaseException as exc:
+            _terminate_process_group(proc, grace_s=2.0)
+            if not isinstance(exc, subprocess.TimeoutExpired):
+                raise
+            code = None
+    wall_s = time.monotonic() - t0
+    payload = _read_progress_file(progress)
+    if payload is None:
+        return _empty_seed_result(
+            target, status="error", steps_requested=steps, wall_s=wall_s, stopped_reason=f"exit_{code}",
+            error=f"no progress file; see {log.name}", missing_report=True, partial_progress_recovered=False,
+        ), None
+    failed = {} if code == 0 else dict(
+        status="timeout" if code is None else "error", stopped_reason_override=f"exit_{code}",
+        error=f"see {log.name}", partial_progress_recovered=True, missing_report=False,
+    )
+    return _build_seed_result_from_report(target, payload, steps_requested=steps, wall_s=wall_s, **failed), payload
 
 
 # ---------------------------------------------------------------------------
@@ -1846,6 +1910,7 @@ def run_benchmark(
     seed_set: str | None = None,
     live_mode: bool = False,
     spoiler_dir: Path | None = None,
+    record: RecordOptions | None = None,
 ) -> BenchmarkReport:
     """Run all ``targets`` in isolated subprocesses and collect a ``BenchmarkReport``."""
     if seed_set is not None and seed_set not in VALID_SEED_SETS:
@@ -1868,6 +1933,10 @@ def run_benchmark(
         )
 
     def _run_one(target: SeedTarget) -> tuple[SeedTarget, SeedBenchResult, dict[str, Any] | None]:
+        if record is not None:
+            return (target, *run_recorded_seed(
+                target, record, steps=steps, width=width, jobs=worker_jobs, timeout=timeout, spoiler_dir=spoiler_dir,
+            ))
         res, raw = run_seed_subprocess(
             target,
             steps=steps,
@@ -1948,6 +2017,8 @@ def run_benchmark(
         cfg["live_mode"] = True
     if spoiler_dir is not None:
         cfg["spoiler_dir"] = str(spoiler_dir)
+    if record is not None:
+        cfg["record"] = {k: str(v) if isinstance(v, Path) else v for k, v in asdict(record).items()}
 
     report = BenchmarkReport(
         timestamp_utc=datetime.now(timezone.utc).isoformat(timespec="seconds"),
@@ -1996,7 +2067,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Ignore boot_landing.state and boot each ROM from power-on.",
     )
-    parser.add_argument("--steps", type=int, default=10, help="Exploration steps per seed (default: 10).")
+    parser.add_argument("--steps", type=int, default=None, help="Exploration steps per seed (default: 10; 5000 with --record-dir).")
     parser.add_argument("--width", type=int, default=160, help="Beam search frontier width (default: 160).")
     parser.add_argument(
         "--jobs",
@@ -2013,8 +2084,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--timeout",
         type=float,
-        default=180.0,
-        help="Per-seed wall-clock timeout in seconds (default: 180).",
+        default=None,
+        help="Per-seed wall-clock timeout in seconds (default: 180; 3000 with --record-dir).",
     )
     parser.add_argument(
         "--compare",
@@ -2057,6 +2128,23 @@ def build_parser() -> argparse.ArgumentParser:
         help="Optional directory (or single spoiler.json) passed via --spoiler to child runners for guided discovery.",
     )
     parser.add_argument(
+        "--report",
+        nargs="+",
+        type=Path,
+        metavar="PATH",
+        help="Print true speed, attempts, resumes and wasted time for recorded tapes or directories, then exit.",
+    )
+    parser.add_argument(
+        "--record-dir",
+        type=Path,
+        default=None,
+        help="Campaign mode: play each seed from power-on to a tape, ledger and log in DIR/<seed>/ (--timeout is the budget).",
+    )
+    parser.add_argument("--bank", type=Path, default=None, help="Campaign mode: solution bank to use and extend.")
+    parser.add_argument("--step-seconds", type=float, default=120.0, help="Campaign mode: search cap per step (default: 120).")
+    parser.add_argument("--max-backtracks", type=int, default=25, help="Campaign mode: rewinds per effort level (default: 25).")
+    parser.add_argument("--holdout", action="store_true", help="Campaign mode: hide what the bank already knows of each seed.")
+    parser.add_argument(
         "--spoiler-eval",
         action="store_true",
         help="Post-run offline diagnostic ONLY: compare finished blind runs against spoiler Step 1-2 spheres.",
@@ -2078,17 +2166,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
 
+    if args.report:
+        print(format_report(find_tapes(args.report)))
+        return 0
+    campaign = args.record_dir is not None
+    if args.steps is None:
+        args.steps = 5000 if campaign else 10
+    if args.timeout is None:
+        args.timeout = 3000.0 if campaign else 180.0
+    if args.record_dir is None and (args.bank is not None or args.holdout):
+        parser.error("--bank and --holdout need --record-dir")
+    if args.record_dir is not None and (args.live or args.state is not None):
+        parser.error("--record-dir plays from power-on with search: drop --live and --state")
     targets = discover_seeds(
         manifest_path=args.manifest,
         seed_spec=args.seeds,
         roms=args.rom,
         explicit_state=args.state,
-        no_state=args.no_state,
+        no_state=args.no_state or args.record_dir is not None,
     )
     if not targets:
         print("[bench] no seeds discovered", file=sys.stderr)
         return 1
 
+    record = None if args.record_dir is None else RecordOptions(
+        out_dir=args.record_dir.resolve(), bank=args.bank.resolve() if args.bank is not None else None,
+        step_seconds=args.step_seconds, max_backtracks=args.max_backtracks, holdout=args.holdout,
+    )
     report = run_benchmark(
         targets,
         steps=args.steps,
@@ -2103,6 +2207,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed_set=args.seed_set,
         live_mode=args.live,
         spoiler_dir=args.spoiler_dir,
+        record=record,
     )
 
     report_dict = report.to_dict()
@@ -2126,6 +2231,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(json.dumps(report_dict, indent=2))
     else:
         print(format_scoreboard(report, comparison=comparison, baseline_label=baseline_label))
+        if record is not None:
+            print("\n" + format_report([t for t in map(record.tape, targets) if t.exists()]))
     return 0
 
 

@@ -900,7 +900,8 @@ def _probe_shinespark(session: runner.MapRandoSession, _s: CensusScenario) -> tu
 def _probe_heat_run(session: runner.MapRandoSession, _s: CensusScenario) -> tuple[bool, str]:
     logic = RoomLogicIndex.load_default()
     low_inv = InventorySnapshot(items=frozenset(), energy=99, max_energy=99)
-    hi_inv = InventorySnapshot(items=frozenset({"SpaceJump"}), energy=299, max_energy=299)
+    # Cathedral (0xA788) n1->n2 requires 430 heatFrames = 430 HP under Basic v123 4.0x heat scaling.
+    hi_inv = InventorySnapshot(items=frozenset({"SpaceJump"}), energy=499, max_energy=499)
     r_hi = logic.reachable_in_room(0xA788, 1, hi_inv)
     r_low = logic.reachable_in_room(0xA788, 1, low_inv)
     logic_ok = (2 in r_hi.reachable_nodes) and (2 not in r_low.reachable_nodes or r_low.reachable_nodes[2].min_heat_frames > 0)

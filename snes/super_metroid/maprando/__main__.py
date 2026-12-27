@@ -129,6 +129,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="Try stored room solutions before searching, and store new ones (default file: %(const)s).",
     )
     parser.add_argument(
+        "--holdout",
+        action="store_true",
+        help="Blind measurement: one process from power-on, hiding bank rows this seed already has.",
+    )
+    parser.add_argument(
         "--step-seconds",
         type=float,
         default=0.0,
@@ -175,6 +180,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         parser.error("--bank needs rollback, which --live forbids")
     if args.live and args.auto_backtrack is True:
         parser.error("--auto-backtrack needs rollback, which --live forbids")
+    if args.holdout and (args.resume or args.state is not None):
+        parser.error("--holdout is one process from power-on: use --record, not --resume or --state")
     if args.headed and args.replay is None:
         parser.error("--headed requires --replay")
     if args.fork_step is not None and args.resume is None:
@@ -266,6 +273,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         use_background_planner=args.bg_planner,
         bank_path=args.bank,
         step_seconds=args.step_seconds,
+        holdout=args.holdout,
         auto_backtrack=auto_backtrack,
         max_backtracks=max(0, int(args.max_backtracks)),
         log=log_fn,
@@ -290,6 +298,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 f"[maprando] exec: live={report.live_mode} "
                 f"compliant={summary.get('live_compliant', False)} "
                 f"realtime={summary.get('realtime_ratio', 0.0):.2f}x "
+                f"attempts={summary.get('attempts', 0)} effort={summary.get('effort_level', 0)} "
                 f"ctrl={summary.get('controller_wall_s', 0.0):.2f}s "
                 f"search={summary.get('search_wall_s', 0.0):.2f}s "
                 f"restores={summary.get('state_restores', 0)} "

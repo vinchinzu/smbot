@@ -41,6 +41,7 @@ import numpy as np
 
 from super_metroid import ram
 from super_metroid.maprando import combat_adapter, runner, skills
+from super_metroid.maprando.ledger import FailureCase, load_cases
 from super_metroid.maprando.logic import InventorySnapshot, RoomLogicIndex
 from super_metroid.maprando.skill_index import MockLoadout, apply_mock_loadout
 from super_metroid.maprando.solution_bank import (
@@ -239,17 +240,18 @@ def load_templates(rom: Path, tape_path: Path = DEFAULT_TEMPLATE_TAPE) -> dict[t
 class RoomGym:
     """One emulator that can stand Samus in any room."""
 
-    def __init__(self, rom: Path = DEFAULT_ROM) -> None:
+    def __init__(self, rom: Path = DEFAULT_ROM, *, warps: bool = True) -> None:
         from super_metroid.dev.common import make_maprando_env
 
         self.rom = Path(rom).resolve()
         self.rom_bytes = self.rom.read_bytes()
-        self.templates = load_templates(self.rom)
+        self.templates = load_templates(self.rom) if warps else {}
         self.logic = RoomLogicIndex.load_default()
         self.env = make_maprando_env(self.rom, skip_dsp=True)
         self.env.reset()
-        # The fast core offers no RAM writes, which keeps solver runs honest. Only the gym adds them.
-        self.env.data.memory.assign = self._poke
+        # The fast core offers no RAM writes, which keeps solver runs honest. Only warps add them.
+        if warps:
+            self.env.data.memory.assign = self._poke
 
     def _poke(self, address: int, dtype: str, value: int) -> None:
         for i in range(np.dtype(dtype).itemsize):
@@ -344,6 +346,7 @@ class SweepOptions:
     kinds: tuple[str, ...] = ("door", "item")
     only: frozenset[tuple[int, int, int, str]] | None = None
     exclude_origin: str | None = None
+    origin: str = "gym"
 
 
 def _attempt(
@@ -414,7 +417,7 @@ def _attempt(
             if bank is not None and (report is None or report["how"] != "replay"):
                 name_tier = str(meta.get("tier") or f"bank:{report['how'] if report else ''}")
                 bank.add(capture_solution(
-                    env, snap, ses.frames, EdgeKey.of(perc.room_id, kind, target), tier=name_tier, origin="gym",
+                    env, snap, ses.frames, EdgeKey.of(perc.room_id, kind, target), tier=name_tier, origin=opts.origin,
                 ))
             return True, tier, detail, int(ses.frame), report
     return False, tier, detail, 0, report
@@ -602,6 +605,125 @@ def format_transfer(rows: Sequence[dict[str, Any]]) -> str:
     won = {(r["room_id"], r["from_node"], r["to_node"]) for r in rows if r["ok"]}
     lines.append(f"distinct edges: {len(won)} of {len(edges)} cleared at least once")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------------------
+# Failure cases from real runs
+# ---------------------------------------------------------------------------
+
+
+def _case_job(job: tuple[SweepOptions, list[FailureCase]]) -> list[dict[str, Any]]:
+    """Retry failures of one seed from their real entry states. One ROM per process."""
+    os.environ["RETRO_SM_MAX_JOBS"] = "1"
+    os.environ["SUPER_METROID_ROLLOUT_JOBS"] = "1"
+    opts, cases = job
+    gym = RoomGym(Path(opts.rom), warps=False)
+    bank = SolutionBank(opts.bank_path) if opts.tier != "controller" else None
+    rows = []
+    try:
+        for case in cases:
+            m = case.meta
+            gym.env.em.set_state(case.state)
+            perc = runner.perceive_room(gym.env, gym.logic)
+            t0 = time.monotonic()
+            try:
+                ok, tier, detail, frames, _ = _attempt(
+                    gym, case.state, perc, int(m["to_node"]), m["kind"], tuple(m["strat_names"]), bank, opts,
+                )
+            except Exception as exc:  # one broken skill must not end the pass
+                ok, tier, detail, frames = False, "error", f"{type(exc).__name__}: {exc}"[:160], 0
+            rows.append({
+                "case": str(case.path), "seed": Path(m["rom"]).stem, "room": m["room"], "room_id": m["room_id"],
+                "from_node": m["from_node"], "to_node": m["to_node"], "kind": m["kind"], "was": m["detail"],
+                "ok": ok, "tier": tier, "detail": detail, "frames": frames, "wall_s": round(time.monotonic() - t0, 2),
+            })
+    finally:
+        gym.env.close()
+        if bank is not None:
+            bank.close()
+    return rows
+
+
+def _case_worker(job: tuple[SweepOptions, list[FailureCase]], results: Any) -> None:
+    try:
+        results.put((True, _case_job(job)))
+    except BaseException as exc:
+        results.put((False, f"{type(exc).__name__}: {exc}"))
+
+
+def run_cases(
+    cases: Sequence[FailureCase],
+    *,
+    tier: str,
+    bank_path: Path,
+    step_seconds: float,
+    jobs: int,
+    include_holdout: bool = False,
+) -> Iterator[dict[str, Any]]:
+    by_rom: dict[str, list[FailureCase]] = {}
+    for case in cases:
+        # A holdout seed is a measurement. Practising on its rooms would spend it unless explicitly opted in.
+        if include_holdout or not case.meta.get("holdout"):
+            by_rom.setdefault(case.meta["rom"], []).append(case)
+    work: list[tuple[SweepOptions, list[FailureCase]]] = []
+    for path, mine in sorted(by_rom.items()):
+        opts = SweepOptions(
+            rom=path, tier=tier, bank_path=str(bank_path), step_seconds=step_seconds, origin=Path(path).stem,
+        )
+        work += [(opts, mine[i:i + 4]) for i in range(0, len(mine), 4)]
+    if not work:
+        return
+    os.environ.setdefault("OMP_NUM_THREADS", "1")
+    # Non-daemonic per-batch processes: one ROM per process for fastcore, while still
+    # allowing tier=search workers to spawn beam_search's nested rollout pool.
+    ctx = mp.get_context("spawn")
+    results = ctx.Queue()
+    max_live = max(1, min(max(1, int(jobs)), len(work)))
+    pending = iter(work)
+    active: list[Any] = []
+
+    def _launch_next() -> bool:
+        try:
+            job = next(pending)
+        except StopIteration:
+            return False
+        proc = ctx.Process(target=_case_worker, args=(job, results), daemon=False)
+        proc.start()
+        active.append(proc)
+        return True
+
+    try:
+        for _ in range(max_live):
+            if not _launch_next():
+                break
+        remaining = len(work)
+        while remaining > 0:
+            try:
+                ok_batch, payload = results.get(timeout=1.0)
+            except queue.Empty:
+                if not any(p.is_alive() for p in active):
+                    raise RuntimeError(f"gym cases worker exited early with {remaining} batch(es) left")
+                continue
+            remaining -= 1
+            for p in list(active):
+                if not p.is_alive():
+                    p.join(timeout=1.0)
+                    active.remove(p)
+            _launch_next()
+            if not ok_batch:
+                raise RuntimeError(f"gym cases worker failed: {payload}")
+            yield from payload
+    finally:
+        aborted = any(p.is_alive() for p in active)
+        for p in active:
+            if p.is_alive():
+                p.terminate()
+            p.join(timeout=5.0)
+        if aborted:
+            results.cancel_join_thread()
+        results.close()
+        if not aborted:
+            results.join_thread()
 
 
 # ---------------------------------------------------------------------------
@@ -1043,6 +1165,17 @@ def main(argv: Sequence[str] | None = None) -> int:
     for cmd in (imp, tr):
         cmd.add_argument("tapes", nargs="+", type=Path)
         cmd.add_argument("--jobs", type=int, default=14)
+    cs = sub.add_parser("cases", help="Retry the failures real runs saved, from their real entry states.")
+    cs.add_argument("paths", nargs="+", type=Path, help="Run directories, or single case files.")
+    cs.add_argument("--tier", choices=_TIERS, default="bank", help="Highest tier to try.")
+    cs.add_argument("--jobs", type=int, default=14)
+    cs.add_argument("--step-seconds", type=float, default=120.0, help="Search cap per case, on one core.")
+    cs.add_argument(
+        "--include-holdout",
+        action="store_true",
+        help="Also replay cases marked holdout=true (only use on graduated/retired holdout seeds).",
+    )
+    cs.add_argument("--out", type=Path, default=GYM_DIR / "cases.jsonl")
     sub.add_parser("stats", help="Print bank size and hit counts.")
     args = parser.parse_args(list(argv) if argv is not None else None)
 
@@ -1086,6 +1219,26 @@ def main(argv: Sequence[str] | None = None) -> int:
         return 0
     if args.cmd == "stats":
         say(json.dumps(SolutionBank(args.bank).stats(), indent=2))
+        return 0
+    if args.cmd == "cases":
+        case_rows = []
+        args.out.parent.mkdir(parents=True, exist_ok=True)
+        with args.out.open("w", encoding="utf-8") as fh:
+            for r in run_cases(
+                load_cases(args.paths),
+                tier=args.tier,
+                bank_path=args.bank,
+                step_seconds=args.step_seconds,
+                jobs=args.jobs,
+                include_holdout=args.include_holdout,
+            ):
+                case_rows.append(r)
+                fh.write(json.dumps(r) + "\n")
+                fh.flush()
+                say(f"  {'ok  ' if r['ok'] else 'FAIL'} {r['seed'][-7:]} {r['room']} n{r['from_node']}->n{r['to_node']} "
+                    f"{r['tier']} {r['detail']} {r['wall_s']:.1f}s (was {r['was']})")
+        won = Counter(r["tier"] for r in case_rows if r["ok"])
+        say(f"[gym] {sum(won.values())} of {len(case_rows)} real failures now clear: {dict(won)}")
         return 0
     if args.cmd in ("import", "transfer"):
         os.environ.setdefault("OMP_NUM_THREADS", "1")

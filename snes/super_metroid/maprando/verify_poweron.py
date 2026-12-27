@@ -16,6 +16,7 @@ from super_metroid.maprando.combat_adapter import (
     ROOM_MOTHER_BRAIN,
     SHIP_BOARDING_POSES,
 )
+from super_metroid.maprando.ledger import is_single_shot
 from super_metroid.maprando.runner import RoomLogicIndex, perceive_room
 from super_metroid.maprando.tape import RouteTape, opposing_dpad_frames
 from super_metroid.maprando.world import DEFAULT_OBJECTIVES
@@ -181,6 +182,12 @@ def audit_tape(rom: Path, path: Path, *, require_clear: bool = False) -> dict[st
             "state_loads": 0,
             "ram_writes": 0,
             "opposing_dpad_frames": opposing,
+            # The replay proves the inputs work, not how they were found. None: the tape does not say.
+            "single_shot": is_single_shot(tape.segments),
+            "segments": [
+                {k: s.get(k) for k in ("started_utc", "code", "options", "start_frame", "wall_s", "attempts")}
+                for s in tape.segments
+            ],
             "step_attempts": len(steps),
             "step_successes": sum(s["success"] for s in steps),
             "rooms": len(checkpoint["world"]["visited_rooms"]),

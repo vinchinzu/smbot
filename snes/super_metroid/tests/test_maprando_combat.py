@@ -347,13 +347,18 @@ def test_botwoon_and_draygon_gravity_and_no_speed_booster() -> None:
 
 
 def test_crocomire_and_golden_torizo() -> None:
-    # Crocomire: heat tank without Varia (399 HP + Charge)
-    r_croc = boss_readiness(ROOM_CROCOMIRE, FakeInventory(energy=399, collected_beams=BEAM_CHARGE))
+    # Crocomire's Room is unheated: ready without Varia at 99+ HP with Charge or 15M/5S.
+    r_croc = boss_readiness(ROOM_CROCOMIRE, FakeInventory(energy=99, collected_beams=BEAM_CHARGE))
     assert r_croc.ready is True
     assert r_croc.strategy == "generic_variable"
 
-    # Crocomire blocked without Varia and < 399 HP
-    assert boss_readiness(ROOM_CROCOMIRE, FakeInventory(energy=199, missiles=20)).ready is False
+    r_croc_push = boss_readiness(ROOM_CROCOMIRE, FakeInventory(energy=199, missiles=20))
+    assert r_croc_push.ready is True
+    assert r_croc_push.strategy == "crocomire_push"
+
+    # Crocomire blocked when < 99 HP or lacking offense (Charge / 15 Missiles / 5 Supers).
+    assert boss_readiness(ROOM_CROCOMIRE, FakeInventory(energy=50, missiles=20)).ready is False
+    assert boss_readiness(ROOM_CROCOMIRE, FakeInventory(energy=199, missiles=10)).ready is False
 
     # Golden Torizo: Charge + Plasma + Varia + 399 HP -> golden_torizo_clean
     r_gt_clean = boss_readiness(
