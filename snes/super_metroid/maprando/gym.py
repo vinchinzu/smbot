@@ -42,7 +42,7 @@ import numpy as np
 from super_metroid import ram
 from super_metroid.maprando import combat_adapter, runner, skills
 from super_metroid.maprando.ledger import FailureCase, load_cases
-from super_metroid.maprando.logic import InventorySnapshot, RoomLogicIndex
+from super_metroid.maprando.logic import InventorySnapshot, RoomLogicIndex, normalize_preset_name
 from super_metroid.maprando.skill_index import MockLoadout, apply_mock_loadout
 from super_metroid.maprando.solution_bank import (
     DEFAULT_BANK_PATH,
@@ -73,6 +73,24 @@ LOADOUTS: dict[str, MockLoadout] = {
     "early": MockLoadout(
         items=_EARLY, energy=199, max_energy=199, missiles=10, max_missiles=10,
         supers=5, max_supers=5, power_bombs=5, max_power_bombs=5,
+    ),
+    "ice": MockLoadout(
+        items=_EARLY, beams=("Ice",), energy=199, max_energy=199, missiles=15, max_missiles=15,
+        supers=5, max_supers=5, power_bombs=5, max_power_bombs=5,
+    ),
+    "speed": MockLoadout(
+        items=(*_EARLY, "HiJump", "SpeedBooster"), energy=299, max_energy=299, missiles=15, max_missiles=15,
+        supers=5, max_supers=5, power_bombs=5, max_power_bombs=5,
+    ),
+    "suitless": MockLoadout(
+        items=(*_EARLY, "HiJump", "SpeedBooster", "SpringBall", "Grapple", "XRayScope"),
+        beams=("Ice", "Charge"), energy=399, max_energy=399, missiles=25, max_missiles=25,
+        supers=10, max_supers=10, power_bombs=15, max_power_bombs=15,
+    ),
+    "hard_mid": MockLoadout(
+        items=(*_EARLY, "HiJump", "SpeedBooster", "SpringBall", "Grapple", "XRayScope"),
+        beams=("Ice", "Charge"), energy=299, max_energy=299, missiles=20, max_missiles=20,
+        supers=10, max_supers=10, power_bombs=15, max_power_bombs=15,
     ),
     "space": MockLoadout(
         items=_SPACE, energy=299, max_energy=299, missiles=10, max_missiles=10,
@@ -184,6 +202,7 @@ class GymResult:
     energy_lost: int
     ammo_used: tuple[int, int, int] = (0, 0, 0)
     bank: dict[str, Any] | None = None
+    strat_names: tuple[str, ...] = ()
 
     @property
     def key(self) -> tuple[int, int, int, str]:
@@ -240,13 +259,14 @@ def load_templates(rom: Path, tape_path: Path = DEFAULT_TEMPLATE_TAPE) -> dict[t
 class RoomGym:
     """One emulator that can stand Samus in any room."""
 
-    def __init__(self, rom: Path = DEFAULT_ROM, *, warps: bool = True) -> None:
+    def __init__(self, rom: Path = DEFAULT_ROM, *, warps: bool = True, preset: str = "Basic") -> None:
         from super_metroid.dev.common import make_maprando_env
 
         self.rom = Path(rom).resolve()
         self.rom_bytes = self.rom.read_bytes()
+        self.preset = normalize_preset_name(preset)
         self.templates = load_templates(self.rom) if warps else {}
-        self.logic = RoomLogicIndex.load_default()
+        self.logic = RoomLogicIndex.load_preset(self.preset)
         self.env = make_maprando_env(self.rom, skip_dsp=True)
         self.env.reset()
         # The fast core offers no RAM writes, which keeps solver runs honest. Only warps add them.
@@ -347,11 +367,13 @@ class SweepOptions:
     only: frozenset[tuple[int, int, int, str]] | None = None
     exclude_origin: str | None = None
     origin: str = "gym"
+    preset: str = "Basic"
+    readonly_bank: bool = False
 
 
 def _attempt(
     gym: RoomGym, snap: bytes, perc: runner.RoomPerception, to_node: int, kind: str, strats: tuple[str, ...],
-    bank: SolutionBank | None, opts: SweepOptions,
+    bank: SolutionBank | None, opts: SweepOptions, *, from_node: int | None = None,
 ) -> tuple[bool, str, str, int, dict[str, Any] | None]:
     """Climb the tiers from ``snap``; returns ``(ok, tier, detail, frames, bank report)``."""
     env, logic = gym.env, gym.logic
@@ -368,10 +390,12 @@ def _attempt(
     lock = perc.door_locks.get(to_node)
     lift_dir = skills.elevator_direction_for_node(room, to_node) if lift else None
     common: dict[str, Any] = dict(goal_kind=kind, item_plm_slot=slot, item_name=name, lock_color=lock)
+    eff_from_node = from_node if from_node is not None else perc.node_id
     nav: dict[str, Any] = dict(
         common, rom_path=str(gym.rom), width=opts.width, jobs=1, is_elevator=lift, elevator_direction=lift_dir,
         door_direction=str(node.door_orientation or "").lower() or None, strat_names=strats,
         water_room=any(n.physics == "water" for n in room.nodes.values()),
+        from_node=eff_from_node, to_node=to_node,
     )
     detail, tier, report = "", "controller", None
     for tier in _TIERS[: _TIERS.index(opts.tier) + 1]:
@@ -383,7 +407,8 @@ def _attempt(
         meta: dict[str, Any] = {}
         if tier == "controller":
             ok, _, detail = runner.navigate_in_room(
-                ses, target, live_mode=True, deadline=time.monotonic() + 12.0, nav_meta=meta, **nav,
+                ses, target, live_mode=True, allow_hard_solvers=True,
+                deadline=time.monotonic() + 15.0, nav_meta=meta, **nav,
             )
         elif tier == "bank":
             assert bank is not None
@@ -414,7 +439,7 @@ def _attempt(
         if ok and int(st.health) <= 0:
             ok, detail = False, "died"
         if ok:
-            if bank is not None and (report is None or report["how"] != "replay"):
+            if bank is not None and not opts.readonly_bank and (report is None or report["how"] != "replay"):
                 name_tier = str(meta.get("tier") or f"bank:{report['how'] if report else ''}")
                 bank.add(capture_solution(
                     env, snap, ses.frames, EdgeKey.of(perc.room_id, kind, target), tier=name_tier, origin=opts.origin,
@@ -454,10 +479,11 @@ def run_entry(
             continue
         if opts.only is not None and (perc.room_id, perc.node_id, to_node, loadout_name) not in opts.only:
             continue
+        strat_names = tuple(reach[to_node].strat_names or ())
         t0 = time.monotonic()
         try:
             ok, tier, detail, frames, report = _attempt(
-                gym, snap, perc, to_node, kind, tuple(reach[to_node].strat_names or ()), bank, opts,
+                gym, snap, perc, to_node, kind, strat_names, bank, opts,
             )
         except Exception as exc:  # one broken skill must not end a sweep
             ok, tier, detail, frames, report = False, "error", f"{type(exc).__name__}: {exc}"[:160], 0, None
@@ -468,7 +494,7 @@ def run_entry(
             door_ptr=door_ptr, loadout=loadout_name, room_id=perc.room_id, room=room.name,
             from_node=perc.node_id, to_node=to_node, kind=kind, ok=ok, tier=tier, detail=detail, frames=frames,
             wall_s=round(time.monotonic() - t0, 3), energy_lost=max(0, hp - int(end.health)) if ok else 0,
-            ammo_used=spent if ok else (0, 0, 0), bank=report,  # type: ignore[arg-type]
+            ammo_used=spent if ok else (0, 0, 0), bank=report, strat_names=strat_names,  # type: ignore[arg-type]
         )
 
 
@@ -480,16 +506,21 @@ def run_entry(
 def _worker(tasks: Any, results: Any, opts: SweepOptions) -> None:
     os.environ["RETRO_SM_MAX_JOBS"] = "1"
     os.environ["SUPER_METROID_ROLLOUT_JOBS"] = "1"
-    gym = RoomGym(Path(opts.rom))
-    bank = SolutionBank(opts.bank_path) if opts.tier != "controller" else None
-    while True:
-        try:
-            task = tasks.get_nowait()
-        except queue.Empty:
-            break
-        for res in run_entry(gym, *task, bank, opts):
-            results.put(res)
-    results.put(None)
+    gym = RoomGym(Path(opts.rom), preset=opts.preset)
+    bank = SolutionBank(opts.bank_path, readonly=opts.readonly_bank) if opts.tier != "controller" else None
+    try:
+        while True:
+            try:
+                task = tasks.get_nowait()
+            except queue.Empty:
+                break
+            for res in run_entry(gym, *task, bank, opts):
+                results.put(res)
+    finally:
+        gym.env.close()
+        if bank is not None:
+            bank.close()
+        results.put(None)
 
 
 def sweep(
@@ -497,8 +528,11 @@ def sweep(
     max_seconds: float = 0.0, door_ptrs: Sequence[int] | None = None, log: Callable[[str], None] = print,
 ) -> list[GymResult]:
     """Run every ``(door, loadout)`` entry; append each result to ``out`` as it lands."""
-    gym = RoomGym(Path(opts.rom))  # also builds the templates once, before the workers need them
-    entries = [(p, lo) for p in (door_ptrs or gym.door_ptrs()) for lo in loadouts]
+    gym = RoomGym(Path(opts.rom), preset=opts.preset)  # also builds the templates once, before the workers need them
+    try:
+        entries = [(p, lo) for p in (door_ptrs or gym.door_ptrs()) for lo in loadouts]
+    finally:
+        gym.env.close()
     random.Random(7).shuffle(entries)
     entries = entries[: max(1, round(len(entries) * sample))]
     os.environ.setdefault("OMP_NUM_THREADS", "1")
@@ -554,10 +588,14 @@ def rom_for_tape(tape: Path) -> Path:
     """Find the seed ROM a tape was recorded on, by hash."""
     with np.load(tape, allow_pickle=False) as npz:
         want = json.loads(npz["metadata"].item())["rom_sha256"]
-    for rom in sorted((REPO_DIR / "roms" / "maprando").glob("seed_*/*.sfc")):
-        if sha256(rom.read_bytes()).hexdigest() == want:
-            return rom
-    raise FileNotFoundError(f"no ROM under roms/maprando matches {tape}")
+    for root_name in ("maprando", "maprando_hard", "maprando_medium"):
+        root = REPO_DIR / "roms" / root_name
+        if not root.is_dir():
+            continue
+        for rom in sorted(root.glob("seed_*/*.sfc")):
+            if sha256(rom.read_bytes()).hexdigest() == want:
+                return rom
+    raise FileNotFoundError(f"no ROM under roms/maprando* matches {tape}")
 
 
 def _import_job(job: tuple[str, str]) -> str:
@@ -617,8 +655,8 @@ def _case_job(job: tuple[SweepOptions, list[FailureCase]]) -> list[dict[str, Any
     os.environ["RETRO_SM_MAX_JOBS"] = "1"
     os.environ["SUPER_METROID_ROLLOUT_JOBS"] = "1"
     opts, cases = job
-    gym = RoomGym(Path(opts.rom), warps=False)
-    bank = SolutionBank(opts.bank_path) if opts.tier != "controller" else None
+    gym = RoomGym(Path(opts.rom), warps=False, preset=opts.preset)
+    bank = SolutionBank(opts.bank_path, readonly=opts.readonly_bank) if opts.tier != "controller" else None
     rows = []
     try:
         for case in cases:
@@ -629,6 +667,7 @@ def _case_job(job: tuple[SweepOptions, list[FailureCase]]) -> list[dict[str, Any
             try:
                 ok, tier, detail, frames, _ = _attempt(
                     gym, case.state, perc, int(m["to_node"]), m["kind"], tuple(m["strat_names"]), bank, opts,
+                    from_node=int(m["from_node"]) if m.get("from_node") is not None else perc.node_id,
                 )
             except Exception as exc:  # one broken skill must not end the pass
                 ok, tier, detail, frames = False, "error", f"{type(exc).__name__}: {exc}"[:160], 0
@@ -659,7 +698,10 @@ def run_cases(
     step_seconds: float,
     jobs: int,
     include_holdout: bool = False,
+    preset: str = "Basic",
+    readonly_bank: bool = False,
 ) -> Iterator[dict[str, Any]]:
+    canonical_preset = normalize_preset_name(preset)
     by_rom: dict[str, list[FailureCase]] = {}
     for case in cases:
         # A holdout seed is a measurement. Practising on its rooms would spend it unless explicitly opted in.
@@ -668,7 +710,13 @@ def run_cases(
     work: list[tuple[SweepOptions, list[FailureCase]]] = []
     for path, mine in sorted(by_rom.items()):
         opts = SweepOptions(
-            rom=path, tier=tier, bank_path=str(bank_path), step_seconds=step_seconds, origin=Path(path).stem,
+            rom=path,
+            tier=tier,
+            bank_path=str(bank_path),
+            step_seconds=step_seconds,
+            origin=Path(path).stem,
+            preset=canonical_preset,
+            readonly_bank=readonly_bank,
         )
         work += [(opts, mine[i:i + 4]) for i in range(0, len(mine), 4)]
     if not work:
@@ -763,6 +811,7 @@ class BossResult:
 class BossSweepOptions:
     rom: str
     max_frames: int = 7200
+    preset: str = "Basic"
 
 
 def boss_alive_bitmasks(room_id: int) -> dict[int, int]:
@@ -871,7 +920,10 @@ def run_boss_attempt(
 
     env = gym.env
     st0 = ram.parse_env_state(env)
-    readiness = combat_adapter.boss_readiness(room_id, st0)
+    try:
+        readiness = combat_adapter.boss_readiness(room_id, st0, preset=gym.preset)  # type: ignore[call-arg]
+    except TypeError:
+        readiness = combat_adapter.boss_readiness(room_id, st0)
     hp0 = int(st0.health) + int(st0.reserve_health)
     ammo0 = (int(st0.missiles), int(st0.super_missiles), int(st0.power_bombs))
     ses = gym.session()
@@ -932,27 +984,30 @@ def run_boss_attempt(
 def _boss_worker(tasks: Any, results: Any, opts: BossSweepOptions) -> None:
     os.environ["RETRO_SM_MAX_JOBS"] = "1"
     os.environ["SUPER_METROID_ROLLOUT_JOBS"] = "1"
-    gym = RoomGym(Path(opts.rom))
-    while True:
-        try:
-            task = tasks.get_nowait()
-        except queue.Empty:
-            break
-        boss_id, room_id, entry_node, door_ptr, loadout_name, live_mode, rng_offset = task
-        results.put(
-            run_boss_attempt(
-                gym,
-                boss_id,
-                room_id,
-                entry_node,
-                door_ptr,
-                loadout_name,
-                live_mode=live_mode,
-                rng_offset=rng_offset,
-                max_frames=opts.max_frames,
+    gym = RoomGym(Path(opts.rom), preset=opts.preset)
+    try:
+        while True:
+            try:
+                task = tasks.get_nowait()
+            except queue.Empty:
+                break
+            boss_id, room_id, entry_node, door_ptr, loadout_name, live_mode, rng_offset = task
+            results.put(
+                run_boss_attempt(
+                    gym,
+                    boss_id,
+                    room_id,
+                    entry_node,
+                    door_ptr,
+                    loadout_name,
+                    live_mode=live_mode,
+                    rng_offset=rng_offset,
+                    max_frames=opts.max_frames,
+                )
             )
-        )
-    results.put(None)
+    finally:
+        gym.env.close()
+        results.put(None)
 
 
 def sweep_bosses(
@@ -968,7 +1023,7 @@ def sweep_bosses(
     log: Callable[[str], None] = print,
 ) -> list[BossResult]:
     """Run boss gym across ``(boss, door, loadout, mode, rng_offset)`` and stream JSONL to ``out``."""
-    gym = RoomGym(Path(opts.rom))
+    gym = RoomGym(Path(opts.rom), preset=opts.preset)
     door_entries = boss_door_ptrs(gym.rom_bytes, gym.logic, gym.templates, boss_ids, all_doors=all_doors)
     gym.env.close()
     work = [
@@ -1089,7 +1144,16 @@ def format_boss_report(
 
 def load_results(path: Path) -> list[GymResult]:
     rows = (json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line.strip())
-    return [GymResult(**{**r, "ammo_used": tuple(r["ammo_used"])}) for r in rows]
+    return [
+        GymResult(
+            **{
+                **r,
+                "ammo_used": tuple(r["ammo_used"]),
+                "strat_names": tuple(r.get("strat_names") or ()),
+            }
+        )
+        for r in rows
+    ]
 
 
 def format_report(results: Sequence[GymResult], baseline: Sequence[GymResult] | None = None, *, top: int = 12) -> str:
@@ -1132,6 +1196,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sw = sub.add_parser("sweep", help="Try every reachable exit and item from every door.")
     sw.add_argument("--rom", type=Path, default=DEFAULT_ROM)
+    sw.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic).")
     sw.add_argument("--tier", choices=_TIERS, default="bank", help="Highest tier to try.")
     sw.add_argument("--loadouts", default="early,space", help=f"Comma list of {', '.join(LOADOUTS)}.")
     sw.add_argument("--kinds", default="door,item")
@@ -1142,12 +1207,14 @@ def main(argv: Sequence[str] | None = None) -> int:
     sw.add_argument("--width", type=int, default=160)
     sw.add_argument("--failed-in", type=Path, help="Only retry edges that failed in this result file.")
     sw.add_argument("--exclude-origin", help="Ignore bank rows from this ROM stem (for transfer tests).")
+    sw.add_argument("--readonly-bank", action="store_true", help="Open the solution bank read-only and never insert new rows.")
     sw.add_argument("--out", type=Path, default=GYM_DIR / "latest.jsonl")
     rp = sub.add_parser("report", help="Summarise a result file, optionally against another.")
     rp.add_argument("results", type=Path)
     rp.add_argument("--baseline", type=Path)
     bs = sub.add_parser("bosses", help="Run the Boss Gym across bosses, loadouts, RNG offsets, and offline/live modes.")
     bs.add_argument("--rom", type=Path, default=DEFAULT_ROM)
+    bs.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic).")
     bs.add_argument("--bosses", default="endgame", help="Group (objectives|endgame|mini|all) or comma list of boss IDs.")
     bs.add_argument("--loadouts", default="weak,normal,strong", help=f"Comma list of {', '.join(BOSS_LOADOUTS)}.")
     bs.add_argument("--rng-offsets", default="0,17,43", help="Comma list of idle-wait RNG offsets on entry.")
@@ -1167,9 +1234,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         cmd.add_argument("--jobs", type=int, default=14)
     cs = sub.add_parser("cases", help="Retry the failures real runs saved, from their real entry states.")
     cs.add_argument("paths", nargs="+", type=Path, help="Run directories, or single case files.")
+    cs.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic).")
     cs.add_argument("--tier", choices=_TIERS, default="bank", help="Highest tier to try.")
     cs.add_argument("--jobs", type=int, default=14)
     cs.add_argument("--step-seconds", type=float, default=120.0, help="Search cap per case, on one core.")
+    cs.add_argument("--readonly-bank", action="store_true", help="Open the solution bank read-only and never insert new rows.")
     cs.add_argument(
         "--include-holdout",
         action="store_true",
@@ -1192,6 +1261,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.cmd == "bosses":
         try:
             boss_ids = resolve_boss_selection(args.bosses)
+            canonical_preset = normalize_preset_name(args.preset)
         except ValueError as exc:
             parser.error(str(exc))
         lo_names = tuple(s.strip() for s in args.loadouts.split(",") if s.strip())
@@ -1202,7 +1272,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         if not rng_offsets or any(r < 0 for r in rng_offsets):
             parser.error("--rng-offsets must be non-negative integers")
         modes: tuple[str, ...] = ("offline", "live") if args.both_modes else (("live",) if args.live else ("offline",))
-        boss_opts = BossSweepOptions(rom=str(args.rom.resolve()), max_frames=args.max_frames)
+        boss_opts = BossSweepOptions(rom=str(args.rom.resolve()), max_frames=args.max_frames, preset=canonical_preset)
         boss_results = sweep_bosses(
             boss_opts,
             args.out,
@@ -1221,6 +1291,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         say(json.dumps(SolutionBank(args.bank).stats(), indent=2))
         return 0
     if args.cmd == "cases":
+        try:
+            canonical_preset = normalize_preset_name(args.preset)
+        except ValueError as exc:
+            parser.error(str(exc))
         case_rows = []
         args.out.parent.mkdir(parents=True, exist_ok=True)
         with args.out.open("w", encoding="utf-8") as fh:
@@ -1231,6 +1305,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                 step_seconds=args.step_seconds,
                 jobs=args.jobs,
                 include_holdout=args.include_holdout,
+                preset=canonical_preset,
+                readonly_bank=args.readonly_bank,
             ):
                 case_rows.append(r)
                 fh.write(json.dumps(r) + "\n")
@@ -1253,6 +1329,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         args.out.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
         say(format_transfer(rows))
         return 0
+    try:
+        canonical_preset = normalize_preset_name(args.preset)
+    except ValueError as exc:
+        parser.error(str(exc))
     names = tuple(s for s in args.loadouts.split(",") if s)
     unknown = [s for s in names if s not in LOADOUTS]
     if unknown:
@@ -1264,6 +1344,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     opts = SweepOptions(
         rom=str(args.rom.resolve()), tier=args.tier, bank_path=str(args.bank), width=args.width,
         step_seconds=args.step_seconds, kinds=tuple(args.kinds.split(",")), only=only, exclude_origin=args.exclude_origin,
+        preset=canonical_preset, readonly_bank=args.readonly_bank,
     )
     results = sweep(
         opts, args.out, loadouts=names, jobs=args.jobs, sample=args.sample, max_seconds=args.max_seconds,

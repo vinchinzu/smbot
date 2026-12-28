@@ -27,7 +27,16 @@ from retro_harness.env import read_state_bytes
 from super_metroid import plm, ram
 from super_metroid.combat.enemies.scan import list_enemies
 from super_metroid.dev import common
-from super_metroid.maprando import combat_adapter, macro_search, reactive_nav, skills
+from super_metroid.maprando import (
+    combat_adapter,
+    hard_climb_solvers,
+    hard_glitch_solvers,
+    hard_speed_solvers,
+    macro_search,
+    reactive_nav,
+    red_tower,
+    skills,
+)
 from super_metroid.maprando.ledger import KNOWN_FAILURE_SECONDS, MAX_EFFORT_LEVEL, EffortMemory, RunLedger, new_segment
 from super_metroid.maprando.live import (
     FPS_NOMINAL,
@@ -43,10 +52,11 @@ from super_metroid.maprando.logic import (
     EXECUTABLE_LEAVE_RUNWAY_MAX_TILES,
     InventorySnapshot,
     RoomLogicIndex,
+    normalize_preset_name,
 )
 from super_metroid.maprando.planner_worker import BackgroundPlanner
 from super_metroid.maprando.solution_bank import BankAttempt, EdgeKey, SolutionBank, capture_solution, try_bank
-from super_metroid.maprando.spoiler_guide import SpoilerGuide
+from super_metroid.maprando.spoiler_guide import SpoilerGuide, detect_spoiler_preset
 from super_metroid.maprando.tape import RouteTape, WriteBudget, ram_digest
 from super_metroid.maprando.world import (
     BlindWorldGraph,
@@ -435,6 +445,10 @@ def perceive_room(
         isinstance(mandatory_clear, dict)
         and room_id in mandatory_clear
         and mandatory_clear[room_id] in defeated_flags
+    ) or bool(
+        room_id == getattr(combat_adapter, "ROOM_PLASMA", 0xD2AA)
+        and callable(getattr(combat_adapter, "is_room_cleared", None))
+        and combat_adapter.is_room_cleared(env, room_id)
     )
 
     door_targets_blk = logic.door_targets_from_clip(room_id, clipdata.clip, clipdata.bts)
@@ -2154,6 +2168,249 @@ def _run_reactive_leg_chain(
     return False, total_f, "chain_end", last_px
 
 
+def _call_boss_readiness(
+    room_id: int, state_or_inv: Any, *, preset: str = "Basic", entry_node: int | None = None,
+) -> Any:
+    fn = combat_adapter.boss_readiness
+    try:
+        sig = inspect.signature(fn).parameters
+        kw: dict[str, Any] = {}
+        if "preset" in sig:
+            kw["preset"] = preset
+        if "entry_node" in sig:
+            kw["entry_node"] = entry_node
+        return fn(room_id, state_or_inv, **kw)
+    except (TypeError, ValueError):
+        return fn(room_id, state_or_inv)
+
+
+def _call_ready_boss_rooms(
+    state_or_inv: Any, defeated_flags: Any, *, preset: str = "Basic",
+) -> frozenset[int]:
+    fn = combat_adapter.ready_boss_rooms
+    try:
+        sig = inspect.signature(fn).parameters
+        if "preset" in sig:
+            return frozenset(fn(state_or_inv, defeated_flags, preset=preset))
+    except (TypeError, ValueError):
+        pass
+    return frozenset(fn(state_or_inv, defeated_flags))
+
+
+def _try_hard_room_solvers(
+    session: Any,
+    target_px: tuple[int, int],
+    *,
+    start_room_id: int,
+    goal_kind: str,
+    from_node: int | None,
+    to_node: int | None,
+    strat_names: Sequence[str],
+    lock_color: str | None,
+    item_plm_slot: int | None,
+    item_name: str | None,
+    is_elevator: bool,
+    elevator_direction: str | None,
+    deadline: float | None,
+    jobs: int,
+    nav_meta: dict[str, Any] | None,
+    red_tower_only: bool = False,
+    skip_red_tower: bool = False,
+) -> tuple[bool, int, str]:
+    """Single dispatch hook for Red Tower + Hard glitch/speed/climb room solvers.
+
+    Always restores bit-exact state on miss or failed post-condition verification.
+    Skipped under ``LiveGuardEnv`` so strict live mode never triggers rollbacks.
+    """
+    env = getattr(session, "env", None)
+    if (
+        env is None
+        or not hasattr(env, "em")
+        or is_live_guarded_env(env)
+        or is_elevator
+        or lock_color == "gray"
+        or goal_kind not in ("door", "item")
+        or skills._deadline_exceeded(deadline)
+    ):
+        return False, 0, ""
+
+    st0 = session.sync_state() if hasattr(session, "sync_state") else ram.parse_env_state(env)
+    if int(st0.room_id) != start_room_id or int(st0.health) <= 0:
+        return False, 0, ""
+
+    expected_door_ptr: int | None = None
+    from_door_ptr: int | None = None
+    if goal_kind == "door" and to_node is not None:
+        rm_chk = RoomLogicIndex.load_default().by_snes_room_id(start_room_id)
+        if rm_chk is not None:
+            if to_node in rm_chk.nodes:
+                expected_door_ptr = rm_chk.nodes[to_node].door_ptr
+            if from_node is not None and from_node in rm_chk.nodes:
+                from_door_ptr = rm_chk.nodes[from_node].door_ptr
+
+    item_base = (
+        _capture_step_item_baseline(
+            env, st0, room_id=start_room_id, slot=item_plm_slot, item_arg=None, item_name=item_name,
+        )
+        if goal_kind == "item"
+        else None
+    )
+
+    eff_jobs = max(1, min(4, int(jobs) or 4))
+    candidates: list[tuple[str, Callable[[float | None], tuple[bool, int, str]]]] = []
+
+    if (
+        not skip_red_tower
+        and red_tower.can_handle_red_tower(
+            st0, target_px, goal_kind=goal_kind, to_node=to_node, from_node=from_node, lock_color=lock_color,
+        )
+    ):
+        candidates.append((
+            "red_tower",
+            lambda dl: red_tower.solve_red_tower(
+                session, target_px, goal_kind=goal_kind, to_node=to_node, from_node=from_node,
+                lock_color=lock_color, deadline=dl, jobs=eff_jobs,
+            ),
+        ))
+
+    if not red_tower_only:
+        if hard_glitch_solvers.can_handle_hard_glitch(
+            start_room_id, from_node=from_node, to_node=to_node, goal_kind=goal_kind, strat_names=strat_names,
+        ):
+            candidates.append((
+                "hard_glitch",
+                lambda dl: hard_glitch_solvers.try_hard_glitch_solver(
+                    session, target_px, room_id=start_room_id, from_node=from_node, to_node=to_node,
+                    goal_kind=goal_kind, strat_names=strat_names, lock_color=lock_color,
+                    item_plm_slot=item_plm_slot, deadline=dl, jobs=eff_jobs,
+                ),
+            ))
+        candidates.append((
+            "hard_speed",
+            lambda dl: hard_speed_solvers.try_hard_speed_solver(
+                session, target_px, room_id=start_room_id, from_node=from_node, to_node=to_node,
+                goal_kind=goal_kind, strat_names=strat_names, lock_color=lock_color,
+                item_plm_slot=item_plm_slot, deadline=dl, jobs=eff_jobs,
+            ),
+        ))
+        if hard_climb_solvers.can_handle_hard_climb(
+            room_id=start_room_id, from_node=from_node, to_node=to_node, goal_kind=goal_kind, strat_names=strat_names,
+        ):
+            candidates.append((
+                "hard_climb",
+                lambda dl: hard_climb_solvers.try_hard_climb_solver(
+                    session, target_px, room_id=start_room_id, from_node=from_node, to_node=to_node,
+                    goal_kind=goal_kind, strat_names=strat_names, lock_color=lock_color,
+                    item_plm_slot=item_plm_slot, deadline=dl, jobs=eff_jobs,
+                ),
+            ))
+
+    if not candidates:
+        return False, 0, ""
+
+    for idx_c, (tag, run_fn) in enumerate(candidates):
+        if skills._deadline_exceeded(deadline):
+            break
+        hs_snap = env.em.get_state()
+        hs_f0 = int(getattr(session, "frame", 0))
+        now = time.monotonic()
+        rem_left = (deadline - now) if deadline is not None else 30.0
+        if rem_left <= 0.15:
+            break
+        n_rem = len(candidates) - idx_c
+        slice_s = rem_left if n_rem <= 1 else min(rem_left, max(5.0, min(14.0, rem_left * 0.70)))
+        sub_dl = min(deadline, now + slice_s) if deadline is not None else (now + 20.0)
+        try:
+            ok_s, _used_s, det_s = run_fn(sub_dl)
+        except Exception:
+            _restore_snapshot(session, hs_snap, hs_f0, nav_meta=nav_meta)
+            continue
+
+        if not ok_s:
+            _restore_snapshot(session, hs_snap, hs_f0, nav_meta=nav_meta)
+            continue
+
+        st_a = session.sync_state() if hasattr(session, "sync_state") else ram.parse_env_state(env)
+        if int(st_a.health) <= 0 or bool(getattr(st_a, "dead", False)):
+            _restore_snapshot(session, hs_snap, hs_f0, nav_meta=nav_meta)
+            continue
+
+        if goal_kind == "door":
+            if int(st_a.room_id) != start_room_id or int(st_a.game_state) in (9, 10, 11) or int(st_a.door_transition) != 0:
+                if int(st_a.room_id) == start_room_id or int(st_a.game_state) != ram.GS_ORDINARY or int(st_a.door_transition) != 0:
+                    ok_d, _wf = _wait_door_transition(session, start_room_id, deadline=deadline)
+                    if not ok_d:
+                        _restore_snapshot(session, hs_snap, hs_f0, nav_meta=nav_meta)
+                        continue
+                    st_a = session.sync_state()
+                same_room_ok = (
+                    int(st_a.room_id) == start_room_id
+                    and expected_door_ptr is not None
+                    and int(st_a.door_def_ptr) == expected_door_ptr
+                    and from_door_ptr != expected_door_ptr
+                )
+                ptr_ok = expected_door_ptr is None or int(st_a.door_def_ptr) == expected_door_ptr
+                if int(st_a.health) > 0 and ptr_ok and (int(st_a.room_id) != start_room_id or same_room_ok):
+                    used_tot = max(0, int(getattr(session, "frame", hs_f0)) - hs_f0)
+                    if nav_meta is not None:
+                        nav_meta["tier"] = f"{tag}:{det_s}"
+                    return True, used_tot, f"{tag}:{det_s}"
+                _restore_snapshot(session, hs_snap, hs_f0, nav_meta=nav_meta)
+                continue
+
+            # Solver cleared the hard obstacle/gate/clip in-room; finish crossing the target door.
+            fin_dl = min(deadline, time.monotonic() + 6.0) if deadline is not None else (time.monotonic() + 6.0)
+            rfin = reactive_nav.run_reactive_nav(
+                session, target_px, goal_kind="door", lock_color=lock_color,
+                is_elevator=False, max_frames=1800, stall_frames=240,
+                restore_on_fail=False, capture_best_snapshot=False, deadline=fin_dl,
+            )
+            st_a = session.sync_state()
+            if int(st_a.room_id) == start_room_id and (int(st_a.game_state) in (9, 10, 11) or int(st_a.door_transition) != 0):
+                _wait_door_transition(session, start_room_id, deadline=deadline)
+                st_a = session.sync_state()
+            same_room_ok = (
+                int(st_a.room_id) == start_room_id
+                and expected_door_ptr is not None
+                and int(st_a.door_def_ptr) == expected_door_ptr
+                and from_door_ptr != expected_door_ptr
+            )
+            ptr_ok = expected_door_ptr is None or int(st_a.door_def_ptr) == expected_door_ptr
+            if rfin.reached and int(st_a.health) > 0 and ptr_ok and (int(st_a.room_id) != start_room_id or same_room_ok):
+                used_tot = max(0, int(getattr(session, "frame", hs_f0)) - hs_f0)
+                if nav_meta is not None:
+                    nav_meta["tier"] = f"{tag}:{det_s}+reactive"
+                    if rfin.last_in_room_px is not None:
+                        nav_meta["last_in_room_px"] = list(rfin.last_in_room_px)
+                return True, used_tot, f"{tag}:{det_s}+reactive"
+            _restore_snapshot(session, hs_snap, hs_f0, nav_meta=nav_meta)
+            continue
+
+        # goal_kind == "item"
+        got_it = _verify_step_item_collected(env, st_a, item_base)
+        suffix = ""
+        if not got_it and int(st_a.room_id) == start_room_id and not skills._deadline_exceeded(deadline):
+            fin_dl = min(deadline, time.monotonic() + 6.0) if deadline is not None else (time.monotonic() + 6.0)
+            rfin = reactive_nav.run_reactive_nav(
+                session, target_px, goal_kind="item", item_plm_slot=item_plm_slot, item_name=item_name,
+                max_frames=1200, stall_frames=180, restore_on_fail=False, capture_best_snapshot=False,
+                deadline=fin_dl,
+            )
+            st_a = session.sync_state()
+            got_it = _verify_step_item_collected(env, st_a, item_base)
+            if rfin.reached:
+                suffix = "+reactive"
+        if got_it and int(st_a.health) > 0:
+            _wait_item_fanfare(session, deadline=deadline)
+            used_tot = max(0, int(getattr(session, "frame", hs_f0)) - hs_f0)
+            if nav_meta is not None:
+                nav_meta["tier"] = f"{tag}:{det_s}{suffix}"
+            return True, used_tot, f"{tag}:{det_s}{suffix}"
+        _restore_snapshot(session, hs_snap, hs_f0, nav_meta=nav_meta)
+
+    return False, 0, ""
+
+
 def navigate_in_room(
     session: Any,
     target_px: tuple[int, int],
@@ -2181,6 +2438,9 @@ def navigate_in_room(
     bg_planner: Any | None = None,
     bank: SolutionBank | None = None,
     leave_with_runway: bool = False,
+    from_node: int | None = None,
+    to_node: int | None = None,
+    allow_hard_solvers: bool = False,
 ) -> tuple[bool, int, str]:
     """Navigate Samus inside the current room to ``target_px`` using hybrid NN + physics skills + beam search."""
     nav_t0 = time.monotonic()
@@ -2211,6 +2471,24 @@ def navigate_in_room(
     if is_elevator:
         target_px = skills.elevator_boarding_position(env, target_px)
 
+    if (
+        start_room_id == red_tower.ROOM_RED_TOWER
+        and (not is_live or allow_hard_solvers)
+        and not leave_with_runway
+        and not is_elevator
+        and lock_color != "gray"
+        and not is_live_guarded_env(env)
+    ):
+        ok_rt, rt_f, _rt_det = _try_hard_room_solvers(
+            session, target_px, start_room_id=start_room_id, goal_kind=goal_kind,
+            from_node=from_node, to_node=to_node, strat_names=strat_names, lock_color=lock_color,
+            item_plm_slot=item_plm_slot, item_name=item_name, is_elevator=is_elevator,
+            elevator_direction=elevator_direction, deadline=deadline, jobs=jobs,
+            nav_meta=nav_meta, red_tower_only=True,
+        )
+        if ok_rt:
+            return _ret(True, pre_wait + rt_f, "ok")
+
     if is_live:
         if nav_meta is not None:
             nav_meta["attempted_controller"] = "live_reactive"
@@ -2220,6 +2498,8 @@ def navigate_in_room(
             return _ret(False, pre_wait, "live_gray_door_locked")
 
         committed = pre_wait
+        pre_rx_snap = env.em.get_state() if (allow_hard_solvers and not is_live_guarded_env(env)) else None
+        pre_rx_frame = int(getattr(session, "frame", 0))
 
         # 1. Restore-free closed-loop ceiling-hatch path (e.g. Aqueduct top exit).
         if (
@@ -2431,7 +2711,42 @@ def navigate_in_room(
                     return _ret(True, committed, "ok")
                 if nav_meta is not None:
                     nav_meta["recovery_succeeded"] = False
+                if (
+                    pre_rx_snap is not None
+                    and not is_live_guarded_env(env)
+                    and not is_elevator
+                    and not leave_with_runway
+                    and not skills._deadline_exceeded(deadline)
+                ):
+                    _restore_snapshot(session, pre_rx_snap, pre_rx_frame, nav_meta=nav_meta)
+                    ok_hs, hs_f, _hs_det = _try_hard_room_solvers(
+                        session, target_px, start_room_id=start_room_id, goal_kind=goal_kind,
+                        from_node=from_node, to_node=to_node, strat_names=strat_names, lock_color=lock_color,
+                        item_plm_slot=item_plm_slot, item_name=item_name, is_elevator=is_elevator,
+                        elevator_direction=elevator_direction, deadline=deadline, jobs=jobs,
+                        nav_meta=nav_meta, skip_red_tower=True,
+                    )
+                    if ok_hs:
+                        return _ret(True, pre_wait + hs_f, "ok")
                 return _ret(False, committed, f"live_reactive:{rres2.reason}")
+
+        if (
+            pre_rx_snap is not None
+            and not is_live_guarded_env(env)
+            and not is_elevator
+            and not leave_with_runway
+            and not skills._deadline_exceeded(deadline)
+        ):
+            _restore_snapshot(session, pre_rx_snap, pre_rx_frame, nav_meta=nav_meta)
+            ok_hs, hs_f, _hs_det = _try_hard_room_solvers(
+                session, target_px, start_room_id=start_room_id, goal_kind=goal_kind,
+                from_node=from_node, to_node=to_node, strat_names=strat_names, lock_color=lock_color,
+                item_plm_slot=item_plm_slot, item_name=item_name, is_elevator=is_elevator,
+                elevator_direction=elevator_direction, deadline=deadline, jobs=jobs,
+                nav_meta=nav_meta, skip_red_tower=True,
+            )
+            if ok_hs:
+                return _ret(True, pre_wait + hs_f, "ok")
 
         return _ret(False, committed, f"live_reactive:{rres.reason}")
 
@@ -2722,6 +3037,16 @@ def navigate_in_room(
         ok_bk, bk_frames = _try_solution_bank()
         if ok_bk:
             return _ret(True, pre_wait + bk_frames, "ok")
+        if not leave_with_runway and not skills._deadline_exceeded(deadline):
+            ok_hs, hs_f, _hs_det = _try_hard_room_solvers(
+                session, target_px, start_room_id=start_room_id, goal_kind=goal_kind,
+                from_node=from_node, to_node=to_node, strat_names=strat_names, lock_color=lock_color,
+                item_plm_slot=item_plm_slot, item_name=item_name, is_elevator=is_elevator,
+                elevator_direction=elevator_direction, deadline=deadline, jobs=jobs,
+                nav_meta=nav_meta, skip_red_tower=True,
+            )
+            if ok_hs:
+                return _ret(True, pre_wait + hs_f, "ok")
         ok_rep, rep_frames = _try_bank_guided_repair(last_bank_attempt, (), in_suitless_water=suitless_water)
         if ok_rep:
             return _ret(True, pre_wait + rep_frames, "ok")
@@ -2963,6 +3288,16 @@ def navigate_in_room(
     ok_bk, bk_frames = _try_solution_bank()
     if ok_bk:
         return _ret(True, pre_wait + bk_frames, "ok")
+    if not leave_with_runway and not skills._deadline_exceeded(deadline):
+        ok_hs, hs_f, _hs_det = _try_hard_room_solvers(
+            session, target_px, start_room_id=start_room_id, goal_kind=goal_kind,
+            from_node=from_node, to_node=to_node, strat_names=strat_names, lock_color=lock_color,
+            item_plm_slot=item_plm_slot, item_name=item_name, is_elevator=is_elevator,
+            elevator_direction=elevator_direction, deadline=deadline, jobs=jobs,
+            nav_meta=nav_meta, skip_red_tower=True,
+        )
+        if ok_hs:
+            return _ret(True, pre_wait + hs_f, "ok")
     ok_rep, rep_frames = _try_bank_guided_repair(last_bank_attempt, legs, in_suitless_water=suitless_water)
     if ok_rep:
         return _ret(True, pre_wait + rep_frames, "ok")
@@ -3952,6 +4287,7 @@ def run_blind_maprando(
     max_backtracks: int = 12,
     backtrack_failure_streak: int = 3,
     critical_energy_floor: int = 25,
+    preset: str | None = None,
     log: Callable[[str], None] | None = None,
 ) -> MapRandoRunReport:
     """Run the blind Map Rando exploration loop on a live ROM with zero spoiler knowledge."""
@@ -4022,7 +4358,17 @@ def run_blind_maprando(
             log(f"[holdout] this seed is not blind: hiding {seen_rows} bank rows from earlier runs of it")
     saved = tape.checkpoint if tape is not None else {}
     total_frames = saved["total_frames"] if saved else _wait_samus_controllable(session, deadline=hard_deadline)
-    logic = RoomLogicIndex.load_default()
+    if preset is not None:
+        active_preset = normalize_preset_name(preset)
+    elif spoiler_path is not None and Path(spoiler_path).is_file():
+        try:
+            sp_raw = json.loads(Path(spoiler_path).read_text(encoding="utf-8"))
+            active_preset = normalize_preset_name(detect_spoiler_preset(sp_raw, spoiler_path=spoiler_path))
+        except Exception:
+            active_preset = normalize_preset_name(os.environ.get("MAPRANDO_PRESET", "Basic"))
+    else:
+        active_preset = normalize_preset_name(os.environ.get("MAPRANDO_PRESET", "Basic"))
+    logic = RoomLogicIndex.load_preset(active_preset)
     world = BlindWorldGraph.from_dict(saved["world"], logic) if saved else BlindWorldGraph(logic)
     guide = SpoilerGuide.from_file(spoiler_path, logic) if spoiler_path is not None else None
     if guide is not None:
@@ -4172,7 +4518,7 @@ def run_blind_maprando(
                         int(getattr(st_snap, "timer_type", 0)) != 0
                         or "f_DefeatedMotherBrain" in flags_snap
                     ),
-                    boss_ready=frozenset(combat_adapter.ready_boss_rooms(st_snap, flags_snap)),
+                    boss_ready=_call_ready_boss_rooms(st_snap, flags_snap, preset=active_preset),
                     need_ammo=_need_ammo_refill(inv_snap),
                     location=(loc_raw[0], loc_raw[1], loc_raw[2]),
                     world_dict=deepcopy(sc_snap["world"]),
@@ -4551,7 +4897,7 @@ def run_blind_maprando(
                     elif rid == combat_adapter.ROOM_MOTHER_BRAIN:
                         combat_adapter.play_mother_brain_maprando(session, max_frames=24_000)
                     else:
-                        rd = combat_adapter.boss_readiness(rid, session.state)
+                        rd = _call_boss_readiness(rid, session.state, preset=active_preset, entry_node=current_node)
                         if rd.strategy in (
                             "bomb_torizo_clean",
                             "spore_spawn_clean",
@@ -5329,11 +5675,17 @@ def run_blind_maprando(
             if eff_step_s > 0.0:
                 step_cap_end = time.monotonic() + eff_step_s
                 deadline = step_cap_end if hard_deadline is None else min(hard_deadline, step_cap_end)
+        nav_from = (
+            from_node_ref
+            if from_node_ref is not None
+            else (plan_ref.steps[0].from_node if (plan_ref is not None and plan_ref.steps) else tracked_node)
+        )
         ok, used, detail = navigate_in_room(
             session, target_px, goal_kind=goal_kind, rom_path=resolved_rom, width=search_width, jobs=jobs,
             use_reactive=use_reactive, strat_names=strat_names, retry_attempt=retry_n,
             low_energy_threshold=low_energy_threshold, water_room=in_water_room, live_mode=live_mode,
-            deadline=deadline, nav_meta=nav_meta, log=log, bg_planner=bg_planner, bank=bank, **extra,
+            deadline=deadline, nav_meta=nav_meta, log=log, bg_planner=bg_planner, bank=bank,
+            from_node=nav_from, to_node=to_node_ref, **extra,
         )
         if (
             detail == "deadline_exceeded"
@@ -5502,7 +5854,7 @@ def run_blind_maprando(
             and not combat_adapter.is_boss_defeated(env, room_id)
             and not gt_safe_top_ledge
             and not spore_spawn_sealed_top
-            and (bt_ready_to_wake or (room_id != combat_adapter.ROOM_BOMB_TORIZO and combat_adapter.boss_readiness(room_id, state).ready))
+            and (bt_ready_to_wake or (room_id != combat_adapter.ROOM_BOMB_TORIZO and _call_boss_readiness(room_id, state, preset=active_preset, entry_node=current_node).ready))
             and world.failed_attempts.get((room_id, current_node, current_node), 0) == 0
         ):
             defeated = _run_boss_step(step_idx, perc, current_node, inv, step_t0, energy_before)
@@ -5611,7 +5963,7 @@ def run_blind_maprando(
             _emit_progress(perc, tracked_node, InventorySnapshot.from_state(session.state, flags=perc.defeated_boss_flags), in_progress=True)
             continue
 
-        boss_ready = combat_adapter.ready_boss_rooms(state, perc.defeated_boss_flags)
+        boss_ready = _call_ready_boss_rooms(state, perc.defeated_boss_flags, preset=active_preset)
         need_ammo = _need_ammo_refill(inv)
         if (
             entered_runway_state is not None

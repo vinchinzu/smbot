@@ -1,5 +1,36 @@
 # Super Metroid plan
 
+## Map Rando Hard v123b & Red Tower · Wave 23 Verified (**10 total clears — 5 single-shot, incl. 1st Hard v123b Clear!**) · 2026-12-27
+
+**Verified Milestone Progress (`verify_poweron.py --require-clear`, `0` state loads, `0` RAM writes, `0` opposing dpad):**
+Bumped Map Rando end-to-end to **MapRandomizer v123b Hard** (`61+9=70` techs, `38` notables, `1.75x` resource multiplier, `20`/`24`-tile short charge, `35`-tile speedball, `1.6x` escape timer, `0.3–0.5` boss proficiencies), built 4 modular Clean-RAM Hard/Red-Tower solver suites (`red_tower.py`, `hard_climb_solvers.py`, `hard_speed_solvers.py`, `hard_glitch_solvers.py`) + upgraded `combat_adapter.py` behind the single `runner.navigate_in_room` dispatcher, conquered Red Tower (`0xA253`), and landed our **first independently verified single-shot power-on Map Rando Hard v123b clear (`hard_seed_3`)** — bringing total verified power-on clear tapes to **10 (`6,208,687` frames / ~28.7 hours, 5 single-shots)**!
+
+| Milestone | Verified Clears | Independently Proven Tapes (`verify_poweron --require-clear`) / Honest `bench --report` |
+|---|---|---|
+| **Hard v123b (`hard_w23b_s1_5`, `dev_hard` `seed_1..5`, 40m 1-shot)** | **1 / 5 (20%)** | **`hard_seed_3` HARD CLEAR (`single_shot: true`, `segments: 1`, `seen_rows: 0`)**: **`493,785f` (`2h 17m 09s` game in `39.9m` wall = `3.44x` true RT, `667/667` matched bounds, `104r/36i/5b` `[draygon, phantoon, kraid, ridley, mother_brain]`, `18` bt, Hard `1.6x` 69s escape boarded with `0:01` left, `699/699` HP, `tape_sha256=736a27f9…`, `rom_sha256=b1b56cbe…`)**. 5-seed Hard batch jumped from Wave-23 initial `19r/12i/0b` (`29,202f`, `0.12x` RT) → **`135r (+7.1×) / 54i (+4.5×) / 5b`** (`557,846f`, `1.92x` RT) after closing **18/18 (100%)** Sphere-1 Hard failure `.npz` cases (`0.1s–2.8s` at `controller` tier). **`roms/maprando_hard/seed_11..15` (`holdout_hard`) & `roms/maprando/seed_49..53` (M10 Basic) remain strictly untouched.** |
+| **Basic M1–M3 (`seed_1..20`)** | **7 / 20 (35%)** | **Dev 4/5**: Seeds 5 (1-shot `2.69x`), 4 (1-shot `3.24x`), 1, 2 (10/10 bosses); **Check 1/5**: Seed 7 (10/10 bosses); **Unseen 2/10**: Seeds 17, 18. |
+| **Basic Blind M7–M9 (`seed_34..48`, `--holdout`, `seen_rows=0`)** | **2 / 15 (13.3%)** | **M7 `seed_36`** (`443,783f`, `28.9m`, `4.26x` true RT, `114r/36i/6b`); **M9 `seed_44`** (`599,236f`, `22.9m`, `7.26x` true RT, `105r/37i/7b`). |
+
+**Verified Wave 23 Hard + Red Tower Scoreboards (`0` RAM writes outside `gym.py`/`skill_index.py`, `compileall` PASS, live `solutions.sqlite` untouched):**
+- **Red Tower (`0xA253`) Conquered (`maprando/red_tower.py`):** **23/23 (100%)** real failure `.npz` cases (`17/17` M9 `seed_46,48` in `1.82s` avg down from `1,769s` / 29.5m incl. `E=36` exiting `34/36` HP; `5/5` `walls_2026-12-26`; `1/1` M7 `seed_37`), **114/114 (100%)** Hard Room Gym (`36 → 0` fails across all 7 loadouts), **84/84 (100%)** 9-loadout `RoomGym` matrix.
+- **Hard 7-Loadout Room Gym (`hard_wave23c_bank.jsonl` vs `hard_baseline_bank.jsonl`, RO bank copy, `7,353` attempts):** Jumped **`6,299/7,355 (85.64%) → 6,662/7,353 (90.60%)`** (**`+377` fixed**, `+4.96 pp`): `space` **`99.52%`** (`1,243/1,249`, **`182/182 = 100%` Hard space items!**), `start` **`93.22%`**, `early` **`91.59%`**, `morph` **`89.17%`**, `speed` **`88.88%`**, `ice` **`88.36%`**, `suitless` **`84.40%`** (`+6.0 pp`). Former top rooms crushed: `Red Tower` `36→0`, `Bubble Mountain` `82→8`, `Double Chamber` `28→0`, `Landing Site` `23→2`, `Big Pink` `52→14`, `Pants Room` `12→0`, `Early Supers` `8→0`, `Screw Attack` `8→0`, `Halfie Climb` `25→13`, `Aqueduct` `43→30`.
+- **Basic 4-Loadout Room Gym (`basic_wave23b_bank.jsonl` vs `wave22c_all4_bank.jsonl`, RO bank copy, `3,341` attempts):** **`3,268 / 3,341 (97.82%)`** — **`+13` fixed, `0` broken** (`space` `1,213/1,216` / `100%` items, `start` `97.44%`, `early` `97.19%`, `morph` `95.53%`).
+- **Real Failure Replays (`gym cases`, RO bank):**
+  - `hard_w23_s1_5` Sphere-1 Hard (`18` cases): **`18/18 (100%)`** at `controller` tier (`0.1s–2.8s` each).
+  - `blind_m9_s44_48_w22` (`76` cases): **`40/76 (52.6%)`** (`31` ctrl, `9` bank — `Red Tower 17/17`, `Bowling Alley 4/4`, `Main Street 2/2`, `Screw Attack 2/3`; plus `Plasma Room 3/3` 0-dmg & `Metroid Room 3` `54→47 HP` in `0.24s` via `play_room_clear_combat`).
+  - `walls_2026-12-26` (`102` cases): **`81/102 (79.4%)`** (`60` ctrl, `21` bank, `0` regressions).
+- **Hard Bosses & Boss Gym (`combat_adapter.py`, `hard_bosses_verify.jsonl`):** **`54/60 (90.0%)`** (`28/30 = 93.3%` offline, `26/30 = 86.7%` live; `8/10` bosses `100%` across `weak/normal/strong`); added Draygon 0-ammo suitless Grapple Kill, Suitless & Back-Side Wave/Microwave Botwoon, Golden Torizo Safe Spot (`40/399 dE` weak), Mother Brain Ice/Speed Zebetite Skips & Reverse MB (`n1`), Tourian Escape 4 Dodge Climb (`21 dE`), and Hard `ready_boss_rooms(preset="Hard")`.
+- **Offline `SpoilerGuide` Credits (`100%`):** **`15/15` Hard v123b seeds** (`roms/maprando_hard/seed_1..15`, `15/15` ROM boot `gs=8` + `15/15` offline Credits, `seed_11..15` `--blind --verify`) + **`25/25` Basic seeds** (`40/40` tested here; `60/60` combined with Basic `seed_34..53`).
+- **Final Verification Gates (100% GREEN, `0` failed, `0` RAM writes outside `gym.py`/`skill_index.py`):** Harness core **`533/533`**, full SM offline (`-m "not rom and not ml"`) **`2,129/2,129`** (`+56` new offline tests vs Wave 22c), and **all 15 `-m rom` suites (sequential, clean CPU) `184/184` passed (`+83` new real-ROM tests, `11` census xfails, `0` failed)** (`test_search_env` `11/11`, `seed_factory` `1/1`, `gym` `2/2`, `plumbing` `2/2`, `reactive_nav` `2/2`, `skills` `1/1`, `skill_census` `33/11xf`, `runner` `4/4`, `room_combos` `26/26`, `combat` `19/19`, `red_tower` `5/5`, `hard_climb` `22/22`, `hard_speed` `28/28`, `hard_glitches` `21/21`, `hard_bosses` `7/7`).
+
+**Remaining Map Rando Work (Priority Order):**
+1. **Close Wave-23b Hard mid-game walls & push Hard clear rate to 20–40%+:**
+   - Top `hard_w23b_s1_5` walls: `Bowling Alley n3->n5` (`2,280s`, 24x), `Plasma Spark Room n2->n1` (`1,528s`, 21x), `Aqueduct n2->n6` (`848s`, 6x) & `n8->n4` (`460s`, 6x), `Ridley's Room n2->n2 boss_error:RuntimeError` (`324s`, 4x — investigate!), `Post Crocomire Farming Room n3->n1` (`342s`, 5x), plus top remaining Hard Gym rooms `West Ocean` (63), `Post Crocomire` (33), `Aqueduct` (30), `Mt. Everest` (27), `Climb` (23).
+2. **Run strictly untouched blind holdouts:**
+   - **Basic M10 (`roms/maprando/seed_49..53 --holdout`, 90m budget)** with Red Tower + M9 fixes live.
+   - **Hard Blind H1 (`roms/maprando_hard/seed_11..15 --preset Hard --holdout`, 60–90m budget)** once `hard_w23b_s1_5` mid-game walls are closed.
+3. **24/7 verified stream queue (Phase 7):** Build the verified-tape queue (`~28.7 h` already verified across 10 clear tapes, incl. 5 single-shots and our first Hard v123b clear), 60 Hz player, overlay, and watchdog targeting 12+ verified hours queued.
+
 ## Map Rando Basic · Waves 5–22 Verified Clears (**9 total, 4 single-shot — incl. 2 zero-exposure blind clears**) · 2026-12-27
 
 **Verified Milestone Progress (`verify_poweron.py --require-clear`, `0` state loads, `0` RAM writes, `0` opposing dpad):**

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections import defaultdict, deque
 from heapq import heappop, heappush
+import inspect
 import json
 import math
 from pathlib import Path
@@ -22,9 +23,15 @@ from typing import Any, Mapping
 
 from super_metroid.maprando import combat_adapter
 from super_metroid.maprando.logic import (
+    BASIC_RESOURCE_MULTIPLIER,
     EXECUTABLE_LEAVE_RUNWAY_MAX_TILES,
     InventorySnapshot,
+    RoomLogicIndex,
+    SkillPresetConfig,
+    VALID_PRESETS,
     heat_frames_to_hp,
+    load_skill_preset,
+    normalize_preset_name,
     strat_requires_come_in_running,
 )
 from super_metroid.maprando.world import (
@@ -57,6 +64,7 @@ from super_metroid.maprando.world import (
     _is_traversable_door_node,
     _node_sub_type_for,
     _refill_kind_for,
+    _sealed_boss_back_doors_for,
     _shinespark_route_ok,
     can_open_door_lock,
     node_key,
@@ -236,6 +244,14 @@ def _heated_elevator_extra_heat(step_heat: int) -> int:
     return min(105, int(step_heat * 0.20) + 15)
 
 
+_ROOM_BIG_BOY = 0xDCB1
+
+
+def _is_big_boy_drain(room_id: int, nr: Any) -> bool:
+    """True when ``nr`` is the Big Boy Room Baby Metroid regular-energy drain (sets main HP to 1)."""
+    return room_id == _ROOM_BIG_BOY and "Get Drained" in (getattr(nr, "strat_names", ()) or ())
+
+
 def _is_elevator_node(node: Any) -> bool:
     return node is not None and "elevator" in str(getattr(node, "node_sub_type", "") or "").lower()
 
@@ -254,9 +270,182 @@ def _boss_flag_to_room() -> dict[str, int]:
 _FLAG_TO_BOSS_ROOM = _boss_flag_to_room()
 
 
-def _is_boss_loadout(items: Any, max_hp: int, max_supers: int) -> bool:
-    """Both suits, Charge, four E-Tanks and ten Supers: enough to start on the bosses."""
-    return {"Charge", "Varia", "Gravity"} <= set(items) and max_hp >= 499 and max_supers >= 10
+def _is_boss_loadout(
+    items: Any,
+    max_hp: int,
+    max_supers: int,
+    *,
+    preset: str = "Basic",
+) -> bool:
+    """Sufficient loadout to prioritize objective bosses ahead of remaining non-essential upgrades."""
+    item_set = set(items)
+    if preset == "Hard":
+        return {"Charge", "Varia"} <= item_set and max_hp >= 399 and max_supers >= 10
+    if preset == "Medium":
+        return {"Charge", "Varia", "Gravity"} <= item_set and max_hp >= 399 and max_supers >= 10
+    return {"Charge", "Varia", "Gravity"} <= item_set and max_hp >= 499 and max_supers >= 10
+
+
+def detect_spoiler_preset(
+    data: Mapping[str, Any],
+    *,
+    spoiler_path: Path | str | None = None,
+) -> str:
+    """Auto-detect Map Randomizer skill preset (``Basic`` / ``Medium`` / ``Hard``) from ``spoiler.json``."""
+    # 1. Explicit embedded settings if present.
+    for container in (data, data.get("settings")):
+        if isinstance(container, Mapping):
+            sas = container.get("skill_assumption_settings")
+            if isinstance(sas, Mapping):
+                p = sas.get("preset")
+                if isinstance(p, str) and p.strip().lower() in {x.lower() for x in VALID_PRESETS}:
+                    return normalize_preset_name(p)
+
+    # 2. Sibling settings.json if present next to spoiler.json.
+    if spoiler_path:
+        sp = Path(spoiler_path)
+        sibling = sp.with_name("settings.json")
+        if sibling.is_file():
+            try:
+                sdata = json.loads(sibling.read_text(encoding="utf-8"))
+                p = (sdata.get("skill_assumption_settings") or {}).get("preset")
+                if isinstance(p, str) and p.strip().lower() in {x.lower() for x in VALID_PRESETS}:
+                    return normalize_preset_name(p)
+            except (OSError, json.JSONDecodeError, ValueError):
+                pass
+
+    # 3. Escape difficulty multiplier (v123b: Basic=3.6, Medium=2.0, Hard=1.6).
+    esc = data.get("escape")
+    if isinstance(esc, Mapping):
+        raw_mult = esc.get("difficulty_multiplier")
+        if isinstance(raw_mult, (int, float)) and raw_mult > 0:
+            mult = float(raw_mult)
+            if mult <= 1.8:
+                return "Hard"
+            if mult <= 2.8:
+                return "Medium"
+            return "Basic"
+
+    # 4. Fallback: highest item difficulty tier recorded in details.
+    rank = {"Basic": 0, "Medium": 1, "Hard": 2}
+    best_p = "Basic"
+    for step in data.get("details") or ():
+        for entry in (step.get("items") or ()) if isinstance(step, Mapping) else ():
+            diff = str(entry.get("difficulty") or "").strip() if isinstance(entry, Mapping) else ""
+            if diff in rank and rank[diff] > rank[best_p]:
+                best_p = diff
+    return best_p
+
+
+def _combat_boss_readiness(
+    room_id: int,
+    state_or_inv: Any,
+    *,
+    preset: str = "Basic",
+) -> combat_adapter.BossReadiness:
+    """Evaluate boss readiness for ``preset``, delegating to ``combat_adapter`` when it supports ``preset``."""
+    canonical = normalize_preset_name(preset)
+    try:
+        sig = inspect.signature(combat_adapter.boss_readiness)
+        if "preset" in sig.parameters:
+            return combat_adapter.boss_readiness(room_id, state_or_inv, preset=canonical)
+    except (TypeError, ValueError):
+        pass
+
+    base = combat_adapter.boss_readiness(room_id, state_or_inv)
+    if canonical == "Basic" or base.ready:
+        return base
+
+    # Fallback Medium/Hard boss readiness aligned with MapRandomizer v123b proficiencies
+    # & notables when combat_adapter does not yet accept `preset`.
+    if isinstance(state_or_inv, Mapping):
+        items = frozenset(state_or_inv.get("items") or ())
+        energy = int(state_or_inv.get("energy", 99))
+        reserve = int(state_or_inv.get("reserve_energy", 0))
+        missiles = int(state_or_inv.get("missiles", 0))
+        supers = int(state_or_inv.get("supers", 0))
+        pbs = int(state_or_inv.get("power_bombs", 0))
+    else:
+        items = frozenset(getattr(state_or_inv, "items", ()))
+        energy = int(getattr(state_or_inv, "energy", getattr(state_or_inv, "health", 99)))
+        reserve = int(getattr(state_or_inv, "reserve_energy", getattr(state_or_inv, "reserve_health", 0)))
+        missiles = _available_ammo(state_or_inv, "Missile")
+        supers = _available_ammo(state_or_inv, "Super")
+        pbs = _available_ammo(state_or_inv, "PowerBomb")
+    total_hp = energy + reserve
+    ammo_eq = 100 * missiles + 300 * supers
+    has_charge = "Charge" in items
+    has_varia = "Varia" in items
+    has_gravity = "Gravity" in items
+    has_grapple = "Grapple" in items
+    has_morph = "Morph" in items
+    has_ice = "Ice" in items
+    has_wave = "Wave" in items
+    has_plasma = "Plasma" in items
+    has_speed = "SpeedBooster" in items
+    has_xray = "XRayScope" in items
+    is_hard = canonical == "Hard"
+
+    meta = combat_adapter.BOSS_ROOM_MAP[int(room_id)]
+    if room_id == combat_adapter.ROOM_PHANTOON:
+        hp_min = 99 if is_hard else 149
+        if total_hp >= hp_min and (has_charge or missiles >= 15 or supers >= 5 or ammo_eq >= 2000):
+            return combat_adapter.BossReadiness(meta.boss_id, meta.room_id, meta.flag_name, True, "phantoon_hard", (), hp_min, 0)
+    elif room_id == combat_adapter.ROOM_BOTWOON:
+        hp_min = 149 if is_hard else 199
+        can_back = (has_charge and has_wave) or (is_hard and has_charge and has_plasma and has_xray and pbs >= 3)
+        if total_hp >= hp_min and (has_charge or ammo_eq >= 3000 or can_back):
+            return combat_adapter.BossReadiness(meta.boss_id, meta.room_id, meta.flag_name, True, "botwoon_hard", (), hp_min, 0)
+    elif room_id == combat_adapter.ROOM_DRAYGON:
+        hp_min = 199 if is_hard else 249
+        if has_grapple and total_hp >= hp_min:
+            return combat_adapter.BossReadiness(meta.boss_id, meta.room_id, meta.flag_name, True, "draygon_grapple", (), hp_min, 0)
+        if has_gravity and total_hp >= hp_min and (has_speed or has_charge or ammo_eq >= 5000):
+            return combat_adapter.BossReadiness(meta.boss_id, meta.room_id, meta.flag_name, True, "draygon_hard", (), hp_min, 0)
+    elif room_id == combat_adapter.ROOM_GOLDEN_TORIZO:
+        hp_min = 199 if is_hard else 299
+        if has_varia and total_hp >= hp_min and (has_charge or supers >= 15):
+            return combat_adapter.BossReadiness(meta.boss_id, meta.room_id, meta.flag_name, True, "golden_torizo_safe_spot", (), hp_min, 0)
+    elif room_id == combat_adapter.ROOM_RIDLEY:
+        hp_min = (299 if has_varia else 799) if is_hard else 399
+        offense_ok = has_charge or ammo_eq >= 12000 or (has_morph and pbs >= 5 and ammo_eq >= 6000)
+        if (has_varia or is_hard) and total_hp >= hp_min and offense_ok:
+            return combat_adapter.BossReadiness(meta.boss_id, meta.room_id, meta.flag_name, True, "ridley_hard", (), hp_min, 0)
+    elif room_id == ROOM_MOTHER_BRAIN:
+        hp_min = 301 if has_varia else 601
+        has_zeb_skip = (has_morph and (has_ice or has_speed)) if is_hard else False
+        ammo_min = 3000 if has_zeb_skip else 6000
+        if total_hp >= hp_min and ammo_eq >= ammo_min and (has_charge or ammo_eq >= 12000):
+            return combat_adapter.BossReadiness(meta.boss_id, meta.room_id, meta.flag_name, True, "mother_brain_hard", (), hp_min, ammo_min)
+    return base
+
+
+def ready_boss_rooms_for_preset(
+    state_or_inv: Any,
+    defeated_flags: Any = frozenset(),
+    *,
+    preset: str = "Basic",
+) -> frozenset[int]:
+    """Return undefeated boss room IDs ready under ``preset``."""
+    canonical = normalize_preset_name(preset)
+    if canonical == "Basic":
+        return combat_adapter.ready_boss_rooms(state_or_inv, defeated_flags)
+    try:
+        sig = inspect.signature(combat_adapter.ready_boss_rooms)
+        if "preset" in sig.parameters:
+            return combat_adapter.ready_boss_rooms(state_or_inv, defeated_flags, preset=canonical)
+    except (TypeError, ValueError):
+        pass
+    defeated = frozenset(defeated_flags)
+    ready: list[int] = []
+    for rid, meta in combat_adapter.BOSS_ROOM_MAP.items():
+        if meta.flag_name in defeated or meta.boss_id in defeated:
+            continue
+        if rid == ROOM_MOTHER_BRAIN and (defeated & _MOTHER_BRAIN_DEFEATED_FLAGS):
+            continue
+        if _combat_boss_readiness(rid, state_or_inv, preset=canonical).ready:
+            ready.append(rid)
+    return frozenset(ready)
 
 
 class SpoilerGuide:
@@ -276,8 +465,24 @@ class SpoilerGuide:
         refills: dict[tuple[int, int], str],
         spoiler_path: str = "",
         execution_stats: ExecutionStats | None = None,
+        preset: str | None = None,
     ) -> None:
         self.logic = logic
+        self.preset: str = (
+            normalize_preset_name(preset)
+            if preset is not None
+            else str(getattr(logic, "preset", "Basic"))
+        )
+        self._preset_config: SkillPresetConfig = getattr(
+            logic, "preset_config", load_skill_preset(self.preset)
+        )
+        self._resource_multiplier: float = float(
+            getattr(logic, "resource_multiplier", self._preset_config.resource_multiplier)
+        )
+        self._heat_margin_hp: int = int(self._preset_config.heat_margin_hp)
+        self._can_manage_reserves: bool = "canManageReserves" in getattr(
+            logic, "basic_techs", ()
+        )
         self.door_links = door_links
         self.one_way_links = one_way_links
         self.door_locks = door_locks
@@ -290,6 +495,7 @@ class SpoilerGuide:
         self.execution_stats: ExecutionStats | None = execution_stats
         self._reach_cache: dict[tuple[Any, ...], Any] = {}
         self._spec_reach_cache: dict[tuple[Any, ...], Any] = {}
+        self._exit_caps_cache: dict[tuple[Any, ...], tuple[float, frozenset[str]]] = {}
         raw_rooms = getattr(logic, "rooms", None)
         if isinstance(raw_rooms, Mapping):
             self._farm_rooms: frozenset[int] | None = frozenset(
@@ -304,8 +510,9 @@ class SpoilerGuide:
     def from_file(
         cls,
         spoiler_path: Path | str,
-        logic: RoomLogicIndexLike,
+        logic: RoomLogicIndexLike | None = None,
         *,
+        preset: str | None = None,
         execution_stats: ExecutionStats | None = None,
     ) -> SpoilerGuide:
         """Parse a Map Rando ``spoiler.json`` into SNES room/node graph structures."""
@@ -314,6 +521,7 @@ class SpoilerGuide:
         return cls.from_dict(
             data,
             logic,
+            preset=preset,
             spoiler_path=str(path),
             execution_stats=execution_stats,
         )
@@ -322,12 +530,25 @@ class SpoilerGuide:
     def from_dict(
         cls,
         data: Mapping[str, Any],
-        logic: RoomLogicIndexLike,
+        logic: RoomLogicIndexLike | None = None,
         *,
+        preset: str | None = None,
         spoiler_path: str = "",
         execution_stats: ExecutionStats | None = None,
     ) -> SpoilerGuide:
         """Construct a :class:`SpoilerGuide` from parsed ``spoiler.json`` data."""
+        detected_preset = detect_spoiler_preset(data, spoiler_path=spoiler_path or None)
+        resolved_preset = (
+            normalize_preset_name(preset) if preset is not None else detected_preset
+        )
+        if logic is None:
+            logic = RoomLogicIndex.load_preset(resolved_preset)
+        elif (
+            isinstance(logic, RoomLogicIndex)
+            and logic.preset != resolved_preset
+            and (preset is not None or detected_preset != "Basic")
+        ):
+            logic = RoomLogicIndex.load_preset(resolved_preset)
         game_data = data.get("game_data") or {}
         vertices = game_data.get("vertices") or []
         raw_links = game_data.get("links") or []
@@ -461,6 +682,7 @@ class SpoilerGuide:
             refills=refills,
             spoiler_path=spoiler_path,
             execution_stats=execution_stats,
+            preset=resolved_preset,
         )
 
     def seed_world(self, world: BlindWorldGraph) -> None:
@@ -509,16 +731,19 @@ class SpoilerGuide:
         has_ridley_beam = has_charge and ("Plasma" in items or "Spazer" in items)
 
         # Target capacity cushion so bosses + Mother Brain are comfortable & reliable.
-        target_hp = 599 if need_ridley else 499
+        if self.preset == "Hard":
+            target_hp = 499 if need_ridley else 399
+        else:
+            target_hp = 599 if need_ridley else 499
         if risk_level > 0.0:
             extra_tanks = 2 if risk_level >= 0.35 else 1
             target_hp += 100 * extra_tanks
-        target_ammo_eq = 10000 if has_charge else 19000
+        target_ammo_eq = 10000 if has_charge else (14000 if self.preset == "Hard" else 19000)
         if need_ridley and not has_ridley_beam:
-            target_ammo_eq = max(target_ammo_eq, 19000)
-        target_supers = 20 if has_charge else 30
-        target_missiles = 25 if has_charge else 45
-        target_pbs = 5
+            target_ammo_eq = max(target_ammo_eq, 14000 if self.preset == "Hard" else 19000)
+        target_supers = (15 if has_charge else 25) if self.preset == "Hard" else (20 if has_charge else 30)
+        target_missiles = (20 if has_charge else 35) if self.preset == "Hard" else (25 if has_charge else 45)
+        target_pbs = 11 if self.preset == "Hard" else 5
         return target_hp, target_ammo_eq, target_supers, target_missiles, target_pbs
 
     def _classify_item_priority(
@@ -574,7 +799,7 @@ class SpoilerGuide:
             if (
                 item_name not in ("Morph", "SpaceJump")
                 and not need_ridley_beam
-                and _is_boss_loadout(items, max_hp, max_s)
+                and _is_boss_loadout(items, max_hp, max_s, preset=self.preset)
             ):
                 return (3, bonus)
             return (1, bonus)
@@ -689,15 +914,16 @@ class SpoilerGuide:
         max_e = int(getattr(inv, "max_energy", 99))
         res_e = int(getattr(inv, "reserve_energy", 0))
         # Mother Brain without Plasma takes ~234 dE in MB2 + 300 Rainbow (#25 verified):
-        # require full >=499 effective HP when capacity allows it.
+        # require full >=499 effective HP when capacity allows it (Basic/Medium).
         if (
-            boss_room == ROOM_MOTHER_BRAIN
+            self.preset == "Basic"
+            and boss_room == ROOM_MOTHER_BRAIN
             and "Plasma" not in items
             and (max_e + res_e) >= 499
             and (cur_e + res_e) < 499
         ):
             return True, False
-        cur_r = combat_adapter.boss_readiness(boss_room, inv)
+        cur_r = _combat_boss_readiness(boss_room, inv, preset=self.preset)
         if cur_r.ready:
             return False, False
         cur_m = int(getattr(inv, "missiles", 0))
@@ -714,7 +940,7 @@ class SpoilerGuide:
             "supers": max_s,
             "power_bombs": max_pb,
         }
-        if not combat_adapter.boss_readiness(boss_room, full_probe).ready:
+        if not _combat_boss_readiness(boss_room, full_probe, preset=self.preset).ready:
             return False, False
         ammo_only_probe = {
             "items": items,
@@ -732,8 +958,8 @@ class SpoilerGuide:
             "supers": cur_s,
             "power_bombs": cur_pb,
         }
-        need_e = not combat_adapter.boss_readiness(boss_room, ammo_only_probe).ready
-        need_a = not combat_adapter.boss_readiness(boss_room, energy_only_probe).ready
+        need_e = not _combat_boss_readiness(boss_room, ammo_only_probe, preset=self.preset).ready
+        need_a = not _combat_boss_readiness(boss_room, energy_only_probe, preset=self.preset).ready
         return need_e, need_a
 
     def _boss_needs_refill_only(
@@ -866,27 +1092,120 @@ class SpoilerGuide:
                 local_farm_cache[fkey] = cached_sp
             return cached_sp
 
-        # Precompute incoming Basic leaveWithRunway lengths for blue/open physical door links.
-        # Both sides of the door must be blue/open, and length is capped to what
-        # skills.leave_door_with_runway actually delivers so unexecutable cross-room
-        # blue-speed runs (e.g. Botwoon E-Tank 11-tile Run Through) are never scheduled
-        # from stationary rooms.
+        # Precompute incoming cross-room runway lengths and exit capabilities for blue/open physical door links.
+        # In Basic, cap runway to EXECUTABLE_LEAVE_RUNWAY_MAX_TILES (7.5 tiles).
+        # In Medium/Hard, unlock full physical runway lengths and cross-room exit capabilities
+        # (leaveWithSpark, leaveShinecharged, leaveWithMockball, leaveWithPlatformBelow, etc.)
+        # evaluated against current inventory so Hard cross-room strats are faithfully modeled.
         incoming_runway: dict[tuple[int, int], float] = {}
+        incoming_caps: dict[tuple[int, int], frozenset[str]] = {}
+        exit_caps_fn = getattr(self.logic, "exit_capabilities_for_door", None)
         if fast_reach:
             for (sr, sn), (dr, dn) in world.door_links.items():
-                if self._effective_door_lock(world, sr, sn, escape_active=escape_active) != "blue":
-                    continue
-                if self._effective_door_lock(world, dr, dn, escape_active=escape_active) != "blue":
-                    continue
+                if self.preset == "Basic":
+                    if self._effective_door_lock(world, sr, sn, escape_active=escape_active) != "blue":
+                        continue
+                    if self._effective_door_lock(world, dr, dn, escape_active=escape_active) != "blue":
+                        continue
+                else:
+                    if not self._can_cross_door(world, sr, sn, inv, escape_active=escape_active)[0]:
+                        continue
+                    dst_lk = self._effective_door_lock(world, dr, dn, escape_active=escape_active)
+                    if dst_lk in ("gray", "grey", "wall", "closed", "closedwall"):
+                        continue
                 srm = self.logic.by_snes_room_id(sr)
                 if srm is None:
                     continue
-                rlen = min(
-                    EXECUTABLE_LEAVE_RUNWAY_MAX_TILES,
-                    float((getattr(srm, "leave_runway_tiles", None) or {}).get(sn, 0.0)),
-                )
+                if self.preset == "Basic":
+                    rlen = min(
+                        EXECUTABLE_LEAVE_RUNWAY_MAX_TILES,
+                        float((getattr(srm, "leave_runway_tiles", None) or {}).get(sn, 0.0)),
+                    )
+                    caps_here: frozenset[str] = frozenset()
+                elif callable(exit_caps_fn):
+                    ck = (sr, sn, inv_items_key, inv_flags_key)
+                    cached_ec = self._exit_caps_cache.get(ck)
+                    if cached_ec is None:
+                        inv_snap = (
+                            inv
+                            if isinstance(inv, InventorySnapshot)
+                            else InventorySnapshot(
+                                items=inv_items_key,
+                                flags=inv_flags_key,
+                                energy=energy,
+                                max_energy=max_energy,
+                                reserve_energy=reserve_energy,
+                                missiles=avail_m,
+                                max_missiles=max_missiles,
+                                supers=avail_s,
+                                max_supers=max_supers,
+                                power_bombs=avail_pb,
+                                max_power_bombs=max_power_bombs,
+                            )
+                        )
+                        cached_ec = exit_caps_fn(sr, sn, inv_snap)
+                        if len(self._exit_caps_cache) > 8000:
+                            self._exit_caps_cache.clear()
+                        self._exit_caps_cache[ck] = cached_ec
+                    rlen, caps_here = cached_ec
+                else:
+                    rlen = float((getattr(srm, "leave_runway_max_tiles", None) or getattr(srm, "leave_runway_tiles", None) or {}).get(sn, 0.0))
+                    caps_here = frozenset((getattr(srm, "leave_conditions", None) or {}).get(sn, ()))
                 if rlen > 0.0 and rlen > incoming_runway.get((dr, dn), 0.0):
                     incoming_runway[(dr, dn)] = rlen
+                if caps_here:
+                    prev_c = incoming_caps.get((dr, dn), frozenset())
+                    incoming_caps[(dr, dn)] = prev_c | caps_here
+
+            # Pass 2 (Medium/Hard): propagate chained entrance->exit strats (e.g.
+            # Landing Site leaveWithRunway -> Boyon Gate Hall Come In Shinecharging, Leave Shinecharged).
+            if self.preset != "Basic" and callable(exit_caps_fn):
+                inv_snap_p2 = (
+                    inv
+                    if isinstance(inv, InventorySnapshot)
+                    else InventorySnapshot(
+                        items=inv_items_key,
+                        flags=inv_flags_key,
+                        energy=energy,
+                        max_energy=max_energy,
+                        reserve_energy=reserve_energy,
+                        missiles=avail_m,
+                        max_missiles=max_missiles,
+                        supers=avail_s,
+                        max_supers=max_supers,
+                        power_bombs=avail_pb,
+                        max_power_bombs=max_power_bombs,
+                    )
+                )
+                for _chain_pass in range(2):
+                    changed = False
+                    for (sr, sn), (dr, dn) in world.door_links.items():
+                        srm = self.logic.by_snes_room_id(sr)
+                        if srm is None:
+                            continue
+                        ex_strats = getattr(srm, "exit_strats", ())
+                        if not any(
+                            st.to_node == sn and st.entrance_condition not in (None, "comeInNormally")
+                            for st in ex_strats
+                        ):
+                            continue
+                        if not self._can_cross_door(world, sr, sn, inv, escape_active=escape_active)[0]:
+                            continue
+                        dst_lk = self._effective_door_lock(world, dr, dn, escape_active=escape_active)
+                        if dst_lk in ("gray", "grey", "wall", "closed", "closedwall"):
+                            continue
+                        rlen2, caps2 = exit_caps_fn(
+                            sr, sn, inv_snap_p2, incoming_runway=incoming_runway, incoming_caps=incoming_caps
+                        )
+                        if rlen2 > incoming_runway.get((dr, dn), 0.0):
+                            incoming_runway[(dr, dn)] = rlen2
+                            changed = True
+                        prev_c = incoming_caps.get((dr, dn), frozenset())
+                        if caps2 and not caps2.issubset(prev_c):
+                            incoming_caps[(dr, dn)] = prev_c | caps2
+                            changed = True
+                    if not changed:
+                        break
 
         cur_room_model_init = self.logic.by_snes_room_id(current_room)
         cur_node_model_init = (
@@ -917,7 +1236,12 @@ class SpoilerGuide:
                 if (room_id == current_room and entry_node == current_node)
                 else incoming_runway.get((room_id, entry_node), 0.0)
             )
-            key = (room_id, entry_node, ammo_key, runway_t)
+            entry_caps = (
+                frozenset()
+                if (room_id == current_room and entry_node == current_node)
+                else incoming_caps.get((room_id, entry_node), frozenset())
+            )
+            key = (room_id, entry_node, ammo_key, runway_t, entry_caps)
             if key not in local_reach_cache:
                 room = self.logic.by_snes_room_id(room_id)
                 if room is None:
@@ -947,6 +1271,7 @@ class SpoilerGuide:
                         tuple(sorted(locks_map.items())),
                         cleared_obs,
                         runway_t,
+                        entry_caps,
                     )
                     cached = self._reach_cache.get(gkey)
                     if cached is None:
@@ -958,6 +1283,8 @@ class SpoilerGuide:
                             reach_kw["compute_blocked"] = False
                             if runway_t > 0.0:
                                 reach_kw["entry_runway_tiles"] = runway_t
+                            if entry_caps:
+                                reach_kw["entry_capabilities"] = entry_caps
                         cached = self.logic.reachable_in_room(room_id, entry_node, eff_inv, **reach_kw)
                         if len(self._reach_cache) > 8000:
                             self._reach_cache.clear()
@@ -966,7 +1293,7 @@ class SpoilerGuide:
             return local_reach_cache[key]
 
         start_boss_actually_ready: dict[int, bool] = {
-            br: combat_adapter.boss_readiness(br, inv).ready for br in boss_ready_rooms
+            br: _combat_boss_readiness(br, inv, preset=self.preset).ready for br in boss_ready_rooms
         }
 
         def _boss_ready_at(boss_r: int, rem_tuple: tuple[int, int, int, int]) -> bool:
@@ -974,15 +1301,20 @@ class SpoilerGuide:
             if boss_r not in boss_ready_rooms:
                 return False
             re, rm, rs, rpb = rem_tuple
-            # Verified #25 thresholds: no-Plasma Mother Brain needs >=499 arrival HP when
-            # capacity has headroom (>=599), or >=440 when capped at 499 so small Tourian
-            # chip damage never deadlocks a full-HP Samus; Golden Torizo needs Charge+Plasma.
-            if boss_r == ROOM_MOTHER_BRAIN and "Plasma" not in inv_items_key and max_eff_energy >= 499:
+            # Verified #25 thresholds under Basic: no-Plasma Mother Brain needs >=499 arrival HP when
+            # capacity has headroom (>=599), or >=440 when capped at 499; Golden Torizo needs Charge+Plasma/beams.
+            if (
+                self.preset == "Basic"
+                and boss_r == ROOM_MOTHER_BRAIN
+                and "Plasma" not in inv_items_key
+                and max_eff_energy >= 499
+            ):
                 mb_arr_floor = 499 if max_eff_energy >= 599 else 440
                 if re < mb_arr_floor:
                     return False
             if (
-                boss_r == combat_adapter.ROOM_GOLDEN_TORIZO
+                self.preset == "Basic"
+                and boss_r == combat_adapter.ROOM_GOLDEN_TORIZO
                 and not (
                     (
                         "Charge" in inv_items_key
@@ -1009,7 +1341,7 @@ class SpoilerGuide:
                 "supers": rs,
                 "power_bombs": rpb,
             }
-            return combat_adapter.boss_readiness(boss_r, arr_probe).ready
+            return _combat_boss_readiness(boss_r, arr_probe, preset=self.preset).ready
 
         # Multi-resource Pareto Dijkstra (G4): retain up to MAX_LABELS non-dominated
         # remaining-resource outcomes (rem_e, rem_m, rem_s, rem_pb) per state, with
@@ -1096,6 +1428,7 @@ class SpoilerGuide:
         escape_room_set = frozenset(self.escape_rooms)
         blocked_boss_rooms_reached: set[int] = set()
         drained_boss_rooms_reached: set[int] = set()
+        sealed_boss_doors = _sealed_boss_back_doors_for(self.logic, inv)
 
         while heap:
             cost, lid = heappop(heap)
@@ -1396,7 +1729,11 @@ class SpoilerGuide:
                             if active_stats is not None
                             else 0
                         )
-                    heat_hp = 0 if (step_heat <= 0 or has_varia) else heat_frames_to_hp(step_heat)
+                    heat_hp = (
+                        0
+                        if (step_heat <= 0 or has_varia)
+                        else heat_frames_to_hp(step_heat, self._resource_multiplier)
+                    )
                     # Observed energy loss on a heated edge already includes heat drain; avoid
                     # double-counting heat_hp + obs_high_dmg while enforcing max(heat+logic, obs).
                     step_dmg = (
@@ -1404,6 +1741,11 @@ class SpoilerGuide:
                         if (step_heat > 0 and not has_varia)
                         else max(logic_dmg, obs_high_dmg)
                     )
+                    if _is_big_boy_drain(room_id, node_reach):
+                        # Baby Metroid drains only remaining regular energy down to 1 HP,
+                        # leaving reserves intact (never double-counting earlier damage).
+                        post_drain_e = 1 + min(reserve_energy, max(0, rem_e - 1))
+                        step_dmg = max(0, rem_e - post_drain_e)
                     step_m, step_s, step_pb = _ammo_breakdown(getattr(node_reach, "min_ammo", None))
                     if raw_stats is not None and "Bombs" not in inv_items_key:
                         obs_pb = raw_stats.edge_high_pb_loss(room_id, node_id, target_id)
@@ -1419,6 +1761,7 @@ class SpoilerGuide:
                         has_varia=has_varia,
                         heat_frames=step_heat,
                         energy_damage=step_dmg,
+                        resource_multiplier=self._resource_multiplier,
                     ):
                         continue
                     if not _shinespark_route_ok(
@@ -1426,6 +1769,7 @@ class SpoilerGuide:
                         reserve_energy=reserve_energy,
                         strat_names=getattr(node_reach, "strat_names", ()) or (),
                         energy_damage=logic_dmg,
+                        can_manage_reserves=self._can_manage_reserves,
                     ):
                         continue
                     next_e = rem_e - heat_hp - step_dmg
@@ -1529,8 +1873,9 @@ class SpoilerGuide:
                     and not _energy_route_ok(
                         rem_e,
                         has_varia=False,
-                        heat_frames=BASIC_HEAT_MARGIN_HP,
+                        heat_frames=self._heat_margin_hp,
                         energy_damage=0,
+                        resource_multiplier=self._resource_multiplier,
                     )
                 ):
                     continue
@@ -1544,7 +1889,7 @@ class SpoilerGuide:
                     and dst_room in combat_adapter.BOSS_ROOM_MAP
                     and dst_room != combat_adapter.ROOM_BOMB_TORIZO
                     and not (dst_room == combat_adapter.ROOM_GOLDEN_TORIZO and dst_node == 1)
-                    and (dst_room, dst_node) not in _SEALED_BOSS_BACK_DOORS
+                    and (dst_room, dst_node) not in sealed_boss_doors
                     and not combat_adapter.is_boss_defeated(
                         type("_S", (), {"boss_bits": ()})(), dst_room
                     )
@@ -1732,7 +2077,7 @@ class SpoilerGuide:
             )
             base_local_reach: dict[tuple[int, int], Any] = {
                 (r, n): val
-                for (r, n, ak, _rt), val in local_reach_cache.items()
+                for (r, n, ak, _rt, _ec), val in local_reach_cache.items()
                 if ak == ret_ammo_key
             }
         else:
@@ -1740,7 +2085,7 @@ class SpoilerGuide:
             ret_get_reach = get_reach
             base_local_reach = {
                 (r, n): val
-                for (r, n, ak, _rt), val in local_reach_cache.items()
+                for (r, n, ak, _rt, _ec), val in local_reach_cache.items()
                 if ak == inv_ammo_key
             }
         can_return_to_ship: set[tuple[int, int]] = set()
@@ -1798,6 +2143,7 @@ class SpoilerGuide:
                     has_varia=has_varia_after,
                     heat_frames=ret_heat,
                     energy_damage=ret_dmg,
+                    resource_multiplier=self._resource_multiplier,
                 ):
                     continue
                 if not pb_covered:
@@ -2041,7 +2387,7 @@ class SpoilerGuide:
                 r in combat_adapter.BOSS_ROOM_MAP
                 and r in boss_ready_rooms
                 and world._is_boss_room_active(r, inv, boss_ready_rooms)
-                and (r, n) not in _SEALED_BOSS_BACK_DOORS
+                and (r, n) not in sealed_boss_doors
                 and not (
                     r == current_room
                     and world.failed_attempts.get((r, current_node, current_node), 0) >= max_retries
@@ -2204,6 +2550,7 @@ class SpoilerGuide:
                                         has_varia=has_varia,
                                         heat_frames=ret_res_f[0],
                                         energy_damage=ret_res_f[1],
+                                        resource_multiplier=self._resource_multiplier,
                                     )
                                     and pf_rpb >= ret_res_f[4]
                                 ):
@@ -2323,6 +2670,7 @@ class SpoilerGuide:
                     inv_items_key,
                     int(getattr(inv, "max_energy", 99)) + reserve_energy,
                     max_supers,
+                    preset=self.preset,
                 )
             )
             non_boss_allowed = (not require_safe_return) or (safety_tier == 0)
@@ -2448,7 +2796,8 @@ class SpoilerGuide:
                     if r == current_room:
                         gtier = 1
                     elif (
-                        r == combat_adapter.ROOM_GOLDEN_TORIZO
+                        self.preset == "Basic"
+                        and r == combat_adapter.ROOM_GOLDEN_TORIZO
                         and not (
                             (
                                 "Charge" in inv_items_key
@@ -2788,7 +3137,7 @@ class SpoilerGuide:
                     max_power_bombs=max_power_bombs,
                 )
                 full_boss_ready = frozenset(
-                    combat_adapter.ready_boss_rooms(full_inv, inv_flags_key)
+                    ready_boss_rooms_for_preset(full_inv, inv_flags_key, preset=self.preset)
                 ) | frozenset(boss_ready_rooms)
                 probe_real = self.choose_next_goal(
                     world,
@@ -3069,8 +3418,33 @@ class SpoilerGuide:
             )
             if rr == start_room and nn == start_node and start_cleared_obstacles:
                 cleared_obs = cleared_obs | start_cleared_obstacles
+            runway_t = 0.0
+            entry_caps: frozenset[str] = frozenset()
+            if (rr, nn) != (start_room, start_node) and fast_spec_reach:
+                rw_cap_fn = getattr(self.logic, "exit_capabilities_for_door", None)
+                src_peer = world.door_links.get((rr, nn))
+                if src_peer is not None and callable(rw_cap_fn):
+                    sr_id, sn_id = src_peer
+                    if self.preset == "Basic":
+                        if (
+                            self._effective_door_lock(world, rr, nn, escape_active=False) == "blue"
+                            and self._effective_door_lock(world, sr_id, sn_id, escape_active=False) == "blue"
+                        ):
+                            src_rm = self.logic.by_snes_room_id(sr_id)
+                            if src_rm is not None:
+                                runway_t = min(
+                                    7.5,
+                                    float(getattr(src_rm, "leave_runway_tiles", {}).get(sn_id, 0.0)),
+                                )
+                    else:
+                        dst_lk_ret = self._effective_door_lock(world, rr, nn, escape_active=False)
+                        if (
+                            dst_lk_ret not in ("gray", "grey", "wall", "closed", "closedwall")
+                            and self._can_cross_door(world, sr_id, sn_id, base_inv, escape_active=False)[0]
+                        ):
+                            runway_t, entry_caps = rw_cap_fn(sr_id, sn_id, base_inv)
             ak = (min(10, rm_v), min(5, rs_v), min(5, rpb_v), _energy_bucket(e_cap, has_varia=has_varia))
-            key = (rr, nn, ak, cleared_obs)
+            key = (rr, nn, ak, cleared_obs, runway_t, entry_caps)
             if key in after_reach_cache:
                 return after_reach_cache[key]
             locks = self._room_locks_map(world, rr, escape_active=False)
@@ -3082,6 +3456,8 @@ class SpoilerGuide:
                 ak,
                 tuple(sorted(locks.items())),
                 cleared_obs,
+                runway_t,
+                entry_caps,
             )
             res = self._reach_cache.get(gkey)
             spec_key = (gkey, "door_only") if fast_spec_reach else gkey
@@ -3094,10 +3470,40 @@ class SpoilerGuide:
                 if fast_spec_reach:
                     reach_kw["return_analysis"] = "none"
                     reach_kw["compute_blocked"] = False
+                    if runway_t > 0.0:
+                        reach_kw["entry_runway_tiles"] = runway_t
+                    if entry_caps:
+                        reach_kw["entry_capabilities"] = entry_caps
                 res = self.logic.reachable_in_room(rr, nn, eff_use_inv, **reach_kw)
                 if len(self._spec_reach_cache) > 16000:
                     self._spec_reach_cache.clear()
                 self._spec_reach_cache[spec_key] = res
+            # A return path through an undefeated ready boss/mini-boss (e.g. Maridia Tube ->
+            # Spore Spawn Room n2 -> defeat Spore Spawn -> n1 -> Ship) unlocks its exit door
+            # when a fight strat setting the boss flag is reachable from entry node nn.
+            boss_meta = combat_adapter.BOSS_ROOM_MAP.get(rr)
+            bflag = boss_meta.flag_name if boss_meta is not None else None
+            if (
+                bflag is not None
+                and rr != ROOM_MOTHER_BRAIN
+                and bflag not in eff_f_key
+                and hasattr(eff_use_inv, "with_flag")
+                and res is not None
+                and _combat_boss_readiness(rr, base_inv, preset=self.preset).ready
+            ):
+                room_strats = getattr(rm_obj, "basic_strats", ())
+                can_trigger_boss = any(
+                    bflag in getattr(st, "sets_flags", ()) and st.from_node in res.reachable_nodes
+                    for st in room_strats
+                )
+                if can_trigger_boss:
+                    reach_kw_b: dict[str, Any] = {"door_locks": locks}
+                    if cleared_obs:
+                        reach_kw_b["cleared_obstacles"] = cleared_obs
+                    if fast_spec_reach:
+                        reach_kw_b["return_analysis"] = "none"
+                        reach_kw_b["compute_blocked"] = False
+                    res = self.logic.reachable_in_room(rr, nn, eff_use_inv.with_flag(bflag), **reach_kw_b)
             after_reach_cache[key] = res
             return res
 
@@ -3136,6 +3542,17 @@ class SpoilerGuide:
                 return True
             if node not in can_return_to_ship:
                 return False
+            if node != (start_room, start_node):
+                rm_chk = self.logic.by_snes_room_id(node[0])
+                nd_chk = rm_chk.nodes.get(node[1]) if rm_chk is not None else None
+                if not (
+                    nd_chk is not None
+                    and (
+                        _is_traversable_door_node(nd_chk)
+                        or _refill_kind_for(node[0], node[1], nd_chk) == "energy"
+                    )
+                ):
+                    return False
             rem = ship_return_res.get(node) if ship_return_res is not None else None
             if rem is None:
                 return ch == 0 and cd == 0 and rm_v >= avail_m and rs_v >= avail_s and rpb_v >= avail_pb
@@ -3147,6 +3564,7 @@ class SpoilerGuide:
                 has_varia=has_varia,
                 heat_frames=ch + rh,
                 energy_damage=cd + rd,
+                resource_multiplier=self._resource_multiplier,
             )
 
         visited_cost: dict[tuple[int, int, int], int] = {(start_room, start_node, 0): 0}
@@ -3169,7 +3587,9 @@ class SpoilerGuide:
         ) -> bool:
             if _combines_to_ship((rr, nn), nh, ndmg, nrm, nrs, nrpb, nmask):
                 return True
-            e_cost = ndmg + (0 if (nh <= 0 or has_varia) else heat_frames_to_hp(nh))
+            e_cost = ndmg + (
+                0 if (nh <= 0 or has_varia) else heat_frames_to_hp(nh, self._resource_multiplier)
+            )
             vkey = (rr, nn, nmask)
             if e_cost < visited_cost.get(vkey, 10**9):
                 visited_cost[vkey] = e_cost
@@ -3243,12 +3663,26 @@ class SpoilerGuide:
             for tn, nr in r_reach.reachable_nodes.items():
                 step_heat = max(0, int(getattr(nr, "min_heat_frames", 0) or 0))
                 step_dmg = max(0, int(getattr(nr, "min_energy_damage", 0) or 0))
+                if _is_big_boy_drain(r, nr):
+                    cur_rem_e = cur_e_cap - cur_dmg - (
+                        0 if (cur_heat <= 0 or has_varia) else heat_frames_to_hp(cur_heat, self._resource_multiplier)
+                    )
+                    if cur_rem_e < 1:
+                        continue
+                    post_drain_e = 1 + min(int(getattr(inv_after, "reserve_energy", 0)), max(0, cur_rem_e - 1))
+                    step_dmg = max(0, cur_rem_e - post_drain_e)
                 sm, ss, spb = _ammo_breakdown(getattr(nr, "min_ammo", None))
                 nh, ndmg = cur_heat + step_heat, cur_dmg + step_dmg
                 nrm, nrs, nrpb = cur_rm - sm, cur_rs - ss, cur_rpb - spb
                 if nrm < 0 or nrs < 0 or nrpb < 0:
                     continue
-                if not _energy_route_ok(cur_e_cap, has_varia=has_varia, heat_frames=nh, energy_damage=ndmg):
+                if not _energy_route_ok(
+                    cur_e_cap,
+                    has_varia=has_varia,
+                    heat_frames=nh,
+                    energy_damage=ndmg,
+                    resource_multiplier=self._resource_multiplier,
+                ):
                     continue
                 if _combines_to_ship((r, tn), nh, ndmg, nrm, nrs, nrpb, cur_mask):
                     return True
@@ -3408,6 +3842,13 @@ class SpoilerGuide:
             room_b = self.logic.by_snes_room_id(rb)
             if room_b is None:
                 continue
+            nb_nd = room_b.nodes.get(nb)
+            if not (
+                (rb, nb) == (ROOM_LANDING_SITE, SHIP_NODE_ID)
+                or (nb_nd is not None and _is_traversable_door_node(nb_nd))
+                or (nb_nd is not None and _refill_kind_for(rb, nb, nb_nd) == "energy")
+            ):
+                continue
             if reached_nodes is not None:
                 cand_nodes = sorted(reached_by_room.get(rb, ()))
             else:
@@ -3464,6 +3905,7 @@ class SpoilerGuide:
                     ):
                         shortcut_ok = True
 
+                is_bb_drain = False
                 if not shortcut_ok:
                     u_reach = get_reach(rb, u)
                     if u_reach is None or nb not in u_reach.reachable_nodes:
@@ -3471,6 +3913,7 @@ class SpoilerGuide:
                     nr_rev = u_reach.reachable_nodes[nb]
                     step_heat = max(0, int(getattr(nr_rev, "min_heat_frames", 0) or 0))
                     step_dmg = max(0, int(getattr(nr_rev, "min_energy_damage", 0) or 0))
+                    is_bb_drain = _is_big_boy_drain(rb, nr_rev)
                     sm, ss, spb = _ammo_breakdown(getattr(nr_rev, "min_ammo", None))
                 nb_nd = room_b.nodes.get(nb)
                 if (
@@ -3489,7 +3932,7 @@ class SpoilerGuide:
                             else 0
                         )
                     )
-                    heat_hp_rev = heat_frames_to_hp(step_heat)
+                    heat_hp_rev = heat_frames_to_hp(step_heat, self._resource_multiplier)
                     if obs_rev_heat > heat_hp_rev:
                         step_dmg = max(step_dmg, obs_rev_heat - heat_hp_rev)
                 if obs_rev_pb > spb:
@@ -3502,29 +3945,47 @@ class SpoilerGuide:
                 npb = r_pb + spb
                 if nm > avail_m or ns > avail_s or npb > avail_pb:
                     continue
-                if not _energy_route_ok(
-                    effective_energy,
-                    has_varia=has_varia,
-                    heat_frames=nh,
-                    energy_damage=ndmg,
-                ):
-                    continue
-                # Reaching a working Energy Refill station whose return leg to Ship fits in
-                # main max_energy resets remaining energy return cost for upstream nodes.
-                if (
-                    _refill_kind_for(rb, u, u_nd) == "energy"
-                    and world.failed_attempts.get((rb, u, u), 0) < max_retries
-                    and _energy_route_ok(
-                        max_energy,
+                if is_bb_drain:
+                    # Big Boy Room drains main energy to 1 HP while preserving reserves;
+                    # any arrival HP >= 1 survives if (1 + reserve_energy) covers the downstream leg.
+                    post_drain_cap = 1 + int(getattr(inv, "reserve_energy", 0))
+                    if not _energy_route_ok(
+                        post_drain_cap,
+                        has_varia=has_varia,
+                        heat_frames=r_heat,
+                        energy_damage=r_dmg,
+                        resource_multiplier=self._resource_multiplier,
+                    ):
+                        continue
+                    prop_h, prop_dmg = 0, 0
+                else:
+                    if not _energy_route_ok(
+                        effective_energy,
                         has_varia=has_varia,
                         heat_frames=nh,
                         energy_damage=ndmg,
-                    )
-                ):
-                    prop_h, prop_dmg = 0, 0
-                else:
-                    prop_h, prop_dmg = nh, ndmg
-                next_e_cost = prop_dmg + (0 if (prop_h <= 0 or has_varia) else heat_frames_to_hp(prop_h))
+                        resource_multiplier=self._resource_multiplier,
+                    ):
+                        continue
+                    # Reaching a working Energy Refill station whose return leg to Ship fits in
+                    # main max_energy resets remaining energy return cost for upstream nodes.
+                    if (
+                        _refill_kind_for(rb, u, u_nd) == "energy"
+                        and world.failed_attempts.get((rb, u, u), 0) < max_retries
+                        and _energy_route_ok(
+                            max_energy,
+                            has_varia=has_varia,
+                            heat_frames=nh,
+                            energy_damage=ndmg,
+                            resource_multiplier=self._resource_multiplier,
+                        )
+                    ):
+                        prop_h, prop_dmg = 0, 0
+                    else:
+                        prop_h, prop_dmg = nh, ndmg
+                next_e_cost = prop_dmg + (
+                    0 if (prop_h <= 0 or has_varia) else heat_frames_to_hp(prop_h, self._resource_multiplier)
+                )
                 next_ammo_tot = nm + 3 * ns + 10 * npb
                 next_rank = (next_e_cost, next_ammo_tot)
                 if next_rank < best_rank.get((rb, u), _INF_RANK):
@@ -3536,4 +3997,4 @@ class SpoilerGuide:
         return set(best_rank.keys())
 
 
-__all__ = ["SpoilerGuide"]
+__all__ = ["SpoilerGuide", "detect_spoiler_preset", "ready_boss_rooms_for_preset"]

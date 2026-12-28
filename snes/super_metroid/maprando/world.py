@@ -33,7 +33,11 @@ from retro_harness.adventure.progression import (
     TRUE_REQUIREMENT,
 )
 
-from super_metroid.maprando.logic import BASIC_HEAT_MARGIN_HP, heat_frames_to_hp
+from super_metroid.maprando.logic import (
+    BASIC_HEAT_MARGIN_HP,
+    BASIC_RESOURCE_MULTIPLIER,
+    heat_frames_to_hp,
+)
 
 # Canonical SNES boss room IDs -> Map Rando objective flags.
 BOSS_ROOM_FLAGS: dict[int, str] = {
@@ -138,6 +142,35 @@ _SEALED_BOSS_BACK_DOORS: frozenset[tuple[int, int]] = frozenset(
         (ROOM_MOTHER_BRAIN, 1),  # Mother Brain Left Blast Door (escape exit only)
     }
 )
+
+
+def _sealed_boss_back_doors_for(
+    logic: Any,
+    inv: InventorySnapshotLike | None = None,
+) -> frozenset[tuple[int, int]]:
+    """Return sealed boss back-doors for the active preset (unsealing Botwoon n2 in Medium/Hard)."""
+    notables = getattr(logic, "enabled_notables", ())
+    if not notables:
+        return _SEALED_BOSS_BACK_DOORS
+    sealed = set(_SEALED_BOSS_BACK_DOORS)
+    items = frozenset(getattr(inv, "items", ())) if inv is not None else frozenset()
+    can_botwoon_back_cw = (
+        (0xD95E, "Back-Side Fight with Charge and Wave") in notables
+        and (inv is None or ({"Charge", "Wave"} <= items))
+    )
+    can_botwoon_back_microwave = (
+        (0xD95E, "Back-Side Plasma Shield Microwave") in notables
+        and (
+            inv is None
+            or (
+                {"Charge", "Plasma", "XRayScope"} <= items
+                and _available_ammo(inv, "PowerBomb") >= 3
+            )
+        )
+    )
+    if can_botwoon_back_cw or can_botwoon_back_microwave:
+        sealed.discard((0xD95E, 2))
+    return frozenset(sealed)
 _DOOR_NODE_TYPES: frozenset[str] = frozenset({"door", "exit", "entrance"})
 SHINESPARK_MIN_FLOOR_HP = 29
 
@@ -699,10 +732,15 @@ def _energy_route_ok(
     has_varia: bool,
     heat_frames: int,
     energy_damage: int,
+    resource_multiplier: float = BASIC_RESOURCE_MULTIPLIER,
 ) -> bool:
     if heat_frames <= 0 and energy_damage <= 0:
         return True
-    heat_hp = 0 if (heat_frames <= 0 or has_varia) else heat_frames_to_hp(heat_frames)
+    heat_hp = (
+        0
+        if (heat_frames <= 0 or has_varia)
+        else heat_frames_to_hp(heat_frames, resource_multiplier)
+    )
     return effective_energy >= heat_hp + energy_damage + 1
 
 
@@ -712,12 +750,17 @@ def _shinespark_route_ok(
     reserve_energy: int,
     strat_names: Sequence[str],
     energy_damage: int,
+    can_manage_reserves: bool = False,
 ) -> bool:
-    """Shinesparks drain main energy down to 29 HP and never trigger Auto-Reserve."""
+    """Shinesparks drain main energy down to 29 HP (or effective energy with ``canManageReserves``)."""
     if energy_damage <= 0 or not any("shinespark" in str(s).lower() for s in strat_names):
         return True
-    main_energy = max(0, int(effective_energy) - max(0, int(reserve_energy)))
-    return main_energy >= SHINESPARK_MIN_FLOOR_HP + int(energy_damage)
+    avail_energy = (
+        int(effective_energy)
+        if can_manage_reserves
+        else max(0, int(effective_energy) - max(0, int(reserve_energy)))
+    )
+    return avail_energy >= SHINESPARK_MIN_FLOOR_HP + int(energy_damage)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1189,6 +1232,19 @@ class BlindWorldGraph:
         self._last_room_entry: dict[int, int] = {}
         self._start_room: int | None = None
         self._start_node: int | None = None
+
+    @property
+    def _resource_multiplier(self) -> float:
+        return float(getattr(self.logic, "resource_multiplier", BASIC_RESOURCE_MULTIPLIER))
+
+    @property
+    def _heat_margin_hp(self) -> int:
+        pc = getattr(self.logic, "preset_config", None)
+        return int(getattr(pc, "heat_margin_hp", BASIC_HEAT_MARGIN_HP)) if pc is not None else BASIC_HEAT_MARGIN_HP
+
+    @property
+    def _can_manage_reserves(self) -> bool:
+        return "canManageReserves" in getattr(self.logic, "basic_techs", ())
 
     # ------------------------------------------------------------------
     # Online observation APIs
@@ -2064,13 +2120,17 @@ class BlindWorldGraph:
                         has_varia=has_varia,
                         heat_frames=next_heat,
                         energy_damage=next_dmg,
+                        resource_multiplier=self._resource_multiplier,
                     ):
                         continue
                     if not _shinespark_route_ok(
-                        effective_energy - cur_dmg - (0 if (cur_heat <= 0 or has_varia) else heat_frames_to_hp(cur_heat)),
+                        effective_energy
+                        - cur_dmg
+                        - (0 if (cur_heat <= 0 or has_varia) else heat_frames_to_hp(cur_heat, self._resource_multiplier)),
                         reserve_energy=int(getattr(inv, "reserve_energy", 0)),
                         strat_names=getattr(node_reach, "strat_names", ()) or (),
                         energy_damage=logic_dmg,
+                        can_manage_reserves=self._can_manage_reserves,
                     ):
                         continue
 
@@ -2181,8 +2241,9 @@ class BlindWorldGraph:
                         and not _energy_route_ok(
                             effective_energy,
                             has_varia=False,
-                            heat_frames=max(cur_heat, BASIC_HEAT_MARGIN_HP),
+                            heat_frames=max(cur_heat, self._heat_margin_hp),
                             energy_damage=cur_dmg,
+                            resource_multiplier=self._resource_multiplier,
                         )
                     ):
                         continue
@@ -2605,7 +2666,7 @@ class BlindWorldGraph:
                 if (
                     not escape_active
                     and self._is_boss_room_active(r, inv, boss_ready_rooms)
-                    and (r, n) not in _SEALED_BOSS_BACK_DOORS
+                    and (r, n) not in _sealed_boss_back_doors_for(self.logic, inv)
                     and self_fails < max_retries
                 ):
                     room_has_boss_node = any(_is_boss_node(nd) for nd in room.nodes.values())

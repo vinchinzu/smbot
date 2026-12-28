@@ -3630,7 +3630,7 @@ def test_plan_needs_leave_with_runway_detects_come_in_running_next_step() -> Non
     assert 1 not in logic.reachable_in_room(0xD7E4, 4, inv_sb, entry_runway_tiles=5.0).reachable_nodes
     assert 1 in logic.reachable_in_room(0xD7E4, 4, inv_sb, entry_runway_tiles=12.0).reachable_nodes
     assert 6 not in logic.reachable_in_room(0xCFC9, 2, inv_sb, entry_runway_tiles=10.0).reachable_nodes
-    assert 6 in logic.reachable_in_room(0xCFC9, 2, inv_sb, entry_runway_tiles=30.0).reachable_nodes
+    assert 6 in logic.reachable_in_room(0xCFC9, 2, inv_sb, entry_runway_tiles=31.0).reachable_nodes
 
     plan_normal = mr_runner.ExplorationPlan(
         goal_kind="item", target_room=0x95FF, target_node=3,

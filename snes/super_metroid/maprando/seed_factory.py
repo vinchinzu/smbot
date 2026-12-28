@@ -45,6 +45,12 @@ DEFAULT_MAPRANDO_BIN: Path = DEFAULT_MAPRANDO_REPO / "rust" / "target" / "releas
 DEFAULT_OUTPUT_DIR: Path = REPO_DIR / "roms" / "maprando"
 DEFAULT_MANIFEST_PATH: Path = DEFAULT_OUTPUT_DIR / "manifest.json"
 DEFAULT_SETTINGS_PATH: Path = DEFAULT_OUTPUT_DIR / "basic_v123_settings.json"
+DEFAULT_HARD_OUTPUT_DIR: Path = REPO_DIR / "roms" / "maprando_hard"
+DEFAULT_HARD_MANIFEST_PATH: Path = DEFAULT_HARD_OUTPUT_DIR / "manifest.json"
+DEFAULT_HARD_SETTINGS_PATH: Path = DEFAULT_HARD_OUTPUT_DIR / "hard_v123_settings.json"
+DEFAULT_MEDIUM_OUTPUT_DIR: Path = REPO_DIR / "roms" / "maprando_medium"
+DEFAULT_MEDIUM_MANIFEST_PATH: Path = DEFAULT_MEDIUM_OUTPUT_DIR / "manifest.json"
+DEFAULT_MEDIUM_SETTINGS_PATH: Path = DEFAULT_MEDIUM_OUTPUT_DIR / "medium_v123_settings.json"
 DEFAULT_VANILLA_ROM_PATH: Path = SHARED_ROM
 
 VANILLA_ROM_SHA256 = "12b77c4bc9c1832cee8881244659065ee1d84c70c3d29e6eaf92e6798cc2ca72"
@@ -52,6 +58,7 @@ EXPECTED_ROM_SIZE = 4_194_304
 EXPECTED_SETTINGS_VERSION = 123
 EXPECTED_PRESET_NAME = "Default"
 EXPECTED_SKILL_PRESET = "Basic"
+VALID_PRESETS: tuple[str, ...] = ("Basic", "Medium", "Hard")
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -189,8 +196,43 @@ def parse_indices(spec: str) -> list[int]:
     return sorted(set(out))
 
 
-def split_label(idx: int) -> str:
+def normalize_preset(preset: str | None) -> str:
+    """Normalize ``Basic``, ``Medium``, or ``Hard`` (case-insensitive)."""
+    if preset is None:
+        return "Basic"
+    key = str(preset).strip().lower()
+    for p in VALID_PRESETS:
+        if p.lower() == key:
+            return p
+    raise ValueError(f"Unknown preset {preset!r}; expected one of {VALID_PRESETS}")
+
+
+def preset_defaults(preset: str = "Basic") -> tuple[Path, Path, Path]:
+    """Return ``(out_dir, manifest_path, settings_path)`` defaults for ``preset``."""
+    canonical = normalize_preset(preset)
+    if canonical == "Hard":
+        return DEFAULT_HARD_OUTPUT_DIR, DEFAULT_HARD_MANIFEST_PATH, DEFAULT_HARD_SETTINGS_PATH
+    if canonical == "Medium":
+        return DEFAULT_MEDIUM_OUTPUT_DIR, DEFAULT_MEDIUM_MANIFEST_PATH, DEFAULT_MEDIUM_SETTINGS_PATH
+    return DEFAULT_OUTPUT_DIR, DEFAULT_MANIFEST_PATH, DEFAULT_SETTINGS_PATH
+
+
+def rom_filename_for_seed(idx: int, *, preset: str = "Basic") -> str:
+    canonical = normalize_preset(preset)
+    return f"maprando_{canonical.lower()}_seed{int(idx)}.sfc"
+
+
+def split_label(idx: int, *, preset: str = "Basic") -> str:
     """Default dataset split label for a seed index."""
+    canonical = normalize_preset(preset)
+    if canonical == "Hard":
+        if idx <= 10:
+            return "dev_hard"
+        if idx <= 15:
+            return "holdout_hard"
+        return "holdout_hard_local"
+    if canonical == "Medium":
+        return "dev_medium" if idx <= 10 else "holdout_medium"
     if idx <= 5:
         return "dev"
     if idx <= 10:
@@ -227,9 +269,62 @@ def validate_loopback_url(url: str) -> str:
 
 def load_basic_settings(path: Path = DEFAULT_SETTINGS_PATH) -> dict[str, Any]:
     """Load and validate the local Basic v123 settings JSON (never downloads)."""
+    return load_preset_settings("Basic", path=path)
+
+
+def build_preset_settings(
+    preset: str,
+    *,
+    base_settings_path: Path = DEFAULT_SETTINGS_PATH,
+    repo_dir: Path = DEFAULT_MAPRANDO_REPO,
+    out_path: Path | None = None,
+) -> dict[str, Any]:
+    """Build v123 settings JSON for ``preset`` from ``basic_v123_settings.json`` + skill preset JSON."""
+    canonical = normalize_preset(preset)
+    base = load_preset_settings("Basic", path=base_settings_path)
+    if canonical == "Basic":
+        if out_path is not None and not Path(out_path).is_file():
+            _atomic_write_text(Path(out_path), json.dumps(base, indent=2) + "\n")
+        return base
+
+    skill_path = Path(repo_dir) / "rust" / "data" / "presets" / "skill-assumptions" / f"{canonical}.json"
+    if not skill_path.is_file():
+        raise FileNotFoundError(f"MapRandomizer skill-assumption preset not found: {skill_path}")
+    skill_data = json.loads(skill_path.read_text(encoding="utf-8"))
+    if skill_data.get("preset") != canonical:
+        raise ValueError(
+            f"Expected preset {canonical!r} in {skill_path}, got {skill_data.get('preset')!r}"
+        )
+
+    settings_obj = dict(base)
+    settings_obj["name"] = "Custom"
+    settings_obj["skill_assumption_settings"] = skill_data
+    if out_path is not None:
+        _atomic_write_text(Path(out_path), json.dumps(settings_obj, indent=2) + "\n")
+    return settings_obj
+
+
+def load_preset_settings(
+    preset: str = "Basic",
+    path: Path | None = None,
+    *,
+    base_settings_path: Path = DEFAULT_SETTINGS_PATH,
+    repo_dir: Path = DEFAULT_MAPRANDO_REPO,
+) -> dict[str, Any]:
+    """Load and validate a v123 settings JSON for ``preset`` (building from Basic + preset JSON if missing)."""
+    canonical = normalize_preset(preset)
+    if path is None:
+        _, _, path = preset_defaults(canonical)
     settings_path = Path(path)
     if not settings_path.is_file():
-        raise FileNotFoundError(f"Basic v123 settings file not found: {settings_path}")
+        if canonical == "Basic":
+            raise FileNotFoundError(f"Basic v123 settings file not found: {settings_path}")
+        return build_preset_settings(
+            canonical,
+            base_settings_path=base_settings_path,
+            repo_dir=repo_dir,
+            out_path=settings_path,
+        )
     data = json.loads(settings_path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"Expected JSON object in {settings_path}")
@@ -237,14 +332,14 @@ def load_basic_settings(path: Path = DEFAULT_SETTINGS_PATH) -> dict[str, Any]:
         raise ValueError(
             f"Expected settings version {EXPECTED_SETTINGS_VERSION}, got {data.get('version')!r}"
         )
-    if data.get("name") != EXPECTED_PRESET_NAME:
+    if canonical == "Basic" and data.get("name") != EXPECTED_PRESET_NAME:
         raise ValueError(
             f"Expected preset name {EXPECTED_PRESET_NAME!r}, got {data.get('name')!r}"
         )
     skill_preset = (data.get("skill_assumption_settings") or {}).get("preset")
-    if skill_preset != EXPECTED_SKILL_PRESET:
+    if skill_preset != canonical:
         raise ValueError(
-            f"Expected skill_assumption_settings.preset={EXPECTED_SKILL_PRESET!r}, got {skill_preset!r}"
+            f"Expected skill_assumption_settings.preset={canonical!r}, got {skill_preset!r}"
         )
     return data
 
@@ -512,15 +607,17 @@ def mint_seed_from_server(
     out_dir: Path = DEFAULT_OUTPUT_DIR,
     repo_root: Path = REPO_DIR,
     split: str | None = None,
+    preset: str = "Basic",
     generator_tag: str = "v123b",
     timeout_s: float = 90.0,
 ) -> dict[str, Any]:
-    """Mint one Basic v123 seed from a local ``maprando-web`` instance.
+    """Mint one v123 seed from a local ``maprando-web`` instance.
 
-    Writes ``seed_{idx}/maprando_basic_seed{idx}.sfc`` and
+    Writes ``seed_{idx}/maprando_{preset}_seed{idx}.sfc`` and
     ``seed_{idx}/spoiler.json`` under ``out_dir`` and returns a manifest entry
-    matching the schema of ``roms/maprando/manifest.json`` (Seeds 1-33).
+    matching the schema of ``roms/maprando/manifest.json``.
     """
+    canonical_preset = normalize_preset(preset)
     base_url = validate_loopback_url(server_url)
 
     # 1. POST /randomize
@@ -542,11 +639,11 @@ def mint_seed_from_server(
     seed_hash = str(resp["seed_hash"])
     local_seed_http = base_url + seed_rel
 
-    # 2. Verify echoed settings.json matches Basic v123 exactly
+    # 2. Verify echoed settings.json matches template exactly
     got_settings = json.loads(_http_get(local_seed_http + "data/settings.json", timeout_s=30.0))
     if got_settings != settings_obj:
         raise RuntimeError(
-            f"Seed {idx} (rs={random_seed}) settings.json mismatch against Basic v123 template"
+            f"Seed {idx} (rs={random_seed}) settings.json mismatch against {canonical_preset} v123 template"
         )
 
     # 3. Fetch spoiler.json
@@ -568,7 +665,7 @@ def mint_seed_from_server(
         )
 
     seed_dir = Path(out_dir) / f"seed_{idx}"
-    rom_path = seed_dir / f"maprando_basic_seed{idx}.sfc"
+    rom_path = seed_dir / rom_filename_for_seed(idx, preset=canonical_preset)
     spoiler_path = seed_dir / "spoiler.json"
     _atomic_write_bytes(spoiler_path, spoiler_bytes)
     _atomic_write_bytes(rom_path, patched_rom)
@@ -583,6 +680,8 @@ def mint_seed_from_server(
         "start_location": spoiler["start_location"],
         "step1_items": _extract_step1_items(spoiler),
     }
+    if canonical_preset != "Basic":
+        entry["preset"] = canonical_preset
     if split:
         entry["split"] = split
     return entry
@@ -606,10 +705,11 @@ def save_manifest(entries: Sequence[Mapping[str, Any]], manifest_path: Path = DE
 def mint_seeds(
     indices: Sequence[int],
     *,
+    preset: str = "Basic",
     seed_base: int = 1000,
-    out_dir: Path = DEFAULT_OUTPUT_DIR,
+    out_dir: Path | None = None,
     manifest_path: Path | None = DEFAULT_MANIFEST_PATH,
-    settings_path: Path = DEFAULT_SETTINGS_PATH,
+    settings_path: Path | None = None,
     vanilla_rom_path: Path = DEFAULT_VANILLA_ROM_PATH,
     repo_dir: Path = DEFAULT_MAPRANDO_REPO,
     binary: Path | None = None,
@@ -619,7 +719,18 @@ def mint_seeds(
     repo_root: Path = REPO_DIR,
 ) -> list[dict[str, Any]]:
     """Mint a batch of seeds locally and optionally persist them to ``manifest_path``."""
-    settings_obj = load_basic_settings(settings_path)
+    canonical_preset = normalize_preset(preset)
+    def_out, def_manifest, def_settings = preset_defaults(canonical_preset)
+    resolved_out = Path(out_dir) if out_dir is not None else def_out
+    resolved_settings = Path(settings_path) if settings_path is not None else def_settings
+    if manifest_path is DEFAULT_MANIFEST_PATH and canonical_preset != "Basic":
+        manifest_path = def_manifest
+
+    settings_obj = load_preset_settings(
+        canonical_preset,
+        path=resolved_settings,
+        repo_dir=repo_dir,
+    )
     vanilla_rom = load_vanilla_rom(vanilla_rom_path)
 
     manifest_entries = load_manifest(manifest_path) if manifest_path is not None else []
@@ -628,8 +739,8 @@ def mint_seeds(
     to_mint: list[int] = []
     results: dict[int, dict[str, Any]] = {}
     for idx in indices:
-        seed_dir = Path(out_dir) / f"seed_{idx}"
-        rom_path = seed_dir / f"maprando_basic_seed{idx}.sfc"
+        seed_dir = resolved_out / f"seed_{idx}"
+        rom_path = seed_dir / rom_filename_for_seed(idx, preset=canonical_preset)
         spoiler_path = seed_dir / "spoiler.json"
         if not force and rom_path.is_file() and spoiler_path.is_file() and idx in by_idx:
             results[idx] = by_idx[idx]
@@ -646,9 +757,10 @@ def mint_seeds(
                     random_seed=seed_base + idx,
                     settings_obj=settings_obj,
                     vanilla_rom=vanilla_rom,
-                    out_dir=out_dir,
+                    out_dir=resolved_out,
                     repo_root=repo_root,
-                    split=split or split_label(idx),
+                    split=split or split_label(idx, preset=canonical_preset),
+                    preset=canonical_preset,
                 )
                 results[idx] = entry
                 by_idx[idx] = entry
@@ -663,9 +775,10 @@ def mint_seeds(
                         random_seed=seed_base + idx,
                         settings_obj=settings_obj,
                         vanilla_rom=vanilla_rom,
-                        out_dir=out_dir,
+                        out_dir=resolved_out,
                         repo_root=repo_root,
-                        split=split or split_label(idx),
+                        split=split or split_label(idx, preset=canonical_preset),
+                        preset=canonical_preset,
                     )
                     results[idx] = entry
                     by_idx[idx] = entry
@@ -712,13 +825,17 @@ def verify_spoiler_offline(
     spoiler_path: Path | str,
     *,
     logic: Any | None = None,
+    preset: str | None = None,
     max_goals: int = 200,
     blind: bool = False,
 ) -> dict[str, Any]:
     """Run offline ``SpoilerGuide`` simulation to Credits without touching live ROM."""
     from super_metroid.maprando import combat_adapter
     from super_metroid.maprando.logic import InventorySnapshot, RoomLogicIndex
-    from super_metroid.maprando.spoiler_guide import SpoilerGuide
+    from super_metroid.maprando.spoiler_guide import (
+        SpoilerGuide,
+        ready_boss_rooms_for_preset,
+    )
     from super_metroid.maprando.world import (
         BlindWorldGraph,
         FLAG_MARIDIA_TUBE_BROKEN,
@@ -728,8 +845,14 @@ def verify_spoiler_offline(
         SHIP_NODE_ID,
     )
 
-    idx_logic = logic if logic is not None else RoomLogicIndex.load_default()
-    guide = SpoilerGuide.from_file(Path(spoiler_path), idx_logic)
+    if logic is not None:
+        idx_logic = logic
+    elif preset is not None:
+        idx_logic = RoomLogicIndex.load_preset(normalize_preset(preset))
+    else:
+        idx_logic = None
+    guide = SpoilerGuide.from_file(Path(spoiler_path), idx_logic, preset=preset)
+    idx_logic = guide.logic
     world = BlindWorldGraph(idx_logic)
     guide.seed_world(world)
 
@@ -749,7 +872,7 @@ def verify_spoiler_offline(
     goals_taken = 0
 
     for g in range(max_goals):
-        ready = combat_adapter.ready_boss_rooms(inv, inv.flags)
+        ready = ready_boss_rooms_for_preset(inv, inv.flags, preset=guide.preset)
         plan = guide.choose_next_goal(
             world,
             cur_room,
@@ -783,9 +906,10 @@ def verify_spoiler_offline(
                 if item_name != "Nothing":
                     inv = inv.with_item(item_name)
                     items_got.append(item_name)
-            elif st.kind == "intra_refill":
+            elif st.kind in ("intra_refill", "farm"):
                 cur_room, cur_node = st.room_id, st.to_node
-                world.observe_refill_used(cur_room, cur_node)
+                if st.kind == "intra_refill":
+                    world.observe_refill_used(cur_room, cur_node)
                 inv = InventorySnapshot(
                     items=inv.items,
                     flags=inv.flags,
@@ -851,8 +975,9 @@ from super_metroid.maprando.seed_factory import verify_rom_boot, verify_spoiler_
 rom_path = Path(sys.argv[1])
 spoiler_path = Path(sys.argv[2])
 blind = sys.argv[3] == "1"
+preset = sys.argv[4] or None
 boot = verify_rom_boot(rom_path)
-sp = verify_spoiler_offline(spoiler_path, blind=blind)
+sp = verify_spoiler_offline(spoiler_path, preset=preset, blind=blind)
 print(json.dumps({"boot": boot, "spoiler": sp}))
 """
 
@@ -861,6 +986,7 @@ def verify_seed_isolated(
     rom_path: Path | str,
     spoiler_path: Path | str,
     *,
+    preset: str | None = None,
     blind: bool = False,
     timeout_s: float = 120.0,
 ) -> SeedVerifyResult:
@@ -884,6 +1010,7 @@ def verify_seed_isolated(
                 str(rom),
                 str(spoiler),
                 "1" if blind else "0",
+                normalize_preset(preset) if preset is not None else "",
             ],
             capture_output=True,
             text=True,
@@ -957,8 +1084,8 @@ def verify_seed_isolated(
 # ---------------------------------------------------------------------------
 
 
-def _format_entry_line(entry: Mapping[str, Any], *, blind: bool) -> str:
-    split = entry.get("split") or split_label(int(entry["idx"]))
+def _format_entry_line(entry: Mapping[str, Any], *, blind: bool, preset: str = "Basic") -> str:
+    split = entry.get("split") or split_label(int(entry["idx"]), preset=preset)
     step1_str = "<blind>" if blind else str(entry.get("step1_items", []))
     return (
         f"[ok] seed_{entry['idx']} ({split}) rs={entry['random_seed']} "
@@ -968,12 +1095,17 @@ def _format_entry_line(entry: Mapping[str, Any], *, blind: bool) -> str:
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Mint local offline Super Metroid Map Rando Basic (v123) seeds."
+        description="Mint local offline Super Metroid Map Rando (v123) seeds (Basic/Medium/Hard)."
+    )
+    parser.add_argument(
+        "--preset",
+        default="Basic",
+        help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic).",
     )
     parser.add_argument(
         "--indices",
         required=True,
-        help="Seed indices or inclusive ranges to mint/verify, e.g. '34-43' or '34,35'",
+        help="Seed indices or inclusive ranges to mint/verify, e.g. '34-43' or '1-15'",
     )
     parser.add_argument(
         "--seed-base",
@@ -984,14 +1116,14 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--out-dir",
         type=Path,
-        default=DEFAULT_OUTPUT_DIR,
-        help=f"Output root directory for seed_N folders (default: {DEFAULT_OUTPUT_DIR})",
+        default=None,
+        help="Output root directory for seed_N folders (default: roms/maprando or roms/maprando_<preset>).",
     )
     parser.add_argument(
         "--manifest",
         type=Path,
-        default=DEFAULT_MANIFEST_PATH,
-        help=f"Manifest JSON path to update (default: {DEFAULT_MANIFEST_PATH})",
+        default=None,
+        help="Manifest JSON path to update (default: <out-dir>/manifest.json).",
     )
     parser.add_argument(
         "--no-manifest",
@@ -1001,8 +1133,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--settings",
         type=Path,
-        default=DEFAULT_SETTINGS_PATH,
-        help=f"Basic v123 settings template JSON (default: {DEFAULT_SETTINGS_PATH})",
+        default=None,
+        help="v123 settings template JSON (default: basic/medium/hard_v123_settings.json).",
     )
     parser.add_argument(
         "--vanilla-rom",
@@ -1075,15 +1207,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_arg_parser()
     args = parser.parse_args(argv)
 
+    preset = normalize_preset(args.preset)
+    def_out, def_manifest, def_settings = preset_defaults(preset)
+    out_dir = args.out_dir if args.out_dir is not None else def_out
+    settings_path = args.settings if args.settings is not None else def_settings
+
     indices = parse_indices(args.indices)
-    if not args.verify_only and not args.dry_run and any(i <= 33 for i in indices) and not args.force:
+    if (
+        preset == "Basic"
+        and not args.verify_only
+        and not args.dry_run
+        and any(i <= 33 for i in indices)
+        and not args.force
+    ):
         print(
             "Refusing to overwrite existing Seeds 1-33 without --force.",
             file=sys.stderr,
         )
         return 2
 
-    manifest_path: Path | None = None if args.no_manifest else args.manifest
+    manifest_path: Path | None = (
+        None
+        if args.no_manifest
+        else (args.manifest if args.manifest is not None else (out_dir / "manifest.json" if args.out_dir is not None else def_manifest))
+    )
 
     if args.dry_run:
         existing = (
@@ -1094,8 +1241,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         for idx in indices:
             rs = args.seed_base + idx
             print(
-                f"[dry-run] seed_{idx} ({args.split or split_label(idx)}) "
-                f"rs={rs} out={args.out_dir / f'seed_{idx}'} in_manifest={idx in existing}"
+                f"[dry-run] seed_{idx} ({args.split or split_label(idx, preset=preset)}) "
+                f"preset={preset} rs={rs} out={out_dir / f'seed_{idx}'} in_manifest={idx in existing}"
             )
         return 0
 
@@ -1103,10 +1250,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not args.verify_only:
         minted = mint_seeds(
             indices,
+            preset=preset,
             seed_base=args.seed_base,
-            out_dir=args.out_dir,
+            out_dir=out_dir,
             manifest_path=manifest_path,
-            settings_path=args.settings,
+            settings_path=settings_path,
             vanilla_rom_path=args.vanilla_rom,
             repo_dir=args.maprando_repo,
             binary=args.binary,
@@ -1116,14 +1264,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         if not args.json:
             for entry in minted:
-                print(_format_entry_line(entry, blind=args.blind), flush=True)
+                print(_format_entry_line(entry, blind=args.blind, preset=preset), flush=True)
 
     verify_results: list[SeedVerifyResult] = []
     if args.verify or args.verify_only:
         pairs = [
             (
-                args.out_dir / f"seed_{idx}" / f"maprando_basic_seed{idx}.sfc",
-                args.out_dir / f"seed_{idx}" / "spoiler.json",
+                out_dir / f"seed_{idx}" / rom_filename_for_seed(idx, preset=preset),
+                out_dir / f"seed_{idx}" / "spoiler.json",
             )
             for idx in indices
         ]
@@ -1131,7 +1279,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         with ThreadPoolExecutor(max_workers=workers) as ex:
             verify_results = list(
                 ex.map(
-                    lambda pair: verify_seed_isolated(pair[0], pair[1], blind=args.blind),
+                    lambda pair: verify_seed_isolated(
+                        pair[0], pair[1], preset=preset, blind=args.blind
+                    ),
                     pairs,
                 )
             )
@@ -1139,7 +1289,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             for idx, vr in zip(indices, verify_results):
                 status = "PASS" if (vr.boot_ok and vr.spoiler_ok) else "FAIL"
                 print(
-                    f"[verify:{status}] seed_{idx} boot={vr.boot_ok} "
+                    f"[verify:{status}] seed_{idx} ({preset}) boot={vr.boot_ok} "
                     f"(frames={vr.boot_frames} gs={vr.boot_game_state} room=0x{vr.boot_room_id:04X} hp={vr.boot_health}) "
                     f"spoiler={vr.spoiler_ok} (credits={vr.credits} goals={vr.goals} steps={vr.steps} "
                     f"rooms={vr.rooms} items={vr.items_count} bosses={vr.bosses_count})"
@@ -1156,6 +1306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             json.dumps(
                 {
+                    "preset": preset,
                     "indices": indices,
                     "minted": summary_entries,
                     "verified": [vr.to_dict() for vr in verify_results],

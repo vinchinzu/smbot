@@ -35,12 +35,25 @@ from super_metroid.maprando.live import (
     classify_failure,
     summarize_execution_costs,
 )
+from super_metroid.maprando.logic import normalize_preset_name
 from super_metroid.maprando.world import node_key
 from super_metroid.paths import RECORDINGS_DIR, REPO_DIR
 
 DEFAULT_MANIFEST_PATH = REPO_DIR / "roms" / "maprando" / "manifest.json"
+DEFAULT_MEDIUM_MANIFEST_PATH = REPO_DIR / "roms" / "maprando_medium" / "manifest.json"
+DEFAULT_HARD_MANIFEST_PATH = REPO_DIR / "roms" / "maprando_hard" / "manifest.json"
 DEFAULT_BENCH_DIR = RECORDINGS_DIR / "maprando_bench"
-VALID_SEED_SETS: tuple[str, ...] = ("dev", "regression", "discovery", "holdout")
+VALID_SEED_SETS: tuple[str, ...] = ("dev", "regression", "discovery", "holdout", "dev_hard", "holdout_hard")
+
+
+def default_manifest_for_preset(preset: str = "Basic") -> Path:
+    """Return the default manifest path for ``Basic``, ``Medium``, or ``Hard``."""
+    canonical = normalize_preset_name(preset)
+    if canonical == "Hard":
+        return DEFAULT_HARD_MANIFEST_PATH
+    if canonical == "Medium":
+        return DEFAULT_MEDIUM_MANIFEST_PATH
+    return DEFAULT_MANIFEST_PATH
 
 
 @dataclass(frozen=True)
@@ -737,8 +750,10 @@ def run_seed_subprocess(
     python_executable: str = sys.executable,
     live_mode: bool = False,
     spoiler_dir: Path | None = None,
+    preset: str = "Basic",
 ) -> tuple[SeedBenchResult, dict[str, Any] | None]:
     """Execute one seed blindly in an isolated subprocess and parse its JSON report."""
+    canonical_preset = normalize_preset_name(preset)
     env = os.environ.copy()
     env.setdefault("QT_QPA_PLATFORM", "offscreen")
     env.setdefault("SDL_VIDEODRIVER", "dummy")
@@ -762,6 +777,8 @@ def run_seed_subprocess(
             str(progress_path),
             "--json",
         ]
+        if canonical_preset != "Basic":
+            cmd.extend(["--preset", canonical_preset])
         if not use_reactive:
             cmd.append("--no-reactive")
         if live_mode:
@@ -924,9 +941,10 @@ class RecordOptions:
 
 def run_recorded_seed(
     target: SeedTarget, rec: RecordOptions, *, steps: int, width: int, jobs: int, timeout: float,
-    spoiler_dir: Path | None = None, python_executable: str = sys.executable,
+    spoiler_dir: Path | None = None, python_executable: str = sys.executable, preset: str = "Basic",
 ) -> tuple[SeedBenchResult, dict[str, Any] | None]:
     """Play one seed from power-on into its own directory. ``timeout`` is the solver's whole budget."""
+    canonical_preset = normalize_preset_name(preset)
     tape = rec.tape(target)
     if tape.exists():
         raise FileExistsError(f"{tape}: a campaign never overwrites or resumes a tape")
@@ -938,6 +956,8 @@ def run_recorded_seed(
         "--step-seconds", f"{rec.step_seconds:g}", "--max-backtracks", str(rec.max_backtracks),
         "--progress-file", str(progress),
     ]
+    if canonical_preset != "Basic":
+        cmd += ["--preset", canonical_preset]
     spoiler = _resolve_spoiler_override(target, spoiler_dir) or target.spoiler_path
     if spoiler is not None:
         cmd += ["--spoiler", str(spoiler)]
@@ -982,6 +1002,7 @@ def evaluate_against_spoiler(
     *,
     logic: Any | None = None,
     max_sphere: int = 6,
+    preset: str | None = None,
 ) -> dict[str, Any]:
     """Post-run offline diagnostic comparing blind run results to spoiler Step 1..N spheres."""
     if not spoiler_path.is_file():
@@ -991,8 +1012,14 @@ def evaluate_against_spoiler(
 
     if logic is None:
         from super_metroid.maprando.logic import RoomLogicIndex
+        from super_metroid.maprando.spoiler_guide import detect_spoiler_preset
 
-        logic = RoomLogicIndex.load_default()
+        resolved_preset = (
+            normalize_preset_name(preset)
+            if preset is not None
+            else detect_spoiler_preset(spoiler, spoiler_path=spoiler_path)
+        )
+        logic = RoomLogicIndex.load_preset(resolved_preset)
 
     mr_to_snes: dict[int, int] = {}
     for mr_room in spoiler.get("game_data", {}).get("rooms", ()):
@@ -1648,6 +1675,10 @@ def compare_reports(
                     config_mismatches.append(f"{key}: current={cv} vs baseline={bv}")
             elif cur_has != base_has:
                 config_mismatches.append(f"{key}: current={cur_cfg.get(key)} vs baseline={base_cfg.get(key)}")
+        cur_preset = normalize_preset_name(str(cur_cfg.get("preset", "Basic")))
+        base_preset = normalize_preset_name(str(base_cfg.get("preset", "Basic")))
+        if cur_preset != base_preset:
+            config_mismatches.append(f"preset: current={cur_preset} vs baseline={base_preset}")
     elif bool(cur_cfg) != bool(base_cfg):
         missing_side = "baseline" if cur_cfg else "current"
         config_mismatches.append(f"config: missing in {missing_side}")
@@ -1911,8 +1942,10 @@ def run_benchmark(
     live_mode: bool = False,
     spoiler_dir: Path | None = None,
     record: RecordOptions | None = None,
+    preset: str = "Basic",
 ) -> BenchmarkReport:
     """Run all ``targets`` in isolated subprocesses and collect a ``BenchmarkReport``."""
+    canonical_preset = normalize_preset_name(preset)
     if seed_set is not None and seed_set not in VALID_SEED_SETS:
         raise ValueError(f"invalid seed_set {seed_set!r}; expected one of {VALID_SEED_SETS}")
     worker_count = max(1, min(int(parallel), max(1, len(targets))))
@@ -1923,7 +1956,7 @@ def run_benchmark(
 
     if not quiet:
         print(
-            f"[bench] running {len(targets)} seed(s): steps={steps} width={width} "
+            f"[bench] running {len(targets)} seed(s): preset={canonical_preset} steps={steps} width={width} "
             f"parallel={worker_count} jobs/seed={worker_jobs} timeout={timeout:.0f}s "
             f"reactive={use_reactive}"
             + (f" seed_set={seed_set}" if seed_set else "")
@@ -1935,7 +1968,14 @@ def run_benchmark(
     def _run_one(target: SeedTarget) -> tuple[SeedTarget, SeedBenchResult, dict[str, Any] | None]:
         if record is not None:
             return (target, *run_recorded_seed(
-                target, record, steps=steps, width=width, jobs=worker_jobs, timeout=timeout, spoiler_dir=spoiler_dir,
+                target,
+                record,
+                steps=steps,
+                width=width,
+                jobs=worker_jobs,
+                timeout=timeout,
+                spoiler_dir=spoiler_dir,
+                preset=canonical_preset,
             ))
         res, raw = run_seed_subprocess(
             target,
@@ -1947,6 +1987,7 @@ def run_benchmark(
             save_graphs_dir=save_graphs_dir,
             live_mode=live_mode,
             spoiler_dir=spoiler_dir,
+            preset=canonical_preset,
         )
         return target, res, raw
 
@@ -1993,15 +2034,17 @@ def run_benchmark(
             if logic is None:
                 from super_metroid.maprando.logic import RoomLogicIndex
 
-                logic = RoomLogicIndex.load_default()
+                logic = RoomLogicIndex.load_preset(canonical_preset)
             res.spoiler_eval = evaluate_against_spoiler(
                 target.spoiler_path,
                 raw,
                 logic=logic,
                 max_sphere=6,
+                preset=canonical_preset,
             )
 
     cfg: dict[str, Any] = {
+        "preset": canonical_preset,
         "steps": steps,
         "width": width,
         "jobs": jobs,
@@ -2039,10 +2082,20 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--preset",
+        default="Basic",
+        help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic; Hard defaults --manifest to roms/maprando_hard/manifest.json).",
+    )
+    parser.add_argument(
+        "--hard",
+        action="store_true",
+        help="Shortcut for --preset Hard (points default --manifest at roms/maprando_hard/manifest.json).",
+    )
+    parser.add_argument(
         "--manifest",
         type=Path,
-        default=DEFAULT_MANIFEST_PATH,
-        help="Path to Map Rando seeds manifest.json (default: roms/maprando/manifest.json).",
+        default=None,
+        help="Path to Map Rando seeds manifest.json (default: derived from --preset).",
     )
     parser.add_argument(
         "--seeds",
@@ -2169,6 +2222,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.report:
         print(format_report(find_tapes(args.report)))
         return 0
+    try:
+        canonical_preset = normalize_preset_name("Hard" if args.hard else args.preset)
+    except ValueError as exc:
+        parser.error(str(exc))
+    manifest_path = args.manifest if args.manifest is not None else default_manifest_for_preset(canonical_preset)
     campaign = args.record_dir is not None
     if args.steps is None:
         args.steps = 5000 if campaign else 10
@@ -2179,7 +2237,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.record_dir is not None and (args.live or args.state is not None):
         parser.error("--record-dir plays from power-on with search: drop --live and --state")
     targets = discover_seeds(
-        manifest_path=args.manifest,
+        manifest_path=manifest_path,
         seed_spec=args.seeds,
         roms=args.rom,
         explicit_state=args.state,
@@ -2208,6 +2266,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         live_mode=args.live,
         spoiler_dir=args.spoiler_dir,
         record=record,
+        preset=canonical_preset,
     )
 
     report_dict = report.to_dict()
@@ -2243,7 +2302,9 @@ if __name__ == "__main__":
 __all__ = [
     "BenchmarkReport",
     "DEFAULT_BENCH_DIR",
+    "DEFAULT_HARD_MANIFEST_PATH",
     "DEFAULT_MANIFEST_PATH",
+    "DEFAULT_MEDIUM_MANIFEST_PATH",
     "SeedBenchResult",
     "SeedTarget",
     "VALID_SEED_SETS",
@@ -2252,6 +2313,7 @@ __all__ = [
     "classify_seed_outcome",
     "compare_reports",
     "compute_totals",
+    "default_manifest_for_preset",
     "discover_seeds",
     "evaluate_against_spoiler",
     "format_failure_mining_table",

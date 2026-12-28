@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 from pathlib import Path
 import sys
 from typing import Sequence
 
 from retro_harness.headed import add_headed_flag, attach_headed
 from super_metroid.dev.common import make_maprando_env
+from super_metroid.maprando.logic import normalize_preset_name
 from super_metroid.maprando.runner import run_blind_maprando
 from super_metroid.maprando.solution_bank import DEFAULT_BANK_PATH
 from super_metroid.maprando.tape import RouteTape
@@ -22,6 +24,11 @@ def build_parser() -> argparse.ArgumentParser:
         description="Run the blind Map Rando exploration solver on a live Super Metroid Map Rando ROM.",
     )
     parser.add_argument("--rom", required=True, type=Path, help="Path to the Map Rando .sfc ROM.")
+    parser.add_argument(
+        "--preset",
+        default="Basic",
+        help="Map Rando skill-assumption preset: Basic, Medium, or Hard (default: Basic).",
+    )
     tape_mode = parser.add_mutually_exclusive_group()
     tape_mode.add_argument("--record", type=Path, help="Create a power-on route tape and bank each completed step.")
     tape_mode.add_argument("--resume", type=Path, help="Replay a banked prefix and continue to the total --steps limit.")
@@ -174,6 +181,10 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(list(argv) if argv is not None else None)
+    try:
+        canonical_preset = normalize_preset_name(args.preset)
+    except ValueError as exc:
+        parser.error(str(exc))
     if args.state is not None and (args.record or args.resume or args.replay):
         parser.error("Tape modes require power-on. Remove --state.")
     if args.live and args.bank is not None:
@@ -251,33 +262,42 @@ def main(argv: Sequence[str] | None = None) -> int:
     log_fn = None if args.json else (lambda line: print(line, flush=True))
     auto_backtrack = (not args.live) if args.auto_backtrack is None else bool(args.auto_backtrack)
 
-    report = run_blind_maprando(
-        args.rom,
-        start_state_path=args.state,
-        max_steps=args.steps,
-        search_width=args.width,
-        jobs=args.jobs,
-        use_reactive=not args.no_reactive,
-        max_seconds=args.max_seconds,
-        save_graph_path=args.save_graph,
-        progress_file=args.progress_file,
-        tape_path=active_tape_path,
-        resume=args.resume is not None,
-        low_energy_threshold=args.low_energy_threshold,
-        max_retries=args.max_retries,
-        spoiler_path=args.spoiler,
-        live_mode=args.live,
-        stats_paths=args.stats_from or None,
-        banned_edges=parsed_bans or None,
-        pace_realtime=args.pace_60hz,
-        use_background_planner=args.bg_planner,
-        bank_path=args.bank,
-        step_seconds=args.step_seconds,
-        holdout=args.holdout,
-        auto_backtrack=auto_backtrack,
-        max_backtracks=max(0, int(args.max_backtracks)),
-        log=log_fn,
-    )
+    prev_preset_env = os.environ.get("MAPRANDO_PRESET")
+    os.environ["MAPRANDO_PRESET"] = canonical_preset
+    try:
+        report = run_blind_maprando(
+            args.rom,
+            start_state_path=args.state,
+            max_steps=args.steps,
+            search_width=args.width,
+            jobs=args.jobs,
+            use_reactive=not args.no_reactive,
+            max_seconds=args.max_seconds,
+            save_graph_path=args.save_graph,
+            progress_file=args.progress_file,
+            tape_path=active_tape_path,
+            resume=args.resume is not None,
+            low_energy_threshold=args.low_energy_threshold,
+            max_retries=args.max_retries,
+            spoiler_path=args.spoiler,
+            live_mode=args.live,
+            stats_paths=args.stats_from or None,
+            banned_edges=parsed_bans or None,
+            pace_realtime=args.pace_60hz,
+            use_background_planner=args.bg_planner,
+            bank_path=args.bank,
+            step_seconds=args.step_seconds,
+            holdout=args.holdout,
+            auto_backtrack=auto_backtrack,
+            max_backtracks=max(0, int(args.max_backtracks)),
+            preset=canonical_preset,
+            log=log_fn,
+        )
+    finally:
+        if prev_preset_env is None:
+            os.environ.pop("MAPRANDO_PRESET", None)
+        else:
+            os.environ["MAPRANDO_PRESET"] = prev_preset_env
 
     if args.json:
         print(json.dumps(report.to_dict(), indent=2))

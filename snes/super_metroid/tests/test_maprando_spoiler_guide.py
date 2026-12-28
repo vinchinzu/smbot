@@ -1885,3 +1885,18 @@ def test_spore_spawn_sealed_top_door_excluded_while_alive() -> None:
         plan_blind.goal_kind == "boss" and plan_blind.target_room == r_ss and plan_blind.target_node == 1
     ), plan_blind
 
+
+def test_spoiler_guide_auto_detects_hard_preset_from_dict() -> None:
+    basic_logic = RoomLogicIndex.load_preset("Basic")
+    hard_payload = {
+        "escape": {"difficulty_multiplier": 1.6},
+        "objectives": ["Kraid", "Phantoon", "Draygon", "Ridley"],
+        "game_data": {"rooms": [], "nodes": [], "vertices": [], "links": []},
+        "summary": [],
+        "details": [],
+    }
+    guide = SpoilerGuide.from_dict(hard_payload, basic_logic)
+    assert guide.preset == "Hard"
+    assert guide.logic.preset == "Hard"
+    assert guide._resource_multiplier == pytest.approx(1.75)
+

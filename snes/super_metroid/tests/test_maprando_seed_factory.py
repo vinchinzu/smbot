@@ -421,6 +421,63 @@ def test_bench_discovers_seeds_minted_by_seed_factory_and_json_blind_redacts(
         httpd.server_close()
 
 
+def test_cli_mint_hard_preset_writes_hard_rom_and_manifest(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    settings = _minimal_valid_settings()
+    settings["name"] = "Custom"
+    settings["skill_assumption_settings"]["preset"] = "Hard"
+    spoiler = _minimal_spoiler()
+    settings_path = tmp_path / "hard_v123_settings.json"
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+    vanilla_path = tmp_path / "SuperMetroid.sfc"
+    vanilla_bytes = b"VANILLA_HARD_STUB"
+    vanilla_path.write_bytes(vanilla_bytes)
+    monkeypatch.setattr(sf, "VANILLA_ROM_SHA256", hashlib.sha256(vanilla_bytes).hexdigest())
+
+    out_dir = tmp_path / "roms" / "maprando_hard"
+    manifest_path = out_dir / "manifest.json"
+
+    httpd, url, _ = _start_fake_maprando_server(settings, spoiler)
+    try:
+        # Hard preset allows minting seed 1 without hitting Basic's Seeds 1-33 overwrite guard.
+        rc = sf.main(
+            [
+                "--preset",
+                "Hard",
+                "--indices",
+                "1,11",
+                "--out-dir",
+                str(out_dir),
+                "--manifest",
+                str(manifest_path),
+                "--settings",
+                str(settings_path),
+                "--vanilla-rom",
+                str(vanilla_path),
+                "--server-url",
+                url,
+                "--blind",
+            ]
+        )
+        assert rc == 0
+        out = capsys.readouterr().out
+        assert "<blind>" in out
+        entries = sf.load_manifest(manifest_path)
+        assert [e["idx"] for e in entries] == [1, 11]
+        assert all(e.get("preset") == "Hard" for e in entries)
+        assert entries[0]["split"] == "dev_hard"
+        assert entries[1]["split"] == "holdout_hard"
+        assert entries[0]["rom_path"].endswith("maprando_hard_seed1.sfc")
+        assert (out_dir / "seed_1" / "maprando_hard_seed1.sfc").is_file()
+        assert (out_dir / "seed_11" / "maprando_hard_seed11.sfc").is_file()
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+
+
 @pytest.mark.rom
 def test_rom_local_seed_factory_mints_and_verifies_temp_seed(tmp_path: Path) -> None:
     if not sf.DEFAULT_MAPRANDO_BIN.is_file() or not sf.DEFAULT_VANILLA_ROM_PATH.is_file():

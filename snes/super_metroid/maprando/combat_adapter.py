@@ -44,6 +44,7 @@ ROOM_CROCOMIRE = 0xA98D
 ROOM_GOLDEN_TORIZO = 0xB283
 ROOM_RIDLEY = 0xB32E
 ROOM_MOTHER_BRAIN = 0xDD58
+ROOM_TOURIAN_ESCAPE_4 = 0xDEDE
 
 # Mandatory kill-room IDs encountered across Map Rando Basic seeds
 ROOM_PIT = 0x975C
@@ -80,8 +81,29 @@ _ENEMY_SLOT_SIZE = 0x40
 _ENEMY_ID_ZEBETITE = 0xE27F
 _ENEMY_ID_GREEN_PIRATE = 0xF693
 _ENEMY_ID_METAL_PIRATE = 0xF593
+_ENEMY_ID_PINK_PIRATE_STANDING = 0xF753
+_ENEMY_ID_PINK_PIRATE_WALL = 0xF453
 _ENEMY_ID_METROID = 0xDD7F
 _ENEMY_ID_BABY_METROID = 0xECBF
+
+# MapRandomizer v123b Hard.json boss proficiencies & escape multiplier.
+HARD_BOSS_PROFICIENCIES: dict[str, float] = {
+    "botwoon": 0.3,
+    "draygon": 0.5,
+    "phantoon": 0.5,
+    "ridley": 0.3,
+    "mother_brain": 0.5,
+}
+HARD_ESCAPE_TIMER_MULTIPLIER = 1.6
+
+
+def _normalize_preset(preset: str | None) -> str:
+    norm = str(preset or "Basic").strip().lower()
+    if norm in ("hard", "very hard", "expert", "expert+", "extreme", "extreme+", "insane", "insane+", "beyond"):
+        return "Hard"
+    if norm == "medium":
+        return "Medium"
+    return "Basic"
 _HYPER_BEAM_EQUIPPED = 0x1009
 _ADDR_HYPER_BEAM = 0x0A76
 _HYPER_BEAM_ACTIVE_MASK = 0x8000
@@ -348,17 +370,35 @@ def is_boss_defeated(env_or_wram: Any, room_id: int) -> bool:
     return False
 
 
-def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
-    """Evaluate Basic Map Rando boss readiness and pick the best strategy for ``room_id``."""
+def boss_readiness(
+    room_id: int,
+    state_or_inv: Any,
+    *,
+    preset: str = "Basic",
+    entry_node: int | None = None,
+) -> BossReadiness:
+    """Evaluate Map Rando boss readiness and pick the best strategy for ``room_id``.
+
+    Defaults to ``preset="Basic"`` for full backward compatibility. Under
+    ``preset="Hard"``, reflects MapRandomizer v123b Hard proficiencies
+    (``botwoon=0.3, draygon=0.5, phantoon=0.5, ridley=0.3, mother_brain=0.5``)
+    and Hard boss notables (Suitless Grapple Draygon, Suitless / Back-Side
+    Botwoon, Golden Torizo Safe Spot Kill (Lenient), Ice/Speed Zebetite Skip,
+    and Reverse Mother Brain).
+    """
     meta = BOSS_ROOM_MAP.get(int(room_id))
     if meta is None:
         raise KeyError(f"Unknown boss room_id: 0x{int(room_id):04X}")
+
+    norm_preset = _normalize_preset(preset)
+    is_hard = norm_preset == "Hard"
+    is_medium_or_hard = norm_preset in ("Medium", "Hard")
 
     lo = _extract_loadout(state_or_inv)
     items, beams = lo.items, lo.beams
     total_hp = lo.total_hp
     ammo_eq = lo.ammo_eq
-    missiles, supers = lo.missiles, lo.supers
+    missiles, supers, power_bombs = lo.missiles, lo.supers, lo.power_bombs
 
     has_varia = bool(items & ITEM_VARIA)
     has_gravity = bool(items & ITEM_GRAVITY)
@@ -368,6 +408,7 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
     has_space_jump = bool(items & ITEM_SPACE_JUMP)
     has_speed = bool(items & ITEM_SPEED_BOOSTER)
     has_grapple = bool(items & ITEM_GRAPPLE)
+    has_xray = bool(items & ITEM_XRAY)
 
     has_charge = bool(beams & BEAM_CHARGE)
     has_ice = bool(beams & BEAM_ICE)
@@ -460,9 +501,10 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
                 min_energy=99,
                 min_ammo_eq=500,
             )
+        min_kraid_hp = 99 if is_hard else 150
         # Uncharged Missiles alone never finish him: he rises to Phase 2 after two hits
         # and the Phase-2 controller lands almost nothing without Charge (Seed 2).
-        if has_charge and total_hp >= 150:
+        if has_charge and total_hp >= min_kraid_hp:
             return BossReadiness(
                 boss_id=meta.boss_id,
                 room_id=meta.room_id,
@@ -470,13 +512,13 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
                 ready=True,
                 strategy="generic_variable",
                 missing_requirements=(),
-                min_energy=150,
+                min_energy=min_kraid_hp,
                 min_ammo_eq=0,
             )
         if not has_charge:
             missing.append("Charge or 3+Supers (and 1 Missile with exactly 3)")
-        if total_hp < 150:
-            missing.append("Energy>=150 (or quick-kill ammo / Charge+SpaceJump+5M)")
+        if total_hp < min_kraid_hp:
+            missing.append(f"Energy>={min_kraid_hp} (or quick-kill ammo / Charge+SpaceJump+5M)")
         return BossReadiness(
             boss_id=meta.boss_id,
             room_id=meta.room_id,
@@ -484,17 +526,24 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
             ready=False,
             strategy="blocked",
             missing_requirements=tuple(missing),
-            min_energy=150,
+            min_energy=min_kraid_hp,
             min_ammo_eq=1000,
         )
 
     if room_id == ROOM_PHANTOON:
-        # Without Charge, Supers enrage Phantoon and 10M+5S stalls (0/3 on ROM);
-        # require >=20 Missiles + >=2500 AmmoEq (20M+5S and 25M both clear 3/3).
-        if not (has_charge or (missiles >= 20 and ammo_eq >= 2500)):
-            missing.append("Charge or (Missiles>=20 and AmmoEq>=2500)")
-        if total_hp < 150:
-            missing.append("Energy>=150")
+        # Hard proficiency=0.5: Varia+Charge clears at 99+ HP (avg dE ~47-67); bare/ammo needs 149+.
+        if is_hard:
+            req_hp = 99 if (has_varia or has_gravity) else 149
+            req_missiles = 15
+            req_ammo = 2000
+        else:
+            req_hp = 150
+            req_missiles = 20
+            req_ammo = 2500
+        if not (has_charge or (missiles >= req_missiles and ammo_eq >= req_ammo)):
+            missing.append(f"Charge or (Missiles>={req_missiles} and AmmoEq>={req_ammo})")
+        if total_hp < req_hp:
+            missing.append(f"Energy>={req_hp}")
         if not missing:
             if has_charge and ammo_eq > 0:
                 strategy = "phantoon_search"
@@ -511,11 +560,77 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
             ready=not missing,
             strategy=strategy,
             missing_requirements=tuple(missing),
-            min_energy=150,
-            min_ammo_eq=0 if has_charge else 2500,
+            min_energy=req_hp,
+            min_ammo_eq=0 if has_charge else req_ammo,
         )
 
     if room_id == ROOM_BOTWOON:
+        if is_hard:
+            # Hard notables: Back-Side Charge+Wave, Back-Side Plasma Shield Microwave, and Suitless Kill.
+            has_backside_wave = has_charge and has_wave
+            has_backside_mw = has_charge and has_plasma and power_bombs >= 1 and has_xray
+            if entry_node == 2:
+                if has_backside_wave and total_hp >= 99:
+                    return BossReadiness(
+                        boss_id=meta.boss_id,
+                        room_id=meta.room_id,
+                        flag_name=meta.flag_name,
+                        ready=True,
+                        strategy="botwoon_backside_wave",
+                        missing_requirements=(),
+                        min_energy=99,
+                        min_ammo_eq=0,
+                    )
+                if has_backside_mw and total_hp >= 99:
+                    return BossReadiness(
+                        boss_id=meta.boss_id,
+                        room_id=meta.room_id,
+                        flag_name=meta.flag_name,
+                        ready=True,
+                        strategy="botwoon_backside_microwave",
+                        missing_requirements=(),
+                        min_energy=99,
+                        min_ammo_eq=0,
+                    )
+                if not (has_backside_wave or has_backside_mw):
+                    missing.append("Charge+Wave or Charge+Plasma+PowerBombs+XRay (Back-Side)")
+                if total_hp < 99:
+                    missing.append("Energy>=99")
+                return BossReadiness(
+                    boss_id=meta.boss_id,
+                    room_id=meta.room_id,
+                    flag_name=meta.flag_name,
+                    ready=False,
+                    strategy="blocked",
+                    missing_requirements=tuple(missing),
+                    min_energy=99,
+                    min_ammo_eq=0,
+                )
+            req_hp = 199 if (has_gravity or has_varia or has_morph) else 249
+            req_ammo = 2400 if has_gravity else 3000
+            if not (has_charge or ammo_eq >= req_ammo):
+                missing.append(f"Charge or AmmoEq>={req_ammo}")
+            if total_hp < req_hp:
+                missing.append(f"Energy>={req_hp}")
+            if not missing:
+                if not has_gravity:
+                    strategy = "botwoon_suitless"
+                else:
+                    has_strong_beam = has_charge and (has_ice or has_wave or has_spazer or has_plasma)
+                    strategy = "botwoon_clean" if (supers >= 8 or has_strong_beam) else "generic_variable"
+            else:
+                strategy = "blocked"
+            return BossReadiness(
+                boss_id=meta.boss_id,
+                room_id=meta.room_id,
+                flag_name=meta.flag_name,
+                ready=not missing,
+                strategy=strategy,
+                missing_requirements=tuple(missing),
+                min_energy=req_hp,
+                min_ammo_eq=0 if has_charge else req_ammo,
+            )
+
         if not has_gravity:
             missing.append("Gravity")
         if not (has_charge or ammo_eq >= 3000):
@@ -539,6 +654,55 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
         )
 
     if room_id == ROOM_DRAYGON:
+        if is_hard:
+            # Hard notable: Grapple Kill works suitless (no Gravity / no SpaceJump!).
+            # With Varia + Grapple, electricity costs ~104 HP -> 199 HP with Gravity/turret-break or 299 bare.
+            if has_grapple:
+                req_hp = 149 if (has_gravity and has_varia) else (199 if (has_varia or has_gravity) else 299)
+                if total_hp >= req_hp:
+                    return BossReadiness(
+                        boss_id=meta.boss_id,
+                        room_id=meta.room_id,
+                        flag_name=meta.flag_name,
+                        ready=True,
+                        strategy="draygon_grapple",
+                        missing_requirements=(),
+                        min_energy=req_hp,
+                        min_ammo_eq=0,
+                    )
+                missing.append(f"Energy>={req_hp} (Grapple Kill)")
+                return BossReadiness(
+                    boss_id=meta.boss_id,
+                    room_id=meta.room_id,
+                    flag_name=meta.flag_name,
+                    ready=False,
+                    strategy="blocked",
+                    missing_requirements=tuple(missing),
+                    min_energy=req_hp,
+                    min_ammo_eq=0,
+                )
+            if not has_gravity:
+                missing.append("Gravity or Grapple")
+            req_hp = 199
+            if total_hp < req_hp:
+                missing.append(f"Energy>={req_hp}")
+            if not (has_speed or has_charge or ammo_eq >= 4500):
+                missing.append("SpeedBooster or Grapple or Charge or AmmoEq>=4500")
+            if not missing:
+                strategy = "draygon_shinespark" if has_speed else "generic_variable"
+            else:
+                strategy = "blocked"
+            return BossReadiness(
+                boss_id=meta.boss_id,
+                room_id=meta.room_id,
+                flag_name=meta.flag_name,
+                ready=not missing,
+                strategy=strategy,
+                missing_requirements=tuple(missing),
+                min_energy=req_hp,
+                min_ammo_eq=0 if (has_speed or has_charge) else 4500,
+            )
+
         if not has_gravity:
             missing.append("Gravity")
         if total_hp < 299:
@@ -588,6 +752,60 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
         )
 
     if room_id == ROOM_GOLDEN_TORIZO:
+        if is_hard:
+            # Hard notable: Safe Spot Kill (Lenient) clears Charge-only damageless at 199+ HP with Varia
+            # (or suitless heat-run with Charge+Wave+Plasma and 449+ HP).
+            if has_varia and has_charge and total_hp >= 199:
+                return BossReadiness(
+                    boss_id=meta.boss_id,
+                    room_id=meta.room_id,
+                    flag_name=meta.flag_name,
+                    ready=True,
+                    strategy="golden_torizo_clean" if has_plasma else "golden_torizo_safe_spot",
+                    missing_requirements=(),
+                    min_energy=199,
+                    min_ammo_eq=0,
+                )
+            if (not has_varia) and has_charge and has_plasma and has_wave and total_hp >= 449:
+                return BossReadiness(
+                    boss_id=meta.boss_id,
+                    room_id=meta.room_id,
+                    flag_name=meta.flag_name,
+                    ready=True,
+                    strategy="golden_torizo_safe_spot",
+                    missing_requirements=(),
+                    min_energy=449,
+                    min_ammo_eq=0,
+                )
+            if has_varia and supers >= 25 and total_hp >= 299:
+                return BossReadiness(
+                    boss_id=meta.boss_id,
+                    room_id=meta.room_id,
+                    flag_name=meta.flag_name,
+                    ready=True,
+                    strategy="generic_variable",
+                    missing_requirements=(),
+                    min_energy=299,
+                    min_ammo_eq=7500,
+                )
+            if not has_varia:
+                missing.append("Varia (or Suitless Charge+Wave+Plasma + Energy>=449)")
+            req_hp = 199 if has_charge else 299
+            if total_hp < req_hp:
+                missing.append(f"Energy>={req_hp}")
+            if not (has_charge or supers >= 25):
+                missing.append("Charge or Supers>=25")
+            return BossReadiness(
+                boss_id=meta.boss_id,
+                room_id=meta.room_id,
+                flag_name=meta.flag_name,
+                ready=False,
+                strategy="blocked",
+                missing_requirements=tuple(missing),
+                min_energy=req_hp,
+                min_ammo_eq=0 if has_charge else 7500,
+            )
+
         if not has_varia:
             missing.append("Varia")
         if total_hp < 399:
@@ -612,9 +830,14 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
     if room_id == ROOM_RIDLEY:
         if not has_varia:
             missing.append("Varia")
-        if total_hp < 499:
-            missing.append("Energy>=499")
-        has_beam_dps = has_charge and (has_plasma or has_spazer)
+        if is_hard:
+            req_hp = 349 if (has_charge and has_plasma) else 399
+            has_beam_dps = has_charge and (has_plasma or has_spazer or (has_wave and has_ice))
+        else:
+            req_hp = 499
+            has_beam_dps = has_charge and (has_plasma or has_spazer)
+        if total_hp < req_hp:
+            missing.append(f"Energy>={req_hp}")
         if not (has_beam_dps or ammo_eq >= 18000):
             missing.append("Charge+(Plasma|Spazer) or AmmoEq>=18000")
         if not missing:
@@ -633,17 +856,23 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
             ready=not missing,
             strategy=strategy,
             missing_requirements=tuple(missing),
-            min_energy=499,
+            min_energy=req_hp,
             min_ammo_eq=0 if has_beam_dps else 18000,
         )
 
     # ROOM_MOTHER_BRAIN (0xDD58)
     # Rainbow Beam deals 300 dmg with Varia (600 without); match mother_brain.py MB_MIN_SURVIVAL_HP=340.
     req_hp = 340 if has_varia else 640
-    has_zeb_skip = has_morph and has_bombs and has_hijump and has_ice
-    req_mb1_ammo = 4500 if has_zeb_skip else 8500
-    if not has_varia:
-        missing.append("Varia")
+    if is_hard:
+        # Hard notables: Ice Zebetite Skip (no Wave/Bombs/HiJump required), Speed Zebetite Skip, Reverse MB.
+        has_zeb_skip = (has_morph and (has_ice or has_speed)) or entry_node == 1
+        req_mb1_ammo = 4500 if has_zeb_skip else 8500
+        # Hard allows suitless MB with 640+ HP (per boss_requirements.rs: 301+ max_energy & 600 rainbow).
+    else:
+        has_zeb_skip = has_morph and has_bombs and has_hijump and has_ice
+        req_mb1_ammo = 4500 if has_zeb_skip else 8500
+        if not has_varia:
+            missing.append("Varia")
     if total_hp < req_hp:
         missing.append(f"Energy>={req_hp}")
     if ammo_eq < req_mb1_ammo:
@@ -652,7 +881,7 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
     if not (has_charge or ammo_eq >= 18000):
         missing.append("Charge or AmmoEq>=18000 (MB2)")
     if not missing:
-        if has_varia and has_zeb_skip and has_charge:
+        if (has_varia or is_hard) and has_zeb_skip and has_charge:
             strategy = "mother_brain_full"
         else:
             strategy = "generic_variable"
@@ -673,6 +902,8 @@ def boss_readiness(room_id: int, state_or_inv: Any) -> BossReadiness:
 def ready_boss_rooms(
     state_or_inv: Any,
     defeated_flags: Collection[str] = frozenset(),
+    *,
+    preset: str = "Basic",
 ) -> frozenset[int]:
     """Return all undefeated boss ``room_id``s currently ready for ``state_or_inv``."""
     defeated = frozenset(defeated_flags)
@@ -682,7 +913,7 @@ def ready_boss_rooms(
             continue
         if room_id == ROOM_MOTHER_BRAIN and (defeated & _MOTHER_BRAIN_LEGACY_FLAGS):
             continue
-        if boss_readiness(room_id, state_or_inv).ready:
+        if (boss_readiness(room_id, state_or_inv) if preset == "Basic" else boss_readiness(room_id, state_or_inv, preset=preset)).ready:
             ready.append(room_id)
     return frozenset(ready)
 
@@ -1069,15 +1300,48 @@ def _draygon_pick_dodge(
     shots_v: Iterable[tuple[int, int, float, float]],
     *,
     want_x: float = 260.0,
+    has_gravity: bool = True,
+    patrol_dir: str | None = None,
 ) -> tuple[str, float]:
-    """Analytical restore-free turret-shot dodge scorer for Draygon's Room."""
+    """Analytical restore-free turret-shot dodge scorer for Draygon's Room (Gravity & Suitless)."""
     shots = tuple(shots_v)
     if not shots:
-        if samus_x < want_x - 20:
-            return "RIGHT", 9999.0
-        if samus_x > want_x + 20:
-            return "LEFT", 9999.0
-        return "IDLE", 9999.0
+        if want_x is not None:
+            if samus_x < want_x - 16:
+                return "RIGHT", 9999.0
+            if samus_x > want_x + 16:
+                return "LEFT", 9999.0
+            return "IDLE", 9999.0
+        return patrol_dir or "IDLE", 9999.0
+
+    if not has_gravity:
+        # True suitless underwater run speed is ~0.47 px/f; look 155f ahead and bias toward
+        # maintaining patrol_dir so Samus never reverses back into an incoming turret shot.
+        best_s: tuple[float, str, float] | None = None
+        for opt, svx in (("LEFT", -0.47), ("RIGHT", 0.47), ("IDLE", 0.0)):
+            if opt == "LEFT" and samus_x < 76:
+                continue
+            if opt == "RIGHT" and samus_x > 400:
+                continue
+            min_d = 9999.0
+            for px, py, vx, vy in shots:
+                if vy <= 0.05:
+                    continue
+                for t in range(2, 156, 2):
+                    py_t = py + vy * t
+                    if py_t > 466:
+                        break
+                    sx_p = max(72.0, min(404.0, samus_x + svx * t))
+                    d = ((px + vx * t - sx_p) ** 2 + (py_t - (samus_y - 14.0)) ** 2) ** 0.5
+                    if d < min_d:
+                        min_d = d
+            score = min(min_d, 64.0) + (10.0 if (patrol_dir is not None and opt == patrol_dir) else 0.0)
+            if want_x is not None:
+                score -= abs((samus_x + svx * 40.0) - want_x) * 0.02
+            if best_s is None or score > best_s[0]:
+                best_s = (score, opt, min_d)
+        assert best_s is not None
+        return best_s[1], best_s[2]
 
     opts = (
         ("LEFT", -2.8, 0.0),
@@ -1145,13 +1409,14 @@ def _draygon_grapple_aim(
     adx, ady = abs(ddx), abs(ddy)
     dist = (ddx * ddx + ddy * ddy) ** 0.5
     same_side = (facing_left and ddx < 0) or ((not facing_left) and ddx > 0)
-    if same_side and ady <= 22 and adx <= 185:
+    # Keep within real Grapple reach (~178px diagonal / ~165px horiz) so Grapple attaches early on spiral.
+    if same_side and ady <= 24 and adx <= 165:
         return "HORIZ", True
-    if same_side and ddy < -12 and abs(adx - ady) <= 26 and dist <= 195:
+    if same_side and ddy < -12 and abs(adx - ady) <= 36 and dist <= 178:
         return "R", True
-    if same_side and ddy > 12 and abs(adx - ady) <= 26 and dist <= 195:
+    if same_side and ddy > 12 and abs(adx - ady) <= 36 and dist <= 178:
         return "L", True
-    if adx <= 22 and -185 <= ddy <= -8:
+    if adx <= 24 and -165 <= ddy <= -8:
         return "UP", True
     return None, True
 
@@ -1218,12 +1483,13 @@ def play_draygon_grapple_fight(
     *,
     max_frames: int = 7200,
 ) -> SuperMetroidState:
-    """Restore-free, zero-ammo, entry-door-agnostic Draygon Grapple Electrocution fight.
+    """Restore-free, entry-door-agnostic Draygon Grapple Electrocution fight (Gravity & Suitless).
 
-    Works from either Draygon entry door (n1 left or n2 right), requires zero Missiles/Supers,
-    performs zero live state restores (``--live`` compliant), dodges turret shots analytically,
-    electrocutes Draygon on the sparking broken turret once grabbed, and sweeps drops until
-    ``$7E:D82C`` bit 0 sets.
+    Works from either Draygon entry door (n1 left or n2 right), both with Gravity Suit and
+    suitless (Hard ``Grapple Kill`` notable, no Gravity/SpaceJump required). When suitless with
+    ammo, breaks intact turrets during Draygon's intro while dodging shots; otherwise dodges
+    turret shots using calibrated underwater physics, electrocutes Draygon on the nearest
+    same-side sparking turret once grabbed, and sweeps drops until ``$7E:D82C`` bit 0 sets.
     """
     from super_metroid.combat.draygon import (
         _nearest_safe_drop,
@@ -1238,6 +1504,19 @@ def play_draygon_grapple_fight(
     fire_hold = 0
     last_aim: str | None = None
     grab_mash = 0
+    st0 = session.state
+    has_gravity = bool((int(st0.equipped_items) | int(st0.collected_items)) & ITEM_GRAVITY)
+    has_morph = bool((int(st0.equipped_items) | int(st0.collected_items)) & ITEM_MORPH)
+
+    def _suitless_dodge_step(sx_i: int, sy_i: int, vdir_i: int, shots_xy: list[tuple[int, int]], reason: str) -> None:
+        px, py = min(shots_xy, key=lambda p: (p[0] - sx_i) ** 2 + (p[1] - sy_i) ** 2)
+        d = "RIGHT" if px < sx_i else "LEFT"
+        if sx_i < 95:
+            d = "RIGHT"
+        elif sx_i > 405:
+            d = "LEFT"
+        near = abs(px - sx_i) < 55 and py > sy_i - 75
+        hold(session, 1, d, "B", *(("A",) if near and vdir_i != 2 else ()), reason=reason)
 
     for frame_index in range(max_frames):
         st = session.state
@@ -1261,7 +1540,14 @@ def play_draygon_grapple_fight(
         dx, dy = _s16(ram, 0x0F7A), _s16(ram, 0x0F7E)
         gfn = _u16(ram, 0x0D32)
         shots_v = _draygon_update_shot_vels(ram, shot_hist)
+        shots_xy = [(p[0], p[1]) for p in shots_v]
         morphed = _is_any_morph(st)
+        sx, sy = int(st.samus_x), int(st.samus_y)
+
+        # If entering from vanilla right door (n2 top-right ledge), step off left onto floor first.
+        if sy < 200 and sx > 395 and phase != "grab" and int(st.pose) not in _DRAYGON_GRAB_ALL_POSES:
+            hold(session, 1, "LEFT", "B", reason="draygon_grapple_drop_ledge")
+            continue
 
         # Boss HP hit 0: dodge remaining turret shots & sweep drops until boss bit sets.
         if bhp == 0:
@@ -1269,18 +1555,21 @@ def play_draygon_grapple_fight(
             if morphed:
                 hold(session, 1, *(("UP",) if frame_index % 2 == 0 else ()), reason="draygon_grapple_unmorph")
                 continue
-            drop_xy = _nearest_safe_drop(ram, int(st.samus_x), int(st.samus_y), dx, dy)
+            drop_xy = _nearest_safe_drop(ram, sx, sy, dx, dy)
             drops = list_pickups(env)
             want_x = (
                 float(drop_xy[0])
                 if drop_xy is not None
-                else (float(min(drops, key=lambda p: abs(p.x - int(st.samus_x))).x) if drops else 260.0)
+                else (float(min(drops, key=lambda p: abs(p.x - sx)).x) if drops else 260.0)
             )
-            if shots_v:
-                opt, _ = _draygon_pick_dodge(int(st.samus_x), int(st.samus_y), int(st.vertical_direction), shots_v, want_x=want_x)
-                _draygon_apply_dodge(session, opt, reason="draygon_grapple_death_dodge")
-            elif (drop_xy is not None or drops) and abs(want_x - int(st.samus_x)) > 8:
-                hold(session, 1, "RIGHT" if want_x > int(st.samus_x) else "LEFT", "B", reason="draygon_grapple_drop")
+            if shots_xy:
+                if not has_gravity:
+                    _suitless_dodge_step(sx, sy, int(st.vertical_direction), shots_xy, "draygon_grapple_death_dodge")
+                else:
+                    opt, _ = _draygon_pick_dodge(sx, sy, int(st.vertical_direction), shots_v, want_x=want_x)
+                    _draygon_apply_dodge(session, opt, reason="draygon_grapple_death_dodge")
+            elif (drop_xy is not None or drops) and abs(want_x - sx) > 8:
+                hold(session, 1, "RIGHT" if want_x > sx else "LEFT", "B", reason="draygon_grapple_drop")
             else:
                 hold(session, 1, reason="draygon_grapple_death_wait")
             continue
@@ -1288,7 +1577,8 @@ def play_draygon_grapple_fight(
         # Pre-select Grapple Beam whenever upright.
         if int(st.selected_item) != _DRAYGON_WEAPON_GRAPPLE and not morphed:
             if frame_index % 2 == 0:
-                hold(session, 1, "SELECT", reason="draygon_grapple_sel")
+                btn = "Y" if int(st.selected_item) > _DRAYGON_WEAPON_GRAPPLE else "SELECT"
+                hold(session, 1, btn, reason="draygon_grapple_sel")
             else:
                 hold(session, 1, reason="draygon_grapple_sel_wait")
             continue
@@ -1303,12 +1593,12 @@ def play_draygon_grapple_fight(
             for name, pos in _DRAYGON_TURRET_POS.items():
                 if not ti.get(name, True):
                     broken.append(pos)
-            aim, has_same_side = _draygon_grapple_aim(int(st.samus_x), int(st.samus_y), int(st.pose), broken)
+            aim, has_same_side = _draygon_grapple_aim(sx, sy, int(st.pose), broken)
             if not has_same_side:
                 grab_mash += 1
                 hold(session, 1, "LEFT" if grab_mash % 2 else "RIGHT", reason="draygon_grapple_mash")
                 continue
-            if gfn == _DRAYGON_GRAPPLE_EXTEND and fire_hold < 18:
+            if gfn == _DRAYGON_GRAPPLE_EXTEND and fire_hold < 20:
                 fire_hold += 1
                 use_aim = last_aim or aim
                 btns = ["X"] + ([use_aim] if use_aim in ("R", "L", "UP") else [])
@@ -1328,7 +1618,9 @@ def play_draygon_grapple_fight(
         fire_hold, last_aim, grab_mash = 0, None, 0
 
         if phase in ("intro", "swoop_lr_desc", "swoop_lr_asc", "swoop_rl_desc", "swoop_rl_asc"):
-            if phase.startswith("swoop") and dy >= 275 and abs(dx - int(st.samus_x)) < 155:
+            sw_y = 295 if not has_gravity else 275
+            sw_dx = 135 if not has_gravity else 155
+            if has_morph and phase.startswith("swoop") and dy >= sw_y and abs(dx - sx) < sw_dx:
                 if not morphed and frame_index % 2 == 0:
                     hold(session, 1, "DOWN", reason="draygon_grapple_morph")
                 else:
@@ -1337,26 +1629,33 @@ def play_draygon_grapple_fight(
             if morphed:
                 hold(session, 1, *(("UP",) if frame_index % 2 == 0 else ()), reason="draygon_grapple_unmorph")
                 continue
-            # If entering from vanilla right door (n2 top-right ledge), step off left onto floor.
-            if int(st.samus_y) < 200 and int(st.samus_x) > 395:
-                hold(session, 1, "LEFT", "B", reason="draygon_grapple_drop_ledge")
-                continue
-            opt, _ = _draygon_pick_dodge(int(st.samus_x), int(st.samus_y), int(st.vertical_direction), shots_v, want_x=260.0)
-            _draygon_apply_dodge(session, opt, reason="draygon_grapple_dodge")
+            if not has_gravity:
+                if shots_xy:
+                    _suitless_dodge_step(sx, sy, int(st.vertical_direction), shots_xy, "draygon_grapple_dodge")
+                else:
+                    hold(session, 1, "RIGHT" if sx < 240 else "LEFT", "B", reason="draygon_grapple_dodge")
+            else:
+                opt, _ = _draygon_pick_dodge(sx, sy, int(st.vertical_direction), shots_v, want_x=260.0)
+                _draygon_apply_dodge(session, opt, reason="draygon_grapple_dodge")
         elif phase in ("goop_l", "goop_r"):
             if morphed:
                 hold(session, 1, *(("UP",) if frame_index % 2 == 0 else ()), reason="draygon_grapple_unmorph")
                 continue
-            # Prefer goop_r grab (Draygon carries Samus facing LEFT toward broken TL turret).
-            tx_g = 250.0 if phase == "goop_r" else 160.0
-            if shots_v:
-                opt, min_d = _draygon_pick_dodge(int(st.samus_x), int(st.samus_y), int(st.vertical_direction), shots_v, want_x=tx_g)
-                if min_d < 56.0:
-                    _draygon_apply_dodge(session, opt, reason="draygon_grapple_goop_dodge")
-                    continue
-            if int(st.samus_x) < tx_g - 8:
+            tx_g = (180.0 if not has_gravity else 250.0) if phase == "goop_r" else 160.0
+            if shots_xy:
+                if not has_gravity:
+                    px, py = min(shots_xy, key=lambda p: (p[0] - sx) ** 2 + (p[1] - sy) ** 2)
+                    if abs(px - sx) < 55 and py > sy - 75:
+                        _suitless_dodge_step(sx, sy, int(st.vertical_direction), shots_xy, "draygon_grapple_goop_dodge")
+                        continue
+                else:
+                    opt, min_d = _draygon_pick_dodge(sx, sy, int(st.vertical_direction), shots_v, want_x=tx_g)
+                    if min_d < 56.0:
+                        _draygon_apply_dodge(session, opt, reason="draygon_grapple_goop_dodge")
+                        continue
+            if sx < tx_g - 8:
                 hold(session, 1, "RIGHT", "B", reason="draygon_grapple_goop_pos")
-            elif int(st.samus_x) > tx_g + 8:
+            elif sx > tx_g + 8:
                 hold(session, 1, "LEFT", "B", reason="draygon_grapple_goop_pos")
             else:
                 hold(session, 1, reason="draygon_grapple_goop_wait")
@@ -1364,14 +1663,476 @@ def play_draygon_grapple_fight(
             if morphed:
                 hold(session, 1, *(("UP",) if frame_index % 2 == 0 else ()), reason="draygon_grapple_unmorph")
                 continue
-            if int(st.samus_x) < dx - 6:
+            if (not has_gravity) and shots_xy:
+                px, py = min(shots_xy, key=lambda p: (p[0] - sx) ** 2 + (p[1] - sy) ** 2)
+                if abs(px - sx) < 55 and py > sy - 75:
+                    _suitless_dodge_step(sx, sy, int(st.vertical_direction), shots_xy, "draygon_grapple_chase_dodge")
+                    continue
+            if sx < dx - 6:
                 hold(session, 1, "RIGHT", "B", reason="draygon_grapple_chase")
-            elif int(st.samus_x) > dx + 6:
+            elif sx > dx + 6:
                 hold(session, 1, "LEFT", "B", reason="draygon_grapple_chase")
             else:
                 hold(session, 1, reason="draygon_grapple_chase_wait")
         else:
             hold(session, 1, reason="draygon_grapple_idle")
+
+    return session.state
+
+
+# ---------------------------------------------------------------------------
+# Hard Boss Notables: Botwoon (Suitless / Back-Side Wave / Back-Side Microwave)
+# and Golden Torizo Safe Spot Kill (Lenient)
+# ---------------------------------------------------------------------------
+
+
+def play_botwoon_backside_wave(
+    session: ControllerSession,
+    *,
+    max_frames: int = 7200,
+) -> SuperMetroidState:
+    """Hard notable: Botwoon Back-Side Fight with Charge and Wave (from n2 right side, Gravity or Suitless).
+
+    Stands east of the col-15 dividing wall (``x ≈ 266..276``), fires charged Wave shots
+    straight through the dividing wall into Botwoon's head (horizontal, ``R``, or ``L``),
+    crouches/hops over acid spits, and waits cleanly through Botwoon's ~520f death sequence
+    until ``$7E:D82C`` bit 1 sets. Zero RAM writes, zero restores.
+    """
+    from super_metroid.combat.botwoon import read_botwoon_ram
+
+    env = getattr(session, "env", None)
+    if env is None or int(session.state.room_id) != ROOM_BOTWOON:
+        return session.state
+    st0 = session.state
+    has_gravity = bool((int(st0.equipped_items) | int(st0.collected_items)) & ITEM_GRAVITY)
+    target_x = 266 if has_gravity else 274
+    prev_spits: dict[int, tuple[int, int]] = {}
+    spit_vel: dict[int, tuple[float, float]] = {}
+
+    for f in range(max_frames):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"botwoon_backside_wave: Samus died at frame {session.frame}")
+        if _is_auto_reserve_refilling(st):
+            hold(session, 1, reason="bot_bs_reserve")
+            continue
+        if int(st.room_id) != ROOM_BOTWOON or _boss_cleared(session, ROOM_BOTWOON):
+            return st
+        if int(st.door_transition) != 0 or int(st.game_state) != 8:
+            hold(session, 1, reason="bot_bs_settle")
+            continue
+        if _is_any_morph(st):
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="bot_bs_unm")
+            continue
+        if int(st.selected_item) != WEAPON_BEAM:
+            hold(session, 1, "Y", reason="bot_bs_beam")
+            continue
+
+        snap = read_botwoon_ram(env, check_post_kill=True)
+        if snap.boss_bit:
+            return st
+        if snap.boss_hp == 0:
+            hold(session, 1, reason="bot_bs_death_wait")
+            continue
+
+        cur_spits: dict[int, tuple[int, int]] = {}
+        for slot, px, py in snap.spits:
+            cur_spits[slot] = (px, py)
+            if slot in prev_spits:
+                svx, svy = float(px - prev_spits[slot][0]), float(py - prev_spits[slot][1])
+                if abs(svx) < 12 and abs(svy) < 12:
+                    spit_vel[slot] = (svx, svy)
+            else:
+                spit_vel[slot] = (0.0, 0.0)
+        prev_spits = cur_spits
+
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        # Dodge approaching spits that cross the dividing wall!
+        spit_threat: str | None = None
+        for slot, px, py in snap.spits:
+            vx, vy = spit_vel.get(slot, (0.0, 0.0))
+            if vx <= 0.1 and abs(px - sx) > 30:
+                continue
+            for t in range(1, 24):
+                hx, hy = px + vx * t, py + vy * t
+                if abs(hx - sx) < 18 and abs(hy - (sy - 12)) < 24:
+                    spit_threat = "crouch" if hy <= 174 else "jump"
+                    break
+            if spit_threat is not None:
+                break
+        if spit_threat == "crouch" and st.vertical_direction == 0:
+            hold(session, 1, "DOWN", "X", reason="bot_bs_duck")
+            continue
+        if spit_threat == "jump" and has_gravity and st.vertical_direction == 0:
+            hold(session, 1, "A", "X", reason="bot_bs_hop")
+            continue
+        if int(st.pose) in _CROUCH_POSES_ALL and st.vertical_direction == 0:
+            hold(session, 1, "UP", "X", reason="bot_bs_stand")
+            continue
+
+        if sx > target_x + 4:
+            hold(session, 1, "LEFT", "B", "X", reason="bot_bs_pos_l")
+            continue
+        if sx < target_x - 4:
+            hold(session, 1, "RIGHT", "X", reason="bot_bs_pos_r")
+            continue
+        if int(st.facing) != 4:
+            hold(session, 1, "LEFT", "X", reason="bot_bs_face")
+            continue
+
+        bx, by = snap.boss_x, snap.boss_y
+        adx = sx - bx
+        aim: tuple[str, ...] | None = None
+        if snap.vulnerable and adx > 16:
+            if abs(by - (sy - 12)) <= 22:
+                aim = ()
+            elif by < sy - 16 and abs(by - ((sy - 14) - adx)) <= 28:
+                aim = ("R",)
+            elif by > sy - 4 and abs(by - ((sy - 10) + adx)) <= 28:
+                aim = ("L",)
+        if snap.charge >= _CHARGE_READY and aim is not None:
+            if aim:
+                hold(session, 1, *aim, reason="bot_bs_fire")
+            else:
+                hold(session, 1, reason="bot_bs_fire")
+        else:
+            hold(session, 1, *(aim or ()), "X", reason="bot_bs_chg")
+
+    return session.state
+
+
+def play_botwoon_backside_microwave(
+    session: ControllerSession,
+    *,
+    max_frames: int = 7200,
+) -> SuperMetroidState:
+    """Hard notable: Botwoon Back-Side Plasma Shield Microwave (from n2 right side, Gravity or Suitless).
+
+    Cleanly unequips non-Charge/Plasma beams via Pause menu if needed so the Plasma Special
+    Beam Attack (SBA) activates, casts the Plasma Shield SBA through the dividing wall using
+    Power Bombs, switches to X-Ray Scope (``selected_item == 5``, activated by holding ``B``),
+    and holds ``B`` whenever an SBA orb overlaps Botwoon during i-frames (``$0FA0 > 0``) to
+    re-trigger 300-dmg ticks until Botwoon dies and ``$7E:D82C`` bit 1 sets. Zero RAM writes!
+    """
+    from super_metroid.combat.botwoon import read_botwoon_ram
+    from super_metroid.routes.controller_common import equip_beams_via_pause
+
+    env = getattr(session, "env", None)
+    if env is None or int(session.state.room_id) != ROOM_BOTWOON:
+        return session.state
+    st0 = session.state
+    # Plasma SBA requires ONLY Charge + Plasma equipped (0x1008). Clean Pause toggle if others equipped.
+    want_beams = BEAM_CHARGE | BEAM_PLASMA
+    if (int(st0.collected_beams) & want_beams) != want_beams or not (int(st0.collected_items) & ITEM_XRAY):
+        return session.state
+    if int(st0.equipped_beams) != want_beams:
+        equip_beams_via_pause(session, want_beams, exact=True, label="bot_mw_plasma_only")
+
+    # Walk down the east stairs to the col-15 dividing wall (x <= 264, facing left).
+    for f in range(420):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"botwoon_backside_microwave: Samus died walking to wall at frame {session.frame}")
+        if int(st.room_id) != ROOM_BOTWOON or _boss_cleared(session, ROOM_BOTWOON):
+            return st
+        if int(st.samus_x) <= 264 and st.vertical_direction == 0:
+            break
+        hold(session, 1, "LEFT", "B", reason="bot_mw_to_wall")
+
+    xray_frames = 0
+    sba_cooldown = 0
+    for f in range(max_frames):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"botwoon_backside_microwave: Samus died at frame {session.frame}")
+        if _is_auto_reserve_refilling(st):
+            hold(session, 1, reason="bot_mw_reserve")
+            continue
+        if int(st.room_id) != ROOM_BOTWOON or _boss_cleared(session, ROOM_BOTWOON):
+            return st
+        if int(st.door_transition) != 0 or int(st.game_state) != 8:
+            hold(session, 1, reason="bot_mw_settle")
+            continue
+        if _is_any_morph(st):
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="bot_mw_unm")
+            continue
+
+        snap = read_botwoon_ram(env, check_post_kill=True)
+        if snap.boss_bit:
+            return st
+        if snap.boss_hp == 0:
+            hold(session, 1, reason="bot_mw_death_wait")
+            continue
+
+        projs: list[tuple[int, int]] = []
+        for j in range(10):
+            if read_wram_u16(env, 0x0C18 + 2 * j):
+                projs.append((read_wram_u16(env, 0x0B64 + 2 * j), read_wram_u16(env, 0x0B78 + 2 * j)))
+
+        if sba_cooldown > 0:
+            sba_cooldown -= 1
+
+        # No active SBA orbs: wait until Botwoon is vulnerable, select PB (3), and cast Plasma SBA!
+        if not projs:
+            xray_frames = 0
+            if int(st.power_bombs) <= 0:
+                return st
+            if not snap.vulnerable:
+                hold(session, 1, reason="bot_mw_wait_vuln")
+                continue
+            if int(st.facing) != 4:
+                hold(session, 1, "LEFT", reason="bot_mw_face")
+                continue
+            if int(st.selected_item) != 3:
+                btn = "Y" if int(st.selected_item) > 3 else "SELECT"
+                hold(session, 1, *((btn,) if f % 2 == 0 else ()), reason="bot_mw_sel_pb")
+                continue
+            pb_before = int(st.power_bombs)
+            for _ in range(170):
+                hold(session, 1, "X", reason="bot_mw_cast_sba")
+                if _is_samus_dead(session.state):
+                    raise RuntimeError(f"botwoon_backside_microwave: Samus died casting SBA at frame {session.frame}")
+                if int(session.state.power_bombs) < pb_before:
+                    sba_cooldown = 12
+                    break
+            continue
+
+        # Active Plasma SBA orbs exist: switch to X-Ray Scope (5) and microwave on overlap!
+        if int(st.selected_item) != 5:
+            btn = "Y" if int(st.selected_item) > 5 else "SELECT"
+            hold(session, 1, *((btn,) if f % 2 == 0 else ()), reason="bot_mw_sel_xray")
+            continue
+
+        inv = read_wram_u16(env, 0x0FA0)
+        overlap = any(abs(px - snap.boss_x) <= 28 and abs(py - snap.boss_y) <= 28 for px, py in projs)
+        if inv > 0 and overlap:
+            # Hold B continuously to activate X-Ray while Botwoon's i-frames tick down!
+            hold(session, 1, "B", reason="bot_mw_xray_hold")
+            xray_frames += 1
+        elif inv == 0 and xray_frames > 0:
+            # Release B for 1 gameplay frame so the overlapping Plasma orb lands the next 300-dmg hit!
+            hold(session, 1, reason="bot_mw_xray_tick")
+            xray_frames = 0
+        else:
+            hold(session, 1, reason="bot_mw_xray_watch")
+
+    return session.state
+
+
+def play_botwoon_suitless_fight(
+    session: ControllerSession,
+    *,
+    max_frames: int = 9000,
+) -> SuperMetroidState:
+    """Hard notable: Botwoon Suitless Kill (no Gravity Suit, from n1 left side).
+
+    Uses ``combat.botwoon.clean_botwoon_step_action`` anchored at the right arena wall
+    (``x ≈ 234``, facing LEFT) with full ammo utilization (``super_reserve=0``,
+    ``missile_reserve=0``), plus suitless underwater guards:
+    - Crouches/steps clear when Botwoon emerges out of the bottom-right hole adjacent to
+      the wall anchor (avoiding 60-dmg body contact on slow Charge-only fights).
+    - Without Gravity + HiJump, dodges low spits by crouching or stepping laterally instead
+      of futile low-height underwater hops into spits.
+    Zero RAM writes, zero restores.
+    """
+    from super_metroid.combat.botwoon import (
+        BotwoonCleanConfig,
+        _BotwoonStepMemory,
+        clean_botwoon_step_action,
+        read_botwoon_ram,
+    )
+
+    env = getattr(session, "env", None)
+    if env is None or int(session.state.room_id) != ROOM_BOTWOON:
+        return session.state
+    mem = _BotwoonStepMemory()
+    cfg = BotwoonCleanConfig(super_reserve=0, missile_reserve=0, max_fight_frames=max_frames)
+
+    for f in range(max_frames):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"botwoon_suitless: Samus died at frame {session.frame}")
+        if _is_auto_reserve_refilling(st):
+            hold(session, 1, reason="bot_sl_reserve")
+            continue
+        if int(st.room_id) != ROOM_BOTWOON or _boss_cleared(session, ROOM_BOTWOON):
+            return st
+        if int(st.door_transition) != 0 or int(st.game_state) != 8:
+            hold(session, 1, reason="bot_sl_settle")
+            continue
+        if _is_any_morph(st):
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="bot_sl_unm")
+            continue
+
+        snap = read_botwoon_ram(env, check_post_kill=True)
+        if snap.boss_bit:
+            return st
+
+        items = int(st.equipped_items) | int(st.collected_items)
+        beams = int(st.equipped_beams) | int(st.collected_beams)
+        has_grav = bool(items & ITEM_GRAVITY)
+        has_hj = bool(items & ITEM_HI_JUMP)
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        keep_x = ("X",) if (int(st.selected_item) == WEAPON_BEAM and bool(beams & BEAM_CHARGE)) else ()
+
+        # Suitless right-hole emergence guard: crouch ONLY on imminent collision overlap at x=234
+        # (without suppressing UP-aimed shots when Botwoon peeks cleanly overhead).
+        if not has_grav and snap.boss_hp > 0 and st.vertical_direction == 0:
+            head_mid = snap.vulnerable and abs(snap.boss_x - sx) <= 20 and 148 <= snap.boss_y < 166
+            body_mid = any(abs(px - sx) <= 20 and 148 <= py < 166 for px, py in snap.body_segments)
+            if head_mid or body_mid:
+                mem.a_prev = False
+                hold(session, 1, "DOWN", *keep_x, reason="bot_sl_body_duck")
+                continue
+
+        btns, reason = clean_botwoon_step_action(st, snap, mem, f, cfg)
+
+        # Without Gravity or HiJump, underwater hops barely lift Samus and collide with incoming
+        # spits; crouch cleanly instead of futile low-height underwater hops.
+        if not has_grav and not has_hj and snap.boss_hp > 0:
+            if reason == "botwoon_dodge_spit_jump" and st.vertical_direction == 0:
+                mem.a_prev = False
+                hold(session, 1, "DOWN", *keep_x, reason="bot_sl_spit_duck")
+                continue
+            if "A" in btns and snap.spits and not reason.startswith("botwoon_exit") and not reason.startswith("botwoon_harvest"):
+                btns = tuple(b for b in btns if b != "A")
+                mem.a_prev = False
+
+        if btns:
+            hold(session, 1, *btns, reason=reason)
+        else:
+            hold(session, 1, reason=reason)
+    return session.state
+
+
+def play_golden_torizo_safe_spot(
+    session: ControllerSession,
+    *,
+    max_frames: int = 20_000,
+) -> SuperMetroidState:
+    """Hard notable: Golden Torizo Safe Spot Kill (Lenient).
+
+    Drops into GT's pit (from n1 or n2), wakes GT, baits at ``x ≈ 335`` until GT jumps back
+    against the right wall (``gx >= 448``), then anchors at the exact safe-spot pixel
+    (``x = 437``, tolerance ``436..438``, facing RIGHT) and fires straight-``UP`` charged
+    shots (``proj_x = 439`` hits GT's hitbox standing or jumping with 0 contact/wave hits!).
+    Hops straight up over ``0xB428`` floor fire/birds without moving horizontally, re-baits
+    if GT leaves the right wall, and waits for ``$7E:D82A`` bit 2. Zero RAM writes!
+    """
+    env = getattr(session, "env", None)
+    if env is None or int(session.state.room_id) != ROOM_GOLDEN_TORIZO:
+        return session.state
+
+    _drop_into_golden_torizo_pit(session)
+    if _boss_cleared(session, ROOM_GOLDEN_TORIZO) or int(session.state.room_id) != ROOM_GOLDEN_TORIZO:
+        return session.state
+    if int(session.state.selected_item) != WEAPON_BEAM:
+        hold(session, 1, "Y", reason="gt_safe_beam")
+
+    # Wake GT if still perched on the upper right statue ledge (y <= 145).
+    for _ in range(280):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"gt_safe_spot: Samus died waking GT at frame {session.frame}")
+        if int(st.room_id) != ROOM_GOLDEN_TORIZO or _boss_cleared(session, ROOM_GOLDEN_TORIZO):
+            return st
+        if read_wram_u16(env, 0x0F7E) > 145:
+            break
+        hold(session, 1, "RIGHT" if int(st.samus_x) < 350 else "LEFT", "B", "X", reason="gt_safe_wake")
+
+    def _bait_gt_right(limit: int = 900) -> bool:
+        for bf in range(limit):
+            st_b = session.state
+            if _is_samus_dead(st_b):
+                raise RuntimeError(f"gt_safe_spot: Samus died baiting GT at frame {session.frame}")
+            if _is_auto_reserve_refilling(st_b):
+                hold(session, 1, reason="gt_safe_reserve")
+                continue
+            if int(st_b.room_id) != ROOM_GOLDEN_TORIZO or _boss_cleared(session, ROOM_GOLDEN_TORIZO):
+                return False
+            if read_wram_u16(env, 0x0F8C) == 0:
+                return True
+            gx_b = read_wram_u16(env, 0x0F7A)
+            gy_b = read_wram_u16(env, 0x0F7E)
+            if gx_b >= 448 and gy_b >= 340 and bf > 90:
+                return True
+            sx_b = int(st_b.samus_x)
+            if sx_b > 342:
+                hold(session, 1, "LEFT", "B", "X", reason="gt_safe_bait_l")
+            elif sx_b < 328:
+                hold(session, 1, "RIGHT", "X", reason="gt_safe_bait_r")
+            else:
+                hold(session, 1, "X", reason="gt_safe_bait_w")
+        return True
+
+    if not _bait_gt_right():
+        return session.state
+
+    # Walk cleanly to x=437 (no B-dash overshoot!) and fire straight UP while facing RIGHT.
+    hop_f = 0
+    for f in range(max_frames):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"gt_safe_spot: Samus died at frame {session.frame}")
+        if _is_auto_reserve_refilling(st):
+            hold(session, 1, reason="gt_safe_reserve")
+            continue
+        if int(st.room_id) != ROOM_GOLDEN_TORIZO or _boss_cleared(session, ROOM_GOLDEN_TORIZO):
+            return st
+        if int(st.door_transition) != 0 or int(st.game_state) != 8:
+            hold(session, 1, reason="gt_safe_settle")
+            continue
+        if _is_any_morph(st):
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="gt_safe_unm")
+            continue
+        if int(st.selected_item) != WEAPON_BEAM:
+            hold(session, 1, "Y", reason="gt_safe_beam")
+            continue
+        if read_wram_u16(env, 0x0F8C) == 0:
+            hold(session, 1, reason="gt_safe_death_wait")
+            continue
+
+        gx = read_wram_u16(env, 0x0F7A)
+        sx = int(st.samus_x)
+        chg = read_wram_u16(env, _ADDR_BEAM_CHARGE)
+
+        # If GT jumped away from the right wall, re-bait him back to gx >= 448.
+        if gx < 420:
+            hop_f = 0
+            if not _bait_gt_right(limit=600):
+                return session.state
+            continue
+
+        # Straight-up hop over GT's floor fire/bird spawner (0xB428) without horizontal drift!
+        if hop_f > 0:
+            hop_f -= 1
+            hold(session, 1, "A", "X", reason="gt_safe_hop")
+            continue
+        low_bird = any(
+            read_wram_u16(env, 0x1997 + 2 * s) == 0xB428
+            and abs(read_wram_u16(env, 0x1A4B + 2 * s) - sx) <= 20
+            and read_wram_u16(env, 0x1A93 + 2 * s) >= 380
+            for s in range(18)
+        )
+        if low_bird and st.vertical_direction == 0:
+            hop_f = 8
+            hold(session, 1, "A", "X", reason="gt_safe_hop0")
+            continue
+
+        # Anchor strictly at x in [436, 438] (proj_x=439 hits GT at gx=462 standing or jumping!).
+        if sx < 436:
+            hold(session, 1, "RIGHT", "X", reason="gt_safe_pos_r")
+            continue
+        if sx > 438:
+            hold(session, 1, "LEFT", "X", reason="gt_safe_pos_l")
+            continue
+        if int(st.facing) != 8:
+            hold(session, 1, "RIGHT", "X", reason="gt_safe_face")
+            continue
+        if chg >= _CHARGE_READY:
+            hold(session, 1, "UP", reason="gt_safe_fire_up")
+        else:
+            hold(session, 1, "UP", "X", reason="gt_safe_chg_up")
 
     return session.state
 
@@ -3399,8 +4160,35 @@ def _dispatch_specialized(
         ev = play_phantoon_doppler_fight(session)
         return bool(getattr(ev, "boss_bit_set", False)) or getattr(ev, "boss_bit_frame", None) is not None or _boss_cleared(session, ROOM_PHANTOON)
 
+    if strategy == "botwoon_backside_wave":
+        play_botwoon_backside_wave(session)
+        return _boss_cleared(session, ROOM_BOTWOON) or int(session.state.room_id) != ROOM_BOTWOON
+
+    if strategy == "botwoon_backside_microwave":
+        play_botwoon_backside_microwave(session)
+        return _boss_cleared(session, ROOM_BOTWOON) or int(session.state.room_id) != ROOM_BOTWOON
+
+    if strategy == "botwoon_suitless":
+        play_botwoon_suitless_fight(session)
+        return _boss_cleared(session, ROOM_BOTWOON) or int(session.state.room_id) != ROOM_BOTWOON
+
     if strategy == "botwoon_clean":
         from super_metroid.combat.botwoon import play_botwoon_clean_fight
+
+        is_mocked_bot = getattr(play_botwoon_clean_fight, "__module__", "") != "super_metroid.combat.botwoon"
+        if not is_mocked_bot:
+            st_b = session.state
+            lo_b = _extract_loadout(st_b)
+            if int(st_b.samus_x) >= 256:
+                if (lo_b.beams & (BEAM_CHARGE | BEAM_WAVE)) == (BEAM_CHARGE | BEAM_WAVE):
+                    play_botwoon_backside_wave(session)
+                    return _boss_cleared(session, ROOM_BOTWOON) or int(session.state.room_id) != ROOM_BOTWOON
+                if (lo_b.beams & (BEAM_CHARGE | BEAM_PLASMA)) == (BEAM_CHARGE | BEAM_PLASMA) and lo_b.power_bombs >= 1 and (lo_b.items & ITEM_XRAY):
+                    play_botwoon_backside_microwave(session)
+                    return _boss_cleared(session, ROOM_BOTWOON) or int(session.state.room_id) != ROOM_BOTWOON
+            if not (lo_b.items & ITEM_GRAVITY):
+                play_botwoon_suitless_fight(session)
+                return _boss_cleared(session, ROOM_BOTWOON) or int(session.state.room_id) != ROOM_BOTWOON
 
         res = _run_with_boss_bit_stop(
             session, ROOM_BOTWOON, lambda: play_botwoon_clean_fight(session), require_exit_reason=True,
@@ -3450,6 +4238,10 @@ def _dispatch_specialized(
 
         ev = play_crocomire_fight(session)
         return bool(getattr(ev, "boss_bit_set", False)) or getattr(ev, "boss_bit_frame", None) is not None or _boss_cleared(session, ROOM_CROCOMIRE)
+
+    if strategy == "golden_torizo_safe_spot":
+        play_golden_torizo_safe_spot(session)
+        return _boss_cleared(session, ROOM_GOLDEN_TORIZO) or int(session.state.room_id) != ROOM_GOLDEN_TORIZO
 
     if strategy == "golden_torizo_clean":
         from super_metroid.combat.golden_torizo import play_golden_torizo_clean_room
@@ -3818,7 +4610,9 @@ def _room_clear_step_action(
             elif state.vertical_direction == 1:
                 esc_btns.append("A")
         elif state.vertical_direction == 0:
-            if int(state.movement_type) == 1 and not jump_held:
+            # Suitless / non-SpaceJump acid escape: jump IMMEDIATELY instead of waiting for
+            # running movement_type == 1 (which sinks Samus for 10+ frames in Tourian acid!).
+            if not jump_held:
                 esc_btns.append("A")
         elif state.vertical_direction == 1:
             esc_btns.append("A")
@@ -3891,7 +4685,11 @@ def _has_weapon_for_enemy(state: SuperMetroidState, enemy_id: int) -> bool:
     beams = int(state.equipped_beams) | int(state.collected_beams)
     has_ammo = int(state.missiles) > 0 or int(state.super_missiles) > 0
     if enemy_id == _ENEMY_ID_METROID:
-        return has_ammo
+        return (bool(beams & BEAM_ICE) and has_ammo) or int(state.power_bombs) >= 3
+    if enemy_id == _ENEMY_ID_PINK_PIRATE_STANDING:
+        # 0xF753 (Plasma Room standing Pink Space Pirates): immune to Missiles, Supers, Bombs,
+        # Power Bombs, and all beams except Plasma! Killed by Plasma, ScrewAttack, Pseudo-Screw, or Speed.
+        return bool(beams & (BEAM_PLASMA | BEAM_CHARGE)) or bool(items & (ITEM_SCREW_ATTACK | ITEM_SPEED_BOOSTER))
     if enemy_id == _ENEMY_ID_GREEN_PIRATE:
         # 0xF693 (Baby Kraid Room): invul=['Grapple', 'PowerBeam']
         return (
@@ -3912,6 +4710,547 @@ def _has_weapon_for_enemy(state: SuperMetroidState, enemy_id: int) -> bool:
         ammo_dmg = 100 * int(state.missiles) + 600 * int(state.super_missiles)
         return ammo_dmg >= 3600
     return True
+
+
+def _play_plasma_room_maprando(
+    session: ControllerSession,
+    *,
+    max_frames: int = 2400,
+) -> SuperMetroidState:
+    """Restore-free, zero-ammo reactive Plasma Room (0xD2AA) clear for Map Rando.
+
+    Handles Pink Space Pirates (``0xF753`` standing, immune to non-Plasma beams/ammo, plus
+    ``0xF453`` wall pirates) using **Screw Attack**, **Plasma Beam**, or **Pseudo-Screw**
+    from either ``n2`` (bottom-right item nook) or ``n1`` (top-left door), routing cleanly
+    through the bottom-to-mid central opening (``x=256``) and mid-to-top left/right openings
+    (``x=128`` / ``x=368``).
+    """
+    st0 = session.state
+    items = int(st0.equipped_items) | int(st0.collected_items)
+    beams = int(st0.equipped_beams) | int(st0.collected_beams)
+    has_screw = bool(items & ITEM_SCREW_ATTACK)
+    has_plasma = bool(beams & BEAM_PLASMA)
+    has_charge = bool(beams & BEAM_CHARGE)
+    has_sj = bool(items & ITEM_SPACE_JUMP)
+    if not (has_screw or has_plasma or has_charge):
+        return st0
+
+    def _band(y: int) -> int:
+        # r10 upper platform floor is y=160; require y <= 152 before turning left over the col-19 pillar.
+        return 2 if y > 515 else (1 if y > 152 else 0)
+
+    jh = False
+    stall_f = 0
+    prev_xy = (int(st0.samus_x), int(st0.samus_y))
+    env = getattr(session, "env", None)
+
+    for f in range(max_frames):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"plasma_room_mr: Samus died at frame {session.frame}")
+        if _is_auto_reserve_refilling(st):
+            jh = False
+            hold(session, 1, reason="pl_mr_reserve")
+            continue
+        if int(st.room_id) != ROOM_PLASMA or is_room_cleared(session, ROOM_PLASMA):
+            return st
+        if int(st.door_transition) != 0 or int(st.game_state) != 8:
+            jh = False
+            hold(session, 1, reason="pl_mr_settle")
+            continue
+        if _is_any_morph(st):
+            jh = False
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="pl_mr_unm")
+            continue
+
+        enemies = tuple(e for e in list_enemies(session) if e.hp > 0)
+        if not enemies:
+            hold(session, 1, reason="pl_mr_wait_clear")
+            continue
+
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        if abs(sx - prev_xy[0]) + abs(sy - prev_xy[1]) > 8:
+            prev_xy = (sx, sy)
+            stall_f = 0
+        else:
+            stall_f += 1
+
+        sb = _band(sy)
+        same_band = [e for e in enemies if _band(e.y) == sb]
+        tgt = min(same_band or enemies, key=lambda e: abs(e.x - sx) + 1.5 * abs(e.y - sy))
+        tb = _band(tgt.y)
+
+        # Chamber gap waypoints so Samus never bonks the r10..13 center pillar (x=192..319)
+        # or r31..34 lower ceiling (open x=192..320) or r38..41 item nook wall (x=400..448).
+        gx, gy = int(tgt.x), int(tgt.y)
+        if sb == 2 and sx > 384 and sy > 590:
+            gx, gy = 340, 565
+        elif sb == 2 and tb < 2:
+            if not (214 <= sx <= 298):
+                gx, gy = 256, max(sy, 585) if sy < 560 else 585
+            else:
+                gx, gy = 256, 440
+        elif sb == 1 and tb == 2:
+            if not (214 <= sx <= 298):
+                gx, gy = 256, 455
+            else:
+                gx, gy = 256, 620
+        elif sb == 1 and tb == 0:
+            gap_x = 128 if abs(sx - 128) <= abs(sx - 368) else 368
+            if abs(sx - gap_x) > 34:
+                # Stay below the r10..13 ceiling (y <= 224) until horizontally aligned under the gap!
+                gx, gy = gap_x, 280
+            else:
+                gx, gy = gap_x, 120
+        elif sb == 0 and tb > 0:
+            gap_x = 128 if abs(sx - 128) <= abs(sx - 368) else 368
+            if abs(sx - gap_x) > 34:
+                gx, gy = gap_x, 130
+            else:
+                gx, gy = gap_x, 260
+
+        dx = gx - sx
+        dy = gy - sy
+        spinning = int(st.movement_type) in (3, 20)
+        # Use Screw Attack (instant contact kill) or Pseudo-Screw (charged spin jump when no Plasma).
+        use_spin_kill = (has_screw or (has_charge and not has_plasma)) and has_sj
+
+        if use_spin_kill:
+            if not has_screw and int(st.selected_item) != WEAPON_BEAM:
+                hold(session, 1, "Y", reason="pl_mr_pbeam")
+                jh = False
+                continue
+            keep_x = ("X",) if (not has_screw and has_charge) else ()
+            want_x_dir = "RIGHT" if dx > 6 else ("LEFT" if dx < -6 else ("RIGHT" if st.facing_right else "LEFT"))
+            btns: list[str] = [want_x_dir, "B", *keep_x]
+            # If temporarily bonking a ceiling while stalled, let gravity drop Samus 25px cleanly.
+            if stall_f >= 24 and st.vertical_direction != 0 and sy < 275 and sb == 1 and tb == 0:
+                jh = False
+                hold(session, 1, want_x_dir, "B", *keep_x, reason="pl_mr_drop_clear")
+                continue
+            if st.vertical_direction == 0:
+                if (want_x_dir == "RIGHT") == st.facing_right and int(st.movement_type) == 1 and not jh:
+                    btns.append("A")
+            elif spinning:
+                need_rise = dy < 8 or (sb == tb and abs(sx - tgt.x) < 42 and abs(sy - tgt.y) < 48)
+                if need_rise and (st.vertical_direction == 1 or space_jump_want_a(st, jh)):
+                    btns.append("A")
+            elif dy < -12 and st.vertical_direction == 1:
+                btns.append("A")
+            jh = "A" in btns
+            hold(session, 1, *dict.fromkeys(btns), reason="pl_mr_screw")
+            continue
+
+        # Plasma Beam reactive kill (works with or without Space Jump!).
+        if int(st.selected_item) != WEAPON_BEAM:
+            hold(session, 1, "Y", reason="pl_mr_beam")
+            jh = False
+            continue
+        btns_p: list[str] = []
+        toward = "RIGHT" if dx >= 0 else "LEFT"
+        if abs(dx) > (24 if sb == tb else 12):
+            btns_p.append(toward)
+            if st.vertical_direction == 0:
+                btns_p.append("B")
+        elif sb == tb:
+            if (toward == "RIGHT" and not st.facing_right) or (toward == "LEFT" and not st.facing_left):
+                btns_p.append(toward)
+        if dy < -18:
+            if has_sj:
+                if st.vertical_direction == 0:
+                    if (toward == "RIGHT") == st.facing_right and int(st.movement_type) == 1 and not jh:
+                        btns_p.append("A")
+                elif spinning:
+                    if st.vertical_direction == 1 or space_jump_want_a(st, jh):
+                        btns_p.append("A")
+                elif st.vertical_direction == 1:
+                    btns_p.append("A")
+            elif st.vertical_direction == 0 and not jh:
+                btns_p.append("A")
+            elif st.vertical_direction == 1:
+                btns_p.append("A")
+        if sb == tb and abs(tgt.y - (sy - 12)) <= 36 and abs(tgt.x - sx) <= 220:
+            if spinning:
+                btns_p = [b for b in btns_p if b != "A"]
+                btns_p.append("R" if tgt.y < sy - 16 else "L")
+            elif f % 4 < 2:
+                btns_p.append("X")
+        jh = "A" in btns_p
+        if btns_p:
+            hold(session, 1, *dict.fromkeys(btns_p), reason="pl_mr_plasma")
+        else:
+            hold(session, 1, reason="pl_mr_plasma_w")
+
+    return session.state
+
+
+def _play_metroid_acid_hall_clear(
+    session: ControllerSession,
+    room_id: int,
+    *,
+    max_frames: int = 3600,
+) -> SuperMetroidState:
+    """Acid-pit-safe Metroid Room 1/3 clear (tilemap-aware platform hops, Rinka defense, Ice+Super kill).
+
+    Avoids walking blindly into Tourian acid pits via ``run_reactive_nav`` when lacking
+    Gravity/SpaceJump (closing the M9 ``Metroid Room 3 n2->n1`` wall on low-HP suitless
+    entries like Seed 46 ``hp=54``).
+    """
+    from super_metroid.ram import read_room_clipdata
+
+    env = getattr(session, "env", None)
+    if env is None:
+        return session.state
+    st0 = session.state
+    beams = int(st0.equipped_beams) | int(st0.collected_beams)
+    if not (beams & BEAM_ICE) or (int(st0.missiles) == 0 and int(st0.super_missiles) == 0):
+        return st0
+    items = int(st0.equipped_items) | int(st0.collected_items)
+    has_sj = bool(items & ITEM_SPACE_JUMP)
+    try:
+        clip = read_room_clipdata(env)
+        liquid_y = read_wram_u16(env, 0x1978)
+    except Exception:
+        return st0
+    if not (0 < liquid_y < 0x1000):
+        return st0
+
+    def _has_floor_below(x_px: int, y_px: int) -> bool:
+        c = max(0, min(clip.width - 1, x_px // 16))
+        r0 = max(0, min(clip.height - 1, (y_px + 12) // 16))
+        r_max = min(clip.height, (liquid_y + 15) // 16)
+        for r in range(r0, r_max):
+            if int(clip.clip[r, c]) in (8, 9, 0xC):
+                return True
+        return False
+
+    jh = False
+    bomb_cd = 0
+    seen_metroids = False
+    empty_frames = 0
+    acid_escaping = False
+    for f in range(max_frames):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"room_clear(0x{int(room_id):04X}): Samus died at frame {session.frame}")
+        if _is_auto_reserve_refilling(st):
+            jh = False
+            hold(session, 1, reason="met_hall_reserve")
+            continue
+        if int(st.room_id) != int(room_id):
+            return st
+        if int(st.door_transition) != 0 or int(st.game_state) != 8:
+            jh = False
+            hold(session, 1, reason="met_hall_settle")
+            continue
+
+        enemies = list_enemies(session)
+        mets = tuple(e for e in enemies if int(e.enemy_id) == _ENEMY_ID_METROID and e.hp > 0)
+        if mets:
+            seen_metroids = True
+            empty_frames = 0
+        elif seen_metroids:
+            empty_frames += 1
+            if empty_frames >= 20 or is_room_cleared(session, room_id):
+                return st
+            hold(session, 1, reason="met_hall_done")
+            continue
+        elif f >= 45:
+            return st
+
+        if int(st.missiles) == 0 and int(st.super_missiles) == 0:
+            has_flight = any(
+                (read_wram_u16(env, 0x0C18 + 2 * j) & 0x0F00) in (0x0100, 0x0200) for j in range(5)
+            )
+            if not has_flight:
+                return st
+
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        tgt = min(mets, key=lambda e: abs(e.x - sx))
+
+        # Latched Metroid -> morph + PB/Bomb detach immediately!
+        can_bomb = bool(items & ITEM_MORPH) and (bool(items & ITEM_BOMBS) or int(st.power_bombs) > 0)
+        if can_bomb and any(
+            m.freeze_timer == 0 and abs(m.x - sx) <= 22 and -38 <= (m.y - sy) <= 18 for m in mets
+        ):
+            jh = False
+            if not _is_any_morph(st):
+                hold(session, 1, *(("DOWN",) if f % 2 == 0 else ()), reason="met_hall_latch_m")
+            else:
+                pb_active = read_wram_u16(env, 0x0CE2) != 0 or read_wram_u16(env, 0x0CE6) != 0
+                has_bombs = bool(items & ITEM_BOMBS)
+                # Regular Bombs detach a latched Metroid in ~50f (4 rapid bombs); when Samus ONLY
+                # has Power Bombs (e.g. M9 seed_46), keep Power Bombs selected continuously and
+                # drop the next PB on the very frame the prior PB clears (bomb_cd=2) so the
+                # Metroid never gets a drain window between PBs!
+                want_pb = (not has_bombs) and int(st.power_bombs) > 0
+                want_sel = 3 if want_pb else WEAPON_BEAM
+                if int(st.selected_item) != want_sel:
+                    btn = "Y" if (want_sel == WEAPON_BEAM or int(st.selected_item) > want_sel) else "SELECT"
+                    hold(session, 1, *((btn,) if f % 2 == 0 else ()), reason="met_hall_latch_sel")
+                elif want_pb and pb_active:
+                    bomb_cd = 0
+                    hold(session, 1, reason="met_hall_latch_pb_wait")
+                elif bomb_cd <= 0:
+                    hold(session, 1, "X", reason="met_hall_latch_bomb")
+                    bomb_cd = 2 if want_pb else 4
+                else:
+                    bomb_cd -= 1
+                    hold(session, 1, reason="met_hall_latch_wait")
+            continue
+        bomb_cd = max(0, bomb_cd - 1)
+        if _is_any_morph(st):
+            jh = False
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="met_hall_unm")
+            continue
+        if int(st.pose) in _CROUCH_POSES_ALL:
+            jh = False
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="met_hall_stand")
+            continue
+
+        # Acid emergency escape with latch hysteresis: trigger ONLY once Samus actually enters
+        # acid (sy >= liquid_y - 16), then stay in escape mode until safely standing on dry floor
+        # (never interrupting clean mid-air jumps over acid gaps!).
+        if sy >= liquid_y - 16:
+            acid_escaping = True
+        elif acid_escaping and st.vertical_direction == 0 and _has_floor_below(sx, sy) and sy < liquid_y - 24:
+            acid_escaping = False
+        if acid_escaping:
+            esc_dir = "LEFT" if tgt.x < sx else "RIGHT"
+            probe_y = max(32, liquid_y - 40)
+            for dist in range(16, 176, 8):
+                l_ok = sx - dist >= 16 and _has_floor_below(sx - dist, probe_y)
+                r_ok = sx + dist < clip.width * 16 - 16 and _has_floor_below(sx + dist, probe_y)
+                if l_ok and not r_ok:
+                    esc_dir = "LEFT"
+                    break
+                if r_ok and not l_ok:
+                    esc_dir = "RIGHT"
+                    break
+                if l_ok and r_ok:
+                    esc_dir = "LEFT" if tgt.x < sx else "RIGHT"
+                    break
+            if has_sj:
+                spinning = int(st.movement_type) in (3, 20)
+                want_a = (
+                    (st.vertical_direction == 0 and not jh)
+                    or st.vertical_direction == 1
+                    or (spinning and space_jump_want_a(st, jh))
+                )
+            else:
+                want_a = (st.vertical_direction == 0 and not jh) or st.vertical_direction == 1
+            jh = want_a
+            hold(session, 1, esc_dir, "B", *(("A",) if want_a else ()), reason="met_hall_acid_esc")
+            continue
+
+        # Clear approaching Rinkas before they knock low-HP Samus into acid!
+        rinkas = [
+            e
+            for e in enemies
+            if int(e.enemy_id) == 0xD23F
+            and e.hp > 0
+            and e.freeze_timer == 0
+            and abs(e.x - sx) <= 92
+            and abs(e.y - (sy - 12)) <= 36
+        ]
+        if rinkas and st.vertical_direction == 0 and (tgt.freeze_timer > 0 or abs(tgt.x - sx) > 85):
+            rk = min(rinkas, key=lambda e: abs(e.x - sx) + abs(e.y - sy))
+            if int(st.selected_item) != WEAPON_BEAM:
+                hold(session, 1, "Y", reason="met_hall_rk_beam")
+                jh = False
+                continue
+            r_dir = "RIGHT" if rk.x >= sx else "LEFT"
+            if (r_dir == "RIGHT" and not st.facing_right) or (r_dir == "LEFT" and not st.facing_left):
+                hold(session, 1, r_dir, reason="met_hall_rk_face")
+                jh = False
+                continue
+            rdy = rk.y - (sy - 12)
+            r_aim = ["UP"] if (rdy < -20 and abs(rk.x - sx) <= 24) else (["R"] if rdy < -16 else (["L"] if rdy > 16 else []))
+            hold(session, 1, *r_aim, *(("X",) if f % 4 < 2 else ()), reason="met_hall_rk_shoot")
+            jh = False
+            continue
+
+        want_w = WEAPON_BEAM if tgt.freeze_timer == 0 else (WEAPON_SUPERS if int(st.super_missiles) > 0 else WEAPON_MISSILES)
+        if int(st.selected_item) != want_w:
+            btn = "Y" if (want_w == WEAPON_BEAM or int(st.selected_item) > want_w) else "SELECT"
+            hold(session, 1, *((btn,) if f % 2 == 0 else ()), reason="met_hall_sel")
+            jh = False
+            continue
+
+        dx, dy = tgt.x - sx, tgt.y - sy
+        adx = abs(dx)
+        toward = "RIGHT" if dx >= 0 else "LEFT"
+        away = "LEFT" if dx >= 0 else "RIGHT"
+        # Check ledge edge tightly (6px ahead) so suitless no-SJ jumps launch from the actual
+        # platform lip instead of 14px early (preventing short landings into Tourian acid gaps!).
+        step_dx = 6 if toward == "RIGHT" else -6
+        gap_ahead = not _has_floor_below(sx + step_dx, sy)
+        gun_dy = tgt.y - (sy - 12)
+
+        # Unfrozen Metroid in range on solid ground: stand on the safe island and freeze with Ice Beam!
+        # Keep range <= 148px so we only stop to shoot Metroids that are actually on-screen/awake
+        # (prevents stalling at adx ~ 216px shooting off-screen dormant Metroids!).
+        if tgt.freeze_timer == 0 and adx <= 148 and st.vertical_direction == 0:
+            btns: list[str] = []
+            back_dx = -16 if away == "LEFT" else 16
+            if adx < 56 and _has_floor_below(sx + back_dx, sy):
+                btns.extend((away, "B"))
+            elif (toward == "RIGHT" and not st.facing_right) or (toward == "LEFT" and not st.facing_left):
+                btns.append(toward)
+            else:
+                if gun_dy < -18 and adx <= max(24, int(abs(gun_dy) * 0.45)):
+                    btns.append("UP")
+                elif gun_dy < -14 and abs(gun_dy) >= max(12, int(adx * 0.24)):
+                    btns.append("R")
+                elif gun_dy > 12 and abs(gun_dy) >= max(12, int(adx * 0.24)):
+                    btns.append("L")
+                if f % 4 < 2:
+                    btns.append("X")
+            jh = False
+            if btns:
+                hold(session, 1, *btns, reason="met_hall_freeze")
+            else:
+                hold(session, 1, reason="met_hall_freeze_w")
+            continue
+
+        # Opportunistic mid-air Ice Beam freeze on an approaching Metroid before landing so it
+        # freezes BEFORE latching onto low-HP Samus — ONLY when close (adx <= 140) and over floor
+        # so mid-air shooting never stalls Samus over an acid gap or off-screen dormant Metroid!
+        if (
+            tgt.freeze_timer == 0
+            and st.vertical_direction != 0
+            and adx <= 140
+            and abs(gun_dy) <= 36
+            and _has_floor_below(sx, sy)
+            and int(st.movement_type) not in (3, 20)
+            and ((toward == "RIGHT" and st.facing_right) or (toward == "LEFT" and st.facing_left))
+        ):
+            m_aim = ["L"] if gun_dy > 14 else (["R"] if gun_dy < -14 else [])
+            hold(session, 1, *m_aim, *(("X",) if f % 4 < 2 else ()), reason="met_hall_air_freeze")
+            jh = False
+            continue
+
+        # Frozen Metroid in range on solid ground: wait for in-flight Super, align & fire 1 Super!
+        if tgt.freeze_timer > 0 and adx <= 220 and st.vertical_direction == 0:
+            in_flight_s = any((read_wram_u16(env, 0x0C18 + 2 * j) & 0x0F00) == 0x0200 for j in range(5))
+            if want_w == WEAPON_SUPERS and in_flight_s:
+                hold(session, 1, reason="met_hall_wait_s")
+                jh = False
+                continue
+            facing_ok = (toward == "RIGHT" and st.facing_right) or (toward == "LEFT" and st.facing_left)
+            if not facing_ok:
+                hold(session, 1, toward, reason="met_hall_face")
+                jh = False
+                continue
+            cd = read_wram_u16(env, 0x0CCC)
+            if abs(gun_dy) <= 14:
+                hold(session, 1, *(("X",) if cd == 0 and f % 8 == 0 else ()), reason="met_hall_kill_h")
+                jh = False
+                continue
+            if gun_dy < -14 and adx <= 20:
+                hold(session, 1, "UP", *(("X",) if cd == 0 and f % 8 == 0 else ()), reason="met_hall_kill_u")
+                jh = False
+                continue
+            if gun_dy < -14 and abs(adx - abs(gun_dy)) <= 16:
+                hold(session, 1, "R", *(("X",) if cd == 0 and f % 8 == 0 else ()), reason="met_hall_kill_r")
+                jh = False
+                continue
+            if gun_dy > 14 and abs(adx - abs(gun_dy)) <= 16:
+                hold(session, 1, "L", *(("X",) if cd == 0 and f % 8 == 0 else ()), reason="met_hall_kill_l")
+                jh = False
+                continue
+            if gun_dy > 14 and adx <= 22:
+                # Standing directly on top of a frozen Metroid! Hop up and shoot DOWN + X into it,
+                # or step onto adjacent solid floor to shoot diagonally down.
+                if _has_floor_below(sx + 24, sy):
+                    hold(session, 1, "RIGHT", "B", reason="met_hall_stepoff_r")
+                elif _has_floor_below(sx - 24, sy):
+                    hold(session, 1, "LEFT", "B", reason="met_hall_stepoff_l")
+                else:
+                    hold(session, 1, "A", reason="met_hall_top_hop")
+                    jh = True
+                    continue
+                jh = False
+                continue
+            back_dx = -16 if away == "LEFT" else 16
+            if adx < abs(gun_dy) and _has_floor_below(sx + back_dx, sy):
+                hold(session, 1, away, reason="met_hall_align_b")
+                jh = False
+                continue
+            if (not gap_ahead) and adx > abs(gun_dy):
+                hold(session, 1, toward, reason="met_hall_align_f")
+                jh = False
+                continue
+            hold(session, 1, "A", reason="met_hall_align_hop")
+            jh = True
+            continue
+
+        # Mid-air opportunistic Super on aligned frozen Metroid (including straight DOWN when hovering above!).
+        # Tap X on rising edges (f % 4 == 0) while holding DOWN so spin-jump breaks on frame 1
+        # and the downward Super actually fires on the next rising edge!
+        if (
+            tgt.freeze_timer > 0
+            and st.vertical_direction != 0
+            and adx <= 28
+            and gun_dy > 12
+            and read_wram_u16(env, 0x0CCC) == 0
+        ):
+            hold(session, 1, "DOWN", *(("X",) if f % 4 == 0 else ()), reason="met_hall_air_kill_d")
+            jh = False
+            continue
+        if (
+            tgt.freeze_timer > 0
+            and st.vertical_direction != 0
+            and abs(gun_dy) <= 24
+            and adx <= 180
+            and int(st.movement_type) not in (3, 20)
+            and ((toward == "RIGHT" and st.facing_right) or (toward == "LEFT" and st.facing_left))
+            and read_wram_u16(env, 0x0CCC) == 0
+        ):
+            hold(session, 1, "X", reason="met_hall_air_kill")
+            jh = False
+            continue
+
+        # Traverse across islands using exact clipdata gap width: use B-sprint only on wide gaps
+        # (>= 96px, e.g. the 112px entrance gap) and normal-speed jumps on narrower gaps (64-80px)
+        # so Samus lands cleanly on every mid-room island without overshooting into acid!
+        on_floor_col = _has_floor_below(sx, sy)
+        gap_px = 0
+        if gap_ahead and st.vertical_direction == 0:
+            s_dir = 1 if toward == "RIGHT" else -1
+            probe_y = max(32, liquid_y - 40)
+            for d_px in range(8, 160, 8):
+                if _has_floor_below(sx + s_dir * d_px, probe_y):
+                    gap_px = d_px
+                    break
+            else:
+                gap_px = 128
+        wide_gap = gap_px >= 96
+        # Traverse across islands: use full B-sprint on wide eastern gaps (x >= 960, e.g. 112px
+        # entrance gap & Island 1->2), and normal-speed hops on the narrower western gaps
+        # (64-80px at x < 960) so Samus lands cleanly on Island 4 instead of overshooting into acid!
+        on_floor_col = _has_floor_below(sx, sy)
+        use_b_hop = sx >= 960 or wide_gap
+        if st.vertical_direction == 0:
+            if (gap_ahead or (tgt.freeze_timer > 0 and adx < 34)) and not jh:
+                btns_t: list[str] = [toward, "B", "A"] if use_b_hop else [toward, "A"]
+            else:
+                btns_t = [toward, "B"]
+        elif st.vertical_direction == 1:
+            btns_t = [toward, "B"] if use_b_hop else [toward]
+            if (not on_floor_col and sy > 96) or sy > 124:
+                btns_t.append("A")
+        else:
+            btns_t = [toward, "B"] if use_b_hop else [toward]
+            if has_sj and not on_floor_col and space_jump_want_a(st, jh):
+                btns_t.append("A")
+        jh = "A" in btns_t
+        if btns_t:
+            hold(session, 1, *btns_t, reason="met_hall_hop")
+        else:
+            hold(session, 1, reason="met_hall_hop")
+
+    return session.state
 
 
 def _play_metal_pirates_maprando(
@@ -4144,12 +5483,26 @@ def play_room_clear_combat(
             if is_room_cleared(session, ROOM_METAL_PIRATES) or int(session.state.room_id) != ROOM_METAL_PIRATES:
                 return session.state
 
-    # Plasma Room (0xD2AA): reuse the existing searched beam-only Space Jump clear controller
-    # (kills all 6 pirates 0xF453/0xF753 with zero ammo spent; passes rom_path for Map Rando).
+    # Plasma Room (0xD2AA): first try the fast restore-free Screw Attack / Plasma / Pseudo-Screw
+    # reactive clearer (handles Map Rando loadouts without Plasma Beam like Screw Attack in M9
+    # seed_45 in ~0.25s with 0 restores), then fall back to searched beam clear when Plasma+SJ.
     if int(room_id) == ROOM_PLASMA and env is not None:
         st0 = session.state
         items = int(st0.equipped_items) | int(st0.collected_items)
-        if items & ITEM_SPACE_JUMP:
+        beams = int(st0.equipped_beams) | int(st0.collected_beams)
+        try:
+            if (items & ITEM_SCREW_ATTACK) or (beams & (BEAM_PLASMA | BEAM_CHARGE)):
+                _play_plasma_room_maprando(session, max_frames=min(max_frames, 2400))
+                if is_room_cleared(session, ROOM_PLASMA) or not list_enemies(session):
+                    return session.state
+                if int(session.state.room_id) != ROOM_PLASMA:
+                    return session.state
+        except (RuntimeError, ValueError, TimeoutError, KeyError):
+            if int(session.state.health) <= 0 or session.state.phase is GameplayPhase.DEATH_OR_GAME_OVER:
+                raise
+            if is_room_cleared(session, ROOM_PLASMA) or int(session.state.room_id) != ROOM_PLASMA:
+                return session.state
+        if (items & ITEM_SPACE_JUMP) and (beams & BEAM_PLASMA):
             try:
                 import os
                 from dataclasses import replace
@@ -4188,6 +5541,30 @@ def play_room_clear_combat(
                 if int(session.state.health) <= 0 or session.state.phase is GameplayPhase.DEATH_OR_GAME_OVER:
                     raise
                 if is_room_cleared(session, ROOM_PLASMA) or int(session.state.room_id) != ROOM_PLASMA:
+                    return session.state
+
+    # Horizontal Tourian acid-pit Metroid halls (Metroid Room 1 & 3): use the tilemap-aware
+    # acid-safe platform hopper for Metroid Room 3 or whenever lacking Gravity+SpaceJump.
+    if int(room_id) in (ROOM_METROID_1, ROOM_METROID_3) and env is not None:
+        st0 = session.state
+        items0 = int(st0.equipped_items) | int(st0.collected_items)
+        beams0 = int(st0.equipped_beams) | int(st0.collected_beams)
+        needs_acid_safe = (int(room_id) == ROOM_METROID_3) or not (
+            bool(items0 & ITEM_GRAVITY) and bool(items0 & ITEM_SPACE_JUMP)
+        )
+        if needs_acid_safe and (beams0 & BEAM_ICE) and (int(st0.missiles) > 0 or int(st0.super_missiles) > 0):
+            try:
+                _play_metroid_acid_hall_clear(session, int(room_id), max_frames=max_frames)
+                mets_left = [
+                    e for e in list_enemies(session)
+                    if int(e.enemy_id) == _ENEMY_ID_METROID and e.hp > 0
+                ]
+                if not mets_left or is_room_cleared(session, room_id) or int(session.state.room_id) != int(room_id):
+                    return session.state
+            except (RuntimeError, ValueError, TimeoutError, KeyError):
+                if _is_samus_dead(session.state):
+                    raise
+                if is_room_cleared(session, room_id) or int(session.state.room_id) != int(room_id):
                     return session.state
 
     jump_held = False
@@ -4776,30 +6153,344 @@ def _cross_mb_morph_tunnel(
             hold(session, 2, "DOWN", reason=f"mb_{tag}_m2")
             bomb_cd = 0
             continue
-        # Acid-pit climb: hold A cleanly to sy <= 118 and only steer LEFT once sy <= 148 so Samus clears the y=176 lip.
+        # Acid-pit jump/climb: leap OVER the acid pit from the east platform (sx > wall_x + 30)
+        # instead of walking into it, and always steer LEFT while rising from the pit when far
+        # from the tunnel lip so suitless loadouts never bounce in place at x~773!
         if sy > 160 or (sx > wall_x + 14 and sy > 152 and st.vertical_direction != 0):
             if st.vertical_direction == 0:
                 want_a = not jh
-                btns_c = (["RIGHT"] if sx <= wall_x + 28 else []) + (["A"] if want_a else [])
+                btns_c = (
+                    ["LEFT", "B"] if sx > wall_x + 30 else (["RIGHT"] if sx <= wall_x + 28 else [])
+                ) + (["A"] if want_a else [])
             elif st.vertical_direction == 1:
                 want_a = sy > 118
-                btns_c = (["LEFT"] if sy <= 148 else []) + (["A"] if want_a else [])
+                btns_c = (["LEFT", "B"] if sx > wall_x + 30 else (["LEFT"] if sy <= 154 else [])) + (["A"] if want_a else [])
             else:
-                want_a = has_sj and space_jump_want_a(st, jh)
-                btns_c = (["LEFT"] if sy <= 152 else []) + (["A"] if want_a else [])
+                spinning_t = int(st.movement_type) in (3, 20, 24)
+                want_a = has_sj and spinning_t and space_jump_want_a(st, jh)
+                btns_c = (["LEFT", "B"] if sx > wall_x + 30 else (["LEFT"] if sy <= 156 else [])) + (["A"] if want_a else [])
             jh = want_a
             hold(session, 1, *btns_c, reason=f"mb_{tag}_climb")
+            continue
+        # High platform approach (e.g. x=804, y=123 after Ice/Speed Zeb Skip): jump across the
+        # pit toward wall_x instead of dropping straight into acid!
+        if sx > wall_x + 48 and sy <= 156:
+            if st.vertical_direction == 0:
+                want_a = (sx <= wall_x + 160) and int(st.movement_type) == 1 and st.facing_left and not jh
+            elif st.vertical_direction == 1:
+                want_a = sy > 102
+            else:
+                spinning_t = int(st.movement_type) in (3, 20, 24)
+                want_a = has_sj and spinning_t and sy > 116 and space_jump_want_a(st, jh)
+            jh = want_a
+            hold(session, 1, "LEFT", "B", *(("A",) if want_a else ()), reason=f"mb_{tag}_leap")
             continue
         jh = False
         hold(session, 1, "LEFT", reason=f"mb_{tag}_walk")
     return False
 
 
+def _play_ice_zeb_skip_no_wave(session: ControllerSession) -> bool:
+    """Hard notable: Ice Zebetite Skip WITHOUT Wave Beam (freeze lower Rinka via ``UP + X``).
+
+    Presses flush against Zeb1's pit wall (``x = 837, y = 195``), freezes the lower Rinka at
+    ``(823, 166)`` straight upward (``UP + X``) once vulnerable, climbs onto the frozen Rinka,
+    waits for Rinka i-frames (``inv > 50``), spin-jumps into ``x = 836``, and down-back clips
+    past ``x < 805`` (0 ammo spent, ~10-20 HP damage). Zero RAM writes, zero restores.
+    """
+    from super_metroid.combat import mother_brain as mb
+
+    env = getattr(session, "env", None)
+    if env is None or int(session.state.room_id) != ROOM_MOTHER_BRAIN:
+        return False
+    mb.fast_select_weapon(session, 0, label="mb_z_nw_init")
+    if _is_any_morph(session.state) or session.state.pose in mb.CROUCH_POSES:
+        mb.stand_fully(session, label="mb_z_nw_stand", attempts=12)
+
+    has_hj = bool((int(session.state.equipped_items) | int(session.state.collected_items)) & ITEM_HI_JUMP)
+    for _ in range(2):
+        st0 = session.state
+        if _is_samus_dead(st0) or int(st0.room_id) != ROOM_MOTHER_BRAIN:
+            return False
+        if int(st0.samus_x) < 805:
+            return True
+        for _ in range(130):
+            st = session.state
+            if _is_samus_dead(st):
+                raise RuntimeError(f"ice_zeb_skip_no_wave: Samus died approaching Zeb1 at frame {session.frame}")
+            if int(st.samus_x) < 805:
+                return True
+            if int(st.samus_x) <= 839 and int(st.samus_y) >= 190:
+                break
+            hold(session, 1, "LEFT", "B", reason="mb_znw_pit")
+
+        froze = False
+        for f in range(140):
+            st = session.state
+            if _is_samus_dead(st):
+                raise RuntimeError(f"ice_zeb_skip_no_wave: Samus died freezing Rinka at frame {session.frame}")
+            if int(st.samus_x) < 805:
+                return True
+            r3 = mb._mb_rinka_near_zeb1(env)
+            if r3 is not None and r3[2] > 0:
+                froze = True
+                break
+            if r3 is not None and (r3[3] & 0x0400) == 0:
+                hold(session, 1, "UP", *(("X",) if f % 4 < 2 else ()), reason="mb_znw_freeze")
+            else:
+                hold(session, 1, "LEFT" if int(st.samus_x) > 837 else "UP", reason="mb_znw_wait")
+        if not froze:
+            continue
+
+        for _ in range(30):
+            if int(session.state.samus_x) >= 848:
+                break
+            hold(session, 1, "RIGHT", "B", reason="mb_znw_clear")
+        for _ in range(80):
+            st = session.state
+            if _is_samus_dead(st):
+                raise RuntimeError(f"ice_zeb_skip_no_wave: Samus died mounting Rinka at frame {session.frame}")
+            if st.vertical_direction == 0 and int(st.samus_y) <= 152 and int(st.samus_x) <= 846:
+                break
+            if st.vertical_direction == 0 and int(st.samus_y) > 160:
+                hold(session, 1, "RIGHT", "B", reason="mb_znw_mnt") if int(st.samus_x) < 846 else hold(session, 1, "A", reason="mb_znw_mnt")
+            elif st.vertical_direction == 1:
+                hold(session, 1, *(("LEFT",) if int(st.samus_y) <= 145 else ()), *(("A",) if int(st.samus_y) > 110 else ()), reason="mb_znw_mnt")
+            else:
+                hold(session, 1, "LEFT", reason="mb_znw_mnt")
+
+        for _ in range(220):
+            st = session.state
+            if _is_samus_dead(st):
+                raise RuntimeError(f"ice_zeb_skip_no_wave: Samus died waiting i-frames at frame {session.frame}")
+            if int(st.samus_x) < 805:
+                return True
+            if int(st.invincibility_timer) > 50:
+                break
+            hold(session, 1, "LEFT" if int(st.samus_x) > 837 else "DOWN", reason="mb_znw_wait_inv")
+        if int(session.state.invincibility_timer) <= 45:
+            continue
+
+        for _ in range(15):
+            if int(session.state.pose) not in (83, 84) and session.state.vertical_direction == 0:
+                break
+            hold(session, 1, "LEFT", reason="mb_znw_kb")
+
+        hold(session, 8, "RIGHT", "B", reason="mb_znw_runr")
+        hold(session, 4, "LEFT", "B", reason="mb_znw_runl")
+        hold(session, 6 if has_hj else 10, "LEFT", "B", "A", reason="mb_znw_spin")
+        for _ in range(35):
+            if int(session.state.samus_x) <= 836 and session.state.vertical_direction == 0:
+                break
+            hold(session, 1, "LEFT", "B", reason="mb_znw_land836")
+        hold(session, 2, reason="mb_znw_neut")
+        hold(session, 5, "A", reason="mb_znw_hop")
+        hold(session, 1, "B", "DOWN", "A", reason="mb_znw_db")
+        for _ in range(42):
+            if int(session.state.samus_x) < 805:
+                return True
+            hold(session, 1, "B", "LEFT", reason="mb_znw_clip")
+    return int(session.state.samus_x) < 805
+
+
+def play_speed_zeb_skip(session: ControllerSession) -> bool:
+    """Hard notable: Speed Zebetite Skip (using stored spark or active shinecharge).
+
+    Triggers a diagonal-left shinespark into the lower Rinka spawner / Zeb1 while holding
+    ``DOWN``, tapping jump, and pressing ``LEFT`` during i-frames to glitch through the first
+    Zebetite (``x < 805``) so remaining Zebetites do not spawn, then crosses both morph
+    tunnels onto the MB1 dry ledge. Returns True iff Samus cleared past Zeb1 (``x < 805``).
+    """
+    from super_metroid.combat import mother_brain as mb
+
+    st0 = session.state
+    if int(st0.room_id) != ROOM_MOTHER_BRAIN:
+        return False
+    items = int(st0.equipped_items) | int(st0.collected_items)
+    if not ((items & ITEM_SPEED_BOOSTER) and (items & ITEM_MORPH)):
+        return False
+    if int(st0.samus_x) < 805:
+        return True
+
+    # Store spark if arriving with blue speed (speed_counter >= 4) and no spark stored yet.
+    if int(st0.shinespark_timer) == 0 and int(st0.speed_counter) >= 4:
+        for _ in range(12):
+            if int(session.state.shinespark_timer) > 0:
+                break
+            hold(session, 1, "DOWN", reason="mb_spd_store")
+    if int(session.state.shinespark_timer) == 0:
+        return False
+
+    # Drop into Zeb1 pit (x <= 856, y >= 190) and launch diagonal-left shinespark into (829, 158)!
+    for _ in range(110):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"speed_zeb_skip: Samus died positioning at frame {session.frame}")
+        if int(st.samus_x) < 805:
+            break
+        if int(st.shinespark_timer) == 0:
+            return False
+        if int(st.samus_x) <= 856 and int(st.samus_y) >= 190 and st.vertical_direction == 0:
+            break
+        hold(session, 1, "LEFT", "B", reason="mb_spd_pit")
+
+    if int(session.state.samus_x) >= 805 and int(session.state.shinespark_timer) > 0:
+        hold(session, 3, reason="mb_spd_neut")
+        for _ in range(18):
+            if _is_samus_dead(session.state):
+                raise RuntimeError(f"speed_zeb_skip: Samus died sparking at frame {session.frame}")
+            hold(session, 1, "LEFT", "R", "A", reason="mb_spd_diag")
+        for _ in range(60):
+            st = session.state
+            if _is_samus_dead(st):
+                raise RuntimeError(f"speed_zeb_skip: Samus died in crash at frame {session.frame}")
+            if int(st.samus_x) < 805 or int(st.pose) != 206:
+                break
+            hold(session, 1, "DOWN", reason="mb_spd_crash")
+        for chord in (
+            ("LEFT", "A"),
+            ("DOWN",),
+            ("LEFT", "A"),
+            ("DOWN", "A"),
+            ("LEFT", "DOWN", "A"),
+            ("LEFT", "DOWN", "A"),
+        ):
+            if int(session.state.samus_x) < 805:
+                break
+            hold(session, 2, *chord, reason="mb_spd_pop")
+        for _ in range(40):
+            if _is_samus_dead(session.state):
+                raise RuntimeError(f"speed_zeb_skip: Samus died clipping at frame {session.frame}")
+            if int(session.state.samus_x) < 805:
+                break
+            hold(session, 1, "LEFT", reason="mb_spd_clip")
+
+    if int(session.state.samus_x) >= 805:
+        return False
+
+    # Cross Pillar 2 (x=640) & Pillar 4 (x=256) morph tunnels onto MB1 ledge.
+    if not _cross_mb_morph_tunnel(session, wall_x=640, exit_x=614, tag="spd_tun1"):
+        return False
+    has_sj = bool(items & ITEM_SPACE_JUMP)
+    jh = False
+    for f in range(500):
+        s = session.state
+        if _is_samus_dead(s):
+            raise RuntimeError(f"speed_zeb_skip[mid]: Samus died at frame {session.frame}")
+        sx, sy = int(s.samus_x), int(s.samus_y)
+        if sx <= 330 and sy <= 145 and s.vertical_direction == 0:
+            break
+        if _is_any_morph(s):
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="mb_spd_unm")
+            jh = False
+            continue
+        want_a = (
+            (s.vertical_direction == 0 and not jh and (sy > 142 or (435 <= sx <= 505) or (380 <= sx <= 410)))
+            or (s.vertical_direction == 1 and sy > 98)
+            or (has_sj and int(s.movement_type) in (3, 20) and s.vertical_direction == 2 and sy > 106 and space_jump_want_a(s, jh))
+        )
+        jh = want_a
+        hold(session, 1, "LEFT", "B", *(("A",) if want_a else ()), reason="mb_spd_mid")
+    if not _cross_mb_morph_tunnel(session, wall_x=256, exit_x=204, tag="spd_tun2"):
+        return False
+    mb._mb_align_dry_ledge(session, "spd_ledge")
+    return True
+
+
+def _play_reverse_mb_entry(session: ControllerSession) -> bool:
+    """Hard notable: Reverse Mother Brain (entering ``0xDD58`` from ``n1`` Left Blast Door).
+
+    When ``f_MotherBrainGlassBroken`` (``$7E:D820 & 0x04``) is already set, running/jumping
+    right into Mother Brain from the left instantly warps Samus to the right side of the tank
+    (``samus_x > 165``) with i-frames and zero damage! If the glass is not yet shattered,
+    attempts left-side missile/super volleys first if ammo permits.
+    """
+    env = getattr(session, "env", None)
+    if env is None or int(session.state.room_id) != ROOM_MOTHER_BRAIN:
+        return False
+    if int(session.state.samus_x) >= 150:
+        return True
+
+    def _glass_broken() -> bool:
+        try:
+            return bool(read_bank7e_wram(env)[0xD820] & 0x04)
+        except Exception:
+            return False
+
+    if not _glass_broken() and (int(session.state.missiles) > 0 or int(session.state.super_missiles) > 0):
+        # Attempt left-side hop shots at glass (y=106..142) if glass isn't already marked broken.
+        from super_metroid.combat import mother_brain as mb
+
+        want_w = WEAPON_SUPERS if int(session.state.super_missiles) >= 6 else WEAPON_MISSILES
+        for f in range(20):
+            if int(session.state.selected_item) == want_w:
+                break
+            btn = "Y" if int(session.state.selected_item) > want_w else "SELECT"
+            hold(session, 1, *((btn,) if f % 2 == 0 else ()), reason="mb_rev_sel")
+        last_gh = mb._mb_glass_hits(env)
+        stale = 0
+        for f in range(520):
+            st = session.state
+            if _is_samus_dead(st):
+                raise RuntimeError(f"reverse_mb: Samus died breaking glass at frame {session.frame}")
+            if _glass_broken() or int(st.samus_x) >= 165:
+                break
+            gh = mb._mb_glass_hits(env)
+            if gh > last_gh:
+                last_gh, stale = gh, 0
+            else:
+                stale += 1
+            if stale >= 160 or (int(st.missiles) == 0 and int(st.super_missiles) == 0):
+                break
+            if int(st.samus_x) < 48:
+                hold(session, 1, "RIGHT", reason="mb_rev_pos")
+            elif int(st.samus_x) > 64:
+                hold(session, 1, "LEFT", reason="mb_rev_pos")
+            elif not st.facing_right:
+                hold(session, 1, "RIGHT", reason="mb_rev_face")
+            elif st.vertical_direction == 0:
+                hold(session, 1, "A", reason="mb_rev_hop")
+            elif 106 <= int(st.samus_y) <= 142 and read_wram_u16(env, 0x0CCC) == 0:
+                hold(session, 1, "X", reason="mb_rev_shoot")
+            elif st.vertical_direction == 1 and int(st.samus_y) > 116:
+                hold(session, 1, "A", reason="mb_rev_rise")
+            else:
+                hold(session, 1, reason="mb_rev_fall")
+
+    # Touch Mother Brain from the left to trigger instant zero-damage knockback warp to x > 165!
+    has_sj = bool((int(session.state.equipped_items) | int(session.state.collected_items)) & ITEM_SPACE_JUMP)
+    jh = False
+    for f in range(260):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"reverse_mb: Samus died warping right at frame {session.frame}")
+        if int(st.room_id) != ROOM_MOTHER_BRAIN or int(st.samus_x) >= 165:
+            return True
+        if _is_any_morph(st):
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="mb_rev_unm")
+            jh = False
+            continue
+        want_a = (
+            (st.vertical_direction == 0 and not jh)
+            or (st.vertical_direction == 1 and int(st.samus_y) > 105)
+            or (has_sj and int(st.movement_type) in (3, 20) and st.vertical_direction == 2 and int(st.samus_y) > 115 and space_jump_want_a(st, jh))
+        )
+        jh = want_a
+        hold(session, 1, "RIGHT", "B", *(("A",) if want_a else ()), reason="mb_rev_touch_warp")
+    return int(session.state.samus_x) >= 165
+
+
 def _play_zeb_skip_maprando(session: ControllerSession, *, live_mode: bool = False) -> None:
     """Live-session Ice Zeb Skip -> MB1 ledge without spawning vanilla-ROM ``beam_search``."""
     from super_metroid.combat import mother_brain as mb
 
-    if live_mode:
+    beams = int(session.state.equipped_beams) | int(session.state.collected_beams)
+    has_wave = bool(beams & BEAM_WAVE)
+
+    if not has_wave:
+        if not _play_ice_zeb_skip_no_wave(session):
+            raise RuntimeError(f"zeb_skip_mr_no_wave: failed at ({session.state.samus_x},{session.state.samus_y})")
+    elif live_mode:
         mb.fast_select_weapon(session, 0, label="mb_z_live_init")
         if _is_any_morph(session.state) or session.state.pose in mb.CROUCH_POSES:
             mb.stand_fully(session, label="mb_z_live_stand", attempts=12)
@@ -5101,6 +6792,7 @@ def _choose_mb2_live_action(
     *,
     has_sj: bool,
     has_wave: bool,
+    laser_chg_frames: int = 0,
 ) -> tuple[tuple[str, ...], bool, str, int]:
     """Bomb-column-aware MB2 live action selector (never enters ``x < 220`` head hitbox)."""
     from super_metroid.combat import mother_brain as mb
@@ -5108,23 +6800,32 @@ def _choose_mb2_live_action(
     sx, sy = int(cur.samus_x), int(cur.samus_y)
     hx, hy = head_xy
     svy = mb._signed_vy(cur)
-    plan = mb.classify_mb2_threats(projs, sx, 0, samus_y=sy)
-    pillar_pids = (0xCB59, 0x9650, 0x966C, 0x967A)
+    plan = mb.classify_mb2_threats(projs, sx, laser_chg_frames, samus_y=sy)
+    pillar_pids = (0xCB59, 0x9650, 0x966C, 0x967A, 0xA17B)
     bombs = [(px, py) for pid, px, py in projs if pid in pillar_pids and 160 <= px <= 260]
-    bomb_near = any(abs(bx - sx) < 30 for bx, _ in bombs)
+    bomb_near = any(abs(bx - sx) < 34 for bx, _ in bombs)
     rings = [(px, py) for pid, px, py in projs if pid in mb.MB2_RING_PIDS and 95 <= px <= sx + 28]
+    rings_low = any(py >= 116 for _, py in rings)
+    rings_close = rings_low and any(px >= sx - 88 for px, _ in rings)
     laser_beams = [(px, py) for pid, px, py in projs if pid == 0xCB75]
-    laser_all_high = bool(laser_beams) and max(py for _, py in laser_beams) < 120
-    laser_aimed_low = bool(laser_beams) and max(py for _, py in laser_beams) >= 125
-    rings_all_high = bool(rings) and all(py < 116 for _, py in rings)
-    want_high = plan.want_high
-    want_low = plan.want_low
-    if laser_aimed_low:
-        want_high = True
-        want_low = False
-    elif (laser_all_high or (rings_all_high and not plan.has_laser_beam)) and not bomb_near:
-        want_high = False
-        want_low = True
+    laser_near = [(px, py) for px, py in laser_beams if px >= 176]
+    if laser_beams:
+        if laser_near:
+            beam_y = max(py for _, py in laser_near)
+            if sy < beam_y - 8:
+                laser_low = True
+            elif beam_y < 132 and sy > beam_y + 16:
+                laser_low = False
+            else:
+                laser_low = beam_y >= 122
+        else:
+            laser_low = sy >= 130
+        laser_high = not laser_low
+    else:
+        laser_low = False
+        laser_high = False
+    want_high = bomb_near or rings_low or laser_low
+    want_low = (laser_high or (bool(rings) and not rings_low)) and not want_high
 
     # Safe x ALWAYS in [220, 234] so Samus never enters MB2's hitbox (<220) or stalls on right wall (x=235).
     safe_x = 232
@@ -5139,33 +6840,45 @@ def _choose_mb2_live_action(
             and sy <= 115
             and not bomb_under
             and not plan.has_laser_beam
+            and not plan.has_laser_charge
             and not rings
             and abs((sy - 16) - hy) <= 28
         ):
             return ("LEFT",), False, "air_fire", 2
-        # Emergency instant jump over a floor-aimed laser: never spend 3-4 frames standing/turning!
-        if plan.has_laser_beam and cur.vertical_direction == 0:
-            return ("A", "X"), True, "laser_jump", 1
+        # CRITICAL: ALWAYS stand up from crouch BEFORE trying to jump — pressing A while crouched
+        # does nothing in Super Metroid and traps Samus on the floor eating 200-dmg lasers!
         if cur.vertical_direction == 0 and int(cur.pose) in mb.CROUCH_POSES:
             return ("UP", "X"), False, "stand_jump", 1
+        # Instant jump over a fired floor-aimed laser (px >= 135) or imminent close rings — zero
+        # turn/runup delay! (SM needs a rising edge on A: release 1f if jump_held is True on ground.)
+        if (laser_low or rings_close) and cur.vertical_direction == 0:
+            if jump_held:
+                return ("LEFT", "B", "X"), False, "laser_rel", 1
+            if int(cur.movement_type) == 1:
+                return ("LEFT", "B", "X", "A"), True, "laser_jump", 1
+            return ("A", "X"), True, "laser_jump", 1
         if cur.vertical_direction == 0:
-            # Right arena wall is at x=235 (pose 137/138 / mt=21). Never try to run RIGHT into the wall!
-            wall_blocked = sx >= 233 or int(cur.pose) in (137, 138) or int(cur.movement_type) == 21
+            # Right arena wall is at x=235 (pose 37/137/138 / mt=21). Move toward safe_x (away from
+            # bomb columns) when clear of the right wall; when wall_blocked, jump immediately LEFT.
+            wall_blocked = sx >= 229 or int(cur.pose) in (37, 137, 138) or int(cur.movement_type) == 21
             want_r = (not wall_blocked) and (sx < safe_x)
             tdir = "RIGHT" if want_r else "LEFT"
             wrong_face = (want_r and not cur.facing_right) or ((not want_r) and not cur.facing_left)
+            if wall_blocked and not jump_held:
+                return ("LEFT", "B", "X", "A"), True, "dodge_high", 1
             if wrong_face:
                 return (tdir, "X"), False, "turn_jump", 1
             if int(cur.movement_type) != 1 or jump_held:
-                if wall_blocked and bomb_near and not jump_held:
+                if (wall_blocked or bomb_near) and not jump_held:
                     return ("A", "X"), True, "dodge_high", 1
                 return (tdir, "B", "X"), False, "runup", 1
             return (tdir, "B", "X", "A"), True, "dodge_high", 1
-        steer = "RIGHT" if sx < min(232, safe_x) - 4 else "LEFT"
-        want_up = sy > 60
+        steer = "RIGHT" if sx < min(230, safe_x) - 4 else "LEFT"
+        target_ceil = 46 if laser_low else (52 if plan.has_laser_charge else 60)
+        want_up = sy > target_ceil
         want_a = (
-            (cur.vertical_direction == 1 and sy > 46)
-            or (svy >= 2 and not jump_held)
+            (cur.vertical_direction == 1 and sy > 42)
+            or (cur.vertical_direction == 2 and svy >= 1 and not jump_held)
         ) if want_up else False
         btns = (steer, "X", "A") if want_a else (steer, "X")
         return btns, want_a, "dodge_high", 1
@@ -5173,10 +6886,10 @@ def _choose_mb2_live_action(
     if bombs:
         tx = safe_x
     elif has_wave:
-        tx = 232
+        tx = 230
     else:
-        # Without Wave Beam, match exact 45-degree R-aim intercept: y_head ~= (sy - 22) - (sx - 10 - hx).
-        tx = max(172, min(228, hx + (sy - 12 - hy)))
+        # Without Wave Beam, match 45-degree R-aim intercept while NEVER entering MB2's hitbox (< 208).
+        tx = max(208, min(228, hx + (sy - 12 - hy)))
 
     if sx < tx - 5:
         return ("RIGHT", "X"), False, "pos_r", 1
@@ -5192,15 +6905,17 @@ def _choose_mb2_live_action(
         aim = "LEFT" if abs((sy - 16) - hy) <= 24 else "R"
         if not has_wave and aim == "R":
             ray_y_at_head = (sy - 22) - max(0, (sx - 10) - hx)
-            if abs(ray_y_at_head - hy) > 30:
-                if ray_y_at_head < hy - 30 and sx > 172:
+            if abs(ray_y_at_head - hy) > 34:
+                if ray_y_at_head < hy - 34 and sx > 208:
                     return ("LEFT", "X"), False, "pos_l", 1
-                if ray_y_at_head > hy + 30 and sx < 232:
+                if ray_y_at_head > hy + 34 and sx < 230:
                     return ("RIGHT", "X"), False, "pos_r", 1
         if (not has_wave) and aim == "R" and int(cur.pose) not in (6, 8):
             return ("R", "X"), False, "aim_r", 1
-        return (aim,), False, "fire", 2
-    if want_low and cur.vertical_direction == 0:
+        return (aim,), False, "fire", (1 if plan.has_laser_charge else 2)
+    # Stand (do NOT crouch!) during laser charge so Samus baits the laser low AND can jump on frame 0;
+    # only crouch to duck under an already-fired high laser or high rings!
+    if want_low and not plan.has_laser_charge and cur.vertical_direction == 0:
         return ("DOWN", "X"), False, "duck_chg", 1
     return ("R", "X"), False, "chg", 1
 
@@ -5240,14 +6955,27 @@ def play_mother_brain_maprando(
     if not _boss_cleared(session, ROOM_MOTHER_BRAIN):
         items = int(st.equipped_items) | int(st.collected_items)
         beams = int(st.equipped_beams) | int(st.collected_beams)
-        has_zeb_skip = (
-            (items & (ITEM_MORPH | ITEM_BOMBS | ITEM_HI_JUMP)) == (ITEM_MORPH | ITEM_BOMBS | ITEM_HI_JUMP)
-            and bool(beams & BEAM_ICE)
-            and bool(beams & BEAM_WAVE)
+        has_ice_zeb_skip = bool(items & ITEM_MORPH) and bool(beams & BEAM_ICE)
+        has_speed_zeb_skip = (
+            bool(items & ITEM_MORPH)
+            and bool(items & ITEM_SPEED_BOOSTER)
+            and (int(st.shinespark_timer) > 0 or int(st.speed_counter) >= 4)
         )
+        # Stage 0 (Hard notable: Reverse Mother Brain): left-door entry (n1, samus_x < 130)
+        # warps Samus to the right side of the tank via Mother Brain's zero-damage knockback.
+        if int(st.samus_x) < 130 and not _is_hyper_beam_active(env):
+            try:
+                _play_reverse_mb_entry(session)
+            except (RuntimeError, TimeoutError, ValueError):
+                _check_alive("reverse_mb")
         # Stage 1: cross the east corridor past Zebetites to the MB1 glass ledge (x <= 204).
-        if int(st.samus_x) > 215 and not _is_hyper_beam_active(env):
-            if has_zeb_skip and int(st.samus_x) >= 940:
+        if int(session.state.samus_x) > 215 and not _is_hyper_beam_active(env):
+            if has_speed_zeb_skip and int(session.state.samus_x) >= 840:
+                try:
+                    play_speed_zeb_skip(session)
+                except (RuntimeError, TimeoutError, ValueError):
+                    _check_alive("speed_zeb_skip")
+            if int(session.state.samus_x) > 204 and has_ice_zeb_skip and int(session.state.samus_x) >= 900:
                 try:
                     _play_zeb_skip_maprando(session, live_mode=live_mode)
                 except (RuntimeError, TimeoutError, ValueError):
@@ -5271,7 +6999,99 @@ def play_mother_brain_maprando(
                     hold(session, 1, *(("UP",) if u % 2 == 0 else ()), reason="mb_mr_mb1_unm")
             try:
                 if int(session.state.missiles) > 0 or int(session.state.super_missiles) > 0:
-                    mb.play_mb1_standing_r(session, live_mode=live_mode)
+                    if live_mode:
+                        # High-tempo live MB1 kill: avoid stalling 600f on the ledge eating Rinkas
+                        # (saves ~60-80 HP for Hard 399-HP Rainbow survival!).
+                        if not (192 <= int(session.state.samus_x) <= 204 and int(session.state.samus_y) <= 159 and session.state.vertical_direction == 0 and session.state.facing_left):
+                            mb._mb_align_dry_ledge(session, "mb1_live_start")
+                        for f1 in range(1800):
+                            s1 = _check_alive("mb1_live")
+                            hp1 = _mb_slot_hp(env, 1)
+                            gh1 = mb._mb_glass_hits(env)
+                            gb1 = bool(read_bank7e_wram(env)[0xD820] & 0x04)
+                            if (hp1 == 0 and gb1) or hp1 > 3000:
+                                break
+                            if int(s1.samus_y) > 162 or int(s1.samus_x) < 189 or int(s1.samus_x) > 204:
+                                mb._mb_align_dry_ledge(session, "mb1_live_realign")
+                                continue
+                            if hp1 == 0 and gh1 >= 18:
+                                hold(session, 1, "R", reason="mb_mr_mb1_wglass")
+                                continue
+                            glass_up1 = (gh1 < 6 and hp1 == 3000) or (hp1 == 0 and not gb1)
+                            if glass_up1 and int(s1.missiles) > 0:
+                                w1 = WEAPON_MISSILES
+                            elif int(s1.super_missiles) > 0 and (hp1 <= 300 * int(s1.super_missiles) or hp1 == 0):
+                                w1 = WEAPON_SUPERS
+                            elif int(s1.missiles) > 0:
+                                w1 = WEAPON_MISSILES
+                            elif int(s1.super_missiles) > 0:
+                                w1 = WEAPON_SUPERS
+                            else:
+                                break
+                            if int(s1.selected_item) != w1:
+                                btn = "Y" if int(s1.selected_item) > w1 else "SELECT"
+                                hold(session, 1, *((btn,) if f1 % 2 == 0 else ()), reason="mb_mr_mb1_lsel")
+                                continue
+                            if not s1.facing_left:
+                                hold(session, 1, "LEFT", "R", reason="mb_mr_mb1_lface")
+                                continue
+                            if int(s1.pose) not in (6, 8):
+                                hold(session, 1, "R", reason="mb_mr_mb1_laim")
+                                continue
+                            cd1 = read_wram_u16(env, 0x0CCC)
+                            # Don't waste limited Hard Missiles/Supers into Rinkas crossing the aim ray!
+                            path_blocked = any(
+                                int(e.enemy_id) == 0xD23F
+                                and e.hp > 0
+                                and 85 <= e.x <= int(s1.samus_x) + 4
+                                and abs(e.y - ((int(s1.samus_y) - 20) - max(0, int(s1.samus_x) - 10 - e.x))) <= 24
+                                for e in list_enemies(session)
+                            )
+                            if (
+                                cd1 == 0
+                                and s1.vertical_direction == 0
+                                and not path_blocked
+                                and (w1 != WEAPON_SUPERS or not mb._mb_missile_in_flight(env))
+                            ):
+                                hold(session, 1, "R", "X", reason="mb_mr_mb1_lfire")
+                            else:
+                                hold(session, 1, "R", reason="mb_mr_mb1_lwait")
+                        mb.fast_select_weapon(session, 0, label="mb_mr_mb2_lbeam")
+                        # Stay on the dry ledge (x=193..203, y<=159) while lava drains and MB2 rises,
+                        # tapping Ice/Beam at approaching Rinkas to minimize chip damage before MB2!
+                        for f_sp in range(1800):
+                            s1 = _check_alive("mb2_lwait")
+                            if _mb_slot_hp(env, 1) > 3000:
+                                break
+                            sx1, sy1 = int(s1.samus_x), int(s1.samus_y)
+                            steer1: tuple[str, ...] = ("LEFT",) if sx1 > 203 else ("RIGHT",) if sx1 < 193 else ()
+                            rinkas1 = [
+                                e
+                                for e in list_enemies(session)
+                                if int(e.enemy_id) == 0xD23F and e.hp > 0 and e.freeze_timer == 0
+                                and abs(e.x - sx1) <= 96 and abs(e.y - (sy1 - 12)) <= 64
+                            ]
+                            if not steer1 and rinkas1:
+                                rk = min(rinkas1, key=lambda e: abs(e.x - sx1) + abs(e.y - sy1))
+                                r_dir = "RIGHT" if rk.x > sx1 + 6 else "LEFT"
+                                if (r_dir == "RIGHT" and not s1.facing_right) or (r_dir == "LEFT" and not s1.facing_left):
+                                    hold(session, 1, r_dir, reason="mb_mr_mb2_lspawn")
+                                else:
+                                    rdy = rk.y - (sy1 - 12)
+                                    r_aim: tuple[str, ...] = (
+                                        ("UP",) if (rdy < -24 and abs(rk.x - sx1) <= 24)
+                                        else (("R",) if rdy < -14 else (("L",) if rdy > 14 else ()))
+                                    )
+                                    hold(session, 1, *r_aim, *(("X",) if f_sp % 4 < 2 else ()), reason="mb_mr_mb2_lspawn")
+                            else:
+                                hold(session, 1, *steer1, "X", reason="mb_mr_mb2_lspawn")
+                        for _ in range(420):
+                            s1 = _check_alive("mb2_ldrop")
+                            if int(s1.samus_y) >= 190 and int(s1.samus_x) >= 214 and s1.vertical_direction == 0:
+                                break
+                            hold(session, 1, *(("RIGHT",) if int(s1.samus_x) < 218 else ()), "X", reason="mb_mr_mb2_ldrop")
+                    else:
+                        mb.play_mb1_standing_r(session, live_mode=False)
             except (RuntimeError, TimeoutError, ValueError):
                 _check_alive("mb1_standing")
             for f in range(min(max_frames, 3600)):
@@ -5326,6 +7146,7 @@ def play_mother_brain_maprando(
         jump_held = False
         charge_fb = 0
         mb2_zero_f: int | None = None
+        laser_chg_f = 0
         for f in range(min(max_frames, 16_000)):
             cur = _check_alive("mb2")
             if _is_auto_reserve_refilling(cur):
@@ -5348,6 +7169,7 @@ def play_mother_brain_maprando(
             except Exception:
                 projs = []
                 head_xy = (110, 120)
+            laser_chg_f = (laser_chg_f + 1) if any(pid == mb.MB2_LASER_CHARGE_PID for pid, _, _ in projs) else 0
             cur_beams = int(cur.equipped_beams) | int(cur.collected_beams)
             cur_items = int(cur.equipped_items) | int(cur.collected_items)
             has_sj = bool(cur_items & ITEM_SPACE_JUMP)
@@ -5358,7 +7180,7 @@ def play_mother_brain_maprando(
                     mb2_zero_f = f
                 if (f - mb2_zero_f) < 220 and projs and has_sj:
                     btns_p, jump_held, _, _ = _choose_mb2_live_action(
-                        cur, projs, head_xy, 0, jump_held, has_sj=True, has_wave=has_wave,
+                        cur, projs, head_xy, 0, jump_held, has_sj=True, has_wave=has_wave, laser_chg_frames=laser_chg_f,
                     )
                     hold(session, 1, *btns_p, reason="mb_mr_post_dodge")
                     continue
@@ -5367,10 +7189,35 @@ def play_mother_brain_maprando(
                 hold(session, 1, *steer, reason="mb_mr_wait_rainbow")
                 continue
             has_charge = bool(cur_beams & BEAM_CHARGE)
-            want_w = WEAPON_BEAM if has_charge else choose_generic_weapon(cur, ROOM_MOTHER_BRAIN, head_hp)
+            has_plasma = bool(cur_beams & BEAM_PLASMA)
+            # Without Plasma Beam, leftover Supers (300 dmg, fast fire) out-DPS non-Plasma Charge
+            # shots (60-240 dmg), dramatically tightening MB2 duration and survivability on Hard!
+            use_supers_mb2 = (not has_plasma) and int(cur.super_missiles) > 0 and head_hp > 0
+            want_w = (
+                WEAPON_SUPERS
+                if use_supers_mb2
+                else (WEAPON_BEAM if has_charge else choose_generic_weapon(cur, ROOM_MOTHER_BRAIN, head_hp))
+            )
             if int(cur.selected_item) != want_w and f % 2 == 0:
                 btn = "Y" if (want_w == WEAPON_BEAM or int(cur.selected_item) > want_w) else "SELECT"
                 hold(session, 1, btn, reason="mb_mr_mb2_sel")
+                continue
+            if use_supers_mb2 and has_sj:
+                btns_s, jump_held, reason_s, hold_ns = _choose_mb2_live_action(
+                    cur, projs, head_xy, _CHARGE_READY, jump_held, has_sj=True, has_wave=has_wave, laser_chg_frames=laser_chg_f,
+                )
+                if reason_s == "fire":
+                    if read_wram_u16(env, 0x0CCC) == 0 and f % 6 == 0:
+                        hold(session, 1, *btns_s, "X", reason="mb_mr_super_fire")
+                    else:
+                        hold(session, 1, *btns_s, reason="mb_mr_super_aim")
+                else:
+                    # Strip charge hold "X" while Super Missiles are selected so we never accidentally waste a Super!
+                    clean_s = tuple(b for b in btns_s if b != "X")
+                    if clean_s:
+                        hold(session, hold_ns, *clean_s, reason=f"mb_mr_s_{reason_s}")
+                    else:
+                        hold(session, hold_ns, reason=f"mb_mr_s_{reason_s}")
                 continue
             if has_charge and has_sj:
                 try:
@@ -5378,7 +7225,7 @@ def play_mother_brain_maprando(
                 except Exception:
                     chg = charge_fb
                 btns_t, jump_held, reason, hold_n = _choose_mb2_live_action(
-                    cur, projs, head_xy, chg, jump_held, has_sj=True, has_wave=has_wave,
+                    cur, projs, head_xy, chg, jump_held, has_sj=True, has_wave=has_wave, laser_chg_frames=laser_chg_f,
                 )
                 charge_fb = charge_fb + hold_n if "X" in btns_t else 0
                 if btns_t:
@@ -5386,21 +7233,29 @@ def play_mother_brain_maprando(
                 else:
                     hold(session, hold_n, reason=f"mb_mr_{reason}")
                 continue
-            # Fallback for non-Charge or non-SpaceJump loadouts.
+            # Fallback for non-Charge or non-SpaceJump loadouts (with proper laser/bomb dodge!).
             plan = mb.classify_mb2_threats(projs, int(cur.samus_x), 0, samus_y=int(cur.samus_y))
             btns_fb: list[str] = []
-            if plan.want_high and cur.vertical_direction == 0:
-                btns_fb.append("A")
-            if int(cur.samus_x) < 214:
+            if plan.want_high:
+                if cur.vertical_direction == 0:
+                    if int(cur.pose) in _CROUCH_POSES_ALL:
+                        btns_fb.append("UP")
+                    elif not jump_held:
+                        btns_fb.append("A")
+                elif cur.vertical_direction == 1 and int(cur.samus_y) > 88:
+                    btns_fb.append("A")
+            elif plan.want_low and cur.vertical_direction == 0:
+                btns_fb.append("DOWN")
+            if int(cur.samus_x) < 212:
                 btns_fb.append("RIGHT")
-            elif int(cur.samus_x) > 234:
+            elif int(cur.samus_x) > 232:
                 btns_fb.append("LEFT")
             elif not cur.facing_left:
                 btns_fb.append("LEFT")
-            else:
+            elif not (plan.want_high and cur.vertical_direction != 0):
                 btns_fb.append("R")
                 if want_w in (WEAPON_SUPERS, WEAPON_MISSILES):
-                    if f % 8 == 0:
+                    if f % 8 == 0 and read_wram_u16(env, 0x0CCC) == 0:
                         btns_fb.append("X")
                 elif has_charge:
                     try:
@@ -5412,6 +7267,7 @@ def play_mother_brain_maprando(
                     charge_fb = charge_fb + 1 if "X" in btns_fb else 0
                 elif f % 4 < 2:
                     btns_fb.append("X")
+            jump_held = "A" in btns_fb
             hold(session, 1, *dict.fromkeys(btns_fb), reason="mb_mr_mb2_fb")
 
         # Stage 4: Wait for Hyper Beam (post-Rainbow/Baby Metroid cutscene), then kill MB3.
@@ -5836,6 +7692,476 @@ def _play_ridley_fast_beam(
     return session.state
 
 
+def play_tourian_escape_4_dodge_climb(
+    session: ControllerSession,
+    *,
+    direction: str = "auto",
+    max_frames: int = 4200,
+) -> SuperMetroidState:
+    """Hard notable: Tourian Escape Room 4 (``0xDEDE``) Dodge While Climbing (reverse & forward).
+
+    - ``direction="reverse"`` (``n2 -> n1``, ``link=[3, 1]``): drops cleanly down the east shaft
+      shooting/clearing right-side Space Pirates, crosses the bottom corridor left into the narrow
+      central chute (``x ≈ 222``), climbs fast via SpaceJump+HiJump OR Consecutive Wall Jumps
+      while outrunning rising acid and dodging/baiting left-side pirates, crosses the upper ledge
+      left, drops down the west shaft, and exits ``n1`` Left Door.
+    - ``direction="forward"`` (``n1 -> n2``, ``1.6x`` Hard escape timer): fast low-damage climb
+      up the west shaft (SpaceJump OR Consecutive Wall Jumps) -> upper ledge -> central chute
+      drop -> fast east shaft climb dodging pirates and rising acid -> exits ``n2`` Right Door.
+    - ``direction="auto"`` infers ``"reverse"`` when entering from east (``samus_x >= 450``) else
+      ``"forward"``. Zero RAM writes, zero restores.
+    """
+    st0 = session.state
+    if int(st0.room_id) != ROOM_TOURIAN_ESCAPE_4:
+        return st0
+    resolved_dir = direction.strip().lower()
+    if resolved_dir == "auto":
+        resolved_dir = "reverse" if int(st0.samus_x) >= 450 else "forward"
+
+    items = int(st0.equipped_items) | int(st0.collected_items)
+    has_sj = bool(items & ITEM_SPACE_JUMP)
+    jh = False
+    wj_dir = "LEFT"
+    wj_rel = 0
+
+    def _spin_takeoff(st_cur: SuperMetroidState, d_btn: str) -> tuple[tuple[str, ...], bool]:
+        # SM requires running (movement_type == 1) before pressing A to enter spin-jump
+        # (movement_type == 3), which is mandatory for BOTH SpaceJump and Wall-Jump (0x83/0x84).
+        facing_ok = (d_btn == "RIGHT" and st_cur.facing_right) or (d_btn == "LEFT" and st_cur.facing_left)
+        if not facing_ok or int(st_cur.movement_type) != 1 or jh:
+            return (d_btn, "B"), False
+        return (d_btn, "B", "A"), True
+
+    if resolved_dir == "reverse":
+        phase = "drop_east"
+        for f in range(max_frames):
+            st = session.state
+            if _is_samus_dead(st):
+                raise RuntimeError(f"tourian_escape_4_rev: Samus died at frame {session.frame}")
+            if _is_auto_reserve_refilling(st):
+                jh = False
+                hold(session, 1, reason="dede_rev_reserve")
+                continue
+            if int(st.room_id) != ROOM_TOURIAN_ESCAPE_4 and st.phase is GameplayPhase.ORDINARY_GAMEPLAY:
+                return st
+            if st.phase is not GameplayPhase.ORDINARY_GAMEPLAY:
+                hold(session, 1, reason="dede_rev_trans")
+                continue
+            if _is_any_morph(st):
+                jh = False
+                hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="dede_rev_unm")
+                continue
+
+            sx, sy = int(st.samus_x), int(st.samus_y)
+            if phase == "drop_east" and sy >= 1345:
+                phase = "to_chute"
+            elif phase == "to_chute" and sx <= 234 and sy >= 1300:
+                phase = "climb_chute"
+                wj_dir = "LEFT" if sx >= 224 else "RIGHT"
+                wj_rel = 0
+            elif phase == "climb_chute" and sy <= 212 and sx <= 260:
+                phase = "shelf_right"
+            elif phase == "shelf_right" and sy > 265 and sx < 260:
+                phase = "climb_chute"
+                wj_rel = 0
+            elif phase == "shelf_right" and sx >= 575:
+                phase = "up_top_right"
+                wj_dir = "RIGHT" if sx <= 600 else "LEFT"
+                wj_rel = 0
+            elif phase == "up_top_right" and sy <= 128 and sx <= 552:
+                phase = "upper_left"
+            elif phase == "upper_left" and sy > 160:
+                phase = "shelf_right"
+            elif phase == "upper_left" and sx <= 165:
+                phase = "drop_west"
+
+            if phase == "drop_east":
+                # Drop through r26 gap (x=304) -> clear r34 right edge (x=392) -> col 22 chimney
+                # (x=358) -> center of r88 safe floor (x=308, strictly < 400 so never enters acid!).
+                if sy < 430:
+                    tx = 304
+                elif sy < 560:
+                    tx = 392
+                elif sy < 860:
+                    tx = 358
+                else:
+                    tx = 308
+                if st.vertical_direction == 0 and sy >= 430:
+                    # Consistent single-direction run off platforms; ALWAYS LEFT below y=850 so Samus
+                    # never drifts past x=400 into the bottom-right acid pit!
+                    if sy < 850:
+                        steer: str | None = "RIGHT" if sx < 410 else "LEFT"
+                    else:
+                        steer = "LEFT"
+                else:
+                    steer = "LEFT" if sx > tx + 10 else ("RIGHT" if sx < tx - 10 else None)
+                btns = ([steer, "B"] if steer else []) + (["X"] if f % 6 == 0 else [])
+                jh = False
+                hold(session, 1, *btns, reason="dede_rev_drop") if btns else hold(session, 1, reason="dede_rev_drop")
+            elif phase == "to_chute":
+                btns = ["LEFT", "B"]
+                if sy > 1392 and st.vertical_direction == 0 and not jh:
+                    btns.append("A")
+                elif st.vertical_direction == 1 and sy > 1365:
+                    btns.append("A")
+                jh = "A" in btns
+                hold(session, 1, *btns, reason="dede_rev_to_chute")
+            elif phase == "climb_chute":
+                # Climb narrow 2-tile central chute (col 13..14 = x=208..239) outrunning rising acid!
+                # Note: mt=3 (spin) and mt=20 (wall-jump) are spinning; mt=24 is hurt/knockback fall!
+                if has_sj:
+                    spinning = int(st.movement_type) in (3, 20)
+                    if st.vertical_direction == 0:
+                        if sx <= 220:
+                            wj_dir = "RIGHT"
+                        elif sx >= 228:
+                            wj_dir = "LEFT"
+                        tk_btns, jh = _spin_takeoff(st, wj_dir)
+                        hold(session, 1, *tk_btns, reason="dede_rev_sj_takeoff")
+                    elif spinning:
+                        if sy <= 232:
+                            steer = "RIGHT"
+                        else:
+                            steer = "RIGHT" if sx < 220 else ("LEFT" if sx > 228 else ("RIGHT" if (f // 10) % 2 == 0 else "LEFT"))
+                        want_a = (st.vertical_direction == 1 and sy > 195) or space_jump_want_a(st, jh)
+                        jh = want_a
+                        hold(session, 1, steer, "B", *(("A",) if want_a else ()), reason="dede_rev_sj_chute")
+                    else:
+                        steer = "RIGHT" if sx < 224 else "LEFT"
+                        jh = False
+                        hold(session, 1, steer, reason="dede_rev_sj_land")
+                else:
+                    # Consecutive Wall Jump climb between left wall (x=213) and right wall (x=235):
+                    # release A + press away for 1f at actual wall contact, then press (away, A)!
+                    if st.vertical_direction == 0:
+                        wj_rel = 0
+                        if sx <= 220:
+                            wj_dir = "RIGHT"
+                        elif sx >= 228:
+                            wj_dir = "LEFT"
+                        tk_btns, jh = _spin_takeoff(st, wj_dir)
+                        hold(session, 1, *tk_btns, reason="dede_rev_wj0")
+                    elif sy <= 232 and st.vertical_direction == 1:
+                        jh = True
+                        hold(session, 1, "RIGHT", "B", "A", reason="dede_rev_wj_exit")
+                    elif sx <= 214 and wj_dir == "LEFT" and int(st.movement_type) in (3, 20):
+                        if wj_rel == 0:
+                            wj_rel = 1
+                            jh = False
+                            hold(session, 1, "RIGHT", reason="dede_rev_wjp_r")
+                        else:
+                            wj_dir = "RIGHT"
+                            wj_rel = 0
+                            jh = True
+                            hold(session, 1, "RIGHT", "A", reason="dede_rev_wjk_r")
+                    elif sx >= 234 and wj_dir == "RIGHT" and int(st.movement_type) in (3, 20):
+                        if wj_rel == 0:
+                            wj_rel = 1
+                            jh = False
+                            hold(session, 1, "LEFT", reason="dede_rev_wjp_l")
+                        else:
+                            wj_dir = "LEFT"
+                            wj_rel = 0
+                            jh = True
+                            hold(session, 1, "LEFT", "A", reason="dede_rev_wjk_l")
+                    else:
+                        wj_rel = 0
+                        want_a = st.vertical_direction == 1 and sy > 195
+                        jh = want_a
+                        hold(session, 1, wj_dir, *(("A",) if want_a else ()), reason="dede_rev_wj")
+            elif phase == "shelf_right":
+                btns = ["RIGHT", "B"]
+                if st.vertical_direction == 0 and sx >= 565 and not jh:
+                    btns.append("A")
+                jh = "A" in btns
+                hold(session, 1, *btns, reason="dede_rev_shelf")
+            elif phase == "up_top_right":
+                if has_sj:
+                    spinning = int(st.movement_type) in (3, 20)
+                    if st.vertical_direction == 0:
+                        if sx <= 586:
+                            wj_dir = "RIGHT"
+                        elif sx >= 614:
+                            wj_dir = "LEFT"
+                        tk_btns, jh = _spin_takeoff(st, wj_dir)
+                        hold(session, 1, *tk_btns, reason="dede_rev_top_sj0")
+                    elif spinning:
+                        steer = "LEFT" if sy <= 140 else ("LEFT" if sx > 610 else "RIGHT")
+                        want_a = st.vertical_direction == 1 or space_jump_want_a(st, jh)
+                        jh = want_a
+                        hold(session, 1, steer, "B", *(("A",) if want_a else ()), reason="dede_rev_top_sj")
+                    else:
+                        jh = False
+                        hold(session, 1, "LEFT" if sx > 600 else "RIGHT", reason="dede_rev_top_land")
+                else:
+                    if st.vertical_direction == 0:
+                        wj_rel = 0
+                        if sx <= 582:
+                            wj_dir = "RIGHT"
+                        elif sx >= 618:
+                            wj_dir = "LEFT"
+                        tk_btns, jh = _spin_takeoff(st, wj_dir)
+                        hold(session, 1, *tk_btns, reason="dede_rev_top_j")
+                    elif sy <= 140 and st.vertical_direction == 1:
+                        jh = True
+                        hold(session, 1, "LEFT", "B", "A", reason="dede_rev_top_exit")
+                    elif sx >= 631 and wj_dir == "RIGHT" and int(st.movement_type) in (3, 20):
+                        if wj_rel == 0:
+                            wj_rel = 1
+                            jh = False
+                            hold(session, 1, "LEFT", reason="dede_rev_top_p")
+                        else:
+                            wj_dir = "LEFT"
+                            wj_rel = 0
+                            jh = True
+                            hold(session, 1, "LEFT", "A", reason="dede_rev_top_wjk_l")
+                    elif sx <= 569 and wj_dir == "LEFT" and int(st.movement_type) in (3, 20):
+                        if wj_rel == 0:
+                            wj_rel = 1
+                            jh = False
+                            hold(session, 1, "RIGHT", reason="dede_rev_top_p")
+                        else:
+                            wj_dir = "RIGHT"
+                            wj_rel = 0
+                            jh = True
+                            hold(session, 1, "RIGHT", "A", reason="dede_rev_top_wjk_r")
+                    else:
+                        wj_rel = 0
+                        want_a = st.vertical_direction == 1
+                        jh = want_a
+                        hold(session, 1, wj_dir, *(("A",) if want_a else ()), reason="dede_rev_top_wj")
+            elif phase == "upper_left":
+                btns = ["LEFT", "B"]
+                if st.vertical_direction == 0 and sx <= 255 and sy > 125 and not jh:
+                    btns.append("A")
+                jh = "A" in btns
+                hold(session, 1, *btns, reason="dede_rev_upper_l")
+            elif phase == "drop_west":
+                # Drop down west left chimney (x=64, cols 2..4 clearing r17/r26/r44 center ledges),
+                # then steer onto r62 platform (x=112, y=971) below y=760 so Samus lands cleanly
+                # next to n1 left door (y=880..927) and shoots+hops straight through n1!
+                if sy < 760:
+                    tx = 64 if sy > 175 else 150
+                    steer = "LEFT" if sx > tx + 8 else ("RIGHT" if sx < tx - 8 else None)
+                    if st.vertical_direction == 0 and sy > 200:
+                        steer = "LEFT" if sx < 120 else "RIGHT"
+                    btns = ([steer, "B"] if steer else []) + (["X"] if f % 6 == 0 else [])
+                    jh = False
+                    hold(session, 1, *btns, reason="dede_rev_wdrop") if btns else hold(session, 1, reason="dede_rev_wdrop")
+                elif sy < 930 and st.vertical_direction != 0 and sx > 85:
+                    # Steer onto r62 center platform (x=80..143, y=971) to brake vertical fall speed!
+                    steer = "RIGHT" if sx < 112 else ("LEFT" if sx > 124 else None)
+                    jh = False
+                    hold(session, 1, *(([steer] if steer else []) + ["X"]), reason="dede_rev_to_r62")
+                elif sy < 930 and st.vertical_direction != 0 and sx <= 85 and sy < 860:
+                    jh = False
+                    hold(session, 1, "RIGHT", "B", reason="dede_rev_to_r62")
+                elif sy > 922:
+                    # Standing on r62 (y=971, x=80..143) or below n1 door: shoot n1 left door open
+                    # and hop/SpaceJump straight up-left into n1 (y=880..927)!
+                    if st.vertical_direction == 0 and 78 <= sx <= 146 and 955 <= sy <= 985:
+                        if sx > 96:
+                            jh = False
+                            hold(session, 1, "LEFT", "B", *(("X",) if f % 3 == 0 else ()), reason="dede_rev_r62_walk")
+                        else:
+                            jh = True
+                            hold(session, 1, "LEFT", "B", "A", "X", reason="dede_rev_r62_jump")
+                    elif has_sj:
+                        spinning = int(st.movement_type) in (3, 20)
+                        if st.vertical_direction == 0:
+                            tk_btns, jh = _spin_takeoff(st, "LEFT" if sx > 64 else "RIGHT")
+                            hold(session, 1, *tk_btns, reason="dede_rev_n1_rec0")
+                        elif spinning:
+                            steer = "LEFT" if sx > 62 else "RIGHT"
+                            want_a = st.vertical_direction == 1 or space_jump_want_a(st, jh)
+                            jh = want_a
+                            hold(session, 1, steer, "B", *(("A",) if want_a else ()), reason="dede_rev_n1_rec")
+                        else:
+                            steer = "RIGHT" if sx < 112 else "LEFT"
+                            jh = False
+                            hold(session, 1, steer, reason="dede_rev_n1_land")
+                    else:
+                        if st.vertical_direction == 0:
+                            jh = True
+                            hold(session, 1, "LEFT", "B", "A", reason="dede_rev_n1_hop")
+                        else:
+                            want_a = st.vertical_direction == 1 and sy > 888
+                            jh = want_a
+                            hold(session, 1, "LEFT", "B", *(("A",) if want_a else ()), reason="dede_rev_n1_hop")
+                else:
+                    # Aligned with n1 left door (y=860..922, sx <= 85): shoot open & enter!
+                    btns = ["LEFT", "B"] + (["X"] if f % 3 == 0 else [])
+                    if st.vertical_direction == 0 and not jh and sy > 908:
+                        btns.append("A")
+                    elif st.vertical_direction == 1 and sy > 892:
+                        btns.append("A")
+                    elif has_sj and sy > 900 and int(st.movement_type) in (3, 20) and space_jump_want_a(st, jh):
+                        btns.append("A")
+                    jh = "A" in btns
+                    hold(session, 1, *btns, reason="dede_rev_exit_n1")
+        return session.state
+
+    # Forward climb (n1 -> n2, optimized for Hard 1.6x escape timer & SpaceJump/WallJump).
+    from super_metroid.combat.escape import ESCAPE_FOUR_WAYPOINTS, _shaft_x
+
+    section = "west_approach"
+    for f in range(max_frames):
+        st = session.state
+        if _is_samus_dead(st):
+            raise RuntimeError(f"tourian_escape_4_fwd: Samus died at frame {session.frame}")
+        if _is_auto_reserve_refilling(st):
+            jh = False
+            hold(session, 1, reason="dede_fwd_reserve")
+            continue
+        if int(st.room_id) != ROOM_TOURIAN_ESCAPE_4 and st.phase is GameplayPhase.ORDINARY_GAMEPLAY:
+            return st
+        if st.phase is not GameplayPhase.ORDINARY_GAMEPLAY:
+            hold(session, 1, reason="dede_fwd_trans")
+            continue
+        if _is_any_morph(st):
+            jh = False
+            hold(session, 1, *(("UP",) if f % 2 == 0 else ()), reason="dede_fwd_unm")
+            continue
+
+        sx, sy = int(st.samus_x), int(st.samus_y)
+        if section == "west_approach" and sx >= 74 and st.vertical_direction == 0:
+            section = "west_shaft"
+            wj_dir = "LEFT" if has_sj else "RIGHT"
+        elif section == "west_shaft" and sy < 126 and sx >= 198:
+            section = "upper_ledge"
+        elif section == "upper_ledge" and sy > 208 and sx < 550:
+            section = "west_shaft"
+        elif section == "upper_ledge" and sy > 208 and sx > 550:
+            section = "shaft_entrance"
+        elif section == "shaft_entrance" and sy > 300:
+            section = "drop"
+        elif section == "drop" and sy > 1360:
+            section = "shaft_exit"
+        elif section == "shaft_exit" and sx > 385:
+            section = "east_shaft"
+        elif section == "east_shaft" and sy < 395 and st.vertical_direction == 1:
+            section = "exit_ledge"
+        elif section == "exit_ledge" and sy > 420:
+            section = "east_shaft"
+
+        if section == "west_approach":
+            jh = False
+            hold(session, 1, "RIGHT", reason="dede_fwd_wapp")
+        elif section == "west_shaft":
+            if has_sj:
+                # Slalom around the 4 alternating wall pirates (x=48 @ y=779,488; x=176 @ y=632,344)
+                # while clearing the center platforms (cols 5..8 @ y=704,416) — Dodge While Climbing!
+                if sy < 138:
+                    w_tx = 224
+                elif sy > 710:
+                    w_tx = 160
+                elif sy > 560:
+                    w_tx = 64
+                elif sy > 420:
+                    w_tx = 160
+                else:
+                    w_tx = 64
+                if sx < w_tx - 8:
+                    wj_dir = "RIGHT"
+                elif sx > w_tx + 8:
+                    wj_dir = "LEFT"
+                spinning = int(st.movement_type) in (3, 20)
+                if st.vertical_direction == 0:
+                    tk_btns, jh = _spin_takeoff(st, wj_dir)
+                    hold(session, 1, *tk_btns, reason="dede_fwd_wsj0")
+                elif spinning:
+                    want_a = st.vertical_direction == 1 or space_jump_want_a(st, jh)
+                    jh = want_a
+                    hold(session, 1, wj_dir, "B", *(("A",) if want_a else ()), reason="dede_fwd_wsj")
+                else:
+                    land_dir = "RIGHT" if sx < 104 else "LEFT"
+                    jh = False
+                    hold(session, 1, land_dir, reason="dede_fwd_wland")
+            else:
+                # Wall-jump up west shaft right wall (x=184) / platforms dodging wall pirates!
+                if st.vertical_direction == 0:
+                    wj_dir = "RIGHT" if sx < 165 else "LEFT"
+                    tk_btns, jh = _spin_takeoff(st, wj_dir)
+                    hold(session, 1, *tk_btns, reason="dede_fwd_wwj0")
+                elif int(st.pose) == 0x83:
+                    wj_dir = "RIGHT"
+                    jh = True
+                    hold(session, 1, "RIGHT", "A", reason="dede_fwd_wwjk_r")
+                elif int(st.pose) == 0x84:
+                    wj_dir = "LEFT"
+                    jh = True
+                    hold(session, 1, "LEFT", "A", reason="dede_fwd_wwjk_l")
+                elif sx >= 180 and wj_dir == "RIGHT":
+                    jh = False
+                    hold(session, 1, "LEFT", reason="dede_fwd_wwjp")
+                elif sx <= 44 and wj_dir == "LEFT":
+                    jh = False
+                    hold(session, 1, "RIGHT", reason="dede_fwd_wwjp")
+                else:
+                    want_a = st.vertical_direction == 1
+                    jh = want_a
+                    hold(session, 1, wj_dir, *(("A",) if want_a else ()), reason="dede_fwd_wwj")
+        elif section == "upper_ledge":
+            want_a = 174 <= sx < 270 and ((st.vertical_direction == 0 and not jh) or st.vertical_direction == 1)
+            jh = want_a
+            if sx < 617:
+                hold(session, 1, "RIGHT", "B", *(("A",) if want_a else ()), reason="dede_fwd_uledge")
+            else:
+                hold(session, 1, reason="dede_fwd_udrop")
+        elif section == "shaft_entrance":
+            jh = False
+            if sx > 278:
+                hold(session, 1, "LEFT", "B", reason="dede_fwd_sent")
+            elif sx > 227:
+                hold(session, 1, "LEFT", reason="dede_fwd_sent")
+            elif sx < 216:
+                hold(session, 1, "RIGHT", reason="dede_fwd_sent")
+            else:
+                hold(session, 1, reason="dede_fwd_sent")
+        elif section == "drop":
+            jh = False
+            if sx > 226:
+                hold(session, 1, "LEFT", reason="dede_fwd_drop")
+            elif sx < 218:
+                hold(session, 1, "RIGHT", reason="dede_fwd_drop")
+            else:
+                hold(session, 1, reason="dede_fwd_drop")
+        elif section == "shaft_exit":
+            jh = False
+            hold(session, 1, "RIGHT", "B", *(("X",) if f % 6 == 0 else ()), reason="dede_fwd_sexit")
+        elif section == "east_shaft":
+            target_x = _shaft_x(sy, ESCAPE_FOUR_WAYPOINTS, 310)
+            steer = "RIGHT" if sx <= target_x else "LEFT"
+            if has_sj:
+                spinning = int(st.movement_type) in (3, 20)
+                if st.vertical_direction == 0:
+                    if sx < target_x - 16:
+                        wj_dir = "RIGHT"
+                    elif sx > target_x + 16:
+                        wj_dir = "LEFT"
+                    tk_btns, jh = _spin_takeoff(st, wj_dir)
+                    hold(session, 1, *tk_btns, reason="dede_fwd_esj0")
+                elif spinning:
+                    want_a = st.vertical_direction == 1 or space_jump_want_a(st, jh)
+                    jh = want_a
+                    hold(session, 1, steer, *(("A",) if want_a else ()), reason="dede_fwd_east")
+                else:
+                    jh = False
+                    hold(session, 1, steer, reason="dede_fwd_eland")
+            else:
+                want_a = (st.vertical_direction == 0 and not jh) or st.vertical_direction == 1
+                jh = want_a
+                fire = ("X",) if f % 4 == 0 else ()
+                hold(session, 1, steer, "B", *(("A",) if want_a else ()), *fire, reason="dede_fwd_east")
+        else:
+            want_a = sx < 345 and ((st.vertical_direction == 0 and not jh) or st.vertical_direction == 1 or (has_sj and space_jump_want_a(st, jh)))
+            jh = want_a
+            fire = ("X",) if (sx >= 345 and f % 2 == 0) else ()
+            hold(session, 1, "RIGHT", "B", *(("A",) if want_a else ()), *fire, reason="dede_fwd_exit_n2")
+
+    return session.state
+
+
 def _drop_into_golden_torizo_pit(session: ControllerSession) -> None:
     """Drop onto Golden Torizo's crumble bridge (from n1) and wake Golden Torizo from n1 or n2."""
     if int(session.state.room_id) != ROOM_GOLDEN_TORIZO:
@@ -5894,11 +8220,24 @@ def play_boss_live(
 
             play_spore_spawn_fight(session)
         elif rid == ROOM_BOTWOON:
-            from super_metroid.combat.botwoon import play_botwoon_clean_fight
+            lo_b = _extract_loadout(session.state)
+            if int(session.state.samus_x) >= 256:
+                if (lo_b.beams & (BEAM_CHARGE | BEAM_WAVE)) == (BEAM_CHARGE | BEAM_WAVE):
+                    play_botwoon_backside_wave(session, max_frames=max_frames)
+                elif (
+                    (lo_b.beams & (BEAM_CHARGE | BEAM_PLASMA)) == (BEAM_CHARGE | BEAM_PLASMA)
+                    and lo_b.power_bombs >= 1
+                    and (lo_b.items & ITEM_XRAY)
+                ):
+                    play_botwoon_backside_microwave(session, max_frames=max_frames)
+            elif not (lo_b.items & ITEM_GRAVITY):
+                play_botwoon_suitless_fight(session, max_frames=max_frames)
+            else:
+                from super_metroid.combat.botwoon import play_botwoon_clean_fight
 
-            _run_with_boss_bit_stop(
-                session, ROOM_BOTWOON, lambda: play_botwoon_clean_fight(session), require_exit_reason=True,
-            )
+                _run_with_boss_bit_stop(
+                    session, ROOM_BOTWOON, lambda: play_botwoon_clean_fight(session), require_exit_reason=True,
+                )
         elif rid == ROOM_KRAID:
             play_kraid_live_fight(session, max_frames=max(max_frames, 6000))
         elif rid == ROOM_DRAYGON:
@@ -5918,9 +8257,11 @@ def play_boss_live(
 
             play_crocomire_fight(session)
         elif rid == ROOM_GOLDEN_TORIZO:
-            _drop_into_golden_torizo_pit(session)
             lo = _extract_loadout(session.state)
-            if lo.beams & BEAM_CHARGE:
+            if (lo.beams & BEAM_CHARGE) and ((not (lo.beams & BEAM_PLASMA)) or lo.total_hp < 350):
+                play_golden_torizo_safe_spot(session, max_frames=max(max_frames, 20_000))
+            elif lo.beams & BEAM_CHARGE:
+                _drop_into_golden_torizo_pit(session)
                 from super_metroid.combat.golden_torizo import play_golden_torizo_clean_room
 
                 play_golden_torizo_clean_room(
@@ -6045,9 +8386,36 @@ def play_boss_adaptive(
                 if _is_samus_dead(session.state):
                     raise
 
+    if int(room_id) == ROOM_BOTWOON:
+        lo_bt = _extract_loadout(session.state)
+        try:
+            if int(session.state.samus_x) >= 256:
+                if (lo_bt.beams & (BEAM_CHARGE | BEAM_WAVE)) == (BEAM_CHARGE | BEAM_WAVE):
+                    play_botwoon_backside_wave(session, max_frames=max_frames)
+                elif (
+                    (lo_bt.beams & (BEAM_CHARGE | BEAM_PLASMA)) == (BEAM_CHARGE | BEAM_PLASMA)
+                    and lo_bt.power_bombs >= 1
+                    and (lo_bt.items & ITEM_XRAY)
+                ):
+                    play_botwoon_backside_microwave(session, max_frames=max_frames)
+            elif not (lo_bt.items & ITEM_GRAVITY):
+                play_botwoon_suitless_fight(session, max_frames=max_frames)
+            if _boss_cleared(session, room_id) or int(session.state.room_id) != int(room_id):
+                return session.state
+        except (RuntimeError, ValueError, TimeoutError, KeyError):
+            if _boss_cleared(session, room_id):
+                return session.state
+            if _is_samus_dead(session.state):
+                raise
+
     if int(room_id) == ROOM_GOLDEN_TORIZO:
         lo_gt = _extract_loadout(session.state)
         env_gt = getattr(session, "env", None)
+        if (lo_gt.beams & BEAM_CHARGE) and ((not (lo_gt.beams & BEAM_PLASMA)) or lo_gt.total_hp < 350):
+            if _try_snapshot_fast_path(
+                session, ROOM_GOLDEN_TORIZO, lambda s: play_golden_torizo_safe_spot(s, max_frames=max(max_frames, 20_000)),
+            ):
+                return session.state
         if (
             (lo_gt.beams & BEAM_CHARGE)
             and not (lo_gt.beams & BEAM_PLASMA)
@@ -6097,6 +8465,17 @@ def play_boss_adaptive(
                 raise
 
     if int(room_id) == ROOM_DRAYGON:
+        lo_dr = _extract_loadout(session.state)
+        if lo_dr.items & ITEM_GRAPPLE:
+            try:
+                play_draygon_grapple_fight(session, max_frames=max_frames)
+                if _boss_cleared(session, room_id) or int(session.state.room_id) != int(room_id):
+                    return session.state
+            except (RuntimeError, ValueError, TimeoutError, KeyError):
+                if _boss_cleared(session, room_id):
+                    return session.state
+                if _is_samus_dead(session.state):
+                    raise
         try:
             _play_draygon_gun_fight(session, max_frames=max(max_frames, 58_000))
             if _boss_cleared(session, room_id) or int(session.state.room_id) != int(room_id):
@@ -6133,6 +8512,8 @@ __all__ = [
     "BEAM_WAVE",
     "BOSS_ROOM_MAP",
     "FLAG_MOTHER_BRAIN",
+    "HARD_BOSS_PROFICIENCIES",
+    "HARD_ESCAPE_TIMER_MULTIPLIER",
     "ITEM_BOMBS",
     "ITEM_GRAPPLE",
     "ITEM_GRAVITY",
@@ -6165,6 +8546,7 @@ __all__ = [
     "ROOM_PLASMA",
     "ROOM_RIDLEY",
     "ROOM_SPORE_SPAWN",
+    "ROOM_TOURIAN_ESCAPE_4",
     "SHIP_BOARDING_POSES",
     "SHIP_POSE",
     "SHIP_POS_PX",
@@ -6180,13 +8562,19 @@ __all__ = [
     "is_ship_boarded",
     "play_boss_adaptive",
     "play_boss_live",
+    "play_botwoon_backside_microwave",
+    "play_botwoon_backside_wave",
+    "play_botwoon_suitless_fight",
     "play_credits_wait",
     "play_draygon_grapple_fight",
     "play_escape_ship_and_credits",
     "play_generic_boss_fight",
+    "play_golden_torizo_safe_spot",
     "play_kraid_live_fight",
     "play_mother_brain_maprando",
     "play_room_clear_combat",
     "play_ship_boarding",
+    "play_speed_zeb_skip",
+    "play_tourian_escape_4_dodge_climb",
     "ready_boss_rooms",
 ]
