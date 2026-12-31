@@ -1,5 +1,26 @@
 # Super Metroid plan
 
+## Map Rando Insane+ v123b · Wave 24 Verified (**All 10 Presets + 15/15 Seeds + 4 Insane+ Skill Modules + 23-Trick Showcase v2 MP4!**) · 2026-12-30
+
+**Verified Milestone Progress (`0` RAM writes outside `gym.py`/`skill_index.py`, `0` opposing D-pad, `compileall` PASS, live `solutions.sqlite` untouched):**
+Bumped Map Rando end-to-end across all 10 **MapRandomizer v123b** presets up through **`Insane+`** (`231+9=240` active techs, `432` notables, `13`/`14`-tile short charge, `15`-tile speedball, `1.0x` resource multiplier, `1.03x` escape timer, `1.0` all-5 boss proficiencies, `flash/blue_suit_distance=255`), minted & verified **15/15 local `Insane+` seeds**, built 4 modular Clean-RAM Insane+ solver suites (`insane_movement_solvers.py`, `insane_speed_solvers.py`, `insane_glitch_solvers.py`, `insane_exotic_solvers.py`) wired into `runner.py` via `insane_registry.py`, lifted Insane+ RoomGym by **`+8.8 pp` (`+92` fixed)** and live `seed_1..5` bench pass rate by **`+5.2 pp` (`+8` steps, `+2` items)**, and shipped our **23-trick Insane+ Showcase v2 master MP4** (100% plain-English destination clips replayed clean on stock `stable-retro` snes9x).
+
+- **Preset Parity & Seeds (`roms/maprando_insane_plus/seed_1..15`):** Exact `Insane+.json` parity verified across `logic.py`, `seed_factory.py`, `skill_index.py`, `gym.py`, `bench.py`, `spoiler_guide.py`, `world.py`, `combat_adapter.py`, `runner.py`, and `__main__.py` (incl. active `f_HaveFlashSuit`/`f_HaveBlueSuit` gating and Reverse MB back-door unsealing). **15/15 `Insane+` seeds PASS** ROM boot (`gs=8`, `0x91F8`, `hp=99`) + offline `SpoilerGuide` Credits (`seed_1..10` `dev_insane_plus`; **`roms/maprando_insane_plus/seed_11..15` (`holdout_insane_plus`), `roms/maprando_hard/seed_11..15`, and `roms/maprando/seed_49..53` remain strictly untouched blind holdouts**).
+- **4-Module Insane+ Solvers & Registry (`insane_registry.py` → `runner._try_hard_room_solvers`):** All 4 modules auto-discovered cleanly (`insane_glitch`, `insane_exotic`, `insane_speed`, `insane_movement`) with zero RAM writes and `jobs <= 4`; target-aware Insane+ solvers run ahead of Hard fallbacks and recover cleanly after lethal live recovery (`allow_hard_solvers=True`, strictly skipped under `LiveGuardEnv`).
+- **Insane+ 3-Loadout Room Gym (`insane_plus_final_4mod_bank.jsonl` vs `insane_plus_baseline_bank.jsonl`, RO `sqlite3.backup()` copy, `--preset "Insane+" --tier bank --readonly-bank --loadouts insane_low,insane_mid,insane_cf --sample 0.25 --jobs 4`):**
+  - Jumped **`709/1,004 (70.6%) → 796/1,002 (79.4%)`** (**`+8.8 pp`**, **`+92` fixed** / net `+87` across `1,000` shared edges; wall time `979s → 865s`, **`-114s` faster**): `insane_cf` **`62.8% → 74.1% (+11.3 pp)`**, `insane_low` **`70.2% → 79.8% (+9.5 pp)`**, `insane_mid` **`77.0% → 83.2% (+6.2 pp)`**.
+  - Top rooms crushed: `Mt. Everest` `21→0`, `West Ocean` `33→20`, `Etecoon ETank` `7→1`, `Main Street` `12→5`, `Crocomire Speedway` `11→5`, `Parlor & Alcatraz` `5→0`, `Aqueduct` `16→11`, `Crocomire Escape` `8→4`, `Dachora` `3→0`, `Red Brinstar Fireflea` `3→0`, `Climb` `2→0`, `Botwoon ETank` `2→0`, `Red Fish` `3→0`, `Ice Beam Snake` `2→0`, `LN Farming` `2→0`.
+- **Insane+ Live Bench Probe (`insane_plus_final_4mod_s1_5.json` vs `insane_plus_baseline_s1_5.json`, `dev_insane_plus` `seed_1..5`, 20 steps, 150s timeout, `--jobs 4 --parallel 2`):**
+  - Steps succeeded **`58/73 (79.5%) → 66/78 (84.6%)`** (**`+8` steps**, **`+5.2 pp`**, `-3` failures); items **`11 → 13`** (`Sphere 1` `5/5`, `Sphere 2` **`4/6 → 5/6`**, `Sphere 3` **`2/6 → 3/6`**; `seed_2` `70% → 80%`, `seed_3` `78% → 93%`, `9 → 14` steps, `2 → 4` items).
+- **23-Trick Insane+ Clean Showcase v2 (`maprando/showcase.py`, `recordings/insane_showcase/`):**
+  - Master v2 MP4 **`insane_plus_20_tricks_showcase.mp4`** (`110 MB`, `1280×896 @ 60/1 fps` H.264 + AAC stereo `32 kHz`, `374.45s`, `23/23` curated plain-English destination clips: `6` movement + `6` speed + `6` glitch + `5` exotic, `0` RAM writes, `0` opposing D-pad, `jargon_warnings=0`, `WHY IT'S IMPOSSIBLE` + `GOAL` HUD & `✓ GOAL REACHED` badge, scrolling input roll, no drawn pad); v1 archived at `insane_plus_showcase_v1.mp4` (`92 MB`).
+
+**Remaining Insane+ Work (Priority Order):**
+1. **Close top remaining Insane+ RoomGym & live `seed_1..5` walls:**
+   - Top remaining RoomGym rooms: `West Ocean` (20 — Moonfall / Super Block Clip), `Green Pirates Shaft` (12 — Beetom X-Ray Climb / G-Mode PLM overload), `Single Chamber` (11 — G-Mode / heat climbs), `Aqueduct` (11 — G-Mode PLM overload / suitless), `Fish Tank` (9 — underwater UWJ / climb), `Green Brinstar Main Shaft` (6), `Crocomire Speedway` (5 — G-Mode/suitless), `Double Chamber` (5), `Main Street` (5), `Big Pink` (5).
+   - Live `seed_1..5` walls: `Landing Site n4/n5→n1` SpeedBooster horizontal/midair shinespark into Gauntlet without Space Jump (`seed_4`), `Colosseum n2→n1` lock-color-aware traversal (`seed_1`), `Landing Site n1/n2→n3` (`seed_2`).
+2. **Full single-shot power-on Insane+ clears:** Run 40–60m power-on campaigns on `dev_insane_plus` `seed_1..5`, close mid/endgame Insane+ boss & `1.03x` tight escape walls, then evaluate strictly untouched blind `holdout_insane_plus` (`roms/maprando_insane_plus/seed_11..15 --preset "Insane+" --holdout`).
+
 ## Map Rando Hard v123b & Red Tower · Wave 23 Verified (**10 total clears — 5 single-shot, incl. 1st Hard v123b Clear!**) · 2026-12-27
 
 **Verified Milestone Progress (`verify_poweron.py --require-clear`, `0` state loads, `0` RAM writes, `0` opposing dpad):**
@@ -488,7 +509,51 @@ Earlier PRKD working archives: [`research/plan_prkd_v12_archive.md`](research/pl
 
 For Clean PRKD, follow the v13 plan at the top. The projects below have separate goals.
 
-### Super Norfair v1.1 — HELL Mode RBO (updated 2026-12-13)
+### Super Norfair v1.1 — HELL Mode RBO: finish plan (2026-12-30)
+
+**Goal: one power-on tape to Credits. No shaving until it exists.** Not finished: Acts 4 and 5A.
+
+| Part | State | Evidence |
+|---|---|---|
+| R0–R195 → `0xAF14` | Power-on proven | `super_norfair_rbo_r195_clean.npz`, 186,161f; leaves `E=639/799 R=200 M=45/45 S=15/15 PB=18/20` |
+| Act 4 (33 steps) | **Red at step 6, Worst Room** | Only ever run from synthetic fixtures (740 E, item bits 0, max M 50). From the real `row195` it died at step 3; fixed, now clears steps 1–5 |
+| Act 5A (tube → Botwoon) | **Red** | Drain is above the 1,199 HP carried; see below |
+| Act 5B–5D, Acts 6–8 | Pass from synthetic entries | 5B states assume max S 20 / max M 40; the real run has 15 / 45. Re-run from the real predecessor |
+| v2 shave R0–R126 | Proven, parked | −30,059f; splice only after Credits |
+
+**What was being missed: carry a Blue Suit, not a Flash Suit.** 5A carries a Flash Suit from Beta PB to Draygon, and a
+Crystal Flash deletes it, so 5A could never heal. The Precious Room exit already needs only a Blue Suit
+(`$0B3F == 4`), and that survives a Crystal Flash. Probes on the Super Norfair ROM, 2026-12-30:
+- Crystal Flash in Aqueduct: Flash Suit lost; Blue Suit kept, 795/799 + 200 R.
+- `execute_crystal_spark(pb_hold_frame=154, spin_frames=5, float_wait=7, ignite_frames=45, demo=False)` at Landing Site,
+  E=30–45, R=0: 999/999 + 200 R and a Blue Suit in 567f, bit-exact replay. It costs 10 M, 10 S, 11 PB; the Gunship is in the same room.
+- The current 5A Crab Shaft and Aqueduct skills kept the Blue Suit for 2,949f.
+- **Not solved:** Draygon drops a blue Samus at once, so the electrocution kill fails without a spark (step 3).
+
+**Work order. One worker; start each step from the previous step's real leave state.**
+1. **Worst Room (`play_sn_worst_room_to_amphitheatre`).** Not an energy problem: it also fails with 684 E. The scripted
+   opening fits one enemy phase, and 10 entry waits (0–36f) all failed. Waits 9 and 20 get through the ceiling, then
+   fail at `_ledge`. Make the opening and ledge tolerate the enemy phase. Done when it clears from the real step-5 leave.
+2. **Act 4 steps 7–14.** This is a shortage, not a "50 HP knife-edge": the synthetic chain reached LN Farming at
+   `E=36 R=0 S=6 PB=5`, too little for another Crystal Flash, while the Ridley fixture assumes 770 E + 200 R, 15 S.
+   Measure steps 6–13 from the real chain first. If still short, add one E-Tank in Act 3B (this re-chains R127+), rather
+   than tuning farm loops further.
+3. **Draygon with a Blue Suit.** From `b03_precious_dray.state` with `$0B3F=4, $0A68=0`. Storing a spark right before the
+   jump keeps the suit but launches past Draygon; tune the store and jump timing so the grab interrupts the spark. Fallback:
+   store a spark from the Blue Suit and take a Colosseum spike hit for a fresh Flash Suit, then use the proven fight.
+4. **Act 5-Pre.** Replace the Beta PB Flash Suit leg with Caterpillar → Landing Site → Crystal Spark → Gunship refill →
+   back to `0xCEFB`, never dashing (B) on land. Arrive with E ≤ 50, R=0. So Act 4's exit no longer needs E ≥ 550 at
+   `0xCEFB`; stop farming for it.
+5. **Act 5A.** Keep a01, a03–a06, a08. Finish a02 Main Street and a07 Botwoon, with a Crystal Flash allowed
+   (needs 10 M / 10 S / 11 PB; check what is left for Draygon's turrets and death-wait flash).
+6. **Chain R196 → Credits**, then `runner.py build` for the power-on proof. Then splice the v2 shave.
+
+Do step 3 before 4 and 5: if neither Draygon route works, the Blue Suit plan falls back to the Flash Suit.
+
+**Rule for workers:** a fixture is only for writing a skill. A row counts as done when it clears from the real predecessor
+state; report the real entry numbers.
+
+#### Earlier (2026-12-13)
 
 - **Setup & verified 4 MiB ROM:** Installed updated `Super Norfair-v1.1.ips` (`1,186,425` bytes, `sha1=c0675641...`) into `roms/patches/Super_Norfair-v1.1.ips`, rebuilt `roms/SuperMetroid_SuperNorfair.sfc` (`4,194,304` bytes / 4 MiB, `sha1=3bf91061c853398951cf12f5aaaf5f5e9266d57c`), and updated [setup_super_norfair_rom.py](../scripts/setup_super_norfair_rom.py) and [super_norfair_rbo_route.json](routes/super_norfair_rbo_route.json). Verified updated GT Code at `$AA:FA00` / SMEDIT-editable table `$AA:FA80` (`items=0xF336`, no longer grants Varia Suit `0x0001` or Screw Attack `0x0008`).
 - **Verified power-on Clean tape (rows 0–46, `34,235f` / `569.65s`):** `recordings/speed_benchmarks/super_norfair_rbo_v1/super_norfair_rbo_r046_clean.{npz,json}` — `0` RAM writes, `0` state loads, `0` illegal opposing D-pad, `HEAT: HELL ($09EC=7)` and strict RBO boss order (`Ridley -> Draygon -> Phantoon -> Kraid`, `0` bosses killed) verified bit-exact from power-on. Completes Act 1 Crateria/Blue Brinstar (Morph, 10M, Gunship refill, Bomb Torizo/Bombs, Terminator E-Tank `199 HP`), Act 2 Brinstar (Early Supers `5S`, Charge Beam, GHZ Zebbo `+20E`, hitless Noob Bridge Cacatac bounce Super refill to `5/5 S`, Sloaters Energy Recharge `199/199 HP`, Bat → Below Spazer → Glass Tube → Warehouse Elevator), and opens Act 3 Upper Norfair (Business Center Sova `#1` `+20E` lookahead harvest, Hi-Jump E-Tank `299 HP`, Hi-Jump Boots `0x0100`, Hi-Jump Missile Pack `M=5/15`, returning to Business Center `0xA7DE` at `E=77/299`, `M=5/15`, `S=1/5`).

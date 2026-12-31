@@ -32,6 +32,7 @@ from super_metroid.maprando.logic import (
     heat_frames_to_hp,
     load_skill_preset,
     normalize_preset_name,
+    preset_rank,
     strat_requires_come_in_running,
 )
 from super_metroid.maprando.world import (
@@ -279,11 +280,29 @@ def _is_boss_loadout(
 ) -> bool:
     """Sufficient loadout to prioritize objective bosses ahead of remaining non-essential upgrades."""
     item_set = set(items)
-    if preset == "Hard":
+    rk = preset_rank(preset)
+    if rk >= preset_rank("Extreme"):
+        return {"Charge", "Varia"} <= item_set and max_hp >= 299 and max_supers >= 5
+    if rk >= preset_rank("Hard"):
         return {"Charge", "Varia"} <= item_set and max_hp >= 399 and max_supers >= 10
-    if preset == "Medium":
+    if rk >= preset_rank("Medium"):
         return {"Charge", "Varia", "Gravity"} <= item_set and max_hp >= 399 and max_supers >= 10
     return {"Charge", "Varia", "Gravity"} <= item_set and max_hp >= 499 and max_supers >= 10
+
+
+# Ordered (escape_timer_multiplier, preset_name) reference points from MapRandomizer v123b.
+_ESCAPE_MULT_PRESETS: tuple[tuple[float, str], ...] = (
+    (1.03, "Insane+"),
+    (1.06, "Insane"),
+    (1.10, "Extreme+"),
+    (1.15, "Extreme"),
+    (1.20, "Expert+"),
+    (1.25, "Expert"),
+    (1.40, "Very Hard"),
+    (1.60, "Hard"),
+    (2.00, "Medium"),
+    (3.60, "Basic"),
+)
 
 
 def detect_spoiler_preset(
@@ -291,14 +310,15 @@ def detect_spoiler_preset(
     *,
     spoiler_path: Path | str | None = None,
 ) -> str:
-    """Auto-detect Map Randomizer skill preset (``Basic`` / ``Medium`` / ``Hard``) from ``spoiler.json``."""
+    """Auto-detect Map Randomizer skill preset (``Basic`` .. ``Insane+``) from ``spoiler.json``."""
+    valid_lower = {x.lower() for x in VALID_PRESETS}
     # 1. Explicit embedded settings if present.
     for container in (data, data.get("settings")):
         if isinstance(container, Mapping):
             sas = container.get("skill_assumption_settings")
             if isinstance(sas, Mapping):
                 p = sas.get("preset")
-                if isinstance(p, str) and p.strip().lower() in {x.lower() for x in VALID_PRESETS}:
+                if isinstance(p, str) and p.strip().lower() in valid_lower:
                     return normalize_preset_name(p)
 
     # 2. Sibling settings.json if present next to spoiler.json.
@@ -309,25 +329,23 @@ def detect_spoiler_preset(
             try:
                 sdata = json.loads(sibling.read_text(encoding="utf-8"))
                 p = (sdata.get("skill_assumption_settings") or {}).get("preset")
-                if isinstance(p, str) and p.strip().lower() in {x.lower() for x in VALID_PRESETS}:
+                if isinstance(p, str) and p.strip().lower() in valid_lower:
                     return normalize_preset_name(p)
             except (OSError, json.JSONDecodeError, ValueError):
                 pass
 
-    # 3. Escape difficulty multiplier (v123b: Basic=3.6, Medium=2.0, Hard=1.6).
+    # 3. Escape difficulty multiplier (v123b strictly monotonic: 3.6 Basic -> 1.03 Insane+).
     esc = data.get("escape")
     if isinstance(esc, Mapping):
         raw_mult = esc.get("difficulty_multiplier")
         if isinstance(raw_mult, (int, float)) and raw_mult > 0:
             mult = float(raw_mult)
-            if mult <= 1.8:
-                return "Hard"
-            if mult <= 2.8:
-                return "Medium"
-            return "Basic"
+            best_mult, best_name = min(_ESCAPE_MULT_PRESETS, key=lambda pair: abs(mult - pair[0]))
+            _ = best_mult
+            return best_name
 
     # 4. Fallback: highest item difficulty tier recorded in details.
-    rank = {"Basic": 0, "Medium": 1, "Hard": 2}
+    rank = {p: i for i, p in enumerate(VALID_PRESETS)}
     best_p = "Basic"
     for step in data.get("details") or ():
         for entry in (step.get("items") or ()) if isinstance(step, Mapping) else ():
@@ -384,7 +402,7 @@ def _combat_boss_readiness(
     has_plasma = "Plasma" in items
     has_speed = "SpeedBooster" in items
     has_xray = "XRayScope" in items
-    is_hard = canonical == "Hard"
+    is_hard = preset_rank(canonical) >= preset_rank("Hard")
 
     meta = combat_adapter.BOSS_ROOM_MAP[int(room_id)]
     if room_id == combat_adapter.ROOM_PHANTOON:

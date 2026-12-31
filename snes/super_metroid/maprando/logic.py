@@ -1,8 +1,9 @@
-"""sm-json-data Map Rando logic engine & room-node reachability (Basic, Medium, Hard).
+"""sm-json-data Map Rando logic engine & room-node reachability (Basic through Insane+).
 
 Loads the 261 room JSON definitions, helpers, weapons, enemies, and tech tree
 from ``snes/super_metroid/refs/sm-json-data/`` together with MapRandomizer
-v123b skill-assumption presets (Basic, Medium, Hard) from
+v123b skill-assumption presets (Basic, Medium, Hard, Very Hard, Expert,
+Expert+, Extreme, Extreme+, Insane, Insane+) from
 ``snes/super_metroid/refs/MapRandomizer/rust/data/presets/skill-assumptions/``
 (with an embedded catalog fallback when ``refs/MapRandomizer`` is absent).
 """
@@ -29,8 +30,33 @@ TECH_CATALOG_PATH = MAPS_DIR / "maprando_tech_catalog.json"
 MAPRANDO_PRESETS_DIR = (
     GAME_DIR / "refs" / "MapRandomizer" / "rust" / "data" / "presets" / "skill-assumptions"
 )
-VALID_PRESETS: tuple[str, ...] = ("Basic", "Medium", "Hard")
-_PRESET_ALIASES: dict[str, str] = {p.lower(): p for p in VALID_PRESETS}
+VALID_PRESETS: tuple[str, ...] = (
+    "Basic",
+    "Medium",
+    "Hard",
+    "Very Hard",
+    "Expert",
+    "Expert+",
+    "Extreme",
+    "Extreme+",
+    "Insane",
+    "Insane+",
+)
+
+
+def _build_preset_aliases() -> dict[str, str]:
+    aliases: dict[str, str] = {}
+    for preset in VALID_PRESETS:
+        low = preset.lower()
+        slug = low.replace(" ", "_").replace("+", "_plus")
+        compact = low.replace(" ", "").replace("+", "plus")
+        for key in (low, slug, compact, low.replace(" ", "-"), low.replace("+", "plus")):
+            aliases[key] = preset
+    return aliases
+
+
+_PRESET_ALIASES: dict[str, str] = _build_preset_aliases()
+_PRESET_RANKS: dict[str, int] = {p: i for i, p in enumerate(VALID_PRESETS)}
 
 # Canonical sm-json-data item & beam bitmasks (WRAM $09A4 collected_items, $09A8 collected_beams).
 _ITEM_BITMASKS: tuple[tuple[int, str], ...] = (
@@ -111,13 +137,23 @@ _IMPLICIT_TECHS: frozenset[str] = frozenset(
 
 
 def normalize_preset_name(preset: str | None) -> str:
-    """Normalize a preset name (``Basic``, ``Medium``, ``Hard``), case-insensitively."""
+    """Normalize a MapRandomizer v123b preset name (``Basic`` .. ``Insane+``), case-insensitively."""
     if preset is None:
         return "Basic"
     key = str(preset).strip().lower()
     if key in _PRESET_ALIASES:
         return _PRESET_ALIASES[key]
     raise ValueError(f"Unknown Map Rando skill preset {preset!r}; expected one of {VALID_PRESETS}")
+
+
+def preset_slug(preset: str | None) -> str:
+    """Return filesystem-safe slug for a preset (e.g. ``'Insane+' -> 'insane_plus'``)."""
+    return normalize_preset_name(preset).lower().replace(" ", "_").replace("+", "_plus")
+
+
+def preset_rank(preset: str | None) -> int:
+    """Return ordered difficulty index (``0`` for ``Basic`` .. ``9`` for ``Insane+``)."""
+    return _PRESET_RANKS[normalize_preset_name(preset)]
 
 
 def heat_frames_to_hp(
@@ -267,10 +303,102 @@ _HARD_PRESET_TECHS: frozenset[str] = _MEDIUM_PRESET_TECHS | frozenset(
     }
 )
 
+_VERY_HARD_PRESET_TECHS: frozenset[str] = _HARD_PRESET_TECHS | frozenset(
+    {
+        "can4HighMidAirMorph", "canAutoCancelWeapon", "canBlueSpaceJump",
+        "canBombJumpWaterEscape", "canBounceBall", "canCWJ", "canCrumbleJump",
+        "canDownBack", "canEscapeSand", "canFlatleyJump", "canHeatedCrystalFlash",
+        "canHorizontalDamageBoost", "canKago", "canManipulateMellas", "canMetroidAvoid",
+        "canMidairWiggle", "canMomentumConservingTurnaround", "canMoonfall",
+        "canPartialFloorClip", "canPrepareForNextRoom", "canQuickDrop",
+        "canRefillStation10PowerBombCrystalFlash", "canSamusEaterStandUp",
+        "canShinechargeMovementComplex", "canSidePlatformCrossRoomJump", "canSpeedball",
+        "canSpringBallBombJump", "canSpringBallBounce", "canSpringwall",
+        "canStationarySpinJump", "canStutterWaterShineCharge", "canTemporaryBlue",
+        "canTrickyJump", "canTunnelCrawl", "canTurnaroundAimCancel", "canUseSpeedEchoes",
+        "canWallJumpWithCharge", "canXRayClimb", "canXRayTurnaround",
+    }
+)
+
+_EXPERT_PRESET_TECHS: frozenset[str] = _VERY_HARD_PRESET_TECHS | frozenset(
+    {
+        "can10PowerBombCrystalFlash", "can3HighWallMidAirMorph", "canBabyMetroidAvoid",
+        "canChainTemporaryBlue", "canDoubleSpringBallJumpMidAir", "canFarmWhileShooting",
+        "canFastWallJumpClimb", "canGrappleJump", "canHBJ", "canJumpIntoRespawningBlock",
+        "canMomentumConservingMorph", "canPauseAbuse", "canPreciseCeilingClip",
+        "canPreciseSpaceJump", "canPreciseStutterWaterShineCharge", "canRJump", "canRMode",
+        "canRightSideDoorStuck", "canShinechargeMovementTricky", "canSlowShortCharge",
+        "canSpaceJumpSpringBallWaterEscape", "canSpaceJumpWaterEscape", "canSpringFling",
+        "canStationaryLateralMidAirMorph", "canTrickyDashJump", "canTrickyDodgeEnemies",
+        "canTrickySpringBallBounce", "canUsePowerBombLag", "canWallJumpBombBoost",
+    }
+)
+
+_EXPERT_PLUS_PRESET_TECHS: frozenset[str] = _EXPERT_PRESET_TECHS | frozenset(
+    {
+        "canBombIntoCrystalFlashClip", "canCarryBlueSuit", "canCarryFlashSuit",
+        "canControlShinesparkEnd", "canCrazyCrabClimb", "canCrystalSpark",
+        "canDeepTransition", "canDoubleBombJump", "canEnemyExtendRunway", "canGMode",
+        "canGrappleBombHang", "canGrappleTeleport", "canLongXRayClimb",
+        "canPreciseReserveRefill", "canRModeCrystalFlashInterrupt",
+        "canRModeSparkInterrupt", "canSandGrappleBoost", "canShinesparkSlopeClip",
+        "canSkipDoorLock", "canSpikeSuit", "canUnmorphBombBoost", "canXMode",
+        "canXRayCancelShinecharge",
+    }
+)
+
+_EXTREME_PRESET_TECHS: frozenset[str] = _EXPERT_PLUS_PRESET_TECHS | frozenset(
+    {
+        "canArtificialMorph", "canBePatient", "canBlueSuitGModeSetup",
+        "canBlueSuitSpikeJump", "canBombAboveIBJ", "canComplexCarryFlashSuit",
+        "canComplexGMode", "canEnemyStuckMoonfall", "canFrozenEnemyGrappleHang",
+        "canGModeImmobile", "canGModeXRayClimb", "canGrappleClip",
+        "canHeated10PowerBombCrystalFlash", "canInsaneJump", "canInsaneWallJump",
+        "canJumpIntoCrystalFlashClip", "canOffScreenMovement", "canPatientSpikeSuit",
+        "canPowerBombItemOverloadPLMs", "canPreciseGrappleJump", "canRModeStandupClip",
+        "canRemoteAcquire", "canReserveTriggerBufferXRay",
+        "canRightSideDoorStuckFromWater", "canSandBombBoost", "canSandfallBounce",
+        "canShinesparkDeepStuck", "canSpeedKeep", "canStaggeredIBJ",
+        "canUnderwaterCrystalSpark", "canUnderwaterWallJump", "canUnmorphGrappleHang",
+        "canUpwardGModeSetup", "canWallIceClip", "canXModeBlueSuit", "canXModeMovement",
+    }
+)
+
+_EXTREME_PLUS_PRESET_TECHS: frozenset[str] = _EXTREME_PRESET_TECHS | frozenset(
+    {
+        "canBeLucky", "canComplexRModeCrystalFlashInterrupt", "canCrouchGateClip",
+        "canDiagonalBombJump", "canDoubleXModeBlueSuit", "canGrappleTeleportWallEscape",
+        "canHeatedGMode", "canHighPixelCeilingClip", "canMoondance",
+        "canPauseRemorphTemporaryBlue", "canRModePauseAbuseSparkInterrupt",
+        "canReserveDoubleDamageBoost", "canSamusEaterTeleport",
+        "canTrickyEnemyExtendRunway", "canTrickySpikeSuit",
+        "canUnderwaterBombIntoSpringBallJump", "canUseFlashSuitInitialSpark",
+    }
+)
+
+_INSANE_PRESET_TECHS: frozenset[str] = _EXTREME_PLUS_PRESET_TECHS | frozenset(
+    {
+        "canBeVeryPatient", "canCount", "canDoorTransitionXMode", "canDownwardGModeSetup",
+        "canElevatorCrystalFlash", "canInsaneMidAirMorph", "canLongChainTemporaryBlue",
+        "canLongUnderwaterWallJump", "canSlopeSpark", "canSlopeXMode", "canSuperjump",
+        "canTrickyCarryFlashSuit", "canTrickyGMode", "canTrickyGrappleJump",
+        "canTrickyRModeCrystalFlashInterrupt", "canXModeSpikeSuit",
+    }
+)
+
+_INSANE_PLUS_PRESET_TECHS: frozenset[str] = _INSANE_PRESET_TECHS | frozenset(
+    {
+        "canBeVeryLucky", "canBombGrappleJump", "canBootless2WideUWJ",
+        "canCeilingBombJump", "canExtendedMoondance", "canFreeFallClip",
+        "canRModeKnockbackSpark", "canRightSideDashlessDoorStuck",
+        "canRiskySpikeSuit", "canSuperSink",
+    }
+)
+
 
 @dataclass(frozen=True)
 class SkillPresetConfig:
-    """MapRandomizer v123b skill-assumption preset parameters (Basic / Medium / Hard)."""
+    """MapRandomizer v123b skill-assumption preset parameters (Basic .. Insane+)."""
 
     preset: str = "Basic"
     resource_multiplier: float = 4.0
@@ -383,6 +511,202 @@ _EMBEDDED_PRESETS: dict[str, SkillPresetConfig] = {
         botwoon_proficiency=0.3,
         mother_brain_proficiency=0.5,
         enabled_techs=_HARD_PRESET_TECHS,
+        enabled_notables=_HARD_NOTABLES,
+    ),
+    "Very Hard": SkillPresetConfig(
+        preset="Very Hard",
+        resource_multiplier=1.3,
+        shinespark_tiles=16.0,
+        heated_shinespark_tiles=18.0,
+        speed_ball_tiles=24.0,
+        shinecharge_leniency_frames=30,
+        farm_time_limit=90.0,
+        gate_glitch_leniency=7,
+        door_stuck_leniency=10,
+        bomb_into_cf_leniency=5,
+        jump_into_cf_leniency=9,
+        flash_suit_distance=5,
+        blue_suit_distance=7,
+        spike_suit_leniency=15,
+        spike_xmode_leniency=2,
+        spike_speed_keep_leniency=4,
+        elevator_cf_leniency=8,
+        crystal_spark_leniency=14,
+        escape_timer_multiplier=1.4,
+        phantoon_proficiency=0.7,
+        draygon_proficiency=0.7,
+        ridley_proficiency=0.5,
+        botwoon_proficiency=0.5,
+        mother_brain_proficiency=0.7,
+        enabled_techs=_VERY_HARD_PRESET_TECHS,
+        enabled_notables=_HARD_NOTABLES,
+    ),
+    "Expert": SkillPresetConfig(
+        preset="Expert",
+        resource_multiplier=1.2,
+        shinespark_tiles=15.0,
+        heated_shinespark_tiles=16.0,
+        speed_ball_tiles=20.0,
+        shinecharge_leniency_frames=15,
+        farm_time_limit=120.0,
+        gate_glitch_leniency=3,
+        door_stuck_leniency=3,
+        bomb_into_cf_leniency=5,
+        jump_into_cf_leniency=9,
+        flash_suit_distance=5,
+        blue_suit_distance=7,
+        spike_suit_leniency=15,
+        spike_xmode_leniency=2,
+        spike_speed_keep_leniency=4,
+        elevator_cf_leniency=8,
+        crystal_spark_leniency=14,
+        escape_timer_multiplier=1.25,
+        phantoon_proficiency=1.0,
+        draygon_proficiency=0.8,
+        ridley_proficiency=0.825,
+        botwoon_proficiency=0.78,
+        mother_brain_proficiency=1.0,
+        enabled_techs=_EXPERT_PRESET_TECHS,
+        enabled_notables=_HARD_NOTABLES,
+    ),
+    "Expert+": SkillPresetConfig(
+        preset="Expert+",
+        resource_multiplier=1.15,
+        shinespark_tiles=15.0,
+        heated_shinespark_tiles=16.0,
+        speed_ball_tiles=20.0,
+        shinecharge_leniency_frames=15,
+        farm_time_limit=120.0,
+        gate_glitch_leniency=2,
+        door_stuck_leniency=2,
+        bomb_into_cf_leniency=5,
+        jump_into_cf_leniency=9,
+        flash_suit_distance=5,
+        blue_suit_distance=7,
+        spike_suit_leniency=15,
+        spike_xmode_leniency=2,
+        spike_speed_keep_leniency=4,
+        elevator_cf_leniency=8,
+        crystal_spark_leniency=14,
+        escape_timer_multiplier=1.2,
+        phantoon_proficiency=1.0,
+        draygon_proficiency=0.85,
+        ridley_proficiency=0.825,
+        botwoon_proficiency=0.9,
+        mother_brain_proficiency=1.0,
+        enabled_techs=_EXPERT_PLUS_PRESET_TECHS,
+        enabled_notables=_HARD_NOTABLES,
+    ),
+    "Extreme": SkillPresetConfig(
+        preset="Extreme",
+        resource_multiplier=1.1,
+        shinespark_tiles=14.0,
+        heated_shinespark_tiles=15.0,
+        speed_ball_tiles=17.0,
+        shinecharge_leniency_frames=5,
+        farm_time_limit=180.0,
+        gate_glitch_leniency=1,
+        door_stuck_leniency=1,
+        bomb_into_cf_leniency=3,
+        jump_into_cf_leniency=9,
+        flash_suit_distance=255,
+        blue_suit_distance=255,
+        spike_suit_leniency=5,
+        spike_xmode_leniency=2,
+        spike_speed_keep_leniency=4,
+        elevator_cf_leniency=8,
+        crystal_spark_leniency=9,
+        escape_timer_multiplier=1.15,
+        phantoon_proficiency=1.0,
+        draygon_proficiency=0.9,
+        ridley_proficiency=0.9,
+        botwoon_proficiency=1.0,
+        mother_brain_proficiency=1.0,
+        enabled_techs=_EXTREME_PRESET_TECHS,
+        enabled_notables=_HARD_NOTABLES,
+    ),
+    "Extreme+": SkillPresetConfig(
+        preset="Extreme+",
+        resource_multiplier=1.05,
+        shinespark_tiles=14.0,
+        heated_shinespark_tiles=15.0,
+        speed_ball_tiles=17.0,
+        shinecharge_leniency_frames=5,
+        farm_time_limit=180.0,
+        gate_glitch_leniency=1,
+        door_stuck_leniency=1,
+        bomb_into_cf_leniency=2,
+        jump_into_cf_leniency=6,
+        flash_suit_distance=255,
+        blue_suit_distance=255,
+        spike_suit_leniency=2,
+        spike_xmode_leniency=1,
+        spike_speed_keep_leniency=2,
+        elevator_cf_leniency=8,
+        crystal_spark_leniency=4,
+        escape_timer_multiplier=1.1,
+        phantoon_proficiency=1.0,
+        draygon_proficiency=0.95,
+        ridley_proficiency=0.9,
+        botwoon_proficiency=1.0,
+        mother_brain_proficiency=1.0,
+        enabled_techs=_EXTREME_PLUS_PRESET_TECHS,
+        enabled_notables=_HARD_NOTABLES,
+    ),
+    "Insane": SkillPresetConfig(
+        preset="Insane",
+        resource_multiplier=1.0,
+        shinespark_tiles=13.0,
+        heated_shinespark_tiles=14.0,
+        speed_ball_tiles=15.0,
+        shinecharge_leniency_frames=0,
+        farm_time_limit=240.0,
+        gate_glitch_leniency=0,
+        door_stuck_leniency=0,
+        bomb_into_cf_leniency=1,
+        jump_into_cf_leniency=4,
+        flash_suit_distance=255,
+        blue_suit_distance=255,
+        spike_suit_leniency=0,
+        spike_xmode_leniency=0,
+        spike_speed_keep_leniency=1,
+        elevator_cf_leniency=4,
+        crystal_spark_leniency=2,
+        escape_timer_multiplier=1.06,
+        phantoon_proficiency=1.0,
+        draygon_proficiency=1.0,
+        ridley_proficiency=1.0,
+        botwoon_proficiency=1.0,
+        mother_brain_proficiency=1.0,
+        enabled_techs=_INSANE_PRESET_TECHS,
+        enabled_notables=_HARD_NOTABLES,
+    ),
+    "Insane+": SkillPresetConfig(
+        preset="Insane+",
+        resource_multiplier=1.0,
+        shinespark_tiles=13.0,
+        heated_shinespark_tiles=14.0,
+        speed_ball_tiles=15.0,
+        shinecharge_leniency_frames=0,
+        farm_time_limit=240.0,
+        gate_glitch_leniency=0,
+        door_stuck_leniency=0,
+        bomb_into_cf_leniency=1,
+        jump_into_cf_leniency=2,
+        flash_suit_distance=255,
+        blue_suit_distance=255,
+        spike_suit_leniency=0,
+        spike_xmode_leniency=0,
+        spike_speed_keep_leniency=0,
+        elevator_cf_leniency=2,
+        crystal_spark_leniency=1,
+        escape_timer_multiplier=1.03,
+        phantoon_proficiency=1.0,
+        draygon_proficiency=1.0,
+        ridley_proficiency=1.0,
+        botwoon_proficiency=1.0,
+        mother_brain_proficiency=1.0,
+        enabled_techs=_INSANE_PLUS_PRESET_TECHS,
         enabled_notables=_HARD_NOTABLES,
     ),
 }
@@ -516,6 +840,16 @@ _SUPPORTED_CROSS_ROOM_EXITS: frozenset[str] = frozenset(
         "leaveWithIFrames",
         "leaveWithDamage",
         "leaveWithKnockback",
+        "leaveWithTemporaryBlue",
+        "leaveWithSpringBallBounce",
+        "leaveWithStoredFallSpeed",
+        "leaveWithSidePlatform",
+        "leaveWithGMode",
+        "leaveWithGModeSetup",
+        "leaveWithGrappleJump",
+        "leaveWithGrappleTeleport",
+        "leaveWithSamusEaterTeleport",
+        "leaveWithSuperSink",
     }
 )
 
@@ -592,7 +926,7 @@ def _entrance_required_techs(
     if ec_name == "comeInSpeedballing":
         return ("canSpeedball",)
     if ec_name in {"comeInStutterShinecharging", "comeInStutterGettingBlueSpeed", "comeInStutterWaterShinecharging"}:
-        return ("canStutterWaterShinecharge",)
+        return ("canStutterWaterShineCharge",)
     if ec_name == "comeInWithDoorStuckSetup":
         return (
             ("canStationarySpinJump", "canRightSideDoorStuck")
@@ -611,11 +945,11 @@ def _entrance_required_techs(
     if ec_name == "comeInWithDamageBoost":
         return ("canHorizontalDamageBoost",)
     if ec_name == "comeInWithRMode":
-        return ("canEnterRMode",)
+        return ("canRMode",)
     if ec_name == "comeInWithXMode":
         return ("canDoorTransitionXMode",)
     if ec_name == "comeInWithGMode":
-        return ("canEnterGMode",)
+        return ("canGMode",)
     if ec_name == "comeInWithGrappleJump":
         return ("canGrappleJump",)
     if ec_name == "comeInWithGrappleTeleport":
@@ -661,7 +995,7 @@ def _exit_required_techs(
     if xc_name == "leaveWithXModeSetup":
         return ("canDoorTransitionXMode",)
     if xc_name in {"leaveWithGMode", "leaveWithGModeSetup"}:
-        return ("canEnterGMode",)
+        return ("canGMode",)
     if xc_name == "leaveWithSidePlatform":
         return ("canSidePlatformCrossRoomJump",)
     if xc_name == "leaveWithGrappleSwing":
@@ -1619,6 +1953,13 @@ class RoomLogicIndex:
                             "comeInWithDoorStuckSetup", "comeInWithStoredFallSpeed",
                             "comeInStutterShinecharging", "comeInStutterGettingBlueSpeed",
                             "comeInStutterWaterShinecharging",
+                            "comeInSpaceJumping", "comeInBlueSpaceJumping",
+                            "comeInWithTemporaryBlue", "comeInWithSpringBallBounce",
+                            "comeInWithBlueSpringBallBounce", "comeInWithSidePlatform",
+                            "comeInWithDamageBoost", "comeInWithRMode",
+                            "comeInWithXMode", "comeInWithGMode",
+                            "comeInWithGrappleJump", "comeInWithGrappleTeleport",
+                            "comeInWithSamusEaterTeleport", "comeInWithSuperSink",
                         }
                     ))
                 )
@@ -1935,6 +2276,50 @@ class RoomLogicIndex:
                 return _EvalResult(ok=True)
             return _EvalResult(ok=False, missing=("notable",))
         if key in _ADVANCED_REQ_KEYS:
+            if key == "gainFlashSuit":
+                if (
+                    "canCarryFlashSuit" in self.basic_techs
+                    and int(self.preset_config.flash_suit_distance) > 0
+                    and "SpeedBooster" in inv.items
+                ):
+                    return _EvalResult(ok=True)
+                return _EvalResult(
+                    ok=False,
+                    missing=("SpeedBooster",) if "canCarryFlashSuit" in self.basic_techs else ("tech:canCarryFlashSuit",),
+                )
+            if key == "useFlashSuit":
+                if (
+                    "canCarryFlashSuit" in self.basic_techs
+                    and int(self.preset_config.flash_suit_distance) > 0
+                    and (ctx.ignore_not or "f_HaveFlashSuit" in inv.flags)
+                ):
+                    return _EvalResult(ok=True)
+                return _EvalResult(
+                    ok=False,
+                    missing=("f_HaveFlashSuit",) if "canCarryFlashSuit" in self.basic_techs else ("tech:canCarryFlashSuit",),
+                )
+            if key == "gainBlueSuit":
+                if (
+                    "canCarryBlueSuit" in self.basic_techs
+                    and int(self.preset_config.blue_suit_distance) > 0
+                    and "SpeedBooster" in inv.items
+                ):
+                    return _EvalResult(ok=True)
+                return _EvalResult(
+                    ok=False,
+                    missing=("SpeedBooster",) if "canCarryBlueSuit" in self.basic_techs else ("tech:canCarryBlueSuit",),
+                )
+            if key in {"haveBlueSuit", "blueSuitShinecharge"}:
+                if (
+                    "canCarryBlueSuit" in self.basic_techs
+                    and int(self.preset_config.blue_suit_distance) > 0
+                    and (ctx.ignore_not or "f_HaveBlueSuit" in inv.flags)
+                ):
+                    return _EvalResult(ok=True)
+                return _EvalResult(
+                    ok=False,
+                    missing=("f_HaveBlueSuit",) if "canCarryBlueSuit" in self.basic_techs else ("tech:canCarryBlueSuit",),
+                )
             return _EvalResult(ok=False, missing=("advanced",))
         if key in {"noBlueSuit", "noFlashSuit", "refill", "partialRefill", "ammoDrain",
                    "cycleFrames", "simpleCycleFrames", "itemNotCollectedAtNode"}:
@@ -2085,7 +2470,9 @@ class RoomLogicIndex:
             if "SpeedBooster" not in inv.items:
                 return _EvalResult(ok=False, missing=("SpeedBooster",))
             eff_tiles = (
-                _compute_runway_effective_length(val, length_key="length")
+                _compute_runway_effective_length(
+                    val, length_key="length" if "length" in val else "usedTiles"
+                )
                 if isinstance(val, Mapping)
                 else 65.0
             )
@@ -2795,6 +3182,42 @@ class RoomLogicIndex:
             return ("leaveWithRunway" in entry_capabilities) or (entry_runway_tiles >= 1.0)
         if ec == "comeInWithStoredFallSpeed":
             return "leaveWithStoredFallSpeed" in entry_capabilities
+        if ec in {"comeInSpaceJumping", "comeInBlueSpaceJumping"}:
+            if "SpaceJump" not in inv.items:
+                return False
+            if ec == "comeInBlueSpaceJumping" and "SpeedBooster" not in inv.items:
+                return False
+            return ("leaveSpaceJumping" in entry_capabilities) or ("leaveSpinning" in entry_capabilities) or (entry_runway_tiles >= 1.0)
+        if ec == "comeInWithTemporaryBlue":
+            return ("SpeedBooster" in inv.items) and (
+                "leaveWithTemporaryBlue" in entry_capabilities
+                or "leaveWithRunway" in entry_capabilities
+                or entry_runway_tiles >= 1.0
+            )
+        if ec in {"comeInWithSpringBallBounce", "comeInWithBlueSpringBallBounce"}:
+            if "Morph" not in inv.items or "SpringBall" not in inv.items:
+                return False
+            if ec == "comeInWithBlueSpringBallBounce" and "SpeedBooster" not in inv.items:
+                return False
+            return ("leaveWithSpringBallBounce" in entry_capabilities) or (entry_runway_tiles >= 1.0)
+        if ec == "comeInWithSidePlatform":
+            return bool(entry_capabilities & {"leaveWithSidePlatform", "leaveWithPlatformBelow", "leaveWithRunway"}) or (entry_runway_tiles >= 1.0)
+        if ec == "comeInWithDamageBoost":
+            return bool(entry_capabilities & {"leaveWithDamage", "leaveWithKnockback", "leaveWithIFrames"})
+        if ec == "comeInWithRMode":
+            return inv.reserve_energy > 0
+        if ec == "comeInWithXMode":
+            return inv.reserve_energy > 0 or ("canXMode" in self.basic_techs)
+        if ec == "comeInWithGMode":
+            return bool(entry_capabilities & {"leaveWithGMode", "leaveWithGModeSetup"}) or inv.reserve_energy > 0
+        if ec == "comeInWithGrappleJump":
+            return ("Grapple" in inv.items) and ("leaveWithGrappleJump" in entry_capabilities or "leaveWithGrappleSwing" in entry_capabilities)
+        if ec == "comeInWithGrappleTeleport":
+            return ("Grapple" in inv.items) and ("leaveWithGrappleTeleport" in entry_capabilities)
+        if ec == "comeInWithSamusEaterTeleport":
+            return "leaveWithSamusEaterTeleport" in entry_capabilities
+        if ec == "comeInWithSuperSink":
+            return "leaveWithSuperSink" in entry_capabilities
         return False
 
     def _run_room_dijkstra(

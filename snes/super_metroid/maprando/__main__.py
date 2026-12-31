@@ -27,7 +27,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--preset",
         default="Basic",
-        help="Map Rando skill-assumption preset: Basic, Medium, or Hard (default: Basic).",
+        help="Map Rando skill-assumption preset: Basic, Medium, Hard, Very Hard, Expert, Expert+, Extreme, Extreme+, Insane, or Insane+ (default: Basic).",
     )
     tape_mode = parser.add_mutually_exclusive_group()
     tape_mode.add_argument("--record", type=Path, help="Create a power-on route tape and bank each completed step.")

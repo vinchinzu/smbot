@@ -38,6 +38,11 @@ from urllib.parse import urlparse
 import urllib.request
 import uuid
 
+from super_metroid.maprando.logic import (
+    VALID_PRESETS as LOGIC_VALID_PRESETS,
+    normalize_preset_name,
+    preset_slug,
+)
 from super_metroid.paths import GAME_DIR, REPO_DIR, SHARED_ROM
 
 DEFAULT_MAPRANDO_REPO: Path = GAME_DIR / "refs" / "MapRandomizer"
@@ -51,6 +56,9 @@ DEFAULT_HARD_SETTINGS_PATH: Path = DEFAULT_HARD_OUTPUT_DIR / "hard_v123_settings
 DEFAULT_MEDIUM_OUTPUT_DIR: Path = REPO_DIR / "roms" / "maprando_medium"
 DEFAULT_MEDIUM_MANIFEST_PATH: Path = DEFAULT_MEDIUM_OUTPUT_DIR / "manifest.json"
 DEFAULT_MEDIUM_SETTINGS_PATH: Path = DEFAULT_MEDIUM_OUTPUT_DIR / "medium_v123_settings.json"
+DEFAULT_INSANE_PLUS_OUTPUT_DIR: Path = REPO_DIR / "roms" / "maprando_insane_plus"
+DEFAULT_INSANE_PLUS_MANIFEST_PATH: Path = DEFAULT_INSANE_PLUS_OUTPUT_DIR / "manifest.json"
+DEFAULT_INSANE_PLUS_SETTINGS_PATH: Path = DEFAULT_INSANE_PLUS_OUTPUT_DIR / "insane_plus_v123_settings.json"
 DEFAULT_VANILLA_ROM_PATH: Path = SHARED_ROM
 
 VANILLA_ROM_SHA256 = "12b77c4bc9c1832cee8881244659065ee1d84c70c3d29e6eaf92e6798cc2ca72"
@@ -58,7 +66,7 @@ EXPECTED_ROM_SIZE = 4_194_304
 EXPECTED_SETTINGS_VERSION = 123
 EXPECTED_PRESET_NAME = "Default"
 EXPECTED_SKILL_PRESET = "Basic"
-VALID_PRESETS: tuple[str, ...] = ("Basic", "Medium", "Hard")
+VALID_PRESETS: tuple[str, ...] = LOGIC_VALID_PRESETS
 
 _LOOPBACK_HOSTS: frozenset[str] = frozenset({"127.0.0.1", "localhost", "::1"})
 
@@ -197,42 +205,42 @@ def parse_indices(spec: str) -> list[int]:
 
 
 def normalize_preset(preset: str | None) -> str:
-    """Normalize ``Basic``, ``Medium``, or ``Hard`` (case-insensitive)."""
-    if preset is None:
-        return "Basic"
-    key = str(preset).strip().lower()
-    for p in VALID_PRESETS:
-        if p.lower() == key:
-            return p
-    raise ValueError(f"Unknown preset {preset!r}; expected one of {VALID_PRESETS}")
+    """Normalize any MapRandomizer v123b preset (``Basic`` .. ``Insane+``), case-insensitively."""
+    return normalize_preset_name(preset)
 
 
 def preset_defaults(preset: str = "Basic") -> tuple[Path, Path, Path]:
     """Return ``(out_dir, manifest_path, settings_path)`` defaults for ``preset``."""
     canonical = normalize_preset(preset)
+    if canonical == "Basic":
+        return DEFAULT_OUTPUT_DIR, DEFAULT_MANIFEST_PATH, DEFAULT_SETTINGS_PATH
     if canonical == "Hard":
         return DEFAULT_HARD_OUTPUT_DIR, DEFAULT_HARD_MANIFEST_PATH, DEFAULT_HARD_SETTINGS_PATH
     if canonical == "Medium":
         return DEFAULT_MEDIUM_OUTPUT_DIR, DEFAULT_MEDIUM_MANIFEST_PATH, DEFAULT_MEDIUM_SETTINGS_PATH
-    return DEFAULT_OUTPUT_DIR, DEFAULT_MANIFEST_PATH, DEFAULT_SETTINGS_PATH
+    if canonical == "Insane+":
+        return DEFAULT_INSANE_PLUS_OUTPUT_DIR, DEFAULT_INSANE_PLUS_MANIFEST_PATH, DEFAULT_INSANE_PLUS_SETTINGS_PATH
+    slug = preset_slug(canonical)
+    out_dir = REPO_DIR / "roms" / f"maprando_{slug}"
+    return out_dir, out_dir / "manifest.json", out_dir / f"{slug}_v123_settings.json"
 
 
 def rom_filename_for_seed(idx: int, *, preset: str = "Basic") -> str:
-    canonical = normalize_preset(preset)
-    return f"maprando_{canonical.lower()}_seed{int(idx)}.sfc"
+    return f"maprando_{preset_slug(preset)}_seed{int(idx)}.sfc"
 
 
 def split_label(idx: int, *, preset: str = "Basic") -> str:
     """Default dataset split label for a seed index."""
     canonical = normalize_preset(preset)
-    if canonical == "Hard":
+    if canonical != "Basic":
+        slug = preset_slug(canonical)
+        if canonical == "Medium":
+            return "dev_medium" if idx <= 10 else "holdout_medium"
         if idx <= 10:
-            return "dev_hard"
+            return f"dev_{slug}"
         if idx <= 15:
-            return "holdout_hard"
-        return "holdout_hard_local"
-    if canonical == "Medium":
-        return "dev_medium" if idx <= 10 else "holdout_medium"
+            return f"holdout_{slug}"
+        return f"holdout_{slug}_local"
     if idx <= 5:
         return "dev"
     if idx <= 10:
@@ -988,7 +996,7 @@ def verify_seed_isolated(
     *,
     preset: str | None = None,
     blind: bool = False,
-    timeout_s: float = 120.0,
+    timeout_s: float = 240.0,
 ) -> SeedVerifyResult:
     """Verify ROM boot (``gs=8``) and ``SpoilerGuide`` in an isolated subprocess.
 
@@ -1095,12 +1103,12 @@ def _format_entry_line(entry: Mapping[str, Any], *, blind: bool, preset: str = "
 
 def build_arg_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
-        description="Mint local offline Super Metroid Map Rando (v123) seeds (Basic/Medium/Hard)."
+        description="Mint local offline Super Metroid Map Rando (v123) seeds (Basic .. Insane+)."
     )
     parser.add_argument(
         "--preset",
         default="Basic",
-        help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic).",
+        help="Skill-assumption preset: Basic, Medium, Hard, Very Hard, Expert, Expert+, Extreme, Extreme+, Insane, or Insane+ (default: Basic).",
     )
     parser.add_argument(
         "--indices",

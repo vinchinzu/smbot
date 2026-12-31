@@ -23,10 +23,25 @@ import numpy as np
 
 from retro_harness.actions import idle_action
 from retro_harness.env import read_state_bytes, write_state_bytes
-from super_metroid.ram import SuperMetroidState, parse_env_state, read_bank7e_wram
+from super_metroid.combat.escape import play_credits_tail
+from super_metroid.dev.common import endpoint_digest
+from super_metroid.paths import SUPER_NORFAIR_ROM
+from super_metroid.ram import (
+    ADDR_EVENT_FLAGS,
+    ADDR_GAME_STATE,
+    EVENT_MOTHER_BRAIN_DEFEATED,
+    GameplayPhase,
+    SuperMetroidState,
+    credits_complete,
+    parse_env_state,
+    phase_for_game_state,
+    read_bank7e_wram,
+    read_wram_u16,
+)
 from super_metroid.routes.leg_plan import check_leg_leave
 from super_metroid.routes.super_norfair_rbo import (
     PROFILE_PATH,
+    RBO_BOSS_ORDER,
     RECORDING_DIR,
     ROUTE_PLAN_PATH,
     SCRATCH_DIR,
@@ -48,6 +63,10 @@ _BOSS_AREA_OFFSETS: dict[str, int] = {
     "phantoon": 0xD82B,  # Wrecked Ship (area 3) bit 0
     "draygon": 0xD82C,   # Maridia (area 4) bit 0
 }
+# Mother Brain defeat / Zebes escape event 0x0E in bank $7E ($7E:D821 bit 6).
+_MB_EVENT_ADDR = ADDR_EVENT_FLAGS + (EVENT_MOTHER_BRAIN_DEFEATED >> 3)
+_MB_EVENT_MASK = 1 << (EVENT_MOTHER_BRAIN_DEFEATED & 7)
+_DEATH_CHECK_STRIDE = 16
 
 
 class _LiveSession:
@@ -78,6 +97,12 @@ def read_boss_flags(env: Any) -> dict[str, bool]:
         name: bool(wram[addr] & 0x01)
         for name, addr in _BOSS_AREA_OFFSETS.items()
     }
+
+
+def mother_brain_defeated(env: Any) -> bool:
+    """Return True when Mother Brain defeat event 0x0E ($7E:D821 & 0x40) is set."""
+    wram = read_bank7e_wram(env)
+    return bool(wram[_MB_EVENT_ADDR] & _MB_EVENT_MASK)
 
 
 def check_rbo_boss_order(bosses: dict[str, bool]) -> list[str]:
@@ -119,10 +144,41 @@ def _assert_legal_actions(actions: np.ndarray, row: int) -> None:
         raise RuntimeError(f"row {row}: illegal opposing D-pad frames (L+R={lr}, U+D={ud})")
 
 
+def _replay_actions_checked(
+    env: Any,
+    actions: np.ndarray,
+    *,
+    row: int,
+    frame_offset: int = 0,
+    death_check_stride: int = _DEATH_CHECK_STRIDE,
+) -> None:
+    """Step ``actions`` on ``env`` while rejecting any death/game-over game state."""
+    last_idx = len(actions) - 1
+    for idx, act in enumerate(actions):
+        env.em.set_button_mask(act, 0)
+        env.em.step()
+        if idx == last_idx or (idx % death_check_stride) == 0:
+            env.data.update_ram()
+            gs = read_wram_u16(env, ADDR_GAME_STATE)
+            if phase_for_game_state(gs) is GameplayPhase.DEATH_OR_GAME_OVER:
+                raise RuntimeError(
+                    f"replay hit death/game-over state (gs={gs}) at row {row} frame {frame_offset + idx + 1}"
+                )
+
+
 def _check_leg_contract(meta: dict[str, Any], st: SuperMetroidState, env: Any) -> list[str]:
     errs: list[str] = []
-    want_room = int(meta["to_room"], 16)
-    if st.room_id != want_room or st.game_state != 8 or st.door_transition:
+    goal_phase = meta.get("goal_phase")
+    to_room_raw = meta.get("to_room")
+    want_room = int(to_room_raw if to_room_raw is not None else meta["from_room"], 16)
+    is_ending = goal_phase == GameplayPhase.ENDING_OR_CREDITS.value
+    if is_ending:
+        if st.room_id != want_room or st.phase is not GameplayPhase.ENDING_OR_CREDITS:
+            errs.append(
+                f"bad ending leave room=0x{st.room_id:04X} gs={st.game_state} "
+                f"phase={st.phase.value}, expected 0x{want_room:04X} ending_or_credits"
+            )
+    elif st.room_id != want_room or st.game_state != 8 or st.door_transition:
         errs.append(
             f"bad leave room=0x{st.room_id:04X} gs={st.game_state} "
             f"door_tr={st.door_transition}, expected 0x{want_room:04X} settled"
@@ -131,7 +187,14 @@ def _check_leg_contract(meta: dict[str, Any], st: SuperMetroidState, env: Any) -
         errs.append(f"HEAT preset $09EC={read_heat_preset(env)}, expected {HEAT_PRESET_HELL} (HELL)")
     if st.health <= 0:
         errs.append(f"Samus died (E={st.health})")
-    errs.extend(check_rbo_boss_order(read_boss_flags(env)))
+    bosses = read_boss_flags(env)
+    errs.extend(check_rbo_boss_order(bosses))
+    if is_ending:
+        missing = [name for name in RBO_BOSS_ORDER if not bosses.get(name)]
+        if missing:
+            errs.append(f"ending missing RBO bosses: {', '.join(missing)}")
+        if not mother_brain_defeated(env):
+            errs.append("ending missing Mother Brain defeat event 0x0E ($D821 & 0x40)")
     if meta.get("loadout_on_exit") or meta.get("door_on_exit"):
         errs.extend(check_leg_leave(meta, st))
     req_items = meta.get("require_items_mask")
@@ -208,9 +271,7 @@ def run_chain(
             # power-on reset, which can desync door lag frames downstream.
             if row > 0:
                 env.em.set_state(entry_blob)
-                for act in actions:
-                    env.em.set_button_mask(act, 0)
-                    env.em.step()
+                _replay_actions_checked(env, actions, row=row)
             env.data.update_ram()
             st = parse_env_state(env, mode="nav")
             errs = _check_leg_contract(meta, st, env)
@@ -286,6 +347,8 @@ def build_power_on_tape(
 
     env = make_super_norfair_env()
     rows_report: list[dict[str, Any]] = []
+    credits_tail_frames = 0
+    credits_done = False
     try:
         env.reset()
         writes = [0]
@@ -293,41 +356,56 @@ def build_power_on_tape(
         try:
             cursor = 0
             for row, arr in enumerate(chunks):
-                for act in arr:
-                    env.em.set_button_mask(act, 0)
-                    env.em.step()
+                _replay_actions_checked(env, arr, row=row, frame_offset=cursor)
                 cursor += len(arr)
                 env.data.update_ram()
                 st = parse_env_state(env, mode="nav")
-                errs = _check_leg_contract(meta_by_row[row], st, env)
+                meta = meta_by_row[row]
+                errs = _check_leg_contract(meta, st, env)
                 if errs:
                     raise RuntimeError(f"power-on replay failed at row {row}: {'; '.join(errs)}")
-                rows_report.append(
-                    {
-                        "row": row,
-                        "rule_id": rules_by_row[row].rule_id,
-                        "from_room": meta_by_row[row]["from_room"],
-                        "to_room": meta_by_row[row]["to_room"],
-                        "frames": int(len(arr)),
-                        "end_frame": int(cursor),
-                        "energy": int(st.health),
-                        "max_energy": int(st.max_health),
-                        "missiles": int(st.missiles),
-                        "max_missiles": int(st.max_missiles),
-                        "supers": int(st.super_missiles),
-                        "max_supers": int(st.max_super_missiles),
-                        "power_bombs": int(st.power_bombs),
-                        "max_power_bombs": int(st.max_power_bombs),
-                        "items_hex": f"0x{st.collected_items:04X}",
-                        "beams_hex": f"0x{st.collected_beams:04X}",
-                        "heat_preset": read_heat_preset(env),
-                        "bosses": read_boss_flags(env),
-                    }
-                )
+                row_entry: dict[str, Any] = {
+                    "row": row,
+                    "rule_id": rules_by_row[row].rule_id,
+                    "from_room": meta["from_room"],
+                    "to_room": meta["to_room"],
+                    "frames": int(len(arr)),
+                    "end_frame": int(cursor),
+                    "energy": int(st.health),
+                    "max_energy": int(st.max_health),
+                    "missiles": int(st.missiles),
+                    "max_missiles": int(st.max_missiles),
+                    "supers": int(st.super_missiles),
+                    "max_supers": int(st.max_super_missiles),
+                    "power_bombs": int(st.power_bombs),
+                    "max_power_bombs": int(st.max_power_bombs),
+                    "items_hex": f"0x{st.collected_items:04X}",
+                    "beams_hex": f"0x{st.collected_beams:04X}",
+                    "heat_preset": read_heat_preset(env),
+                    "bosses": read_boss_flags(env),
+                }
+                if meta.get("goal_phase") is not None:
+                    row_entry["goal_phase"] = meta["goal_phase"]
+                rows_report.append(row_entry)
+
+            if meta_by_row[through_row].get("goal_phase") == GameplayPhase.ENDING_OR_CREDITS.value:
+                tail = np.asarray(play_credits_tail(env), dtype=np.int8)
+                if len(tail) > 0:
+                    full_tape = np.concatenate([full_tape, tail], axis=0)
+                    credits_tail_frames = int(len(tail))
+                env.data.update_ram()
+                credits_done = bool(credits_complete(env))
+                if not credits_done:
+                    raise RuntimeError(
+                        "power-on replay finished credits tail without credits_complete(env)"
+                    )
         finally:
             undo()
         if writes[0]:
             raise RuntimeError(f"power-on replay recorded {writes[0]} RAM writes")
+        env.data.update_ram()
+        final_state = parse_env_state(env, frame=int(len(full_tape))).to_dict()
+        end_digest = endpoint_digest(env)
     finally:
         env.close()
 
@@ -336,23 +414,37 @@ def build_power_on_tape(
     npz_path = out_stem.with_suffix(".npz")
     json_path = out_stem.with_suffix(".json")
     np.savez_compressed(npz_path, actions=full_tape)
+    tape_sha256 = hashlib.sha256(full_tape.tobytes()).hexdigest()
+    rom_sha1 = (
+        hashlib.sha1(SUPER_NORFAIR_ROM.read_bytes()).hexdigest()
+        if SUPER_NORFAIR_ROM.is_file()
+        else None
+    )
     payload = {
         "route": "super_norfair_rbo_v1",
         "rom": "SuperMetroid_SuperNorfair.sfc (v1.1)",
+        "rom_sha1": rom_sha1,
         "heat_preset": "HELL ($09EC=7)",
         "through_row": through_row,
         "total_frames": int(len(full_tape)),
         "total_seconds": round(len(full_tape) / 60.0988, 2),
-        "sha256": hashlib.sha256(full_tape.tobytes()).hexdigest(),
+        "sha256": tape_sha256,
+        "tape_sha256": tape_sha256,
+        "endpoint_sha256": end_digest,
+        "credits_complete": credits_done,
+        "credits_tail_frames": credits_tail_frames,
+        "deaths": 0,
         "zero_ram_writes": True,
         "zero_state_loads": True,
+        "final_state": final_state,
         "rows": rows_report,
     }
     json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+    credits_tag = f" CREDITS_COMPLETE (+{credits_tail_frames}f tail)" if credits_done else ""
     print(
         f"[BUILD OK] rows 0..{through_row} total={len(full_tape)}f "
-        f"({len(full_tape)/60.0988:.2f}s) E={rows_report[-1]['energy']}/{rows_report[-1]['max_energy']} "
-        f"-> {npz_path}",
+        f"({len(full_tape)/60.0988:.2f}s) E={rows_report[-1]['energy']}/{rows_report[-1]['max_energy']}"
+        f"{credits_tag} -> {npz_path}",
         flush=True,
     )
     return npz_path, json_path

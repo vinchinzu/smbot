@@ -148,7 +148,7 @@ def _sealed_boss_back_doors_for(
     logic: Any,
     inv: InventorySnapshotLike | None = None,
 ) -> frozenset[tuple[int, int]]:
-    """Return sealed boss back-doors for the active preset (unsealing Botwoon n2 in Medium/Hard)."""
+    """Return sealed boss back-doors for the active preset (unsealing Botwoon n2 / Reverse MB when enabled)."""
     notables = getattr(logic, "enabled_notables", ())
     if not notables:
         return _SEALED_BOSS_BACK_DOORS
@@ -170,6 +170,8 @@ def _sealed_boss_back_doors_for(
     )
     if can_botwoon_back_cw or can_botwoon_back_microwave:
         sealed.discard((0xD95E, 2))
+    if (ROOM_MOTHER_BRAIN, "Reverse Mother Brain") in notables:
+        sealed.discard((ROOM_MOTHER_BRAIN, 1))
     return frozenset(sealed)
 _DOOR_NODE_TYPES: frozenset[str] = frozenset({"door", "exit", "entrance"})
 SHINESPARK_MIN_FLOOR_HP = 29

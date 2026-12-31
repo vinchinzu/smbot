@@ -32,6 +32,7 @@ from super_metroid.maprando import (
     hard_climb_solvers,
     hard_glitch_solvers,
     hard_speed_solvers,
+    insane_registry,
     macro_search,
     reactive_nav,
     red_tower,
@@ -2274,6 +2275,20 @@ def _try_hard_room_solvers(
         ))
 
     if not red_tower_only:
+        candidates.extend(
+            insane_registry.iter_insane_candidates(
+                session,
+                target_px,
+                room_id=start_room_id,
+                from_node=from_node,
+                to_node=to_node,
+                goal_kind=goal_kind,
+                strat_names=strat_names,
+                lock_color=lock_color,
+                item_plm_slot=item_plm_slot,
+                jobs=eff_jobs,
+            )
+        )
         if hard_glitch_solvers.can_handle_hard_glitch(
             start_room_id, from_node=from_node, to_node=to_node, goal_kind=goal_kind, strat_names=strat_names,
         ):
@@ -2318,7 +2333,7 @@ def _try_hard_room_solvers(
         if rem_left <= 0.15:
             break
         n_rem = len(candidates) - idx_c
-        slice_s = rem_left if n_rem <= 1 else min(rem_left, max(5.0, min(14.0, rem_left * 0.70)))
+        slice_s = rem_left if n_rem <= 1 else min(rem_left, max(4.0, min(10.0, rem_left * 0.55)))
         sub_dl = min(deadline, now + slice_s) if deadline is not None else (now + 20.0)
         try:
             ok_s, _used_s, det_s = run_fn(sub_dl)
@@ -2670,6 +2685,23 @@ def navigate_in_room(
             if rec_res.detail == "samus_died":
                 if nav_meta is not None:
                     nav_meta["recovery_succeeded"] = False
+                if (
+                    pre_rx_snap is not None
+                    and not is_live_guarded_env(env)
+                    and not is_elevator
+                    and not leave_with_runway
+                    and not skills._deadline_exceeded(deadline)
+                ):
+                    _restore_snapshot(session, pre_rx_snap, pre_rx_frame, nav_meta=nav_meta)
+                    ok_hs, hs_f, _hs_det = _try_hard_room_solvers(
+                        session, target_px, start_room_id=start_room_id, goal_kind=goal_kind,
+                        from_node=from_node, to_node=to_node, strat_names=strat_names, lock_color=lock_color,
+                        item_plm_slot=item_plm_slot, item_name=item_name, is_elevator=is_elevator,
+                        elevator_direction=elevator_direction, deadline=deadline, jobs=jobs,
+                        nav_meta=nav_meta, skip_red_tower=True,
+                    )
+                    if ok_hs:
+                        return _ret(True, pre_wait + hs_f, "ok")
                 return _ret(False, committed, f"live_reactive:{rres.reason}")
             if rec_res.detail == "room_changed" and goal_kind == "door":
                 ok_d, wf = _wait_door_transition(session, start_room_id, deadline=deadline)
@@ -4893,7 +4925,10 @@ def run_blind_maprando(
                 if live_mode:
                     play_live = getattr(combat_adapter, "play_boss_live", None)
                     if callable(play_live):
-                        play_live(session, rid, rom_path=resolved_rom)
+                        try:
+                            play_live(session, rid, rom_path=resolved_rom, preset=active_preset)
+                        except TypeError:
+                            play_live(session, rid, rom_path=resolved_rom)
                     elif rid == combat_adapter.ROOM_MOTHER_BRAIN:
                         combat_adapter.play_mother_brain_maprando(session, max_frames=24_000)
                     else:
@@ -4904,11 +4939,17 @@ def run_blind_maprando(
                             "draygon_grapple",
                             "crocomire_push",
                         ):
-                            combat_adapter.play_boss_adaptive(session, rid, rom_path=resolved_rom)
+                            try:
+                                combat_adapter.play_boss_adaptive(session, rid, rom_path=resolved_rom, preset=active_preset)
+                            except TypeError:
+                                combat_adapter.play_boss_adaptive(session, rid, rom_path=resolved_rom)
                         else:
                             combat_adapter.play_generic_boss_fight(session, rid, rom_path=resolved_rom)
                 else:
-                    combat_adapter.play_boss_adaptive(session, rid, rom_path=resolved_rom)
+                    try:
+                        combat_adapter.play_boss_adaptive(session, rid, rom_path=resolved_rom, preset=active_preset)
+                    except TypeError:
+                        combat_adapter.play_boss_adaptive(session, rid, rom_path=resolved_rom)
             finally:
                 session.step = orig_step
             used = max(0, session.frame - b_frame0)

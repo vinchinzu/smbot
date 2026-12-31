@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, replace
+import os
 from typing import Any
 
 from super_metroid.combat.enemies.scan import Enemy, list_enemies
@@ -86,7 +87,7 @@ _ENEMY_ID_PINK_PIRATE_WALL = 0xF453
 _ENEMY_ID_METROID = 0xDD7F
 _ENEMY_ID_BABY_METROID = 0xECBF
 
-# MapRandomizer v123b Hard.json boss proficiencies & escape multiplier.
+# MapRandomizer v123b Hard.json & Insane+.json boss proficiencies & escape multipliers.
 HARD_BOSS_PROFICIENCIES: dict[str, float] = {
     "botwoon": 0.3,
     "draygon": 0.5,
@@ -96,14 +97,48 @@ HARD_BOSS_PROFICIENCIES: dict[str, float] = {
 }
 HARD_ESCAPE_TIMER_MULTIPLIER = 1.6
 
+INSANE_PLUS_BOSS_PROFICIENCIES: dict[str, float] = {
+    "botwoon": 1.0,
+    "draygon": 1.0,
+    "phantoon": 1.0,
+    "ridley": 1.0,
+    "mother_brain": 1.0,
+}
+INSANE_PLUS_ESCAPE_TIMER_MULTIPLIER = 1.03
+INSANE_PLUS_RESOURCE_MULTIPLIER = 1.0
+
 
 def _normalize_preset(preset: str | None) -> str:
-    norm = str(preset or "Basic").strip().lower()
-    if norm in ("hard", "very hard", "expert", "expert+", "extreme", "extreme+", "insane", "insane+", "beyond"):
-        return "Hard"
-    if norm == "medium":
-        return "Medium"
-    return "Basic"
+    from super_metroid.maprando.logic import normalize_preset_name
+
+    raw = str(preset or "Basic").strip()
+    if raw.lower() == "beyond":
+        return "Insane+"
+    try:
+        return normalize_preset_name(raw)
+    except ValueError:
+        return "Basic"
+
+
+def boss_proficiencies_for_preset(preset: str = "Basic") -> dict[str, float]:
+    """Return MapRandomizer v123b boss proficiencies for ``preset`` (Basic .. Insane+)."""
+    from super_metroid.maprando.logic import load_skill_preset
+
+    pc = load_skill_preset(_normalize_preset(preset))
+    return {
+        "botwoon": float(pc.botwoon_proficiency),
+        "draygon": float(pc.draygon_proficiency),
+        "phantoon": float(pc.phantoon_proficiency),
+        "ridley": float(pc.ridley_proficiency),
+        "mother_brain": float(pc.mother_brain_proficiency),
+    }
+
+
+def escape_timer_multiplier_for_preset(preset: str = "Basic") -> float:
+    """Return MapRandomizer v123b escape timer multiplier for ``preset`` (3.6 Basic .. 1.03 Insane+)."""
+    from super_metroid.maprando.logic import load_skill_preset
+
+    return float(load_skill_preset(_normalize_preset(preset)).escape_timer_multiplier)
 _HYPER_BEAM_EQUIPPED = 0x1009
 _ADDR_HYPER_BEAM = 0x0A76
 _HYPER_BEAM_ACTIVE_MASK = 0x8000
@@ -390,9 +425,15 @@ def boss_readiness(
     if meta is None:
         raise KeyError(f"Unknown boss room_id: 0x{int(room_id):04X}")
 
+    from super_metroid.maprando.logic import load_skill_preset, preset_rank
+
     norm_preset = _normalize_preset(preset)
-    is_hard = norm_preset == "Hard"
-    is_medium_or_hard = norm_preset in ("Medium", "Hard")
+    pc = load_skill_preset(norm_preset)
+    rank = preset_rank(norm_preset)
+    is_hard = rank >= preset_rank("Hard")
+    is_extreme_plus = rank >= preset_rank("Extreme")
+    is_insane = rank >= preset_rank("Insane")
+    is_medium_or_hard = rank >= preset_rank("Medium")
 
     lo = _extract_loadout(state_or_inv)
     items, beams = lo.items, lo.beams
@@ -409,6 +450,7 @@ def boss_readiness(
     has_speed = bool(items & ITEM_SPEED_BOOSTER)
     has_grapple = bool(items & ITEM_GRAPPLE)
     has_xray = bool(items & ITEM_XRAY)
+    has_screw = bool(items & ITEM_SCREW_ATTACK)
 
     has_charge = bool(beams & BEAM_CHARGE)
     has_ice = bool(beams & BEAM_ICE)
@@ -502,8 +544,8 @@ def boss_readiness(
                 min_ammo_eq=500,
             )
         min_kraid_hp = 99 if is_hard else 150
-        # Uncharged Missiles alone never finish him: he rises to Phase 2 after two hits
-        # and the Phase-2 controller lands almost nothing without Charge (Seed 2).
+        # Uncharged Missiles alone never finish him on Basic/Hard: he rises to Phase 2 after two hits.
+        # At Insane+ (1.0 proficiency / 1.0x resources), 10+ Missiles with 99+ HP is also valid.
         if has_charge and total_hp >= min_kraid_hp:
             return BossReadiness(
                 boss_id=meta.boss_id,
@@ -514,6 +556,17 @@ def boss_readiness(
                 missing_requirements=(),
                 min_energy=min_kraid_hp,
                 min_ammo_eq=0,
+            )
+        if is_extreme_plus and ammo_eq >= 1000 and total_hp >= 99:
+            return BossReadiness(
+                boss_id=meta.boss_id,
+                room_id=meta.room_id,
+                flag_name=meta.flag_name,
+                ready=True,
+                strategy="kraid_adaptive_kill",
+                missing_requirements=(),
+                min_energy=99,
+                min_ammo_eq=1000,
             )
         if not has_charge:
             missing.append("Charge or 3+Supers (and 1 Missile with exactly 3)")
@@ -531,8 +584,13 @@ def boss_readiness(
         )
 
     if room_id == ROOM_PHANTOON:
-        # Hard proficiency=0.5: Varia+Charge clears at 99+ HP (avg dE ~47-67); bare/ammo needs 149+.
-        if is_hard:
+        # Expert..Insane+ (proficiency=1.0): damageless Phantoon viable even suitless at 99+ HP.
+        # Hard (proficiency=0.5): Varia+Charge clears at 99+ HP; bare/ammo needs 149+.
+        if pc.phantoon_proficiency >= 0.99:
+            req_hp = 99
+            req_missiles = 10
+            req_ammo = 1500
+        elif is_hard:
             req_hp = 99 if (has_varia or has_gravity) else 149
             req_missiles = 15
             req_ammo = 2000
@@ -540,7 +598,8 @@ def boss_readiness(
             req_hp = 150
             req_missiles = 20
             req_ammo = 2500
-        if not (has_charge or (missiles >= req_missiles and ammo_eq >= req_ammo)):
+        super_only_ok = pc.phantoon_proficiency >= 0.99 and supers >= 5
+        if not (has_charge or super_only_ok or (missiles >= req_missiles and ammo_eq >= req_ammo)):
             missing.append(f"Charge or (Missiles>={req_missiles} and AmmoEq>={req_ammo})")
         if total_hp < req_hp:
             missing.append(f"Energy>={req_hp}")
@@ -606,8 +665,12 @@ def boss_readiness(
                     min_energy=99,
                     min_ammo_eq=0,
                 )
-            req_hp = 199 if (has_gravity or has_varia or has_morph) else 249
-            req_ammo = 2400 if has_gravity else 3000
+            if pc.botwoon_proficiency >= 0.9:
+                req_hp = 99 if (has_gravity or has_varia or has_morph) else 149
+                req_ammo = 2400
+            else:
+                req_hp = 199 if (has_gravity or has_varia or has_morph) else 249
+                req_ammo = 2400 if has_gravity else 3000
             if not (has_charge or ammo_eq >= req_ammo):
                 missing.append(f"Charge or AmmoEq>={req_ammo}")
             if total_hp < req_hp:
@@ -655,10 +718,12 @@ def boss_readiness(
 
     if room_id == ROOM_DRAYGON:
         if is_hard:
-            # Hard notable: Grapple Kill works suitless (no Gravity / no SpaceJump!).
-            # With Varia + Grapple, electricity costs ~104 HP -> 199 HP with Gravity/turret-break or 299 bare.
+            # Hard..Insane+ notable: Grapple Kill works suitless (no Gravity / no SpaceJump!).
             if has_grapple:
-                req_hp = 149 if (has_gravity and has_varia) else (199 if (has_varia or has_gravity) else 299)
+                if pc.draygon_proficiency >= 0.9:
+                    req_hp = 99 if (has_gravity and has_varia) else (149 if (has_varia or has_gravity) else 199)
+                else:
+                    req_hp = 149 if (has_gravity and has_varia) else (199 if (has_varia or has_gravity) else 299)
                 if total_hp >= req_hp:
                     return BossReadiness(
                         boss_id=meta.boss_id,
@@ -680,6 +745,31 @@ def boss_readiness(
                     missing_requirements=tuple(missing),
                     min_energy=req_hp,
                     min_ammo_eq=0,
+                )
+            # Extreme..Insane+ (proficiency >= 0.9): suitless non-Grapple Draygon is in logic!
+            if pc.draygon_proficiency >= 0.9:
+                if has_gravity:
+                    req_hp = 99 if (has_morph and (has_charge or has_speed)) else 149
+                else:
+                    req_hp = 249 if has_varia else 299
+                req_ammo = 3600
+                if total_hp < req_hp:
+                    missing.append(f"Energy>={req_hp}")
+                if not (has_speed or has_charge or ammo_eq >= req_ammo):
+                    missing.append(f"SpeedBooster or Grapple or Charge or AmmoEq>={req_ammo}")
+                if not missing:
+                    strategy = "draygon_shinespark" if (has_speed and has_gravity) else "generic_variable"
+                else:
+                    strategy = "blocked"
+                return BossReadiness(
+                    boss_id=meta.boss_id,
+                    room_id=meta.room_id,
+                    flag_name=meta.flag_name,
+                    ready=not missing,
+                    strategy=strategy,
+                    missing_requirements=tuple(missing),
+                    min_energy=req_hp,
+                    min_ammo_eq=0 if (has_speed or has_charge) else req_ammo,
                 )
             if not has_gravity:
                 missing.append("Gravity or Grapple")
@@ -753,9 +843,16 @@ def boss_readiness(
 
     if room_id == ROOM_GOLDEN_TORIZO:
         if is_hard:
-            # Hard notable: Safe Spot Kill (Lenient) clears Charge-only damageless at 199+ HP with Varia
-            # (or suitless heat-run with Charge+Wave+Plasma and 449+ HP).
-            if has_varia and has_charge and total_hp >= 199:
+            # Hard..Insane+ notable: Safe Spot Kill (Lenient) clears Charge-only damageless with Varia,
+            # or suitless heat-run scaled by resource_multiplier (1.0x on Insane+ = 15 HP/s heat).
+            gt_varia_hp = 99 if is_extreme_plus else 199
+            gt_suitless_hp = 299 if is_extreme_plus else 449
+            gt_suitless_beam = (
+                has_charge and (has_plasma or has_wave or has_spazer)
+                if is_extreme_plus
+                else (has_charge and has_plasma and has_wave)
+            )
+            if has_varia and has_charge and total_hp >= gt_varia_hp:
                 return BossReadiness(
                     boss_id=meta.boss_id,
                     room_id=meta.room_id,
@@ -763,10 +860,10 @@ def boss_readiness(
                     ready=True,
                     strategy="golden_torizo_clean" if has_plasma else "golden_torizo_safe_spot",
                     missing_requirements=(),
-                    min_energy=199,
+                    min_energy=gt_varia_hp,
                     min_ammo_eq=0,
                 )
-            if (not has_varia) and has_charge and has_plasma and has_wave and total_hp >= 449:
+            if (not has_varia) and gt_suitless_beam and total_hp >= gt_suitless_hp:
                 return BossReadiness(
                     boss_id=meta.boss_id,
                     room_id=meta.room_id,
@@ -774,10 +871,12 @@ def boss_readiness(
                     ready=True,
                     strategy="golden_torizo_safe_spot",
                     missing_requirements=(),
-                    min_energy=449,
+                    min_energy=gt_suitless_hp,
                     min_ammo_eq=0,
                 )
-            if has_varia and supers >= 25 and total_hp >= 299:
+            gt_super_min = 20 if is_extreme_plus else 25
+            gt_super_hp = 199 if is_extreme_plus else 299
+            if has_varia and supers >= gt_super_min and total_hp >= gt_super_hp:
                 return BossReadiness(
                     boss_id=meta.boss_id,
                     room_id=meta.room_id,
@@ -785,16 +884,16 @@ def boss_readiness(
                     ready=True,
                     strategy="generic_variable",
                     missing_requirements=(),
-                    min_energy=299,
-                    min_ammo_eq=7500,
+                    min_energy=gt_super_hp,
+                    min_ammo_eq=gt_super_min * 300,
                 )
             if not has_varia:
-                missing.append("Varia (or Suitless Charge+Wave+Plasma + Energy>=449)")
-            req_hp = 199 if has_charge else 299
+                missing.append(f"Varia (or Suitless Charge+Beam + Energy>={gt_suitless_hp})")
+            req_hp = gt_varia_hp if has_charge else gt_super_hp
             if total_hp < req_hp:
                 missing.append(f"Energy>={req_hp}")
-            if not (has_charge or supers >= 25):
-                missing.append("Charge or Supers>=25")
+            if not (has_charge or supers >= gt_super_min):
+                missing.append(f"Charge or Supers>={gt_super_min}")
             return BossReadiness(
                 boss_id=meta.boss_id,
                 room_id=meta.room_id,
@@ -803,7 +902,7 @@ def boss_readiness(
                 strategy="blocked",
                 missing_requirements=tuple(missing),
                 min_energy=req_hp,
-                min_ammo_eq=0 if has_charge else 7500,
+                min_ammo_eq=0 if has_charge else gt_super_min * 300,
             )
 
         if not has_varia:
@@ -828,6 +927,49 @@ def boss_readiness(
         )
 
     if room_id == ROOM_RIDLEY:
+        # Extreme..Insane+ (ridley_proficiency >= 0.9, resource_multiplier <= 1.1):
+        # Damageless Varia kills (with Morph/Screw) at 99+ HP AND suitless heat-run Ridley kills!
+        if pc.ridley_proficiency >= 0.9:
+            has_offense = (
+                has_charge
+                or ammo_eq >= 15000
+                or (has_morph and power_bombs >= 5 and ammo_eq >= 9000)
+            )
+            if has_varia:
+                req_hp = 99 if (has_morph or has_screw) else 199
+            else:
+                if has_charge and has_plasma:
+                    req_hp = 549
+                elif supers >= 25:
+                    req_hp = 499
+                elif has_charge and (has_spazer or (has_wave and has_ice)):
+                    req_hp = 699
+                else:
+                    req_hp = 899
+            if total_hp < req_hp:
+                missing.append(f"Energy>={req_hp}" + (" (Suitless Ridley)" if not has_varia else ""))
+            if not has_offense:
+                missing.append("Charge or AmmoEq>=15000")
+            if not missing:
+                if has_charge and has_plasma:
+                    strategy = "ridley_steer"
+                elif has_charge and has_spazer:
+                    strategy = "ridley_search"
+                else:
+                    strategy = "generic_variable"
+            else:
+                strategy = "blocked"
+            return BossReadiness(
+                boss_id=meta.boss_id,
+                room_id=meta.room_id,
+                flag_name=meta.flag_name,
+                ready=not missing,
+                strategy=strategy,
+                missing_requirements=tuple(missing),
+                min_energy=req_hp,
+                min_ammo_eq=0 if has_charge else 15000,
+            )
+
         if not has_varia:
             missing.append("Varia")
         if is_hard:
@@ -861,25 +1003,33 @@ def boss_readiness(
         )
 
     # ROOM_MOTHER_BRAIN (0xDD58)
-    # Rainbow Beam deals 300 dmg with Varia (600 without); match mother_brain.py MB_MIN_SURVIVAL_HP=340.
-    req_hp = 340 if has_varia else 640
-    if is_hard:
-        # Hard notables: Ice Zebetite Skip (no Wave/Bombs/HiJump required), Speed Zebetite Skip, Reverse MB.
+    # Rainbow Beam deals 300 dmg with Varia (600 without); Expert..Insane+ (prof=1.0) tightens
+    # floor to 301/601 matching boss_requirements.rs; Basic/Hard keep 340/640 margin.
+    if pc.mother_brain_proficiency >= 0.99:
+        req_hp = 301 if has_varia else 601
         has_zeb_skip = (has_morph and (has_ice or has_speed)) or entry_node == 1
-        req_mb1_ammo = 4500 if has_zeb_skip else 8500
-        # Hard allows suitless MB with 640+ HP (per boss_requirements.rs: 301+ max_energy & 600 rainbow).
+        req_mb1_ammo = 3000 if has_zeb_skip else 7500
+        req_mb2_ammo = 15000
     else:
-        has_zeb_skip = has_morph and has_bombs and has_hijump and has_ice
-        req_mb1_ammo = 4500 if has_zeb_skip else 8500
-        if not has_varia:
-            missing.append("Varia")
+        req_hp = 340 if has_varia else 640
+        if is_hard:
+            # Hard notables: Ice Zebetite Skip (no Wave/Bombs/HiJump required), Speed Zebetite Skip, Reverse MB.
+            has_zeb_skip = (has_morph and (has_ice or has_speed)) or entry_node == 1
+            req_mb1_ammo = 4500 if has_zeb_skip else 8500
+            # Hard allows suitless MB with 640+ HP (per boss_requirements.rs: 301+ max_energy & 600 rainbow).
+        else:
+            has_zeb_skip = has_morph and has_bombs and has_hijump and has_ice
+            req_mb1_ammo = 4500 if has_zeb_skip else 8500
+            if not has_varia:
+                missing.append("Varia")
+        req_mb2_ammo = 18000
     if total_hp < req_hp:
         missing.append(f"Energy>={req_hp}")
     if ammo_eq < req_mb1_ammo:
         label = "Glass+MB1" if has_zeb_skip else "Zebetites+Glass+MB1"
         missing.append(f"AmmoEq>={req_mb1_ammo} ({label})")
-    if not (has_charge or ammo_eq >= 18000):
-        missing.append("Charge or AmmoEq>=18000 (MB2)")
+    if not (has_charge or ammo_eq >= req_mb2_ammo):
+        missing.append(f"Charge or AmmoEq>={req_mb2_ammo} (MB2)")
     if not missing:
         if (has_varia or is_hard) and has_zeb_skip and has_charge:
             strategy = "mother_brain_full"
@@ -895,7 +1045,7 @@ def boss_readiness(
         strategy=strategy,
         missing_requirements=tuple(missing),
         min_energy=req_hp,
-        min_ammo_eq=req_mb1_ammo if has_charge else max(req_mb1_ammo, 18000),
+        min_ammo_eq=req_mb1_ammo if has_charge else max(req_mb1_ammo, req_mb2_ammo),
     )
 
 
@@ -8046,7 +8196,7 @@ def play_tourian_escape_4_dodge_climb(
 
         if section == "west_approach":
             jh = False
-            hold(session, 1, "RIGHT", reason="dede_fwd_wapp")
+            hold(session, 1, "RIGHT", "B", reason="dede_fwd_wapp")
         elif section == "west_shaft":
             if has_sj:
                 # Slalom around the 4 alternating wall pirates (x=48 @ y=779,488; x=176 @ y=632,344)
@@ -8198,12 +8348,14 @@ def play_boss_live(
     *,
     rom_path: str | None = None,
     max_frames: int = 7200,
+    preset: str | None = None,
 ) -> SuperMetroidState:
     """Strict restore-free (``--live``) boss dispatcher: ZERO ``set_state`` calls or search pools.
 
     Dispatches each Zebes boss to its strongest 100% live-session controller and falls back
     to :func:`play_generic_boss_fight` if needed.
     """
+    _ = preset
     rid = int(room_id)
     if rid == ROOM_MOTHER_BRAIN:
         if _boss_cleared(session, rid) and int(session.state.room_id) != ROOM_MOTHER_BRAIN:
@@ -8287,9 +8439,11 @@ def play_boss_adaptive(
     *,
     rom_path: str | None = None,
     max_frames: int = 7200,
+    preset: str | None = None,
 ) -> SuperMetroidState:
     """Defeat the boss in ``room_id`` by dispatching to the best controller or generic fallback."""
     resolved_rom = _resolve_rom_path(getattr(session, "env", None), rom_path)
+    resolved_preset = _normalize_preset(preset or os.environ.get("MAPRANDO_PRESET", "Basic"))
     if int(room_id) == ROOM_MOTHER_BRAIN:
         if _boss_cleared(session, room_id) and int(session.state.room_id) != ROOM_MOTHER_BRAIN:
             return session.state
@@ -8304,7 +8458,7 @@ def play_boss_adaptive(
     if _boss_cleared(session, room_id):
         return session.state
 
-    readiness = boss_readiness(room_id, session.state)
+    readiness = boss_readiness(room_id, session.state, preset=resolved_preset)
     strategy = readiness.strategy
     # Kraid: kraid_adaptive_kill is closed-loop (works with or without Charge/Hi-Jump and is
     # strictly more reliable than fixed-timing kraid_quick_kill_no_hijump; verified damageless
@@ -8514,6 +8668,9 @@ __all__ = [
     "FLAG_MOTHER_BRAIN",
     "HARD_BOSS_PROFICIENCIES",
     "HARD_ESCAPE_TIMER_MULTIPLIER",
+    "INSANE_PLUS_BOSS_PROFICIENCIES",
+    "INSANE_PLUS_ESCAPE_TIMER_MULTIPLIER",
+    "INSANE_PLUS_RESOURCE_MULTIPLIER",
     "ITEM_BOMBS",
     "ITEM_GRAPPLE",
     "ITEM_GRAVITY",
@@ -8552,9 +8709,11 @@ __all__ = [
     "SHIP_POS_PX",
     "BossMeta",
     "BossReadiness",
+    "boss_proficiencies_for_preset",
     "boss_readiness",
     "choose_generic_weapon",
     "escape_readiness",
+    "escape_timer_multiplier_for_preset",
     "generic_boss_step_action",
     "is_boss_defeated",
     "is_escape_active",

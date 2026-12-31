@@ -61,8 +61,11 @@ def test_preset_scalars_techs_notables_match_v123b(
     assert normalize_preset_name("basic") == "Basic"
     assert normalize_preset_name("MEDIUM") == "Medium"
     assert normalize_preset_name("Hard") == "Hard"
+    assert normalize_preset_name("Extreme") == "Extreme"
+    assert normalize_preset_name("insane+") == "Insane+"
+    assert normalize_preset_name("insane_plus") == "Insane+"
     with pytest.raises(ValueError):
-        normalize_preset_name("Extreme")
+        normalize_preset_name("NonExistentPreset")
 
     # Scalars match MapRandomizer v123b presets
     for idx, mult, shine, h_shine, sb, sc_len, max_sc, esc in (

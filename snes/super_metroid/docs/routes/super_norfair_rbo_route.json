@@ -10,17 +10,67 @@
     "heat_preset_ram_addr": "0x09EC",
     "heat_preset_ram_value": 7
   },
-  "boss_order": ["ridley", "draygon", "phantoon", "kraid"],
+  "boss_order": [
+    "ridley",
+    "draygon",
+    "phantoon",
+    "kraid"
+  ],
   "macro_acts": [
-    {"act": 0, "name": "Power-on Boot into HEAT: HELL (Landing Site 0x91F8; Ceres skipped)", "rows": [0, 0]},
-    {"act": 1, "name": "Crateria & Blue Brinstar HELL Opening (Morph, 1st Missile, Blue Refill/Missile, Gunship Refill, Bombs, Terminator E-Tank -> Green Brinstar)", "rows": [1, 26]},
-    {"act": 2, "name": "Brinstar Core & Early Power Bombs (Early Supers, Dachora, Big Pink Charge, GHZ, Noob Bridge -> Red Tower)", "rows": [27, 33]},
-    {"act": 3, "name": "Upper Norfair Hell Run (Hi-Jump E-Tank/Boots, Ice, Speed Booster, Wave, Norfair Reserve, E-Tank/Super prep)", "rows": null},
-    {"act": 4, "name": "Boss #1: Ridley First (Lower Norfair 20 E/s heat, Crystal Flashes, Wasteland PB, Ridley, Ridley E-Tank)", "rows": null},
-    {"act": 5, "name": "Boss #2: Draygon (Suitless Maridia 15 E/s, Botwoon + E-Tank, Draygon, Space Jump, Plasma Beam)", "rows": null},
-    {"act": 6, "name": "Boss #3: Phantoon (Forgotten Highway, Wrecked Ship 12 E/s, Phantoon, WS E-Tank, Gravity Suit, Ship Refill)", "rows": null},
-    {"act": 7, "name": "Boss #4: Kraid Last (6 E/s, Plasma+Spazer Quick Kill, skip empty Varia room -> Statues)", "rows": null},
-    {"act": 8, "name": "Tourian, Mother Brain & Escape (20 E/s, Dust Torizo bonus E-Tank, custom Baby Metroid, Mother Brain, Escape -> Gunship)", "rows": null}
+    {
+      "act": 0,
+      "name": "Power-on Boot into HEAT: HELL (Landing Site 0x91F8; Ceres skipped)",
+      "rows": [
+        0,
+        0
+      ]
+    },
+    {
+      "act": 1,
+      "name": "Crateria & Blue Brinstar HELL Opening (Morph, 1st Missile, Blue Refill/Missile, Gunship Refill, Bombs, Terminator E-Tank -> Green Brinstar)",
+      "rows": [
+        1,
+        26
+      ]
+    },
+    {
+      "act": 2,
+      "name": "Brinstar Core & Early Power Bombs (Early Supers, Dachora, Big Pink Charge, GHZ, Noob Bridge -> Red Tower)",
+      "rows": [
+        27,
+        33
+      ]
+    },
+    {
+      "act": 3,
+      "name": "Upper Norfair Hell Run (Hi-Jump E-Tank/Boots, Ice, Speed Booster, Wave, Norfair Reserve, E-Tank/Super prep)",
+      "rows": null
+    },
+    {
+      "act": 4,
+      "name": "Boss #1: Ridley First (Lower Norfair 20 E/s heat, Crystal Flashes, Wasteland PB, Ridley, Ridley E-Tank)",
+      "rows": null
+    },
+    {
+      "act": 5,
+      "name": "Boss #2: Draygon (Suitless Maridia 15 E/s, Botwoon + E-Tank, Draygon, Space Jump, Plasma Beam)",
+      "rows": null
+    },
+    {
+      "act": 6,
+      "name": "Boss #3: Phantoon (Forgotten Highway, Wrecked Ship 12 E/s, Phantoon, WS E-Tank, Gravity Suit, Ship Refill)",
+      "rows": null
+    },
+    {
+      "act": 7,
+      "name": "Boss #4: Kraid Last (6 E/s, Plasma+Spazer Quick Kill, skip empty Varia room -> Statues)",
+      "rows": null
+    },
+    {
+      "act": 8,
+      "name": "Tourian, Mother Brain & Escape (20 E/s, Dust Torizo bonus E-Tank, custom Baby Metroid, Mother Brain, Escape -> Gunship)",
+      "rows": null
+    }
   ],
   "legs": [
     {
@@ -367,6 +417,1065 @@
       "from_name": "Hi-Jump Energy Tank Room",
       "to_name": "Business Center",
       "min_max_missiles": 15
+    },
+    {
+      "row": 47,
+      "from_room": "0xA7DE",
+      "to_room": "0xA6A1",
+      "from_name": "Business Center",
+      "to_name": "Warehouse Entrance",
+      "notes": "Act 3A start: Sova +20E build + Hi-Jump climb + Warehouse elevator UP (settles past -82 HP tick)."
+    },
+    {
+      "row": 48,
+      "from_room": "0xA6A1",
+      "to_room": "0xCF80",
+      "from_name": "Warehouse Entrance",
+      "to_name": "East Tunnel"
+    },
+    {
+      "row": 49,
+      "from_room": "0xCF80",
+      "to_room": "0xCEFB",
+      "from_name": "East Tunnel",
+      "to_name": "Glass Tunnel",
+      "notes": "Harvest 0xF1D3 +20E drops across East Tunnel before Maridia tunnels."
+    },
+    {
+      "row": 50,
+      "from_room": "0xCEFB",
+      "to_room": "0xCF54",
+      "from_name": "Glass Tunnel",
+      "to_name": "West Tunnel"
+    },
+    {
+      "row": 51,
+      "from_room": "0xCF54",
+      "to_room": "0xA408",
+      "from_name": "West Tunnel",
+      "to_name": "Below Spazer"
+    },
+    {
+      "row": 52,
+      "from_room": "0xA408",
+      "to_room": "0xA3DD",
+      "from_name": "Below Spazer",
+      "to_name": "Bat Room"
+    },
+    {
+      "row": 53,
+      "from_room": "0xA3DD",
+      "to_room": "0xA253",
+      "from_name": "Bat Room",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 54,
+      "from_room": "0xA253",
+      "to_room": "0xA618",
+      "from_name": "Red Tower",
+      "to_name": "Red Brinstar Energy Recharge (Sloaters)"
+    },
+    {
+      "row": 55,
+      "from_room": "0xA618",
+      "to_room": "0xA253",
+      "from_name": "Red Brinstar Energy Recharge (Sloaters)",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 56,
+      "from_room": "0xA253",
+      "to_room": "0xA2F7",
+      "from_name": "Red Tower",
+      "to_name": "Hellway"
+    },
+    {
+      "row": 57,
+      "from_room": "0xA2F7",
+      "to_room": "0xA322",
+      "from_name": "Hellway",
+      "to_name": "Caterpillar Room"
+    },
+    {
+      "row": 58,
+      "from_room": "0xA322",
+      "to_room": "0xA3AE",
+      "from_name": "Caterpillar Room",
+      "to_name": "Alpha Power Bomb Room"
+    },
+    {
+      "row": 59,
+      "from_room": "0xA3AE",
+      "to_room": "0xA322",
+      "from_name": "Alpha Power Bomb Room",
+      "to_name": "Caterpillar Room",
+      "min_max_power_bombs": 5,
+      "min_max_missiles": 20
+    },
+    {
+      "row": 60,
+      "from_room": "0xA322",
+      "to_room": "0x962A",
+      "from_name": "Caterpillar Room",
+      "to_name": "Red Brinstar Elevator Room"
+    },
+    {
+      "row": 61,
+      "from_room": "0x962A",
+      "to_room": "0x948C",
+      "from_name": "Red Brinstar Elevator Room",
+      "to_name": "Crateria Kihunter Room"
+    },
+    {
+      "row": 62,
+      "from_room": "0x948C",
+      "to_room": "0x95D4",
+      "from_name": "Crateria Kihunter Room",
+      "to_name": "Crateria Tube"
+    },
+    {
+      "row": 63,
+      "from_room": "0x95D4",
+      "to_room": "0x91F8",
+      "from_name": "Crateria Tube",
+      "to_name": "Landing Site"
+    },
+    {
+      "row": 64,
+      "from_room": "0x91F8",
+      "to_room": "0x92B3",
+      "from_name": "Landing Site",
+      "to_name": "Gauntlet Entrance",
+      "notes": "PB the bottom bomb-block tunnel, Gunship full refill (E/M/S/PB), Hi-Jump cliff + midair PB on Obstacle A."
+    },
+    {
+      "row": 65,
+      "from_room": "0x92B3",
+      "to_room": "0x965B",
+      "from_name": "Gauntlet Entrance",
+      "to_name": "Gauntlet Energy Tank Room"
+    },
+    {
+      "row": 66,
+      "from_room": "0x965B",
+      "to_room": "0x99BD",
+      "from_name": "Gauntlet Energy Tank Room",
+      "to_name": "Green Pirates Shaft",
+      "min_max_health": 399
+    },
+    {
+      "row": 67,
+      "from_room": "0x99BD",
+      "to_room": "0x9969",
+      "from_name": "Green Pirates Shaft",
+      "to_name": "Lower Mushrooms"
+    },
+    {
+      "row": 68,
+      "from_room": "0x9969",
+      "to_room": "0x9938",
+      "from_name": "Lower Mushrooms",
+      "to_name": "Green Brinstar Elevator Room"
+    },
+    {
+      "row": 69,
+      "from_room": "0x9938",
+      "to_room": "0x9AD9",
+      "from_name": "Green Brinstar Elevator Room",
+      "to_name": "Green Brinstar Main Shaft"
+    },
+    {
+      "row": 70,
+      "from_room": "0x9AD9",
+      "to_room": "0x9BC8",
+      "from_name": "Green Brinstar Main Shaft",
+      "to_name": "Early Supers Room"
+    },
+    {
+      "row": 71,
+      "from_room": "0x9BC8",
+      "to_room": "0x9C07",
+      "from_name": "Early Supers Room",
+      "to_name": "Brinstar Reserve Tank Room"
+    },
+    {
+      "row": 72,
+      "from_room": "0x9C07",
+      "to_room": "0x9BC8",
+      "from_name": "Brinstar Reserve Tank Room",
+      "to_name": "Early Supers Room",
+      "min_max_reserve_health": 100,
+      "min_max_missiles": 30
+    },
+    {
+      "row": 73,
+      "from_room": "0x9BC8",
+      "to_room": "0x9AD9",
+      "from_name": "Early Supers Room",
+      "to_name": "Green Brinstar Main Shaft"
+    },
+    {
+      "row": 74,
+      "from_room": "0x9AD9",
+      "to_room": "0x9FE5",
+      "from_name": "Green Brinstar Main Shaft",
+      "to_name": "Beetom Room"
+    },
+    {
+      "row": 75,
+      "from_room": "0x9FE5",
+      "to_room": "0xA011",
+      "from_name": "Beetom Room",
+      "to_name": "Etecoon Energy Tank Room"
+    },
+    {
+      "row": 76,
+      "from_room": "0xA011",
+      "to_room": "0xA051",
+      "from_name": "Etecoon Energy Tank Room",
+      "to_name": "Etecoon Super Room",
+      "min_max_health": 499
+    },
+    {
+      "row": 77,
+      "from_room": "0xA051",
+      "to_room": "0xA011",
+      "from_name": "Etecoon Super Room",
+      "to_name": "Etecoon Energy Tank Room",
+      "min_max_super_missiles": 10
+    },
+    {
+      "row": 78,
+      "from_room": "0xA011",
+      "to_room": "0x9AD9",
+      "from_name": "Etecoon Energy Tank Room",
+      "to_name": "Green Brinstar Main Shaft"
+    },
+    {
+      "row": 79,
+      "from_room": "0x9AD9",
+      "to_room": "0x9AD9",
+      "from_name": "Green Brinstar Main Shaft",
+      "to_name": "Green Brinstar Main Shaft",
+      "min_max_power_bombs": 10
+    },
+    {
+      "row": 80,
+      "from_room": "0x9AD9",
+      "to_room": "0x9CB3",
+      "from_name": "Green Brinstar Main Shaft",
+      "to_name": "Dachora Room"
+    },
+    {
+      "row": 81,
+      "from_room": "0x9CB3",
+      "to_room": "0x9D19",
+      "from_name": "Dachora Room",
+      "to_name": "Big Pink"
+    },
+    {
+      "row": 82,
+      "from_room": "0x9D19",
+      "to_room": "0x9D9C",
+      "from_name": "Big Pink",
+      "to_name": "Spore Spawn Kihunter Room"
+    },
+    {
+      "row": 83,
+      "from_room": "0x9D9C",
+      "to_room": "0x9DC7",
+      "from_name": "Spore Spawn Kihunter Room",
+      "to_name": "Spore Spawn Room"
+    },
+    {
+      "row": 84,
+      "from_room": "0x9DC7",
+      "to_room": "0x9B5B",
+      "from_name": "Spore Spawn Room",
+      "to_name": "Spore Spawn Super Room"
+    },
+    {
+      "row": 85,
+      "from_room": "0x9B5B",
+      "to_room": "0xA0A4",
+      "from_name": "Spore Spawn Super Room",
+      "to_name": "Spore Spawn Farming Room",
+      "min_max_super_missiles": 15
+    },
+    {
+      "row": 86,
+      "from_room": "0xA0A4",
+      "to_room": "0x9D19",
+      "from_name": "Spore Spawn Farming Room",
+      "to_name": "Big Pink"
+    },
+    {
+      "row": 87,
+      "from_room": "0x9D19",
+      "to_room": "0xA130",
+      "from_name": "Big Pink",
+      "to_name": "Pink Brinstar Hopper Room"
+    },
+    {
+      "row": 88,
+      "from_room": "0xA130",
+      "to_room": "0xA15B",
+      "from_name": "Pink Brinstar Hopper Room",
+      "to_name": "Hopper Energy Tank Room"
+    },
+    {
+      "row": 89,
+      "from_room": "0xA15B",
+      "to_room": "0xA130",
+      "from_name": "Hopper Energy Tank Room",
+      "to_name": "Pink Brinstar Hopper Room",
+      "min_max_health": 599
+    },
+    {
+      "row": 90,
+      "from_room": "0xA130",
+      "to_room": "0x9D19",
+      "from_name": "Pink Brinstar Hopper Room",
+      "to_name": "Big Pink"
+    },
+    {
+      "row": 91,
+      "from_room": "0x9D19",
+      "to_room": "0x9E52",
+      "from_name": "Big Pink",
+      "to_name": "Green Hill Zone"
+    },
+    {
+      "row": 92,
+      "from_room": "0x9E52",
+      "to_room": "0x9E9F",
+      "from_name": "Green Hill Zone",
+      "to_name": "Morph Ball Room"
+    },
+    {
+      "row": 93,
+      "from_room": "0x9E9F",
+      "to_room": "0x9F11",
+      "from_name": "Morph Ball Room",
+      "to_name": "Construction Zone",
+      "min_max_power_bombs": 15
+    },
+    {
+      "row": 94,
+      "from_room": "0x9F11",
+      "to_room": "0x9F64",
+      "from_name": "Construction Zone",
+      "to_name": "Blue Brinstar Energy Tank Room"
+    },
+    {
+      "row": 95,
+      "from_room": "0x9F64",
+      "to_room": "0x9F11",
+      "from_name": "Blue Brinstar Energy Tank Room",
+      "to_name": "Construction Zone",
+      "min_max_health": 699
+    },
+    {
+      "row": 96,
+      "from_room": "0x9F11",
+      "to_room": "0x9E9F",
+      "from_name": "Construction Zone",
+      "to_name": "Morph Ball Room"
+    },
+    {
+      "row": 97,
+      "from_room": "0x9E9F",
+      "to_room": "0x97B5",
+      "from_name": "Morph Ball Room",
+      "to_name": "Blue Brinstar Elevator Room"
+    },
+    {
+      "row": 98,
+      "from_room": "0x97B5",
+      "to_room": "0x975C",
+      "from_name": "Blue Brinstar Elevator Room",
+      "to_name": "Pit Room"
+    },
+    {
+      "row": 99,
+      "from_room": "0x975C",
+      "to_room": "0x96BA",
+      "from_name": "Pit Room",
+      "to_name": "Climb"
+    },
+    {
+      "row": 100,
+      "from_room": "0x96BA",
+      "to_room": "0x92FD",
+      "from_name": "Climb",
+      "to_name": "Parlor and Alcatraz"
+    },
+    {
+      "row": 101,
+      "from_room": "0x92FD",
+      "to_room": "0x91F8",
+      "from_name": "Parlor and Alcatraz",
+      "to_name": "Landing Site"
+    },
+    {
+      "row": 102,
+      "from_room": "0x91F8",
+      "to_room": "0x95D4",
+      "from_name": "Landing Site",
+      "to_name": "Crateria Tube"
+    },
+    {
+      "row": 103,
+      "from_room": "0x95D4",
+      "to_room": "0x948C",
+      "from_name": "Crateria Tube",
+      "to_name": "Crateria Kihunter Room"
+    },
+    {
+      "row": 104,
+      "from_room": "0x948C",
+      "to_room": "0x962A",
+      "from_name": "Crateria Kihunter Room",
+      "to_name": "Red Brinstar Elevator Room"
+    },
+    {
+      "row": 105,
+      "from_room": "0x962A",
+      "to_room": "0xA322",
+      "from_name": "Red Brinstar Elevator Room",
+      "to_name": "Caterpillar Room"
+    },
+    {
+      "row": 106,
+      "from_room": "0xA322",
+      "to_room": "0xA2F7",
+      "from_name": "Caterpillar Room",
+      "to_name": "Below Spazer Hellway"
+    },
+    {
+      "row": 107,
+      "from_room": "0xA2F7",
+      "to_room": "0xA253",
+      "from_name": "Below Spazer Hellway",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 108,
+      "from_room": "0xA253",
+      "to_room": "0xA3DD",
+      "from_name": "Red Tower",
+      "to_name": "Bat Room"
+    },
+    {
+      "row": 109,
+      "from_room": "0xA3DD",
+      "to_room": "0xA408",
+      "from_name": "Bat Room",
+      "to_name": "Below Spazer"
+    },
+    {
+      "row": 110,
+      "from_room": "0xA408",
+      "to_room": "0xA447",
+      "from_name": "Below Spazer",
+      "to_name": "Spazer Room"
+    },
+    {
+      "row": 111,
+      "from_room": "0xA447",
+      "to_room": "0xA408",
+      "from_name": "Spazer Room",
+      "to_name": "Below Spazer",
+      "required_beams_mask": "0x1004"
+    },
+    {
+      "row": 112,
+      "from_room": "0xA408",
+      "to_room": "0xA3DD",
+      "from_name": "Below Spazer",
+      "to_name": "Bat Room"
+    },
+    {
+      "row": 113,
+      "from_room": "0xA3DD",
+      "to_room": "0xA253",
+      "from_name": "Bat Room",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 114,
+      "from_room": "0xA253",
+      "to_room": "0xA618",
+      "from_name": "Red Tower",
+      "to_name": "Sloaters Energy Recharge"
+    },
+    {
+      "row": 115,
+      "from_room": "0xA618",
+      "to_room": "0xA253",
+      "from_name": "Sloaters Energy Recharge",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 116,
+      "from_room": "0xA253",
+      "to_room": "0xA3DD",
+      "from_name": "Red Tower",
+      "to_name": "Bat Room"
+    },
+    {
+      "row": 117,
+      "from_room": "0xA3DD",
+      "to_room": "0xA408",
+      "from_name": "Bat Room",
+      "to_name": "Below Spazer"
+    },
+    {
+      "row": 118,
+      "from_room": "0xA408",
+      "to_room": "0xCF54",
+      "from_name": "Below Spazer",
+      "to_name": "West Tunnel"
+    },
+    {
+      "row": 119,
+      "from_room": "0xCF54",
+      "to_room": "0xCEFB",
+      "from_name": "West Tunnel",
+      "to_name": "Glass Tube"
+    },
+    {
+      "row": 120,
+      "from_room": "0xCEFB",
+      "to_room": "0xCF80",
+      "from_name": "Glass Tube",
+      "to_name": "East Tunnel"
+    },
+    {
+      "row": 121,
+      "from_room": "0xCF80",
+      "to_room": "0xA6A1",
+      "from_name": "East Tunnel",
+      "to_name": "Warehouse Entrance"
+    },
+    {
+      "row": 122,
+      "from_room": "0xA6A1",
+      "to_room": "0xA7DE",
+      "from_name": "Warehouse Entrance",
+      "to_name": "Business Center"
+    },
+    {
+      "row": 123,
+      "from_room": "0xA7DE",
+      "to_room": "0xA815",
+      "from_name": "Business Center",
+      "to_name": "Ice Beam Gate Room"
+    },
+    {
+      "row": 124,
+      "from_room": "0xA815",
+      "to_room": "0xA75D",
+      "from_name": "Ice Beam Gate Room",
+      "to_name": "Ice Beam Acid Room"
+    },
+    {
+      "row": 125,
+      "from_room": "0xA75D",
+      "to_room": "0xA8B9",
+      "from_name": "Ice Beam Acid Room",
+      "to_name": "Ice Beam Snake Room"
+    },
+    {
+      "row": 126,
+      "from_room": "0xA8B9",
+      "to_room": "0xA890",
+      "from_name": "Ice Beam Snake Room",
+      "to_name": "Ice Beam Room"
+    },
+    {
+      "row": 127,
+      "from_room": "0xA890",
+      "to_room": "0xA8B9",
+      "from_name": "Ice Beam Room",
+      "to_name": "Ice Beam Snake Room"
+    },
+    {
+      "row": 128,
+      "from_room": "0xA8B9",
+      "to_room": "0xA75D",
+      "from_name": "Ice Beam Snake Room",
+      "to_name": "Ice Beam Acid Room"
+    },
+    {
+      "row": 129,
+      "from_room": "0xA75D",
+      "to_room": "0xA815",
+      "from_name": "Ice Beam Acid Room",
+      "to_name": "Ice Beam Gate Room"
+    },
+    {
+      "row": 130,
+      "from_room": "0xA815",
+      "to_room": "0xA7DE",
+      "from_name": "Ice Beam Gate Room",
+      "to_name": "Business Center"
+    },
+    {
+      "row": 131,
+      "from_room": "0xA7DE",
+      "to_room": "0xA7B3",
+      "from_name": "Business Center",
+      "to_name": "Cathedral Entrance"
+    },
+    {
+      "row": 132,
+      "from_room": "0xA7B3",
+      "to_room": "0xA788",
+      "from_name": "Cathedral Entrance",
+      "to_name": "Cathedral"
+    },
+    {
+      "row": 133,
+      "from_room": "0xA788",
+      "to_room": "0xAFA3",
+      "from_name": "Cathedral",
+      "to_name": "Rising Tide"
+    },
+    {
+      "row": 134,
+      "from_room": "0xAFA3",
+      "to_room": "0xACB3",
+      "from_name": "Rising Tide",
+      "to_name": "Bubble Mountain"
+    },
+    {
+      "row": 135,
+      "from_room": "0xACB3",
+      "to_room": "0xAC83",
+      "from_name": "Bubble Mountain",
+      "to_name": "Norfair Reserve Missile Room"
+    },
+    {
+      "row": 136,
+      "from_room": "0xAC83",
+      "to_room": "0xAC5A",
+      "from_name": "Norfair Reserve Missile Room",
+      "to_name": "Norfair Reserve Tank Room"
+    },
+    {
+      "row": 137,
+      "from_room": "0xAC5A",
+      "to_room": "0xAC83",
+      "from_name": "Norfair Reserve Tank Room",
+      "to_name": "Norfair Reserve Missile Room"
+    },
+    {
+      "row": 138,
+      "from_room": "0xAC83",
+      "to_room": "0xACB3",
+      "from_name": "Norfair Reserve Missile Room",
+      "to_name": "Bubble Mountain"
+    },
+    {
+      "row": 139,
+      "from_room": "0xACB3",
+      "to_room": "0xAD5E",
+      "from_name": "Bubble Mountain",
+      "to_name": "Single Chamber"
+    },
+    {
+      "row": 140,
+      "from_room": "0xAD5E",
+      "to_room": "0xADAD",
+      "from_name": "Single Chamber",
+      "to_name": "Double Chamber"
+    },
+    {
+      "row": 141,
+      "from_room": "0xADAD",
+      "to_room": "0xADDE",
+      "from_name": "Double Chamber",
+      "to_name": "Wave Beam Room"
+    },
+    {
+      "row": 142,
+      "from_room": "0xADDE",
+      "to_room": "0xADAD",
+      "from_name": "Wave Beam Room",
+      "to_name": "Double Chamber"
+    },
+    {
+      "row": 143,
+      "from_room": "0xADAD",
+      "to_room": "0xAD5E",
+      "from_name": "Double Chamber",
+      "to_name": "Single Chamber"
+    },
+    {
+      "row": 144,
+      "from_room": "0xAD5E",
+      "to_room": "0xACB3",
+      "from_name": "Single Chamber",
+      "to_name": "Bubble Mountain"
+    },
+    {
+      "row": 145,
+      "from_room": "0xACB3",
+      "to_room": "0xAF72",
+      "from_name": "Bubble Mountain",
+      "to_name": "Upper Norfair Farming Room"
+    },
+    {
+      "row": 146,
+      "from_room": "0xAF72",
+      "to_room": "0xB139",
+      "from_name": "Upper Norfair Farming Room",
+      "to_name": "Green Bubbles Shaft"
+    },
+    {
+      "row": 147,
+      "from_room": "0xB139",
+      "to_room": "0xAFCE",
+      "from_name": "Green Bubbles Shaft",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 148,
+      "from_room": "0xAFCE",
+      "to_room": "0xB026",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Upper Norfair Energy Recharge"
+    },
+    {
+      "row": 149,
+      "from_room": "0xB026",
+      "to_room": "0xAFCE",
+      "from_name": "Upper Norfair Energy Recharge",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 150,
+      "from_room": "0xAFCE",
+      "to_room": "0xB139",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Green Bubbles Shaft"
+    },
+    {
+      "row": 151,
+      "from_room": "0xB139",
+      "to_room": "0xAF72",
+      "from_name": "Green Bubbles Shaft",
+      "to_name": "Upper Norfair Farming Room"
+    },
+    {
+      "row": 152,
+      "from_room": "0xAF72",
+      "to_room": "0xB139",
+      "from_name": "Upper Norfair Farming Room",
+      "to_name": "Green Bubbles Shaft"
+    },
+    {
+      "row": 153,
+      "from_room": "0xB139",
+      "to_room": "0xAFCE",
+      "from_name": "Green Bubbles Shaft",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 154,
+      "from_room": "0xAFCE",
+      "to_room": "0xB026",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Upper Norfair Energy Recharge"
+    },
+    {
+      "row": 155,
+      "from_room": "0xB026",
+      "to_room": "0xAFCE",
+      "from_name": "Upper Norfair Energy Recharge",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 156,
+      "from_room": "0xAFCE",
+      "to_room": "0xA923",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Crocomire Speedway"
+    },
+    {
+      "row": 157,
+      "from_room": "0xA923",
+      "to_room": "0xA98D",
+      "from_name": "Crocomire Speedway",
+      "to_name": "Crocomire's Room"
+    },
+    {
+      "row": 158,
+      "from_room": "0xA98D",
+      "to_room": "0xA923",
+      "from_name": "Crocomire's Room",
+      "to_name": "Crocomire Speedway"
+    },
+    {
+      "row": 159,
+      "from_room": "0xA923",
+      "to_room": "0xAFCE",
+      "from_name": "Crocomire Speedway",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 160,
+      "from_room": "0xAFCE",
+      "to_room": "0xB026",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Upper Norfair Energy Recharge"
+    },
+    {
+      "row": 161,
+      "from_room": "0xB026",
+      "to_room": "0xAFCE",
+      "from_name": "Upper Norfair Energy Recharge",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 162,
+      "from_room": "0xAFCE",
+      "to_room": "0xA923",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Crocomire Speedway"
+    },
+    {
+      "row": 163,
+      "from_room": "0xA923",
+      "to_room": "0xA98D",
+      "from_name": "Crocomire Speedway",
+      "to_name": "Crocomire's Room"
+    },
+    {
+      "row": 164,
+      "from_room": "0xA98D",
+      "to_room": "0xAA82",
+      "from_name": "Crocomire's Room",
+      "to_name": "Post-Crocomire Farming Room"
+    },
+    {
+      "row": 165,
+      "from_room": "0xAA82",
+      "to_room": "0xAADE",
+      "from_name": "Post-Crocomire Farming Room",
+      "to_name": "Post-Crocomire Power Bomb Room"
+    },
+    {
+      "row": 166,
+      "from_room": "0xAADE",
+      "to_room": "0xAA82",
+      "from_name": "Post-Crocomire Power Bomb Room",
+      "to_name": "Post-Crocomire Farming Room"
+    },
+    {
+      "row": 167,
+      "from_room": "0xAA82",
+      "to_room": "0xAB07",
+      "from_name": "Post-Crocomire Farming Room",
+      "to_name": "Post-Crocomire Shaft"
+    },
+    {
+      "row": 168,
+      "from_room": "0xAB07",
+      "to_room": "0xAB8F",
+      "from_name": "Post-Crocomire Shaft",
+      "to_name": "Double Jump Room"
+    },
+    {
+      "row": 169,
+      "from_room": "0xAB8F",
+      "to_room": "0xAC2B",
+      "from_name": "Double Jump Room",
+      "to_name": "Grapple Beam Room"
+    },
+    {
+      "row": 170,
+      "from_room": "0xAC2B",
+      "to_room": "0xAC00",
+      "from_name": "Grapple Beam Room",
+      "to_name": "Grapple Top Room"
+    },
+    {
+      "row": 171,
+      "from_room": "0xAC00",
+      "to_room": "0xABD2",
+      "from_name": "Grapple Top Room",
+      "to_name": "Grapple Exit Room"
+    },
+    {
+      "row": 172,
+      "from_room": "0xABD2",
+      "to_room": "0xAB64",
+      "from_name": "Grapple Exit Room",
+      "to_name": "Post-Crocomire Jump Room"
+    },
+    {
+      "row": 173,
+      "from_room": "0xAB64",
+      "to_room": "0xAB07",
+      "from_name": "Post-Crocomire Jump Room",
+      "to_name": "Post-Crocomire Shaft"
+    },
+    {
+      "row": 174,
+      "from_room": "0xAB07",
+      "to_room": "0xAA82",
+      "from_name": "Post-Crocomire Shaft",
+      "to_name": "Post-Crocomire Farming Room"
+    },
+    {
+      "row": 175,
+      "from_room": "0xAA82",
+      "to_room": "0xA98D",
+      "from_name": "Post-Crocomire Farming Room",
+      "to_name": "Crocomire's Room"
+    },
+    {
+      "row": 176,
+      "from_room": "0xA98D",
+      "to_room": "0xA923",
+      "from_name": "Crocomire's Room",
+      "to_name": "Crocomire Speedway"
+    },
+    {
+      "row": 177,
+      "from_room": "0xA923",
+      "to_room": "0xAFCE",
+      "from_name": "Crocomire Speedway",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 178,
+      "from_room": "0xAFCE",
+      "to_room": "0xB026",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Upper Norfair Energy Recharge"
+    },
+    {
+      "row": 179,
+      "from_room": "0xB026",
+      "to_room": "0xAFCE",
+      "from_name": "Upper Norfair Energy Recharge",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 180,
+      "from_room": "0xAFCE",
+      "to_room": "0xB139",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Green Bubbles Shaft"
+    },
+    {
+      "row": 181,
+      "from_room": "0xB139",
+      "to_room": "0xAF72",
+      "from_name": "Green Bubbles Shaft",
+      "to_name": "Upper Norfair Farming Room"
+    },
+    {
+      "row": 182,
+      "from_room": "0xAF72",
+      "to_room": "0xACB3",
+      "from_name": "Upper Norfair Farming Room",
+      "to_name": "Bubble Mountain"
+    },
+    {
+      "row": 183,
+      "from_room": "0xACB3",
+      "to_room": "0xB07A",
+      "from_name": "Bubble Mountain",
+      "to_name": "Bat Cave"
+    },
+    {
+      "row": 184,
+      "from_room": "0xB07A",
+      "to_room": "0xACF0",
+      "from_name": "Bat Cave",
+      "to_name": "Speed Booster Hall"
+    },
+    {
+      "row": 185,
+      "from_room": "0xACF0",
+      "to_room": "0xAD1B",
+      "from_name": "Speed Booster Hall",
+      "to_name": "Speed Booster Room"
+    },
+    {
+      "row": 186,
+      "from_room": "0xAD1B",
+      "to_room": "0xACF0",
+      "from_name": "Speed Booster Room",
+      "to_name": "Speed Booster Hall"
+    },
+    {
+      "row": 187,
+      "from_room": "0xACF0",
+      "to_room": "0xB07A",
+      "from_name": "Speed Booster Hall",
+      "to_name": "Bat Cave"
+    },
+    {
+      "row": 188,
+      "from_room": "0xB07A",
+      "to_room": "0xACB3",
+      "from_name": "Bat Cave",
+      "to_name": "Bubble Mountain"
+    },
+    {
+      "row": 189,
+      "from_room": "0xACB3",
+      "to_room": "0xAF72",
+      "from_name": "Bubble Mountain",
+      "to_name": "Upper Norfair Farming Room"
+    },
+    {
+      "row": 190,
+      "from_room": "0xAF72",
+      "to_room": "0xB139",
+      "from_name": "Upper Norfair Farming Room",
+      "to_name": "Green Bubbles Shaft"
+    },
+    {
+      "row": 191,
+      "from_room": "0xB139",
+      "to_room": "0xAFCE",
+      "from_name": "Green Bubbles Shaft",
+      "to_name": "Pre-Recharge Hall"
+    },
+    {
+      "row": 192,
+      "from_room": "0xAFCE",
+      "to_room": "0xB026",
+      "from_name": "Pre-Recharge Hall",
+      "to_name": "Upper Norfair Energy Recharge"
+    },
+    {
+      "row": 193,
+      "from_room": "0xB026",
+      "to_room": "0xAFFB",
+      "from_name": "Upper Norfair Energy Recharge",
+      "to_name": "Pre-Recharge East"
+    },
+    {
+      "row": 194,
+      "from_room": "0xAFFB",
+      "to_room": "0xAE74",
+      "from_name": "Pre-Recharge East",
+      "to_name": "Kronic Boost Room"
+    },
+    {
+      "row": 195,
+      "from_room": "0xAE74",
+      "to_room": "0xAF14",
+      "from_name": "Kronic Boost Room",
+      "to_name": "Lava Dive Room"
     }
   ]
 }

@@ -35,25 +35,39 @@ from super_metroid.maprando.live import (
     classify_failure,
     summarize_execution_costs,
 )
-from super_metroid.maprando.logic import normalize_preset_name
+from super_metroid.maprando.logic import normalize_preset_name, preset_slug
 from super_metroid.maprando.world import node_key
 from super_metroid.paths import RECORDINGS_DIR, REPO_DIR
 
 DEFAULT_MANIFEST_PATH = REPO_DIR / "roms" / "maprando" / "manifest.json"
 DEFAULT_MEDIUM_MANIFEST_PATH = REPO_DIR / "roms" / "maprando_medium" / "manifest.json"
 DEFAULT_HARD_MANIFEST_PATH = REPO_DIR / "roms" / "maprando_hard" / "manifest.json"
+DEFAULT_INSANE_PLUS_MANIFEST_PATH = REPO_DIR / "roms" / "maprando_insane_plus" / "manifest.json"
 DEFAULT_BENCH_DIR = RECORDINGS_DIR / "maprando_bench"
-VALID_SEED_SETS: tuple[str, ...] = ("dev", "regression", "discovery", "holdout", "dev_hard", "holdout_hard")
+VALID_SEED_SETS: tuple[str, ...] = (
+    "dev",
+    "regression",
+    "discovery",
+    "holdout",
+    "dev_hard",
+    "holdout_hard",
+    "dev_insane_plus",
+    "holdout_insane_plus",
+)
 
 
 def default_manifest_for_preset(preset: str = "Basic") -> Path:
-    """Return the default manifest path for ``Basic``, ``Medium``, or ``Hard``."""
+    """Return the default manifest path for any v123b preset (``Basic`` .. ``Insane+``)."""
     canonical = normalize_preset_name(preset)
+    if canonical == "Basic":
+        return DEFAULT_MANIFEST_PATH
     if canonical == "Hard":
         return DEFAULT_HARD_MANIFEST_PATH
     if canonical == "Medium":
         return DEFAULT_MEDIUM_MANIFEST_PATH
-    return DEFAULT_MANIFEST_PATH
+    if canonical == "Insane+":
+        return DEFAULT_INSANE_PLUS_MANIFEST_PATH
+    return REPO_DIR / "roms" / f"maprando_{preset_slug(canonical)}" / "manifest.json"
 
 
 @dataclass(frozen=True)
@@ -2084,12 +2098,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--preset",
         default="Basic",
-        help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic; Hard defaults --manifest to roms/maprando_hard/manifest.json).",
+        help="Skill-assumption preset: Basic .. Insane+ (default: Basic; derives --manifest from preset).",
     )
     parser.add_argument(
         "--hard",
         action="store_true",
         help="Shortcut for --preset Hard (points default --manifest at roms/maprando_hard/manifest.json).",
+    )
+    parser.add_argument(
+        "--insane-plus",
+        action="store_true",
+        help="Shortcut for --preset Insane+ (points default --manifest at roms/maprando_insane_plus/manifest.json).",
     )
     parser.add_argument(
         "--manifest",
@@ -2223,7 +2242,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(format_report(find_tapes(args.report)))
         return 0
     try:
-        canonical_preset = normalize_preset_name("Hard" if args.hard else args.preset)
+        raw_preset = "Insane+" if getattr(args, "insane_plus", False) else ("Hard" if args.hard else args.preset)
+        canonical_preset = normalize_preset_name(raw_preset)
     except ValueError as exc:
         parser.error(str(exc))
     manifest_path = args.manifest if args.manifest is not None else default_manifest_for_preset(canonical_preset)
@@ -2303,6 +2323,7 @@ __all__ = [
     "BenchmarkReport",
     "DEFAULT_BENCH_DIR",
     "DEFAULT_HARD_MANIFEST_PATH",
+    "DEFAULT_INSANE_PLUS_MANIFEST_PATH",
     "DEFAULT_MANIFEST_PATH",
     "DEFAULT_MEDIUM_MANIFEST_PATH",
     "SeedBenchResult",

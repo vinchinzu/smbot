@@ -92,6 +92,24 @@ LOADOUTS: dict[str, MockLoadout] = {
         beams=("Ice", "Charge"), energy=299, max_energy=299, missiles=20, max_missiles=20,
         supers=10, max_supers=10, power_bombs=15, max_power_bombs=15,
     ),
+    "insane_low": MockLoadout(
+        items=("Morph", "Bombs", "HiJump", "SpeedBooster", "SpringBall", "Grapple", "XRayScope"),
+        beams=("Ice", "Charge"), energy=99, max_energy=99, reserve_energy=100, max_reserve_energy=100,
+        missiles=15, max_missiles=15, supers=10, max_supers=10, power_bombs=15, max_power_bombs=15,
+        reserve_mode=1,
+    ),
+    "insane_mid": MockLoadout(
+        items=(*_EARLY, "HiJump", "SpeedBooster", "SpringBall", "Grapple", "XRayScope"),
+        beams=("Ice", "Charge", "Wave"), energy=199, max_energy=199, reserve_energy=100, max_reserve_energy=100,
+        missiles=20, max_missiles=20, supers=10, max_supers=10, power_bombs=15, max_power_bombs=15,
+        reserve_mode=1,
+    ),
+    "insane_cf": MockLoadout(
+        items=("Morph", "Bombs", "HiJump", "SpeedBooster", "SpringBall", "Grapple", "XRayScope"),
+        beams=("Ice", "Charge", "Wave"), energy=49, max_energy=99, reserve_energy=100, max_reserve_energy=100,
+        missiles=15, max_missiles=15, supers=10, max_supers=10, power_bombs=15, max_power_bombs=15,
+        reserve_mode=1,
+    ),
     "space": MockLoadout(
         items=_SPACE, energy=299, max_energy=299, missiles=10, max_missiles=10,
         supers=5, max_supers=5, power_bombs=5, max_power_bombs=5,
@@ -166,6 +184,35 @@ BOSS_LOADOUTS: dict[str, MockLoadout] = {
         max_supers=15,
         power_bombs=10,
         max_power_bombs=10,
+    ),
+    # Insane+ 1.0 proficiency low-resource / no-Gravity boss loadout.
+    "insane_low": MockLoadout(
+        items=("Varia", "Morph", "Bombs", "HiJump", "Grapple"),
+        beams=("Charge", "Ice"),
+        energy=199,
+        max_energy=199,
+        missiles=15,
+        max_missiles=15,
+        supers=10,
+        max_supers=10,
+        power_bombs=5,
+        max_power_bombs=5,
+    ),
+    # Insane+ suitless boss loadout (no Varia, no Gravity, no SpaceJump).
+    "insane_suitless": MockLoadout(
+        items=("Morph", "Bombs", "HiJump", "Grapple", "SpeedBooster"),
+        beams=("Charge", "Ice", "Wave"),
+        energy=399,
+        max_energy=399,
+        reserve_energy=100,
+        max_reserve_energy=100,
+        missiles=25,
+        max_missiles=25,
+        supers=15,
+        max_supers=15,
+        power_bombs=10,
+        max_power_bombs=10,
+        reserve_mode=1,
     ),
     # High E-tanks/ammo + full beam/movement kit.
     "strong": MockLoadout(
@@ -588,13 +635,14 @@ def rom_for_tape(tape: Path) -> Path:
     """Find the seed ROM a tape was recorded on, by hash."""
     with np.load(tape, allow_pickle=False) as npz:
         want = json.loads(npz["metadata"].item())["rom_sha256"]
-    for root_name in ("maprando", "maprando_hard", "maprando_medium"):
-        root = REPO_DIR / "roms" / root_name
-        if not root.is_dir():
-            continue
-        for rom in sorted(root.glob("seed_*/*.sfc")):
-            if sha256(rom.read_bytes()).hexdigest() == want:
-                return rom
+    roms_root = REPO_DIR / "roms"
+    if roms_root.is_dir():
+        for root in sorted(roms_root.glob("maprando*")):
+            if not root.is_dir() or root.is_symlink():
+                continue
+            for rom in sorted(root.glob("seed_*/*.sfc")):
+                if sha256(rom.read_bytes()).hexdigest() == want:
+                    return rom
     raise FileNotFoundError(f"no ROM under roms/maprando* matches {tape}")
 
 
@@ -921,7 +969,7 @@ def run_boss_attempt(
     env = gym.env
     st0 = ram.parse_env_state(env)
     try:
-        readiness = combat_adapter.boss_readiness(room_id, st0, preset=gym.preset)  # type: ignore[call-arg]
+        readiness = combat_adapter.boss_readiness(room_id, st0, preset=gym.preset, entry_node=entry_node)  # type: ignore[call-arg]
     except TypeError:
         readiness = combat_adapter.boss_readiness(room_id, st0)
     hp0 = int(st0.health) + int(st0.reserve_health)
@@ -938,9 +986,15 @@ def run_boss_attempt(
 
     try:
         if live_mode:
-            combat_adapter.play_boss_live(ses, room_id, rom_path=str(gym.rom), max_frames=max_frames)
+            try:
+                combat_adapter.play_boss_live(ses, room_id, rom_path=str(gym.rom), max_frames=max_frames, preset=gym.preset)
+            except TypeError:
+                combat_adapter.play_boss_live(ses, room_id, rom_path=str(gym.rom), max_frames=max_frames)
         else:
-            combat_adapter.play_boss_adaptive(ses, room_id, rom_path=str(gym.rom), max_frames=max_frames)
+            try:
+                combat_adapter.play_boss_adaptive(ses, room_id, rom_path=str(gym.rom), max_frames=max_frames, preset=gym.preset)
+            except TypeError:
+                combat_adapter.play_boss_adaptive(ses, room_id, rom_path=str(gym.rom), max_frames=max_frames)
     except Exception as exc:
         detail = f"{type(exc).__name__}: {exc}"[:160]
     finally:
@@ -1196,7 +1250,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="cmd", required=True)
     sw = sub.add_parser("sweep", help="Try every reachable exit and item from every door.")
     sw.add_argument("--rom", type=Path, default=DEFAULT_ROM)
-    sw.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic).")
+    sw.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic .. Insane+ (default: Basic).")
     sw.add_argument("--tier", choices=_TIERS, default="bank", help="Highest tier to try.")
     sw.add_argument("--loadouts", default="early,space", help=f"Comma list of {', '.join(LOADOUTS)}.")
     sw.add_argument("--kinds", default="door,item")
@@ -1214,7 +1268,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     rp.add_argument("--baseline", type=Path)
     bs = sub.add_parser("bosses", help="Run the Boss Gym across bosses, loadouts, RNG offsets, and offline/live modes.")
     bs.add_argument("--rom", type=Path, default=DEFAULT_ROM)
-    bs.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic).")
+    bs.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic .. Insane+ (default: Basic).")
     bs.add_argument("--bosses", default="endgame", help="Group (objectives|endgame|mini|all) or comma list of boss IDs.")
     bs.add_argument("--loadouts", default="weak,normal,strong", help=f"Comma list of {', '.join(BOSS_LOADOUTS)}.")
     bs.add_argument("--rng-offsets", default="0,17,43", help="Comma list of idle-wait RNG offsets on entry.")
@@ -1234,7 +1288,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         cmd.add_argument("--jobs", type=int, default=14)
     cs = sub.add_parser("cases", help="Retry the failures real runs saved, from their real entry states.")
     cs.add_argument("paths", nargs="+", type=Path, help="Run directories, or single case files.")
-    cs.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic, Medium, or Hard (default: Basic).")
+    cs.add_argument("--preset", default="Basic", help="Skill-assumption preset: Basic .. Insane+ (default: Basic).")
     cs.add_argument("--tier", choices=_TIERS, default="bank", help="Highest tier to try.")
     cs.add_argument("--jobs", type=int, default=14)
     cs.add_argument("--step-seconds", type=float, default=120.0, help="Search cap per case, on one core.")

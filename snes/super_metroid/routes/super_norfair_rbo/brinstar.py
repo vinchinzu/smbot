@@ -1489,3 +1489,198 @@ def play_sn_warehouse_etank(session: ControllerSession) -> SuperMetroidState:
             keys.append("X")
         hold(session, 1, *keys, reason=f"{label}_exit")
     raise TimeoutError(f"{label}: Zeela exit did not settle: {session.state}")
+
+
+# ---------------------------------------------------------------------------
+# v2 Speed-Shave Skills (additive only — zero changes to v1 functions above)
+# ---------------------------------------------------------------------------
+
+
+def play_sn_early_supers_pickup_v2(session: ControllerSession) -> SuperMetroidState:
+    """v2 R32: align entry phase cleanly into verified Early Supers mockball + pickup."""
+    from super_metroid.routes.rooms.brinstar.big_pink import _Lab
+    from super_metroid.routes.rooms.brinstar.early_supers import (
+        _collect_supers,
+        _hold,
+        _mockball,
+    )
+
+    label = "sn_rbo_early_supers_v2"
+    require_room(session, ROOM_EARLY_SUPERS, label)
+    env = session.env
+    lab = _Lab(env)
+    entry = lab.blob()
+    collect_acts = None
+    try:
+        for pre in (
+            (),
+            (("RIGHT", "B"),) * 2,
+            (("RIGHT", "B"),) * 4,
+            (("RIGHT", "B"),) * 6,
+            ((),) * 2,
+            ((),) * 4,
+            ((),) * 8,
+            (("RIGHT", "B"),) * 10,
+            (("RIGHT", "B"),) * 14,
+            (("RIGHT", "B"),) * 18,
+            (("RIGHT", "B"),) * 24,
+        ):
+            lab.restore(entry)
+            lab.actions.clear()
+            try:
+                for btns in pre:
+                    _hold(lab, 1, *btns)
+                _mockball(lab)
+                _collect_supers(lab)
+                if lab.state().max_super_missiles < 5:
+                    raise RuntimeError("no supers collected")
+                collect_acts = list(lab.actions)
+                break
+            except RuntimeError:
+                continue
+    finally:
+        lab.restore(entry)
+    if collect_acts is None:
+        raise RuntimeError(f"{label}: could not align mockball from {session.state}")
+    for act in collect_acts:
+        session.step(act, f"{label}_collect")
+
+    wait_sn_message(session, label=f"{label}_msg")
+    west_cap = 0x10002 + 2 * (22 * 48 + 1)
+    st2 = session.state
+    play_door_leg(session, (BeamSpec(
+        room=ROOM_EARLY_SUPERS,
+        guide=((st2.samus_x, st2.samus_y), (70, 140), (71, 235), (66, 327), (49, 383), (20, 395)),
+        chords=(
+            "D", "D+X", "L", "R", "L+B", "L+B+X", "L+B+A+X",
+            "L+A+X", "L+X", "L+A", "L+B+A", "U", "A", "X", "-",
+        ),
+        goal="door",
+        goal_x=(0, 42),
+        goal_y=(370, 415),
+        chunk=2,
+        width=200,
+        per_cell=20,
+        tube=76.0,
+        speed_weight=10.0,
+        max_frames=180,
+        extra_frames=6,
+        max_damage=24,
+        watch=((west_cap, 0x1000), (0x0CCE, 1), (0x0A1C, 1)),
+        reward=((west_cap, 0x1000, 8, 80.0), (west_cap, 0x1000, 0, 140.0), (0x0CCE, 1, 1, 15.0)),
+    ),), ROOM_GREEN_MAIN_SHAFT, label=f"{label}_exit", keep=4, settle_frames=260)
+    return session.state
+
+
+def play_sn_ghz_to_noob_bridge_v2(session: ControllerSession) -> SuperMetroidState:
+    """v2 R36: Green Hill Zone -> Noob Bridge (0x9E52 -> 0x9FBA) with Zebbo +20E + robust gate switch chords."""
+    from super_metroid.routes.controller_common import wait_ordinary_room
+    from super_metroid.routes.rooms.brinstar.early_brinstar import (
+        _GHZ_EAST_CAP,
+        _GHZ_GATE_BODY,
+        _GHZ_GATE_SWITCH,
+    )
+
+    label = "sn_rbo_ghz_to_noob_v2"
+    require_room(session, ROOM_GHZ, label)
+
+    # 1. Cancel Supers to Beam while sprinting to x=285 in front of Zebbo pipe #1.
+    if int(session.state.selected_item) != 0:
+        hold(session, 1, "RIGHT", "B", "Y", reason=f"{label}_cancel_beam")
+    for _ in range(120):
+        if session.state.samus_x >= 285:
+            break
+        hold(session, 1, "RIGHT", "B", reason=f"{label}_to_zebbo")
+
+    # 2. Shoot Zebbo #1 and hop to collect its +20 Big Energy drop.
+    e_before = int(session.state.health)
+    hold(session, 3, "RIGHT", "R", reason=f"{label}_aim_zebbo")
+    hold(session, 2, "RIGHT", "R", "X", reason=f"{label}_shoot_zebbo")
+    hold(session, 14, reason=f"{label}_brake_zebbo")
+    hold(session, 10, "RIGHT", "A", reason=f"{label}_hop_zebbo")
+    for _ in range(40):
+        hold(session, 1, "RIGHT", reason=f"{label}_catch_zebbo")
+        if int(session.state.health) >= e_before + 10:
+            break
+
+    # 3. Sprint down the upper ridge with a single jump at x=540 to clear Sidehopper #0.
+    j, did1 = 0, False
+    for _ in range(300):
+        st = session.state
+        if st.samus_x >= 1020 and st.samus_y >= 675:
+            break
+        if j > 0:
+            j -= 1
+            hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_j1")
+        elif not did1 and st.samus_x >= 540 and st.vertical_direction == 0:
+            did1 = True
+            j = 13
+            hold(session, 1, "RIGHT", "B", "A", reason=f"{label}_j1_start")
+        else:
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_sprint1")
+
+    # 3. Beam past Sidehopper #1 onto the blue gate pillar / floor (x >= 1456).
+    play_beam(session, BeamSpec(
+        room=ROOM_GHZ,
+        guide=((session.state.samus_x, session.state.samus_y), (1180, 720), (1320, 770), (1468, 845)),
+        chords=("R+B", "R+B+A", "R+B+X", "R+A", "R", "A", "-"),
+        goal="region",
+        goal_x=(1456, 1560),
+        goal_y=(780, 945),
+        chunk=3,
+        width=180,
+        per_cell=18,
+        tube=160.0,
+        speed_weight=8.0,
+        energy_weight=35.0,
+        max_frames=200,
+        max_damage=12,
+        jobs=4,
+    ), label=f"{label}_pillar")
+
+    # 4. Drop to floor against the blue gate (x~1588, y=939) and shoot UP/UP-RIGHT to open switch (55, 99) -> body (57, 100)!
+    from super_metroid.routes.controller_common import read_room_tile_type
+
+    for _ in range(90):
+        st = session.state
+        if int(st.samus_x) >= 1584 and int(st.samus_y) >= 930 and st.vertical_direction == 0:
+            break
+        hold(session, 1, "RIGHT", "B", reason=f"{label}_to_gate")
+    for t in range(110):
+        if read_room_tile_type(session.env, 57, 100) == 0:
+            break
+        if read_room_tile_type(session.env, 55, 99) != 0:
+            # Stand at x~1538..1548 aiming up-right (R) OR under c99 aiming UP!
+            if int(session.state.samus_x) > 1552:
+                hold(session, 1, "LEFT", "B", reason=f"{label}_align_sw")
+            elif t % 6 < 2:
+                hold(session, 1, "RIGHT", "R", "X", reason=f"{label}_shoot_sw")
+            else:
+                hold(session, 1, "RIGHT", "R", reason=f"{label}_aim_sw")
+        else:
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_wait_gate")
+    if read_room_tile_type(session.env, 57, 100) != 0:
+        raise RuntimeError(f"{label}: GHZ blue gate did not open at {session.state}")
+
+    # 5. Sprint through the east door into Noob Bridge (0x9FBA).
+    play_beam(session, BeamSpec(
+        room=ROOM_GHZ,
+        guide=((session.state.samus_x, session.state.samus_y), (1680, 939), (1815, 939), (1955, 896), (2032, 912)),
+        chords=("R+B", "R+B+A", "R+B+X", "R+B+A+X", "U+R+B", "U", "R+X", "R+A", "A", "R", "-"),
+        goal="door",
+        goal_x=(2010, 2048),
+        goal_y=(880, 940),
+        chunk=2,
+        width=200,
+        per_cell=20,
+        tube=128.0,
+        speed_weight=10.0,
+        energy_weight=35.0,
+        max_frames=210,
+        extra_frames=8,
+        max_damage=12,
+        jobs=4,
+        watch=((_GHZ_EAST_CAP, 0x1000), (0x0B64, 8), (0x18A8, 8)),
+        reward=((_GHZ_EAST_CAP, 0x1000, 8, 60.0), (_GHZ_EAST_CAP, 0x1000, 0, 140.0)),
+    ), label=f"{label}_door")
+    return wait_ordinary_room(session, ROOM_NOOB, settle_frames=240, label=label)

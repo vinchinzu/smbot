@@ -53,7 +53,10 @@ from super_metroid.maprando.logic import (
     RoomLogicIndex,
     SM_JSON_DATA_DIR,
     TECH_CATALOG_PATH,
+    VALID_PRESETS,
     _EvalCtx,
+    load_skill_preset,
+    normalize_preset_name,
 )
 from super_metroid.paths import INTEGRATION_DIR, MAPS_DIR
 from super_metroid.routes.controller_common import is_morph
@@ -66,6 +69,10 @@ CENSUS_MANIFEST_PATH = CENSUS_SAVES_DIR / "manifest.json"
 
 BASIC_TIERS: frozenset[str] = frozenset({"Implicit", "Basic"})
 INTERMEDIATE_TIERS: frozenset[str] = frozenset({"Implicit", "Basic", "Medium"})
+INSANE_PLUS_TIERS: frozenset[str] = frozenset(
+    {"Implicit", *VALID_PRESETS}
+)
+_ADDR_RESERVE_MODE = 0x09C0  # 0 = none/uninit, 1 = AUTO, 2 = MANUAL
 
 _NORMAL_EC: frozenset[str] = frozenset({"comeInNormally", "comesThroughToilet", "comesInHeated"})
 _MEDIUM_EC: frozenset[str] = _NORMAL_EC | frozenset(
@@ -582,6 +589,36 @@ def load_skill_index(path: Path = SKILL_INDEX_PATH) -> dict[str, Any]:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def build_preset_skill_summary(preset: str = "Insane+") -> dict[str, Any]:
+    """Summarize all active techs, notables, and strats for any v123b preset (Basic .. Insane+)."""
+    canonical = normalize_preset_name(preset)
+    logic = RoomLogicIndex.load_preset(canonical)
+    pc = load_skill_preset(canonical)
+    return {
+        "preset": canonical,
+        "presetTechCount": len(logic.preset_techs),
+        "activeTechCount": len(logic.active_techs),
+        "notableCount": len(logic.enabled_notables),
+        "roomCount": len(logic.rooms),
+        "activeStratCount": sum(len(r.active_strats) for r in logic.rooms.values()),
+        "resourceMultiplier": pc.resource_multiplier,
+        "shinesparkTiles": pc.shinespark_tiles,
+        "heatedShinesparkTiles": pc.heated_shinespark_tiles,
+        "speedBallTiles": pc.speed_ball_tiles,
+        "escapeTimerMultiplier": pc.escape_timer_multiplier,
+        "flashSuitDistance": pc.flash_suit_distance,
+        "blueSuitDistance": pc.blue_suit_distance,
+        "bossProficiencies": {
+            "phantoon": pc.phantoon_proficiency,
+            "draygon": pc.draygon_proficiency,
+            "ridley": pc.ridley_proficiency,
+            "botwoon": pc.botwoon_proficiency,
+            "mother_brain": pc.mother_brain_proficiency,
+        },
+        "enabledTechs": sorted(logic.preset_techs),
+    }
+
+
 # ---------------------------------------------------------------------------
 # 2. Generalized Room & Mock Save State Generator
 # ---------------------------------------------------------------------------
@@ -608,6 +645,7 @@ class MockLoadout:
     clear_door_bits: bool = False
     place_xy: tuple[int, int] | None = None
     facing: str | None = None
+    reserve_mode: int | None = None
 
 
 def _default_boot_state() -> Path:
@@ -641,6 +679,8 @@ def apply_mock_loadout(env: Any, loadout: MockLoadout) -> None:
     max_r = max(int(loadout.max_reserve_energy), int(loadout.reserve_energy))
     ram.write_wram_u16(env, ram.ADDR_MAX_RESERVE_HEALTH, max_r)
     ram.write_wram_u16(env, ram.ADDR_RESERVE_HEALTH, min(max_r, max(0, int(loadout.reserve_energy))))
+    if loadout.reserve_mode is not None:
+        ram.write_wram_u16(env, _ADDR_RESERVE_MODE, int(loadout.reserve_mode))
 
     max_m = max(int(loadout.max_missiles), int(loadout.missiles))
     max_s = max(int(loadout.max_supers), int(loadout.supers))
