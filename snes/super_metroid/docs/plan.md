@@ -509,49 +509,30 @@ Earlier PRKD working archives: [`research/plan_prkd_v12_archive.md`](research/pl
 
 For Clean PRKD, follow the v13 plan at the top. The projects below have separate goals.
 
-### Super Norfair v1.1 — HELL Mode RBO: finish plan (2026-12-30)
+### Super Norfair v1.1 — HELL Mode RBO: power-on Credits proven (2026-12-31)
 
-**Goal: one power-on tape to Credits. No shaving until it exists.** Not finished: Acts 4 and 5A.
+**Power-on Clean Credits tape verified (`R0..R426`, 427 rows):**
+- **Artifact:** `recordings/speed_benchmarks/super_norfair_rbo_v1/super_norfair_rbo_credits_clean.{npz,json}`
+- **Metrics:** `612,619f` (`10,193.53s` = `598,367f` gameplay + `14,252f` credits tail), `credits_complete=True` (`gs=39`, `0x91F8`), `deaths=0`, `zero_ram_writes=True`, `zero_state_loads=True`, `0` opposing D-pad frames, `HEAT: HELL ($09EC=7)` on all `427/427` rows, suitless `items=0x7304` (no Varia/Gravity), `beams=0x100F`, final `E=286/1199 R=200/200`.
+- **Hashes:** `tape_sha256=64a785a5b720f826be24149a3f070a0e7d2eb433834f31aa056d2fc530f5d401`, `endpoint_sha256=9ce2ddac14ea41da4ff544adf13fe57e2a54cdcbd6e3a6cae38fc8e53e2a128c`.
+- **Strict RBO boss order verified from cold `env.reset()`:**
+  1. **Ridley #1** (`R283`, `end_frame=287,358`)
+  2. **Draygon #2** (`R333`, `end_frame=458,050`)
+  3. **Phantoon #3** (`R362`, `end_frame=539,354`)
+  4. **Kraid #4** (`R383`, `end_frame=553,940`)
+  5. **Mother Brain + Zebes Escape -> Gunship -> Credits** (`R419..R426`, `end_frame=598,367` + `14,252f` tail)
 
-| Part | State | Evidence |
-|---|---|---|
-| R0–R195 → `0xAF14` | Power-on proven | `super_norfair_rbo_r195_clean.npz`, 186,161f; leaves `E=639/799 R=200 M=45/45 S=15/15 PB=18/20` |
-| Act 4 (33 steps) | **Red at step 6, Worst Room** | Only ever run from synthetic fixtures (740 E, item bits 0, max M 50). From the real `row195` it died at step 3; fixed, now clears steps 1–5 |
-| Act 5A (tube → Botwoon) | **Red** | Drain is above the 1,199 HP carried; see below |
-| Act 5B–5D, Acts 6–8 | Pass from synthetic entries | 5B states assume max S 20 / max M 40; the real run has 15 / 45. Re-run from the real predecessor |
-| v2 shave R0–R126 | Proven, parked | −30,059f; splice only after Credits |
+| Segment | Rows | Frames | Duration | End State |
+|---|---|---:|---:|---|
+| Prefix (`0x0000 -> 0xB026`) | `R0..R192` (193) | `184,526f` | `3,070.38s` | `E=731/799 R=200 M=45/45 S=15/15 PB=19/20` |
+| Stockup detour (`0xB026 -> 0xAF14`) | `R193..R268` (76) | `79,838f` | `1,328.45s` | `E=739/899 R=200 M=100/100 S=20/20 PB=34/35` |
+| Act 4 — Lower Norfair + Ridley #1 (`0xAF14 -> 0xCEFB`) | `R269..R301` (33) | `118,718f` | `1,975.38s` | `E=167/1099 R=200 M=100/100 S=20/20 PB=11/35` |
+| Act 5 — Blue Suit Crystal Spark + Maridia + Draygon #2 + Plasma (`0xCEFB -> 0x94FD`) | `R302..R355` (54) | `139,124f` | `2,314.92s` | `E=517/1199 R=153 M=100/100 S=10/20 PB=35/35`, `0x7304`, `0x100F` |
+| Act 6 — Wrecked Ship + Phantoon #3 (`0x94FD -> 0x948C`) | `R356..R367` (12) | `20,753f` | `345.31s` | `E=680/1199 R=200 M=90/100 S=7/20 PB=21/35` |
+| Act 7 — Kraid #4 + Gunship + Statues (`0x948C -> 0xA66A`) | `R368..R404` (37) | `25,698f` | `427.60s` | `E=1132/1199 R=200 M=100/100 S=19/20 PB=34/35` |
+| Act 8 — Tourian + Mother Brain + Escape -> Credits (`0xA66A -> 0x91F8`) | `R405..R426` (22) | `29,710f` + `14,252f` tail | `494.35s` + `237.14s` | `E=286/1199 R=200`, `credits_complete=True` |
 
-**What was being missed: carry a Blue Suit, not a Flash Suit.** 5A carries a Flash Suit from Beta PB to Draygon, and a
-Crystal Flash deletes it, so 5A could never heal. The Precious Room exit already needs only a Blue Suit
-(`$0B3F == 4`), and that survives a Crystal Flash. Probes on the Super Norfair ROM, 2026-12-30:
-- Crystal Flash in Aqueduct: Flash Suit lost; Blue Suit kept, 795/799 + 200 R.
-- `execute_crystal_spark(pb_hold_frame=154, spin_frames=5, float_wait=7, ignite_frames=45, demo=False)` at Landing Site,
-  E=30–45, R=0: 999/999 + 200 R and a Blue Suit in 567f, bit-exact replay. It costs 10 M, 10 S, 11 PB; the Gunship is in the same room.
-- The current 5A Crab Shaft and Aqueduct skills kept the Blue Suit for 2,949f.
-- **Not solved:** Draygon drops a blue Samus at once, so the electrocution kill fails without a spark (step 3).
-
-**Work order. One worker; start each step from the previous step's real leave state.**
-1. **Worst Room (`play_sn_worst_room_to_amphitheatre`).** Not an energy problem: it also fails with 684 E. The scripted
-   opening fits one enemy phase, and 10 entry waits (0–36f) all failed. Waits 9 and 20 get through the ceiling, then
-   fail at `_ledge`. Make the opening and ledge tolerate the enemy phase. Done when it clears from the real step-5 leave.
-2. **Act 4 steps 7–14.** This is a shortage, not a "50 HP knife-edge": the synthetic chain reached LN Farming at
-   `E=36 R=0 S=6 PB=5`, too little for another Crystal Flash, while the Ridley fixture assumes 770 E + 200 R, 15 S.
-   Measure steps 6–13 from the real chain first. If still short, add one E-Tank in Act 3B (this re-chains R127+), rather
-   than tuning farm loops further.
-3. **Draygon with a Blue Suit.** From `b03_precious_dray.state` with `$0B3F=4, $0A68=0`. Storing a spark right before the
-   jump keeps the suit but launches past Draygon; tune the store and jump timing so the grab interrupts the spark. Fallback:
-   store a spark from the Blue Suit and take a Colosseum spike hit for a fresh Flash Suit, then use the proven fight.
-4. **Act 5-Pre.** Replace the Beta PB Flash Suit leg with Caterpillar → Landing Site → Crystal Spark → Gunship refill →
-   back to `0xCEFB`, never dashing (B) on land. Arrive with E ≤ 50, R=0. So Act 4's exit no longer needs E ≥ 550 at
-   `0xCEFB`; stop farming for it.
-5. **Act 5A.** Keep a01, a03–a06, a08. Finish a02 Main Street and a07 Botwoon, with a Crystal Flash allowed
-   (needs 10 M / 10 S / 11 PB; check what is left for Draygon's turrets and death-wait flash).
-6. **Chain R196 → Credits**, then `runner.py build` for the power-on proof. Then splice the v2 shave.
-
-Do step 3 before 4 and 5: if neither Draygon route works, the Blue Suit plan falls back to the Flash Suit.
-
-**Rule for workers:** a fixture is only for writing a skill. A row counts as done when it clears from the real predecessor
-state; report the real entry numbers.
+- **Next action:** After Gate 3 QA sign-off on `super_norfair_rbo_credits_clean.{npz,json}`, splice the parked **v2 shave (`R0..R126`, `-30,059f`)** and trim Act 3B/4/5/6–8 recharge/farm margins while preserving power-on `credits_complete=True`.
 
 #### Earlier (2026-12-13)
 

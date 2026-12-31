@@ -335,8 +335,12 @@ def play_sn_big_boy_freeze_skip(session: ControllerSession) -> SuperMetroidState
 
     # In Super Norfair HELL (20 E/s), Auto-Reserve (gs=27, ~230f) still drains ~77 HP during
     # its animation, whereas pause-menu manual reserve transfer drains 0 HP! Transfer AFTER wake
-    # if E < 440 with Reserve so Big Boy + fast beam exit clear with >=75 HP left for Seaweed CF!
-    if session.state.health < 440 and session.state.reserve_health >= 50:
+    # if E < 540 with Reserve so Big Boy + fast beam exit clear without touching Auto-Reserve.
+    if (
+        session.state.health < 540
+        and session.state.reserve_health >= 50
+        and session.state.health <= session.state.max_health - 150
+    ):
         from super_metroid.routes.super_norfair_rbo.wrecked_ship import _sn_manual_reserve_refill
 
         _sn_manual_reserve_refill(session, label)
@@ -526,7 +530,7 @@ def _sn_crystal_flash(
     st = session.state
     if (
         st.reserve_health != 0
-        or st.health < 40
+        or st.health < 36
         or st.missiles < 10
         or st.super_missiles < 10
         or st.power_bombs < 11
@@ -587,7 +591,7 @@ def _sn_crystal_flash(
             hold(session, 1, "X", reason=f"{label}_cf_pb")
             hold(session, 1, reason=f"{label}_cf_pb_w")
     cf_started = False
-    for _ in range(520):
+    for _ in range(760):
         st = session.state
         if st.phase is GameplayPhase.DEATH_OR_GAME_OVER or (st.health <= 0 and st.reserve_health == 0):
             raise RuntimeError(f"{label}: Samus died during Crystal Flash: {st}")
@@ -606,10 +610,14 @@ def _sn_crystal_flash(
 
 
 def play_sn_seaweed_to_recharge(session: ControllerSession) -> SuperMetroidState:
-    """Seaweed Room (0xDCFF -> 0xDD2E): optional Crystal Flash (restores R=200/200 when max_E<999!), then drop to Recharge."""
+    """Seaweed Room (0xDCFF -> 0xDD2E): optional Crystal Flash (when max_E<999 or critically low E), then drop to Recharge."""
     label = "sn_seaweed_to_recharge"
     _enter_tourian(session, ROOM_SEAWEED, label)
-    if session.state.reserve_health == 0 and session.state.max_health < 999 and session.state.health >= 58:
+    if (
+        session.state.reserve_health == 0
+        and (session.state.max_health < 999 or session.state.health < 115)
+        and session.state.health >= 58
+    ):
         if _sn_crystal_flash(session, label, lay_hp=min(92, int(session.state.health))):
             print(
                 f"[{label}] Crystal Flash -> E={session.state.health}/{session.state.max_health} "
@@ -628,7 +636,7 @@ def play_sn_seaweed_to_recharge(session: ControllerSession) -> SuperMetroidState
 
 
 def _sn_use_station(
-    session: ControllerSession, toward: str, done_fn, label: str, *, max_frames: int = 420,
+    session: ControllerSession, toward: str, done_fn, label: str, *, max_frames: int = 1200,
 ) -> None:
     """Dock into a Super Norfair recharge station, confirming/dismissing any dialog with B taps."""
     env = session.env
@@ -656,8 +664,10 @@ def play_sn_tourian_recharge(session: ControllerSession) -> SuperMetroidState:
     """Tourian Recharge Room (0xDD2E -> 0xDCFF): refill Missiles (if low) + full Energy, exit east."""
     label = "sn_tourian_recharge"
     _enter_tourian(session, ROOM_RECHARGE, label)
-    # 1. Refill Missiles at the east station (x~165) if below max.
-    if session.state.missiles < session.state.max_missiles:
+    # 1. Refill Missiles at the east station (x~165) if below max (skip only if critically low HP with plenty of missiles).
+    if session.state.missiles < session.state.max_missiles and not (
+        session.state.health < 180 and session.state.reserve_health == 0 and session.state.missiles >= 45
+    ):
         _sn_use_station(
             session, "LEFT", lambda s: s.missiles >= s.max_missiles, f"{label}_missiles",
         )
@@ -1504,6 +1514,105 @@ _ACT7_EAST = with_pumps((
 ))
 
 
+def _sn_kihunter_gunship_dip(session: ControllerSession, label: str) -> None:
+    """Emergency Crateria Gunship 100% E/R/M/S/PB dip from Crateria Kihunter (0x948C) -> back to 0x948C."""
+    from super_metroid.routes.controller_common import run_corridor_to_door
+    from super_metroid.routes.rooms.room_ids import ROOM_CRATERIA_KIHUNTER, ROOM_LANDING_SITE
+
+    ROOM_CRATERIA_TUBE = 0x95D4
+    ensure_beam_ready(session, label=f"{label}_gd_beam")
+    # 1. Cross Crateria Kihunter west to Crateria Tube (0x95D4).
+    w_kh = read_wram_u16(session.env, 0x07A5)
+    dcap_kh = 0x10002 + 2 * (6 * w_kh + 1)
+    st = session.state
+    spec_w = BeamSpec(
+        room=ROOM_CRATERIA_KIHUNTER,
+        guide=((st.samus_x, st.samus_y), (550, 155), (376, 160), (200, 145), (48, 139), (16, 139)),
+        chords=("-", "L", "R", "A", "L+A", "L+B", "L+B+A", "L+X", "L+B+X", "L+A+X", "L+B+A+X"),
+        goal="door",
+        goal_x=(-10, 40),
+        goal_y=(96, 172),
+        watch=((dcap_kh, 0x1000),),
+        reward=((dcap_kh, 0x1000, 8, 80.0), (dcap_kh, 0x1000, 0, 160.0)),
+        chunk=3,
+        width=180,
+        per_cell=20,
+        tube=140.0,
+        speed_weight=12.0,
+        energy_weight=6.0,
+        max_frames=360,
+        max_damage=60,
+    )
+    play_door_leg(session, (spec_w,), ROOM_CRATERIA_TUBE, label=f"{label}_gd_kih_w", keep=4, settle_frames=_DOOR_SETTLE)
+    # 2. Sprint west through Crateria Tube -> Landing Site (0x91F8) and dock for 100% Gunship refill!
+    play_sn_crateria_tube_to_landing(session)
+    _sn_gunship_dock_and_refill(session, f"{label}_gd_ship")
+    # 3. Sprint east from Landing Site -> Crateria Tube (0x95D4) -> Crateria Kihunter (0x948C).
+    from super_metroid.routes.controller_common import ensure_morph, fast_select_weapon, read_room_tile_type
+
+    for _ in range(360):
+        if session.state.samus_x >= 2220:
+            break
+        hold(session, 1, "RIGHT", "B", reason=f"{label}_gd_ls_run")
+    # Landing Site -> Crateria Tube door (r70 c142): handle Yellow (PB), Green/Red (Super), or Blue (Beam).
+    door_plms = [p for p in snapshot_plms(session.env.get_ram()) if p["bx"] == 142 and p["by"] == 70]
+    if door_plms and 0xC85A <= door_plms[0]["id"] <= 0xC86C:
+        ensure_morph(session)
+        fast_select_weapon(session, 3, label=f"{label}_gd_ls_pb_sel")
+        pb0 = int(session.state.power_bombs)
+        for _ in range(10):
+            if int(session.state.power_bombs) < pb0:
+                break
+            hold(session, 2, "X", reason=f"{label}_gd_ls_pb")
+            hold(session, 2, reason=f"{label}_gd_ls_pb_w")
+        fast_select_weapon(session, 0, label=f"{label}_gd_ls_beam")
+        for _ in range(190):
+            if read_room_tile_type(session.env, 70, 142) == 0:
+                break
+            hold(session, 1, reason=f"{label}_gd_ls_pb_wait")
+        unmorph(session)
+        ensure_beam_ready(session, label=f"{label}_gd_ls_rebeam")
+    elif door_plms and 0xC872 <= door_plms[0]["id"] <= 0xC89C:
+        fast_select_weapon(session, 2, label=f"{label}_gd_ls_s_sel")
+        for _ in range(3):
+            st = session.state
+            if st.room_id == ROOM_CRATERIA_TUBE or st.door_transition or read_room_tile_type(session.env, 70, 142) == 0:
+                break
+            hold(session, 2, "RIGHT", "X", reason=f"{label}_gd_ls_s")
+            for _ in range(16):
+                st = session.state
+                if st.room_id == ROOM_CRATERIA_TUBE or st.door_transition or read_room_tile_type(session.env, 70, 142) == 0:
+                    break
+                hold(session, 1, "RIGHT", reason=f"{label}_gd_ls_sw")
+        if session.state.room_id == ROOM_LANDING_SITE and not session.state.door_transition:
+            ensure_beam_ready(session, label=f"{label}_gd_ls_s_beam")
+            for _ in range(45):
+                st = session.state
+                if st.room_id == ROOM_CRATERIA_TUBE or st.door_transition or read_room_tile_type(session.env, 70, 142) == 0:
+                    break
+                hold(session, 1, reason=f"{label}_gd_ls_s_wait")
+    if session.state.room_id == ROOM_CRATERIA_TUBE or session.state.door_transition:
+        wait_ordinary_room(session, ROOM_CRATERIA_TUBE, settle_frames=_DOOR_SETTLE, label=f"{label}_gd_ls_e")
+        ensure_beam_ready(session, label=f"{label}_gd_tube_beam")
+    else:
+        beam_door_exit(
+            session, ROOM_CRATERIA_TUBE, "RIGHT", label=f"{label}_gd_ls_e",
+            shoot_y=(1110, 1185), keep_y=1155, settle_frames=_DOOR_SETTLE,
+            allowed_rooms=(ROOM_LANDING_SITE, ROOM_CRATERIA_TUBE),
+        )
+    beam_door_exit(
+        session, ROOM_CRATERIA_KIHUNTER, "RIGHT", label=f"{label}_gd_tube_e",
+        shoot_y=(95, 165), keep_y=136, settle_frames=_DOOR_SETTLE,
+        allowed_rooms=(ROOM_CRATERIA_TUBE, ROOM_CRATERIA_KIHUNTER),
+    )
+    print(
+        f"[{label}] emergency Gunship dip complete -> E={session.state.health}/{session.state.max_health} "
+        f"R={session.state.reserve_health} M={session.state.missiles} S={session.state.super_missiles} "
+        f"PB={session.state.power_bombs}",
+        flush=True,
+    )
+
+
 def play_sn_kihunter_to_red_elevator(session: ControllerSession) -> SuperMetroidState:
     """Crateria Kihunter (0x948C -> 0x962A): HELL-safe shaft break, PB yellow hatch, drop to Red Elev."""
     from super_metroid.routes.rooms.room_ids import ROOM_CRATERIA_KIHUNTER, ROOM_RED_BRINSTAR_ELEVATOR
@@ -1521,33 +1630,96 @@ def play_sn_kihunter_to_red_elevator(session: ControllerSession) -> SuperMetroid
     st = session.state
     if st.selected_item != 0:
         hold(session, 1, "Y", reason=f"{label}_beam")
-    s1 = replace(
-        KIHUNTER_TO_SHAFT,
-        guide=((st.samus_x, st.samus_y),) + KIHUNTER_TO_SHAFT.guide[1:],
-        max_damage=40,
-        energy_weight=3.0,
-    )
+    dipped = False
+    if st.health + st.reserve_health < 220 or st.super_missiles < 3 or st.power_bombs < 3:
+        _sn_kihunter_gunship_dip(session, label)
+        dipped = True
+    else:
+        _sn_reserve_guard(session, label, floor=160)
+    st = session.state
+    if dipped:
+        # Re-entered 0x948C from Crateria Tube on the WEST side (x~40): cross east to the shaft and drop in.
+        s1 = replace(
+            KIHUNTER_TO_SHAFT,
+            guide=((st.samus_x, st.samus_y), (180, 145), (320, 155), (384, 160), (376, 230), (376, 290)),
+            chords=("-", "R", "R+B", "R+A", "R+A+B", "A", "L", "L+A", "D", "R+X", "R+A+X", "R+B+X", "X", "D+X", "A+D+X", "R+A+D+X"),
+            tube=100.0,
+            max_damage=40,
+            energy_weight=3.0,
+        )
+    else:
+        s1 = replace(
+            KIHUNTER_TO_SHAFT,
+            guide=((st.samus_x, st.samus_y),) + KIHUNTER_TO_SHAFT.guide[1:],
+            max_damage=40,
+            energy_weight=3.0,
+        )
     play_beam(session, s1, label=f"{label}_shaft")
-    _ws_select_running(session, _ITEM_POWER_BOMB, "LEFT", f"{label}_sel_pb")
-    st = session.state
-    s2 = replace(
-        KIHUNTER_DESCENT,
-        guide=((st.samus_x, st.samus_y),) + KIHUNTER_DESCENT.guide[1:],
-        max_damage=40,
-        energy_weight=3.0,
+    has_yellow_hatch = any(
+        0xC85A <= p["id"] <= 0xC86C and p["by"] >= 40
+        for p in snapshot_plms(session.env.get_ram())
     )
-    play_beam(session, s2, label=f"{label}_desc")
-    _lay_power_bomb(session, f"{label}_pb")
-    if session.state.selected_item != 0:
-        hold(session, 1, "Y", reason=f"{label}_cancel_pb")
-    st = session.state
-    s3 = replace(
-        KIHUNTER_HATCH,
-        guide=((st.samus_x, st.samus_y),) + KIHUNTER_HATCH.guide[1:],
-        max_damage=40,
-        energy_weight=3.0,
-    )
-    play_beam(session, s3, label=f"{label}_hatch")
+    if has_yellow_hatch:
+        _ws_select_running(session, _ITEM_POWER_BOMB, "LEFT", f"{label}_sel_pb")
+        st = session.state
+        s2 = replace(
+            KIHUNTER_DESCENT,
+            guide=((st.samus_x, st.samus_y),) + KIHUNTER_DESCENT.guide[1:],
+            max_damage=40,
+            energy_weight=3.0,
+        )
+        play_beam(session, s2, label=f"{label}_desc")
+        _lay_power_bomb(session, f"{label}_pb")
+        if session.state.selected_item != 0:
+            hold(session, 1, "Y", reason=f"{label}_cancel_pb")
+        st = session.state
+        s3 = replace(
+            KIHUNTER_HATCH,
+            guide=((st.samus_x, st.samus_y),) + KIHUNTER_HATCH.guide[1:],
+            max_damage=40,
+            energy_weight=3.0,
+        )
+        play_beam(session, s3, label=f"{label}_hatch")
+    else:
+        # Hatch already opened to Blue earlier in the run (e.g. stockup s19): drop to floor (x~376, y~711),
+        # open the Blue floor hatch with 1 Morph Bomb (or DOWN+X beam), and drop straight into 0x962A!
+        from super_metroid.routes.controller_common import ensure_morph
+
+        st = session.state
+        s2 = replace(
+            KIHUNTER_DESCENT,
+            guide=((st.samus_x, st.samus_y),) + KIHUNTER_DESCENT.guide[1:],
+            max_damage=40,
+            energy_weight=3.0,
+        )
+        play_beam(session, s2, label=f"{label}_desc_blue")
+        for _ in range(200):
+            st = session.state
+            if st.room_id == ROOM_RED_BRINSTAR_ELEVATOR or st.door_transition:
+                return wait_ordinary_room(session, ROOM_RED_BRINSTAR_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
+            if st.samus_y >= 696 and st.vertical_direction == 0:
+                break
+            tx = 352 if st.samus_y < 670 else 376
+            d = "RIGHT" if st.samus_x < tx - 4 else ("LEFT" if st.samus_x > tx + 4 else None)
+            if is_morph(st.pose):
+                hold(session, 1, *((d,) if d else ()), reason=f"{label}_blue_land")
+            else:
+                hold(session, 1, *((d, "B") if d else ()), reason=f"{label}_blue_land")
+        if is_morph(session.state.pose):
+            unmorph(session)
+        ensure_beam_ready(session, label=f"{label}_blue_beam")
+        for f in range(240):
+            st = session.state
+            if st.room_id == ROOM_RED_BRINSTAR_ELEVATOR or st.door_transition:
+                return wait_ordinary_room(session, ROOM_RED_BRINSTAR_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
+            if abs(st.samus_x - 376) > 8 and st.vertical_direction == 0:
+                hold(session, 1, "RIGHT" if st.samus_x < 376 else "LEFT", reason=f"{label}_blue_align")
+            elif st.vertical_direction == 0:
+                hold(session, 6, "A", reason=f"{label}_blue_hop")
+            else:
+                steer = ("RIGHT",) if st.samus_x < 372 else (("LEFT",) if st.samus_x > 380 else ())
+                hold(session, 1, *steer, "DOWN", *(("X",) if f % 3 == 0 else ()), reason=f"{label}_blue_down")
+        raise TimeoutError(f"{label}: failed Blue floor hatch to 0x962A: {session.state}")
     return wait_ordinary_room(session, ROOM_RED_BRINSTAR_ELEVATOR, settle_frames=_DOOR_SETTLE, label=label)
 
 
@@ -1586,6 +1758,7 @@ def play_sn_caterpillar_to_hellway(session: ControllerSession) -> SuperMetroidSt
 
     label = "sn_caterpillar_to_hellway"
     require_room(session, ROOM_CATERPILLAR, label)
+    _sn_reserve_guard(session, label, floor=140)
     for _ in range(900):
         st = session.state
         if 645 <= st.samus_y <= 700 and st.pose != 0:
@@ -1603,7 +1776,9 @@ def play_sn_hellway_to_red_tower(session: ControllerSession) -> SuperMetroidStat
     """Hellway (0xA2F7 -> 0xA253): HELL-safe fast west crossing to Red Tower."""
     from super_metroid.routes.rooms.hellway import play_hellway_west
 
-    return play_hellway_west(session, max_dboosts=2, min_exit_hp=40)
+    _sn_reserve_guard(session, "sn_hellway_to_red_tower", floor=160)
+    min_hp = max(15, min(40, int(session.state.health) - 35))
+    return play_hellway_west(session, max_dboosts=2, min_exit_hp=min_hp)
 
 
 def _sn_red_tower_sloaters_dip(session: ControllerSession, label: str) -> None:
@@ -1649,7 +1824,7 @@ def _sn_red_tower_sloaters_dip(session: ControllerSession, label: str) -> None:
             break
         hold(session, 1, "LEFT", "B", reason=f"{label}_sl_pod")
     refilled = False
-    for t in range(620):
+    for t in range(1400):
         st = session.state
         if st.phase is GameplayPhase.DEATH_OR_GAME_OVER or (st.health <= 0 and st.reserve_health == 0):
             raise RuntimeError(f"{label}: Samus died at Sloaters pod: {st}")
@@ -1694,6 +1869,7 @@ def play_sn_red_tower_to_bat(session: ControllerSession) -> SuperMetroidState:
     label = "sn_red_tower_to_bat"
     env = session.env
     require_room(session, ROOM_RED_TOWER, label)
+    _sn_reserve_guard(session, label, floor=180)
     if is_morph(session.state.pose):
         unmorph(session)
     ensure_beam_ready(session, label=label)
@@ -2733,7 +2909,7 @@ def play_sn_red_tower_to_hellway(session: ControllerSession) -> SuperMetroidStat
     #    Normally Act 7 already refilled to 100% max_E at Sloaters on the way to Kraid, so we arrive
     #    with E+R >= 340 and climb straight to Hellway -> Gunship with ZERO Crystal Flash (~2,550f save!).
     st = session.state
-    if st.health + st.reserve_health < 280 and st.samus_y >= 2400:
+    if st.health + st.reserve_health < 340 and st.samus_y >= 2400:
         _sn_red_tower_sloaters_dip(session, label)
         unmorph(session)
         ensure_beam_ready(session, label=f"{label}_sl_beam")
@@ -2781,23 +2957,28 @@ def play_sn_red_tower_to_hellway(session: ControllerSession) -> SuperMetroidStat
         allowed_rooms=(ROOM_RED_TOWER,),
     )
 
-    # 3. BeamSpec from (136, 565) straight through the 4-Ripper chimney + r10 c7..8 ceiling break -> Hellway door!
+    # 3. BeamSpec from (136, 565) straight through the 4-Ripper chimney + r10 c7..8 ceiling break -> Hellway door,
+    #    with Space Jump direct fallback if Ripper phase blocks the beam.
     st = session.state
     door_tile = _tile_addr(6, 14, 16)
     ceil7 = _tile_addr(10, 7, 16)
     ceil8 = _tile_addr(10, 8, 16)
+    ripper_watch = tuple((0x0F78 + slot * 0x40 + 0x26, 90) for slot in range(4))
     chimney_chords = (
-        "LEFT+A",
-        "RIGHT+A",
+        "L+A",
+        "R+A",
         "A",
-        "UP+A+X",
-        "UP+X",
-        "RIGHT+B+X",
-        "RIGHT+B+A",
-        "RIGHT+X",
-        "LEFT",
-        "RIGHT",
-        "",
+        "U+A+X",
+        "U+X",
+        "R+B+X",
+        "R+B+A",
+        "R+X",
+        "L+X",
+        "L+A+X",
+        "R+A+X",
+        "L",
+        "R",
+        "-",
     )
     spec = BeamSpec(
         room=ROOM_RED_TOWER,
@@ -2815,7 +2996,7 @@ def play_sn_red_tower_to_hellway(session: ControllerSession) -> SuperMetroidStat
         goal="door",
         goal_x=(220, 265),
         goal_y=(90, 165),
-        watch=((ceil7, 0x1000), (ceil8, 0x1000), (door_tile, 0x1000), (0x0CCE, 1)),
+        watch=((ceil7, 0x1000), (ceil8, 0x1000), (door_tile, 0x1000), (0x0CCE, 1), (0x18A8, 16)) + ripper_watch,
         reward=(
             (ceil7, 0x1000, 0, 160.0),
             (ceil8, 0x1000, 0, 160.0),
@@ -2825,14 +3006,49 @@ def play_sn_red_tower_to_hellway(session: ControllerSession) -> SuperMetroidStat
         chunk=3,
         width=220,
         per_cell=26,
-        tube=96.0,
+        tube=110.0,
         speed_weight=8.0,
         energy_weight=2.0,
-        max_frames=420,
-        max_damage=120,
+        max_frames=480,
+        max_damage=160,
+        max_drop=64,
+        miss_cost=20.0,
+        footing_quota=0.25,
         smooth=False,
     )
-    return play_door_leg(session, (spec,), ROOM_HELLWAY, label=label, settle_frames=_DOOR_SETTLE)
+    try:
+        return play_door_leg(session, (spec,), ROOM_HELLWAY, label=label, settle_frames=_DOOR_SETTLE)
+    except TimeoutError:
+        fly_gates(
+            session,
+            [(126, 232)],
+            label=f"{label}_chimney_fb",
+            fall_speed=1,
+            x_tol=12,
+            timeout=500,
+            allowed_rooms=(ROOM_RED_TOWER,),
+        )
+        if read_room_tile_type(env, 10, 7) != 0 and read_room_tile_type(env, 10, 8) != 0:
+            _shoot_up_tile(session, 10, 7, target_x=125, label=f"{label}_r10_fb")
+        fly_gates(
+            session,
+            [(126, 130)],
+            label=f"{label}_r10_up_fb",
+            fall_speed=1,
+            x_tol=12,
+            timeout=300,
+            allowed_rooms=(ROOM_RED_TOWER, ROOM_HELLWAY),
+        )
+        return beam_door_exit(
+            session,
+            ROOM_HELLWAY,
+            "RIGHT",
+            label=f"{label}_door_fb",
+            shoot_y=(96, 152),
+            keep_y=130,
+            settle_frames=_DOOR_SETTLE,
+            allowed_rooms=(ROOM_RED_TOWER, ROOM_HELLWAY),
+        )
 
 
 def _sn_reserve_guard(session: ControllerSession, label: str, *, floor: int = 120) -> None:
@@ -2956,19 +3172,17 @@ def play_sn_crateria_tube_to_landing(session: ControllerSession) -> SuperMetroid
     return play_crateria_tube_return(session)
 
 
-def play_sn_landing_gunship_to_parlor(session: ControllerSession) -> SuperMetroidState:
-    """Landing Site (0x91F8 -> 0x92FD): Super Norfair Gunship full E/M/S/PB refill (with B-dismiss!) -> Parlor."""
+def _sn_gunship_dock_and_refill(session: ControllerSession, label: str) -> None:
+    """From east entry of Landing Site (0x91F8), dock on Gunship for full E/R/M/S/PB refill and unlock."""
     from super_metroid.routes.controller_common import (
         CROUCH_POSES,
         POSE_ELEVATOR,
         check_alive_and_room,
         fly_gates,
         moonwalk_steer,
-        run_corridor_to_door,
     )
-    from super_metroid.routes.rooms.room_ids import ROOM_LANDING_SITE, ROOM_PARLOR
+    from super_metroid.routes.rooms.room_ids import ROOM_LANDING_SITE
 
-    label = "sn_landing_gunship_refill"
     require_room(session, ROOM_LANDING_SITE, label)
     _sn_reserve_guard(session, label, floor=40)
     ensure_beam_ready(session, label=label)
@@ -3026,10 +3240,11 @@ def play_sn_landing_gunship_to_parlor(session: ControllerSession) -> SuperMetroi
     hold(session, 2, "A", reason=f"{label}_save_confirm")
 
     refilled = False
-    for tick in range(1800):
+    for tick in range(3600):
         st = session.state
         if (
             st.health >= st.max_health
+            and st.reserve_health >= st.max_reserve_health
             and st.missiles >= st.max_missiles
             and st.super_missiles >= st.max_super_missiles
             and st.power_bombs >= st.max_power_bombs
@@ -3053,6 +3268,15 @@ def play_sn_landing_gunship_to_parlor(session: ControllerSession) -> SuperMetroi
             hold(session, 1, reason=f"{label}_refill_wait")
     else:
         raise TimeoutError(f"{label}: Gunship refill timed out: {session.state}")
+
+
+def play_sn_landing_gunship_to_parlor(session: ControllerSession) -> SuperMetroidState:
+    """Landing Site (0x91F8 -> 0x92FD): Super Norfair Gunship full E/R/M/S/PB refill (with B-dismiss!) -> Parlor."""
+    from super_metroid.routes.controller_common import run_corridor_to_door
+    from super_metroid.routes.rooms.room_ids import ROOM_LANDING_SITE, ROOM_PARLOR
+
+    label = "sn_landing_gunship_refill"
+    _sn_gunship_dock_and_refill(session, label)
 
     # 4. Sprint west across Landing Site into Parlor (0x92FD).
     return run_corridor_to_door(

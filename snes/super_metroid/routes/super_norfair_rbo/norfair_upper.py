@@ -754,31 +754,52 @@ def play_sn_cathedral_entrance_to_cathedral(session: ControllerSession) -> Super
     rem_guide = ((st.samus_x, st.samus_y),) + tuple(
         pt for pt in guide[1:] if pt[0] >= st.samus_x - 20 and not (pt[0] >= 655 and pt[1] <= 220)
     ) + ((656, 210), (656, 139), (696, 139))
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_CATHEDRAL_ENTRANCE,
-            guide=rem_guide if len(rem_guide) >= 2 else guide,
-            chords=with_pumps((
-                "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
-                "U", "U+R", "R+B+X", "R+X", "X", "D",
-            )),
-            goal="region",
-            goal_x=(674, 730),
-            goal_y=(120, 148),
-            goal_grounded=True,
-            chunk=3,
-            width=240,
-            per_cell=26,
-            tube=108.0,
-            speed_weight=10.0,
-            energy_weight=6.0,
-            max_damage=120,
-            max_frames=440,
-            smooth=False,
-        ),
-        label=label,
+    spec = BeamSpec(
+        room=ROOM_CATHEDRAL_ENTRANCE,
+        guide=rem_guide if len(rem_guide) >= 2 else guide,
+        chords=with_pumps((
+            "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
+            "U", "U+R", "R+B+X", "R+X", "X", "D",
+        )),
+        goal="region",
+        goal_x=(674, 730),
+        goal_y=(120, 148),
+        goal_grounded=True,
+        chunk=3,
+        width=240,
+        per_cell=26,
+        tube=108.0,
+        speed_weight=10.0,
+        energy_weight=6.0,
+        max_damage=120,
+        max_frames=440,
+        smooth=False,
     )
+    try:
+        play_beam(session, spec, label=label)
+    except TimeoutError:
+        from dataclasses import replace
+        fb_guide = (
+            (st.samus_x, st.samus_y),
+            (120, 220), (180, 411), (360, 411), (540, 411),
+            (656, 395), (656, 300), (656, 210), (656, 139), (696, 139),
+        )
+        play_beam(
+            session,
+            replace(
+                spec,
+                guide=fb_guide,
+                width=260,
+                tube=100.0,
+                max_damage=180,
+                max_frames=520,
+                max_drop=96,
+                miss_cost=14.0,
+                footing_quota=0.25,
+                segment_climbing=True,
+            ),
+            label=f"{label}_fb",
+        )
     cap_red = _tile_addr(6, 46, 48)
     use_m = int(session.state.missiles) >= 5
     want_w = 1 if use_m else 2
@@ -2338,7 +2359,12 @@ def play_sn_b139_shaft_down_to_prerech(session: ControllerSession) -> SuperMetro
         smooth=False,
         **cap_open(cap_bot),
     )
-    return play_door_leg(session, (spec,), ROOM_PRE_RECHARGE, label=label, keep=4, settle_frames=260)
+    try:
+        return play_door_leg(session, (spec,), ROOM_PRE_RECHARGE, label=label, keep=4, settle_frames=260)
+    except TimeoutError:
+        from dataclasses import replace
+        fb = replace(spec, width=220, tube=130.0, max_damage=180, max_frames=320)
+        return play_door_leg(session, (fb,), ROOM_PRE_RECHARGE, label=f"{label}_fb", keep=4, settle_frames=260)
 
 
 def play_sn_prerech_to_un_recharge(session: ControllerSession) -> SuperMetroidState:
@@ -4610,7 +4636,12 @@ def play_sn_croc_speedway_top_drop_to_prerech(session: ControllerSession) -> Sup
         smooth=False,
         **cap_open(cap_e),
     )
-    return play_door_leg(session, (spec,), ROOM_PRE_RECHARGE, label=label, keep=4, settle_frames=260)
+    try:
+        return play_door_leg(session, (spec,), ROOM_PRE_RECHARGE, label=label, keep=4, settle_frames=260)
+    except TimeoutError:
+        from dataclasses import replace
+        fb = replace(spec, width=220, tube=130.0, max_damage=180, max_frames=320)
+        return play_door_leg(session, (fb,), ROOM_PRE_RECHARGE, label=f"{label}_fb", keep=4, settle_frames=260)
 
 
 # =============================================================================

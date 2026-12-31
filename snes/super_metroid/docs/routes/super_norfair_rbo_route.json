@@ -44,32 +44,50 @@
     {
       "act": 3,
       "name": "Upper Norfair Hell Run (Hi-Jump E-Tank/Boots, Ice, Speed Booster, Wave, Norfair Reserve, E-Tank/Super prep)",
-      "rows": null
+      "rows": [
+        34,
+        268
+      ]
     },
     {
       "act": 4,
       "name": "Boss #1: Ridley First (Lower Norfair 20 E/s heat, Crystal Flashes, Wasteland PB, Ridley, Ridley E-Tank)",
-      "rows": null
+      "rows": [
+        269,
+        301
+      ]
     },
     {
       "act": 5,
       "name": "Boss #2: Draygon (Suitless Maridia 15 E/s, Botwoon + E-Tank, Draygon, Space Jump, Plasma Beam)",
-      "rows": null
+      "rows": [
+        302,
+        355
+      ]
     },
     {
       "act": 6,
       "name": "Boss #3: Phantoon (Forgotten Highway, Wrecked Ship 12 E/s, Phantoon, WS E-Tank, Gravity Suit, Ship Refill)",
-      "rows": null
+      "rows": [
+        356,
+        367
+      ]
     },
     {
       "act": 7,
       "name": "Boss #4: Kraid Last (6 E/s, Plasma+Spazer Quick Kill, skip empty Varia room -> Statues)",
-      "rows": null
+      "rows": [
+        368,
+        404
+      ]
     },
     {
       "act": 8,
       "name": "Tourian, Mother Brain & Escape (20 E/s, Dust Torizo bonus E-Tank, custom Baby Metroid, Mother Brain, Escape -> Gunship)",
-      "rows": null
+      "rows": [
+        405,
+        426
+      ]
     }
   ],
   "legs": [
@@ -1459,23 +1477,1750 @@
     {
       "row": 193,
       "from_room": "0xB026",
-      "to_room": "0xAFFB",
-      "from_name": "Upper Norfair Energy Recharge",
-      "to_name": "Pre-Recharge East"
+      "to_room": "0xAFCE",
+      "from_name": "0xB026",
+      "to_name": "0xAFCE",
+      "notes": "Act 3B stockup detour (s01_rech_to_prerech)"
     },
     {
       "row": 194,
-      "from_room": "0xAFFB",
-      "to_room": "0xAE74",
-      "from_name": "Pre-Recharge East",
-      "to_name": "Kronic Boost Room"
+      "from_room": "0xAFCE",
+      "to_room": "0xB139",
+      "from_name": "0xAFCE",
+      "to_name": "0xB139",
+      "notes": "Act 3B stockup detour (s02_prerech_to_b139)"
     },
     {
       "row": 195,
+      "from_room": "0xB139",
+      "to_room": "0xAF72",
+      "from_name": "0xB139",
+      "to_name": "0xAF72",
+      "notes": "Act 3B stockup detour (s03_b139_to_unfarm)"
+    },
+    {
+      "row": 196,
+      "from_room": "0xAF72",
+      "to_room": "0xB106",
+      "from_name": "0xAF72",
+      "to_name": "0xB106",
+      "notes": "Act 3B stockup detour (s04_unfarm_to_frog)"
+    },
+    {
+      "row": 197,
+      "from_room": "0xB106",
+      "to_room": "0xB167",
+      "from_name": "0xB106",
+      "to_name": "0xB167",
+      "notes": "Act 3B stockup detour (s05_frog_to_save)"
+    },
+    {
+      "row": 198,
+      "from_room": "0xB167",
+      "to_room": "0xA7DE",
+      "from_name": "0xB167",
+      "to_name": "0xA7DE",
+      "notes": "Act 3B stockup detour (s06_save_to_biz)"
+    },
+    {
+      "row": 199,
+      "from_room": "0xA7DE",
+      "to_room": "0xA6A1",
+      "from_name": "0xA7DE",
+      "to_name": "0xA6A1",
+      "notes": "Act 3B stockup detour (s07_biz_to_wh)"
+    },
+    {
+      "row": 200,
+      "from_room": "0xA6A1",
+      "to_room": "0xCF80",
+      "from_name": "0xA6A1",
+      "to_name": "0xCF80",
+      "notes": "Act 3B stockup detour (s08_wh_to_etunnel)"
+    },
+    {
+      "row": 201,
+      "from_room": "0xCF80",
+      "to_room": "0xCEFB",
+      "from_name": "0xCF80",
+      "to_name": "0xCEFB",
+      "notes": "Act 3B stockup detour (s09_etunnel_to_glass)"
+    },
+    {
+      "row": 202,
+      "from_room": "0xCEFB",
+      "to_room": "0xCF54",
+      "from_name": "0xCEFB",
+      "to_name": "0xCF54",
+      "notes": "Act 3B stockup detour (s10_glass_to_wtunnel)"
+    },
+    {
+      "row": 203,
+      "from_room": "0xCF54",
+      "to_room": "0xA408",
+      "from_name": "0xCF54",
+      "to_name": "0xA408",
+      "notes": "Act 3B stockup detour (s11_wtunnel_to_bspaz)"
+    },
+    {
+      "row": 204,
+      "from_room": "0xA408",
+      "to_room": "0xA3DD",
+      "from_name": "0xA408",
+      "to_name": "0xA3DD",
+      "notes": "Act 3B stockup detour (s12_bspaz_to_bat)"
+    },
+    {
+      "row": 205,
+      "from_room": "0xA3DD",
+      "to_room": "0xA253",
+      "from_name": "0xA3DD",
+      "to_name": "0xA253",
+      "notes": "Act 3B stockup detour (s13_bat_to_red)"
+    },
+    {
+      "row": 206,
+      "from_room": "0xA253",
+      "to_room": "0xA2F7",
+      "from_name": "0xA253",
+      "to_name": "0xA2F7",
+      "notes": "Act 3B stockup detour (s14_red_to_hellway)"
+    },
+    {
+      "row": 207,
+      "from_room": "0xA2F7",
+      "to_room": "0xA322",
+      "from_name": "0xA2F7",
+      "to_name": "0xA322",
+      "notes": "Act 3B stockup detour (s15_hellway_to_cat)"
+    },
+    {
+      "row": 208,
+      "from_room": "0xA322",
+      "to_room": "0xA37C",
+      "from_name": "0xA322",
+      "to_name": "0xA37C",
+      "notes": "Act 3B stockup detour (s16_cat_to_beta)"
+    },
+    {
+      "row": 209,
+      "from_room": "0xA37C",
+      "to_room": "0xA322",
+      "from_name": "0xA37C",
+      "to_name": "0xA322",
+      "notes": "Act 3B stockup detour (s17_beta_pb_collect)"
+    },
+    {
+      "row": 210,
+      "from_room": "0xA322",
+      "to_room": "0x962A",
+      "from_name": "0xA322",
+      "to_name": "0x962A",
+      "notes": "Act 3B stockup detour (s18_cat_to_redelev)"
+    },
+    {
+      "row": 211,
+      "from_room": "0x962A",
+      "to_room": "0x948C",
+      "from_name": "0x962A",
+      "to_name": "0x948C",
+      "notes": "Act 3B stockup detour (s19_redelev_to_kih)"
+    },
+    {
+      "row": 212,
+      "from_room": "0x948C",
+      "to_room": "0x95FF",
+      "from_name": "0x948C",
+      "to_name": "0x95FF",
+      "notes": "Act 3B stockup detour (s20_kih_to_moat)"
+    },
+    {
+      "row": 213,
+      "from_room": "0x95FF",
+      "to_room": "0x948C",
+      "from_name": "0x95FF",
+      "to_name": "0x948C",
+      "notes": "Act 3B stockup detour (s21_moat_missile)"
+    },
+    {
+      "row": 214,
+      "from_room": "0x948C",
+      "to_room": "0x95D4",
+      "from_name": "0x948C",
+      "to_name": "0x95D4",
+      "notes": "Act 3B stockup detour (s22_kih_e_to_tube)"
+    },
+    {
+      "row": 215,
+      "from_room": "0x95D4",
+      "to_room": "0x91F8",
+      "from_name": "0x95D4",
+      "to_name": "0x91F8",
+      "notes": "Act 3B stockup detour (s23_tube_to_landing)"
+    },
+    {
+      "row": 216,
+      "from_room": "0x91F8",
+      "to_room": "0x93AA",
+      "from_name": "0x91F8",
+      "to_name": "0x93AA",
+      "notes": "Act 3B stockup detour (s24_landing_to_crat_pb)"
+    },
+    {
+      "row": 217,
+      "from_room": "0x93AA",
+      "to_room": "0x91F8",
+      "from_name": "0x93AA",
+      "to_name": "0x91F8",
+      "notes": "Act 3B stockup detour (s25_crat_pb_collect)"
+    },
+    {
+      "row": 218,
+      "from_room": "0x91F8",
+      "to_room": "0x92FD",
+      "from_name": "0x91F8",
+      "to_name": "0x92FD",
+      "notes": "Act 3B stockup detour (s26_landing_top_to_parlor)"
+    },
+    {
+      "row": 219,
+      "from_room": "0x92FD",
+      "to_room": "0x96BA",
+      "from_name": "0x92FD",
+      "to_name": "0x96BA",
+      "notes": "Act 3B stockup detour (s27_parlor_to_climb)"
+    },
+    {
+      "row": 220,
+      "from_room": "0x96BA",
+      "to_room": "0x975C",
+      "from_name": "0x96BA",
+      "to_name": "0x975C",
+      "notes": "Act 3B stockup detour (s28_climb_to_pit)"
+    },
+    {
+      "row": 221,
+      "from_room": "0x975C",
+      "to_room": "0x96BA",
+      "from_name": "0x975C",
+      "to_name": "0x96BA",
+      "notes": "Act 3B stockup detour (s29_pit_missile)"
+    },
+    {
+      "row": 222,
+      "from_room": "0x96BA",
+      "to_room": "0x99F9",
+      "from_name": "0x96BA",
+      "to_name": "0x99F9",
+      "notes": "Act 3B stockup detour (s30_climb_pit_to_supers)"
+    },
+    {
+      "row": 223,
+      "from_room": "0x99F9",
+      "to_room": "0x96BA",
+      "from_name": "0x99F9",
+      "to_name": "0x96BA",
+      "notes": "Act 3B stockup detour (s31_crateria_supers)"
+    },
+    {
+      "row": 224,
+      "from_room": "0x96BA",
+      "to_room": "0x92FD",
+      "from_name": "0x96BA",
+      "to_name": "0x92FD",
+      "notes": "Act 3B stockup detour (s32_climb_to_parlor)"
+    },
+    {
+      "row": 225,
+      "from_room": "0x92FD",
+      "to_room": "0x9A44",
+      "from_name": "0x92FD",
+      "to_name": "0x9A44",
+      "notes": "Act 3B stockup detour (s33_parlor_to_fmb)"
+    },
+    {
+      "row": 226,
+      "from_room": "0x9A44",
+      "to_room": "0x9A90",
+      "from_name": "0x9A44",
+      "to_name": "0x9A90",
+      "notes": "Act 3B stockup detour (s34_fmb_in)"
+    },
+    {
+      "row": 227,
+      "from_room": "0x9A90",
+      "to_room": "0x9A44",
+      "from_name": "0x9A90",
+      "to_name": "0x9A44",
+      "notes": "Act 3B stockup detour (s35_crat_missile)"
+    },
+    {
+      "row": 228,
+      "from_room": "0x9A44",
+      "to_room": "0x92FD",
+      "from_name": "0x9A44",
+      "to_name": "0x92FD",
+      "notes": "Act 3B stockup detour (s36_fmb_out)"
+    },
+    {
+      "row": 229,
+      "from_room": "0x92FD",
+      "to_room": "0x91F8",
+      "from_name": "0x92FD",
+      "to_name": "0x91F8",
+      "notes": "Act 3B stockup detour (s37_parlor_to_landing)"
+    },
+    {
+      "row": 230,
+      "from_room": "0x91F8",
+      "to_room": "0x92B3",
+      "from_name": "0x91F8",
+      "to_name": "0x92B3",
+      "notes": "Act 3B stockup detour (s38_landing_to_gauntlet)"
+    },
+    {
+      "row": 231,
+      "from_room": "0x92B3",
+      "to_room": "0x965B",
+      "from_name": "0x92B3",
+      "to_name": "0x965B",
+      "notes": "Act 3B stockup detour (s39_gauntlet_ent)"
+    },
+    {
+      "row": 232,
+      "from_room": "0x965B",
+      "to_room": "0x99BD",
+      "from_name": "0x965B",
+      "to_name": "0x99BD",
+      "notes": "Act 3B stockup detour (s40_gauntlet_etank_pass)"
+    },
+    {
+      "row": 233,
+      "from_room": "0x99BD",
+      "to_room": "0x9969",
+      "from_name": "0x99BD",
+      "to_name": "0x9969",
+      "notes": "Act 3B stockup detour (s41_gpirates_top_2m)"
+    },
+    {
+      "row": 234,
+      "from_room": "0x9969",
+      "to_room": "0x9938",
+      "from_name": "0x9969",
+      "to_name": "0x9938",
+      "notes": "Act 3B stockup detour (s42_mush_to_gelev)"
+    },
+    {
+      "row": 235,
+      "from_room": "0x9938",
+      "to_room": "0x9AD9",
+      "from_name": "0x9938",
+      "to_name": "0x9AD9",
+      "notes": "Act 3B stockup detour (s43_gelev_to_shaft)"
+    },
+    {
+      "row": 236,
+      "from_room": "0x9AD9",
+      "to_room": "0x9BC8",
+      "from_name": "0x9AD9",
+      "to_name": "0x9BC8",
+      "notes": "Act 3B stockup detour (s44_shaft_to_esup)"
+    },
+    {
+      "row": 237,
+      "from_room": "0x9BC8",
+      "to_room": "0x9AD9",
+      "from_name": "0x9BC8",
+      "to_name": "0x9AD9",
+      "notes": "Act 3B stockup detour (s45_esup_missile)"
+    },
+    {
+      "row": 238,
+      "from_room": "0x9AD9",
+      "to_room": "0x9CB3",
+      "from_name": "0x9AD9",
+      "to_name": "0x9CB3",
+      "notes": "Act 3B stockup detour (s46_shaft_to_dachora)"
+    },
+    {
+      "row": 239,
+      "from_room": "0x9CB3",
+      "to_room": "0x9D19",
+      "from_name": "0x9CB3",
+      "to_name": "0x9D19",
+      "notes": "Act 3B stockup detour (s47_dachora_to_bp)"
+    },
+    {
+      "row": 240,
+      "from_room": "0x9D19",
+      "to_room": "0x9E11",
+      "from_name": "0x9D19",
+      "to_name": "0x9E11",
+      "notes": "Act 3B stockup detour (s48_bp_to_pink_pb)"
+    },
+    {
+      "row": 241,
+      "from_room": "0x9E11",
+      "to_room": "0x9D19",
+      "from_name": "0x9E11",
+      "to_name": "0x9D19",
+      "notes": "Act 3B stockup detour (s49_pink_pb_collect)"
+    },
+    {
+      "row": 242,
+      "from_room": "0x9D19",
+      "to_room": "0xA0D2",
+      "from_name": "0x9D19",
+      "to_name": "0xA0D2",
+      "notes": "Act 3B stockup detour (s50_bp_to_waterway)"
+    },
+    {
+      "row": 243,
+      "from_room": "0xA0D2",
+      "to_room": "0x9D19",
+      "from_name": "0xA0D2",
+      "to_name": "0x9D19",
+      "notes": "Act 3B stockup detour (s51_waterway_etank)"
+    },
+    {
+      "row": 244,
+      "from_room": "0x9D19",
+      "to_room": "0x9E52",
+      "from_name": "0x9D19",
+      "to_name": "0x9E52",
+      "notes": "Act 3B stockup detour (s52_bp_to_ghz)"
+    },
+    {
+      "row": 245,
+      "from_room": "0x9E52",
+      "to_room": "0x9FBA",
+      "from_name": "0x9E52",
+      "to_name": "0x9FBA",
+      "notes": "Act 3B stockup detour (s53_ghz_to_noob)"
+    },
+    {
+      "row": 246,
+      "from_room": "0x9FBA",
+      "to_room": "0xA253",
+      "from_name": "0x9FBA",
+      "to_name": "0xA253",
+      "notes": "Act 3B stockup detour (s54_noob_to_red)"
+    },
+    {
+      "row": 247,
+      "from_room": "0xA253",
+      "to_room": "0xA3DD",
+      "from_name": "0xA253",
+      "to_name": "0xA3DD",
+      "notes": "Act 3B stockup detour (s55_red_to_bat)"
+    },
+    {
+      "row": 248,
+      "from_room": "0xA3DD",
+      "to_room": "0xA408",
+      "from_name": "0xA3DD",
+      "to_name": "0xA408",
+      "notes": "Act 3B stockup detour (s56_bat_to_bspaz)"
+    },
+    {
+      "row": 249,
+      "from_room": "0xA408",
+      "to_room": "0xCF54",
+      "from_name": "0xA408",
+      "to_name": "0xCF54",
+      "notes": "Act 3B stockup detour (s57_bspaz_to_wtunnel)"
+    },
+    {
+      "row": 250,
+      "from_room": "0xCF54",
+      "to_room": "0xCEFB",
+      "from_name": "0xCF54",
+      "to_name": "0xCEFB",
+      "notes": "Act 3B stockup detour (s58_wtunnel_to_glass)"
+    },
+    {
+      "row": 251,
+      "from_room": "0xCEFB",
+      "to_room": "0xCF80",
+      "from_name": "0xCEFB",
+      "to_name": "0xCF80",
+      "notes": "Act 3B stockup detour (s59_glass_to_etunnel)"
+    },
+    {
+      "row": 252,
+      "from_room": "0xCF80",
+      "to_room": "0xA6A1",
+      "from_name": "0xCF80",
+      "to_name": "0xA6A1",
+      "notes": "Act 3B stockup detour (s60_etunnel_to_wh)"
+    },
+    {
+      "row": 253,
+      "from_room": "0xA6A1",
+      "to_room": "0xA7DE",
+      "from_name": "0xA6A1",
+      "to_name": "0xA7DE",
+      "notes": "Act 3B stockup detour (s61_wh_to_biz)"
+    },
+    {
+      "row": 254,
+      "from_room": "0xA7DE",
+      "to_room": "0xA815",
+      "from_name": "0xA7DE",
+      "to_name": "0xA815",
+      "notes": "Act 3B stockup detour (s62_biz_to_ice)"
+    },
+    {
+      "row": 255,
+      "from_room": "0xA815",
+      "to_room": "0xA8F8",
+      "from_name": "0xA815",
+      "to_name": "0xA8F8",
+      "notes": "Act 3B stockup detour (s63_ice_to_crumble)"
+    },
+    {
+      "row": 256,
+      "from_room": "0xA8F8",
+      "to_room": "0xA815",
+      "from_name": "0xA8F8",
+      "to_name": "0xA815",
+      "notes": "Act 3B stockup detour (s64_crumble_missile)"
+    },
+    {
+      "row": 257,
+      "from_room": "0xA815",
+      "to_room": "0xA7DE",
+      "from_name": "0xA815",
+      "to_name": "0xA7DE",
+      "notes": "Act 3B stockup detour (s65_ice_to_biz)"
+    },
+    {
+      "row": 258,
+      "from_room": "0xA7DE",
+      "to_room": "0xA7B3",
+      "from_name": "0xA7DE",
+      "to_name": "0xA7B3",
+      "notes": "Act 3B stockup detour (s66_biz_to_cath_ent)"
+    },
+    {
+      "row": 259,
+      "from_room": "0xA7B3",
+      "to_room": "0xA788",
+      "from_name": "0xA7B3",
+      "to_name": "0xA788",
+      "notes": "Act 3B stockup detour (s67_cath_ent_to_cath)"
+    },
+    {
+      "row": 260,
+      "from_room": "0xA788",
+      "to_room": "0xAFA3",
+      "from_name": "0xA788",
+      "to_name": "0xAFA3",
+      "notes": "Act 3B stockup detour (s68_cath_to_rtide)"
+    },
+    {
+      "row": 261,
+      "from_room": "0xAFA3",
+      "to_room": "0xACB3",
+      "from_name": "0xAFA3",
+      "to_name": "0xACB3",
+      "notes": "Act 3B stockup detour (s69_rtide_to_bubble)"
+    },
+    {
+      "row": 262,
+      "from_room": "0xACB3",
+      "to_room": "0xAF72",
+      "from_name": "0xACB3",
+      "to_name": "0xAF72",
+      "notes": "Act 3B stockup detour (s70_bubble_to_unfarm)"
+    },
+    {
+      "row": 263,
+      "from_room": "0xAF72",
+      "to_room": "0xB139",
+      "from_name": "0xAF72",
+      "to_name": "0xB139",
+      "notes": "Act 3B stockup detour (s71_unfarm_to_b139)"
+    },
+    {
+      "row": 264,
+      "from_room": "0xB139",
+      "to_room": "0xAFCE",
+      "from_name": "0xB139",
+      "to_name": "0xAFCE",
+      "notes": "Act 3B stockup detour (s72_b139_to_prerech)"
+    },
+    {
+      "row": 265,
+      "from_room": "0xAFCE",
+      "to_room": "0xB026",
+      "from_name": "0xAFCE",
+      "to_name": "0xB026",
+      "notes": "Act 3B stockup detour (s73_prerech_to_unrech)"
+    },
+    {
+      "row": 266,
+      "from_room": "0xB026",
+      "to_room": "0xAFFB",
+      "from_name": "0xB026",
+      "to_name": "0xAFFB",
+      "notes": "Act 3B stockup detour (s74_unrech_to_affb)"
+    },
+    {
+      "row": 267,
+      "from_room": "0xAFFB",
+      "to_room": "0xAE74",
+      "from_name": "0xAFFB",
+      "to_name": "0xAE74",
+      "notes": "Act 3B stockup detour (s75_affb_to_kronic)"
+    },
+    {
+      "row": 268,
       "from_room": "0xAE74",
       "to_room": "0xAF14",
-      "from_name": "Kronic Boost Room",
-      "to_name": "Lava Dive Room"
+      "from_name": "0xAE74",
+      "to_name": "0xAF14",
+      "notes": "Act 3B stockup detour (s76_kronic_to_lavadive)"
+    },
+    {
+      "row": 269,
+      "from_room": "0xAF14",
+      "to_room": "0xAF3F",
+      "from_name": "0xAF14",
+      "to_name": "0xAF3F",
+      "notes": "Act 4 Lower Norfair + Ridley (01_lava_dive)"
+    },
+    {
+      "row": 270,
+      "from_room": "0xAF3F",
+      "to_room": "0xB236",
+      "from_name": "0xAF3F",
+      "to_name": "0xB236",
+      "notes": "Act 4 Lower Norfair + Ridley (02_ln_elev)"
+    },
+    {
+      "row": 271,
+      "from_room": "0xB236",
+      "to_room": "0xB3A5",
+      "from_name": "0xB236",
+      "to_name": "0xB3A5",
+      "notes": "Act 4 Lower Norfair + Ridley (03_main_hall)"
+    },
+    {
+      "row": 272,
+      "from_room": "0xB3A5",
+      "to_room": "0xB457",
+      "from_name": "0xB3A5",
+      "to_name": "0xB457",
+      "notes": "Act 4 Lower Norfair + Ridley (04_fast_pillars)"
+    },
+    {
+      "row": 273,
+      "from_room": "0xB457",
+      "to_room": "0xB4AD",
+      "from_name": "0xB457",
+      "to_name": "0xB4AD",
+      "notes": "Act 4 Lower Norfair + Ridley (05_pillar_room)"
+    },
+    {
+      "row": 274,
+      "from_room": "0xB4AD",
+      "to_room": "0xB4E5",
+      "from_name": "0xB4AD",
+      "to_name": "0xB4E5",
+      "notes": "Act 4 Lower Norfair + Ridley (06_worst_room)"
+    },
+    {
+      "row": 275,
+      "from_room": "0xB4E5",
+      "to_room": "0xB585",
+      "from_name": "0xB4E5",
+      "to_name": "0xB585",
+      "notes": "Act 4 Lower Norfair + Ridley (07_amphitheatre)"
+    },
+    {
+      "row": 276,
+      "from_room": "0xB585",
+      "to_room": "0xB6EE",
+      "from_name": "0xB585",
+      "to_name": "0xB6EE",
+      "notes": "Act 4 Lower Norfair + Ridley (08_rk_to_fireflea)"
+    },
+    {
+      "row": 277,
+      "from_room": "0xB6EE",
+      "to_room": "0xB585",
+      "from_name": "0xB6EE",
+      "to_name": "0xB585",
+      "notes": "Act 4 Lower Norfair + Ridley (09_fireflea_etank)"
+    },
+    {
+      "row": 278,
+      "from_room": "0xB585",
+      "to_room": "0xB5D5",
+      "from_name": "0xB585",
+      "to_name": "0xB5D5",
+      "notes": "Act 4 Lower Norfair + Ridley (10_red_kihunter)"
+    },
+    {
+      "row": 279,
+      "from_room": "0xB5D5",
+      "to_room": "0xB62B",
+      "from_name": "0xB5D5",
+      "to_name": "0xB62B",
+      "notes": "Act 4 Lower Norfair + Ridley (11_wasteland)"
+    },
+    {
+      "row": 280,
+      "from_room": "0xB62B",
+      "to_room": "0xB482",
+      "from_name": "0xB62B",
+      "to_name": "0xB482",
+      "notes": "Act 4 Lower Norfair + Ridley (12_metal_pirates)"
+    },
+    {
+      "row": 281,
+      "from_room": "0xB482",
+      "to_room": "0xB37A",
+      "from_name": "0xB482",
+      "to_name": "0xB37A",
+      "notes": "Act 4 Lower Norfair + Ridley (13_plowerhouse)"
+    },
+    {
+      "row": 282,
+      "from_room": "0xB37A",
+      "to_room": "0xB32E",
+      "from_name": "0xB37A",
+      "to_name": "0xB32E",
+      "notes": "Act 4 Lower Norfair + Ridley (14_ln_farming_in)"
+    },
+    {
+      "row": 283,
+      "from_room": "0xB32E",
+      "to_room": "0xB698",
+      "from_name": "0xB32E",
+      "to_name": "0xB698",
+      "notes": "Act 4 Lower Norfair + Ridley (15_ridley_boss)"
+    },
+    {
+      "row": 284,
+      "from_room": "0xB698",
+      "to_room": "0xB32E",
+      "from_name": "0xB698",
+      "to_name": "0xB32E",
+      "notes": "Act 4 Lower Norfair + Ridley (16_ridley_tank)"
+    },
+    {
+      "row": 285,
+      "from_room": "0xB32E",
+      "to_room": "0xB37A",
+      "from_name": "0xB32E",
+      "to_name": "0xB37A",
+      "notes": "Act 4 Lower Norfair + Ridley (17_ridley_exit)"
+    },
+    {
+      "row": 286,
+      "from_room": "0xB37A",
+      "to_room": "0xB482",
+      "from_name": "0xB37A",
+      "to_name": "0xB482",
+      "notes": "Act 4 Lower Norfair + Ridley (18_ln_farming_out)"
+    },
+    {
+      "row": 287,
+      "from_room": "0xB482",
+      "to_room": "0xB62B",
+      "from_name": "0xB482",
+      "to_name": "0xB62B",
+      "notes": "Act 4 Lower Norfair + Ridley (19_plowerhouse_out)"
+    },
+    {
+      "row": 288,
+      "from_room": "0xB62B",
+      "to_room": "0xB5D5",
+      "from_name": "0xB62B",
+      "to_name": "0xB5D5",
+      "notes": "Act 4 Lower Norfair + Ridley (20_metal_pirates_out)"
+    },
+    {
+      "row": 289,
+      "from_room": "0xB5D5",
+      "to_room": "0xB585",
+      "from_name": "0xB5D5",
+      "to_name": "0xB585",
+      "notes": "Act 4 Lower Norfair + Ridley (21_wasteland_out)"
+    },
+    {
+      "row": 290,
+      "from_room": "0xB585",
+      "to_room": "0xB6EE",
+      "from_name": "0xB585",
+      "to_name": "0xB6EE",
+      "notes": "Act 4 Lower Norfair + Ridley (22_red_kihunter_out)"
+    },
+    {
+      "row": 291,
+      "from_room": "0xB6EE",
+      "to_room": "0xB510",
+      "from_name": "0xB6EE",
+      "to_name": "0xB510",
+      "notes": "Act 4 Lower Norfair + Ridley (23_fireflea_out)"
+    },
+    {
+      "row": 292,
+      "from_room": "0xB510",
+      "to_room": "0xB656",
+      "from_name": "0xB510",
+      "to_name": "0xB656",
+      "notes": "Act 4 Lower Norfair + Ridley (24_spring_ball_maze)"
+    },
+    {
+      "row": 293,
+      "from_room": "0xB656",
+      "to_room": "0xAD5E",
+      "from_name": "0xB656",
+      "to_name": "0xAD5E",
+      "notes": "Act 4 Lower Norfair + Ridley (25_three_musketeers)"
+    },
+    {
+      "row": 294,
+      "from_room": "0xAD5E",
+      "to_room": "0xACB3",
+      "from_name": "0xAD5E",
+      "to_name": "0xACB3",
+      "notes": "Act 4 Lower Norfair + Ridley (26_single_chamber)"
+    },
+    {
+      "row": 295,
+      "from_room": "0xACB3",
+      "to_room": "0xAF72",
+      "from_name": "0xACB3",
+      "to_name": "0xAF72",
+      "notes": "Act 4 Lower Norfair + Ridley (27_bubble_return)"
+    },
+    {
+      "row": 296,
+      "from_room": "0xAF72",
+      "to_room": "0xB106",
+      "from_name": "0xAF72",
+      "to_name": "0xB106",
+      "notes": "Act 4 Lower Norfair + Ridley (28_un_farm)"
+    },
+    {
+      "row": 297,
+      "from_room": "0xB106",
+      "to_room": "0xB167",
+      "from_name": "0xB106",
+      "to_name": "0xB167",
+      "notes": "Act 4 Lower Norfair + Ridley (29_frog_speedway)"
+    },
+    {
+      "row": 298,
+      "from_room": "0xB167",
+      "to_room": "0xA7DE",
+      "from_name": "0xB167",
+      "to_name": "0xA7DE",
+      "notes": "Act 4 Lower Norfair + Ridley (30_frog_save)"
+    },
+    {
+      "row": 299,
+      "from_room": "0xA7DE",
+      "to_room": "0xA6A1",
+      "from_name": "0xA7DE",
+      "to_name": "0xA6A1",
+      "notes": "Act 4 Lower Norfair + Ridley (31_business_up)"
+    },
+    {
+      "row": 300,
+      "from_room": "0xA6A1",
+      "to_room": "0xCF80",
+      "from_name": "0xA6A1",
+      "to_name": "0xCF80",
+      "notes": "Act 4 Lower Norfair + Ridley (32_warehouse_west)"
+    },
+    {
+      "row": 301,
+      "from_room": "0xCF80",
+      "to_room": "0xCEFB",
+      "from_name": "0xCF80",
+      "to_name": "0xCEFB",
+      "notes": "Act 4 Lower Norfair + Ridley (33_east_to_glass)"
+    },
+    {
+      "row": 302,
+      "from_room": "0xCEFB",
+      "to_room": "0xCF54",
+      "from_name": "Glass Tube",
+      "to_name": "West Tunnel (Blue Suit Crystal Spark prep)"
+    },
+    {
+      "row": 303,
+      "from_room": "0xCF54",
+      "to_room": "0xA408",
+      "from_name": "West Tunnel",
+      "to_name": "Below Spazer"
+    },
+    {
+      "row": 304,
+      "from_room": "0xA408",
+      "to_room": "0xA3DD",
+      "from_name": "Below Spazer",
+      "to_name": "Bat Room"
+    },
+    {
+      "row": 305,
+      "from_room": "0xA3DD",
+      "to_room": "0xA253",
+      "from_name": "Bat Room",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 306,
+      "from_room": "0xA253",
+      "to_room": "0xA2F7",
+      "from_name": "Red Tower climb",
+      "to_name": "Hellway"
+    },
+    {
+      "row": 307,
+      "from_room": "0xA2F7",
+      "to_room": "0xA322",
+      "from_name": "Hellway",
+      "to_name": "Caterpillar Room"
+    },
+    {
+      "row": 308,
+      "from_room": "0xA322",
+      "to_room": "0x962A",
+      "from_name": "Caterpillar",
+      "to_name": "Red Brinstar Elevator"
+    },
+    {
+      "row": 309,
+      "from_room": "0x962A",
+      "to_room": "0x948C",
+      "from_name": "Red Brinstar Elevator",
+      "to_name": "Crateria Kihunter"
+    },
+    {
+      "row": 310,
+      "from_room": "0x948C",
+      "to_room": "0x91F8",
+      "from_name": "Crateria Kihunter",
+      "to_name": "Landing Site"
+    },
+    {
+      "row": 311,
+      "from_room": "0x91F8",
+      "to_room": "0x95D4",
+      "from_name": "Landing Site (Crystal Spark Blue Suit bs=4 + 100% Gunship Refill)",
+      "to_name": "Tube"
+    },
+    {
+      "row": 312,
+      "from_room": "0x95D4",
+      "to_room": "0x962A",
+      "from_name": "Crateria Tube",
+      "to_name": "Red Brinstar Elevator (bs=4, NO B)"
+    },
+    {
+      "row": 313,
+      "from_room": "0x962A",
+      "to_room": "0xA322",
+      "from_name": "Red Brinstar Elevator",
+      "to_name": "Caterpillar (bs=4, NO B)"
+    },
+    {
+      "row": 314,
+      "from_room": "0xA322",
+      "to_room": "0xA2F7",
+      "from_name": "Caterpillar (bs=4)",
+      "to_name": "Hellway"
+    },
+    {
+      "row": 315,
+      "from_room": "0xA2F7",
+      "to_room": "0xA253",
+      "from_name": "Hellway (bs=4)",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 316,
+      "from_room": "0xA253",
+      "to_room": "0xA618",
+      "from_name": "Red Tower drop (bs=4)",
+      "to_name": "Sloaters Recharge"
+    },
+    {
+      "row": 317,
+      "from_room": "0xA618",
+      "to_room": "0xA253",
+      "from_name": "Sloaters Recharge (full E, bs=4)",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 318,
+      "from_room": "0xA253",
+      "to_room": "0xA3DD",
+      "from_name": "Red Tower (bs=4)",
+      "to_name": "Bat Room"
+    },
+    {
+      "row": 319,
+      "from_room": "0xA3DD",
+      "to_room": "0xA408",
+      "from_name": "Bat Room (bs=4)",
+      "to_name": "Below Spazer"
+    },
+    {
+      "row": 320,
+      "from_room": "0xA408",
+      "to_room": "0xCF54",
+      "from_name": "Below Spazer (bs=4)",
+      "to_name": "West Tunnel"
+    },
+    {
+      "row": 321,
+      "from_room": "0xCF54",
+      "to_room": "0xCEFB",
+      "from_name": "West Tunnel (bs=4)",
+      "to_name": "Glass Tube"
+    },
+    {
+      "row": 322,
+      "from_room": "0xCEFB",
+      "to_room": "0xCFC9",
+      "from_name": "Glass Tube Break (bs=4)",
+      "to_name": "Main Street"
+    },
+    {
+      "row": 323,
+      "from_room": "0xCFC9",
+      "to_room": "0xD0B9",
+      "from_name": "Main Street Suitless Ascent (bs=4)",
+      "to_name": "Mt. Everest"
+    },
+    {
+      "row": 324,
+      "from_room": "0xD0B9",
+      "to_room": "0xD1A3",
+      "from_name": "Mt. Everest Ceiling Grapple (bs=4)",
+      "to_name": "Crab Shaft"
+    },
+    {
+      "row": 325,
+      "from_room": "0xD1A3",
+      "to_room": "0xD5A7",
+      "from_name": "Crab Shaft (CF #1 keeps bs=4",
+      "to_name": "Aqueduct"
+    },
+    {
+      "row": 326,
+      "from_room": "0xD5A7",
+      "to_room": "0xD617",
+      "from_name": "Aqueduct (PB + c33 GJ, bs=4)",
+      "to_name": "Botwoon Hallway"
+    },
+    {
+      "row": 327,
+      "from_room": "0xD617",
+      "to_room": "0xD95E",
+      "from_name": "Botwoon Hallway (Blue-Suit Bottom Smash, bs=4)",
+      "to_name": "Botwoon"
+    },
+    {
+      "row": 328,
+      "from_room": "0xD95E",
+      "to_room": "0xD7E4",
+      "from_name": "Botwoon Clean Fight (bs=4, S>=2)",
+      "to_name": "Botwoon E-Tank"
+    },
+    {
+      "row": 329,
+      "from_room": "0xD7E4",
+      "to_room": "0xD913",
+      "from_name": "Botwoon E-Tank (+100 max_E",
+      "to_name": "Halfie Climb"
+    },
+    {
+      "row": 330,
+      "from_room": "0xD913",
+      "to_room": "0xD72A",
+      "from_name": "Halfie Climb (suitless, bs=4)",
+      "to_name": "Colosseum"
+    },
+    {
+      "row": 331,
+      "from_room": "0xD72A",
+      "to_room": "0xD78F",
+      "from_name": "Colosseum (bs=4",
+      "to_name": "Precious Room"
+    },
+    {
+      "row": 332,
+      "from_room": "0xD78F",
+      "to_room": "0xDA60",
+      "from_name": "Precious Room (Gadora, fs=1)",
+      "to_name": "Draygon Room"
+    },
+    {
+      "row": 333,
+      "from_room": "0xDA60",
+      "to_room": "0xD9AA",
+      "from_name": "Draygon Boss #2 (Turret Electrocution + Blue Suit + Death-CF)",
+      "to_name": "Space Jump"
+    },
+    {
+      "row": 334,
+      "from_room": "0xD9AA",
+      "to_room": "0xDA60",
+      "from_name": "Space Jump Pickup (bs=4)",
+      "to_name": "Draygon Room"
+    },
+    {
+      "row": 335,
+      "from_room": "0xDA60",
+      "to_room": "0xD78F",
+      "from_name": "Draygon Exit (BR Turret GJ, bs=4)",
+      "to_name": "Precious Room"
+    },
+    {
+      "row": 336,
+      "from_room": "0xD78F",
+      "to_room": "0xD72A",
+      "from_name": "Precious Room Exit (bs=4)",
+      "to_name": "Colosseum"
+    },
+    {
+      "row": 337,
+      "from_room": "0xD72A",
+      "to_room": "0xD913",
+      "from_name": "Colosseum (Maridia Recharge + 0xD8FF ammo top-off)",
+      "to_name": "Halfie Climb"
+    },
+    {
+      "row": 338,
+      "from_room": "0xD913",
+      "to_room": "0xDA2B",
+      "from_name": "Halfie Climb Top",
+      "to_name": "East Cactus Alley"
+    },
+    {
+      "row": 339,
+      "from_room": "0xDA2B",
+      "to_room": "0xD9FE",
+      "from_name": "East Cactus Alley (dry top + slot)",
+      "to_name": "West Cactus Alley"
+    },
+    {
+      "row": 340,
+      "from_room": "0xD9FE",
+      "to_room": "0xD5EC",
+      "from_name": "West Cactus Alley",
+      "to_name": "Butterfly Room"
+    },
+    {
+      "row": 341,
+      "from_room": "0xD5EC",
+      "to_room": "0xD340",
+      "from_name": "Butterfly Room (CF #1",
+      "to_name": "Plasma Spark"
+    },
+    {
+      "row": 342,
+      "from_room": "0xD340",
+      "to_room": "0xD387",
+      "from_name": "Plasma Spark Ascent",
+      "to_name": "Kassiuz Room"
+    },
+    {
+      "row": 343,
+      "from_room": "0xD387",
+      "to_room": "0xD27E",
+      "from_name": "Kassiuz Climb",
+      "to_name": "Plasma Tutorial"
+    },
+    {
+      "row": 344,
+      "from_room": "0xD27E",
+      "to_room": "0xD2AA",
+      "from_name": "Plasma Tutorial East (0 CF)",
+      "to_name": "Plasma Room"
+    },
+    {
+      "row": 345,
+      "from_room": "0xD2AA",
+      "to_room": "0xD27E",
+      "from_name": "Plasma Beam Pickup (0x100F) + Clear",
+      "to_name": "Plasma Tutorial"
+    },
+    {
+      "row": 346,
+      "from_room": "0xD27E",
+      "to_room": "0xD387",
+      "from_name": "Plasma Tutorial West (Piercing Plasma Kago Fountain)",
+      "to_name": "Kassiuz"
+    },
+    {
+      "row": 347,
+      "from_room": "0xD387",
+      "to_room": "0xD340",
+      "from_name": "Kassiuz Drop",
+      "to_name": "Plasma Spark"
+    },
+    {
+      "row": 348,
+      "from_room": "0xD340",
+      "to_room": "0xD433",
+      "from_name": "Plasma Spark",
+      "to_name": "Yoink Connector"
+    },
+    {
+      "row": 349,
+      "from_room": "0xD433",
+      "to_room": "0xD2D9",
+      "from_name": "Yoink Connector",
+      "to_name": "Thread the Needle"
+    },
+    {
+      "row": 350,
+      "from_room": "0xD2D9",
+      "to_room": "0xD30B",
+      "from_name": "Thread the Needle",
+      "to_name": "Maridia Elevator"
+    },
+    {
+      "row": 351,
+      "from_room": "0xD30B",
+      "to_room": "0x94CC",
+      "from_name": "Maridia Elevator Ascent",
+      "to_name": "Forgotten Highway Elevator"
+    },
+    {
+      "row": 352,
+      "from_room": "0x94CC",
+      "to_room": "0x95A8",
+      "from_name": "Forgotten Highway Elevator",
+      "to_name": "Forgotten Highway Elbow"
+    },
+    {
+      "row": 353,
+      "from_room": "0x95A8",
+      "to_room": "0x957D",
+      "from_name": "Forgotten Highway Elbow",
+      "to_name": "Crab Maze"
+    },
+    {
+      "row": 354,
+      "from_room": "0x957D",
+      "to_room": "0x9552",
+      "from_name": "Crab Maze",
+      "to_name": "Kago Room"
+    },
+    {
+      "row": 355,
+      "from_room": "0x9552",
+      "to_room": "0x94FD",
+      "from_name": "Kago Room",
+      "to_name": "Act 6 Handoff)"
+    },
+    {
+      "row": 356,
+      "from_room": "0x94FD",
+      "to_room": "0xCBD5",
+      "from_name": "East Ocean",
+      "to_name": "Electric Death"
+    },
+    {
+      "row": 357,
+      "from_room": "0xCBD5",
+      "to_room": "0xCB8B",
+      "from_name": "Electric Death",
+      "to_name": "Spiky Death"
+    },
+    {
+      "row": 358,
+      "from_room": "0xCB8B",
+      "to_room": "0xCD5C",
+      "from_name": "Spiky Death",
+      "to_name": "Sponge Bath"
+    },
+    {
+      "row": 359,
+      "from_room": "0xCD5C",
+      "to_room": "0xCAF6",
+      "from_name": "Sponge Bath",
+      "to_name": "Wrecked Ship Main Shaft"
+    },
+    {
+      "row": 360,
+      "from_room": "0xCAF6",
+      "to_room": "0xCC6F",
+      "from_name": "WS Main Shaft",
+      "to_name": "WS Basement"
+    },
+    {
+      "row": 361,
+      "from_room": "0xCC6F",
+      "to_room": "0xCD13",
+      "from_name": "WS Basement",
+      "to_name": "Phantoon Room"
+    },
+    {
+      "row": 362,
+      "from_room": "0xCD13",
+      "to_room": "0xCC6F",
+      "from_name": "Phantoon Boss #3 (RBO)",
+      "to_name": "WS Basement"
+    },
+    {
+      "row": 363,
+      "from_room": "0xCC6F",
+      "to_room": "0xCAF6",
+      "from_name": "WS Basement return",
+      "to_name": "WS Main Shaft"
+    },
+    {
+      "row": 364,
+      "from_room": "0xCAF6",
+      "to_room": "0xCA08",
+      "from_name": "WS Main Shaft climb",
+      "to_name": "WS Entrance"
+    },
+    {
+      "row": 365,
+      "from_room": "0xCA08",
+      "to_room": "0x93FE",
+      "from_name": "WS Entrance (store spark)",
+      "to_name": "West Ocean"
+    },
+    {
+      "row": 366,
+      "from_room": "0x93FE",
+      "to_room": "0x95FF",
+      "from_name": "West Ocean (0-E horizontal spark)",
+      "to_name": "Moat"
+    },
+    {
+      "row": 367,
+      "from_room": "0x95FF",
+      "to_room": "0x948C",
+      "from_name": "Moat",
+      "to_name": "Crateria Kihunter"
+    },
+    {
+      "row": 368,
+      "from_room": "0x948C",
+      "to_room": "0x962A",
+      "from_name": "Crateria Kihunter",
+      "to_name": "Red Brinstar Elevator"
+    },
+    {
+      "row": 369,
+      "from_room": "0x962A",
+      "to_room": "0xA322",
+      "from_name": "Red Brinstar Elevator",
+      "to_name": "Caterpillar Room"
+    },
+    {
+      "row": 370,
+      "from_room": "0xA322",
+      "to_room": "0xA2F7",
+      "from_name": "Caterpillar Room",
+      "to_name": "Hellway"
+    },
+    {
+      "row": 371,
+      "from_room": "0xA2F7",
+      "to_room": "0xA253",
+      "from_name": "Hellway",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 372,
+      "from_room": "0xA253",
+      "to_room": "0xA3DD",
+      "from_name": "Red Tower (Sloaters 100% E dip)",
+      "to_name": "Bat Room"
+    },
+    {
+      "row": 373,
+      "from_room": "0xA3DD",
+      "to_room": "0xA408",
+      "from_name": "Bat Room",
+      "to_name": "Below Spazer"
+    },
+    {
+      "row": 374,
+      "from_room": "0xA408",
+      "to_room": "0xCF54",
+      "from_name": "Below Spazer",
+      "to_name": "West Tunnel"
+    },
+    {
+      "row": 375,
+      "from_room": "0xCF54",
+      "to_room": "0xCEFB",
+      "from_name": "West Tunnel",
+      "to_name": "Glass Tube"
+    },
+    {
+      "row": 376,
+      "from_room": "0xCEFB",
+      "to_room": "0xCF80",
+      "from_name": "Glass Tube",
+      "to_name": "East Tunnel"
+    },
+    {
+      "row": 377,
+      "from_room": "0xCF80",
+      "to_room": "0xA6A1",
+      "from_name": "East Tunnel",
+      "to_name": "Warehouse Entrance"
+    },
+    {
+      "row": 378,
+      "from_room": "0xA6A1",
+      "to_room": "0xA471",
+      "from_name": "Warehouse Entrance",
+      "to_name": "Warehouse Zeela"
+    },
+    {
+      "row": 379,
+      "from_room": "0xA471",
+      "to_room": "0xA4DA",
+      "from_name": "Warehouse Zeela",
+      "to_name": "Warehouse Kihunter"
+    },
+    {
+      "row": 380,
+      "from_room": "0xA4DA",
+      "to_room": "0xA521",
+      "from_name": "Warehouse Kihunter",
+      "to_name": "Baby Kraid"
+    },
+    {
+      "row": 381,
+      "from_room": "0xA521",
+      "to_room": "0xA56B",
+      "from_name": "Baby Kraid",
+      "to_name": "Kraid Eye Door"
+    },
+    {
+      "row": 382,
+      "from_room": "0xA56B",
+      "to_room": "0xA59F",
+      "from_name": "Kraid Eye Door",
+      "to_name": "Kraid Room"
+    },
+    {
+      "row": 383,
+      "from_room": "0xA59F",
+      "to_room": "0xA56B",
+      "from_name": "Kraid Boss #4 (RBO, skip empty 0xA6E2)",
+      "to_name": "Kraid Eye Door"
+    },
+    {
+      "row": 384,
+      "from_room": "0xA56B",
+      "to_room": "0xA521",
+      "from_name": "Kraid Eye Door return",
+      "to_name": "Baby Kraid"
+    },
+    {
+      "row": 385,
+      "from_room": "0xA521",
+      "to_room": "0xA4DA",
+      "from_name": "Baby Kraid return",
+      "to_name": "Warehouse Kihunter"
+    },
+    {
+      "row": 386,
+      "from_room": "0xA4DA",
+      "to_room": "0xA471",
+      "from_name": "Warehouse Kihunter return",
+      "to_name": "Warehouse Zeela"
+    },
+    {
+      "row": 387,
+      "from_room": "0xA471",
+      "to_room": "0xA6A1",
+      "from_name": "Warehouse Zeela return",
+      "to_name": "Warehouse Entrance"
+    },
+    {
+      "row": 388,
+      "from_room": "0xA6A1",
+      "to_room": "0xCF80",
+      "from_name": "Warehouse Entrance return",
+      "to_name": "East Tunnel"
+    },
+    {
+      "row": 389,
+      "from_room": "0xCF80",
+      "to_room": "0xCEFB",
+      "from_name": "East Tunnel return",
+      "to_name": "Glass Tube"
+    },
+    {
+      "row": 390,
+      "from_room": "0xCEFB",
+      "to_room": "0xCF54",
+      "from_name": "Glass Tube return",
+      "to_name": "West Tunnel"
+    },
+    {
+      "row": 391,
+      "from_room": "0xCF54",
+      "to_room": "0xA408",
+      "from_name": "West Tunnel return",
+      "to_name": "Below Spazer"
+    },
+    {
+      "row": 392,
+      "from_room": "0xA408",
+      "to_room": "0xA3DD",
+      "from_name": "Below Spazer return",
+      "to_name": "Bat Room"
+    },
+    {
+      "row": 393,
+      "from_room": "0xA3DD",
+      "to_room": "0xA253",
+      "from_name": "Bat Room return",
+      "to_name": "Red Tower"
+    },
+    {
+      "row": 394,
+      "from_room": "0xA253",
+      "to_room": "0xA2F7",
+      "from_name": "Red Tower climb (no CF)",
+      "to_name": "Hellway"
+    },
+    {
+      "row": 395,
+      "from_room": "0xA2F7",
+      "to_room": "0xA322",
+      "from_name": "Hellway return",
+      "to_name": "Caterpillar Room"
+    },
+    {
+      "row": 396,
+      "from_room": "0xA322",
+      "to_room": "0x962A",
+      "from_name": "Caterpillar climb",
+      "to_name": "Red Brinstar Elevator"
+    },
+    {
+      "row": 397,
+      "from_room": "0x962A",
+      "to_room": "0x948C",
+      "from_name": "Red Brinstar Elevator return",
+      "to_name": "Crateria Kihunter"
+    },
+    {
+      "row": 398,
+      "from_room": "0x948C",
+      "to_room": "0x95D4",
+      "from_name": "Crateria Kihunter return",
+      "to_name": "Crateria Tube"
+    },
+    {
+      "row": 399,
+      "from_room": "0x95D4",
+      "to_room": "0x91F8",
+      "from_name": "Crateria Tube return",
+      "to_name": "Landing Site"
+    },
+    {
+      "row": 400,
+      "from_room": "0x91F8",
+      "to_room": "0x92FD",
+      "from_name": "Landing Site Gunship 100% refill",
+      "to_name": "Parlor"
+    },
+    {
+      "row": 401,
+      "from_room": "0x92FD",
+      "to_room": "0x990D",
+      "from_name": "Parlor",
+      "to_name": "Terminator"
+    },
+    {
+      "row": 402,
+      "from_room": "0x990D",
+      "to_room": "0x99BD",
+      "from_name": "Terminator",
+      "to_name": "Green Pirates Shaft"
+    },
+    {
+      "row": 403,
+      "from_room": "0x99BD",
+      "to_room": "0xA5ED",
+      "from_name": "Green Pirates Shaft",
+      "to_name": "Statues Hallway"
+    },
+    {
+      "row": 404,
+      "from_room": "0xA5ED",
+      "to_room": "0xA66A",
+      "from_name": "Statues Hallway",
+      "to_name": "Statues Room"
+    },
+    {
+      "row": 405,
+      "from_room": "0xA66A",
+      "to_room": "0xDAAE",
+      "from_name": "Statues Room (G4 unlock)",
+      "to_name": "Tourian First Room"
+    },
+    {
+      "row": 406,
+      "from_room": "0xDAAE",
+      "to_room": "0xDAE1",
+      "from_name": "Tourian First Room",
+      "to_name": "Metroid Room 1"
+    },
+    {
+      "row": 407,
+      "from_room": "0xDAE1",
+      "to_room": "0xDB31",
+      "from_name": "Metroid Room 1",
+      "to_name": "Metroid Room 2"
+    },
+    {
+      "row": 408,
+      "from_room": "0xDB31",
+      "to_room": "0xDB7D",
+      "from_name": "Metroid Room 2",
+      "to_name": "Metroid Room 3"
+    },
+    {
+      "row": 409,
+      "from_room": "0xDB7D",
+      "to_room": "0xDBCD",
+      "from_name": "Metroid Room 3",
+      "to_name": "Metroid Room 4"
+    },
+    {
+      "row": 410,
+      "from_room": "0xDBCD",
+      "to_room": "0xDC19",
+      "from_name": "Metroid Room 4",
+      "to_name": "Hopper Room"
+    },
+    {
+      "row": 411,
+      "from_room": "0xDC19",
+      "to_room": "0xDC65",
+      "from_name": "Hopper Room",
+      "to_name": "Dust Torizo Room"
+    },
+    {
+      "row": 412,
+      "from_room": "0xDC65",
+      "to_room": "0xDCB1",
+      "from_name": "Dust Torizo Room (skip Ice)",
+      "to_name": "Big Boy Room"
+    },
+    {
+      "row": 413,
+      "from_room": "0xDCB1",
+      "to_room": "0xDCFF",
+      "from_name": "Big Boy Room (Ice-Freeze Baby alive)",
+      "to_name": "Seaweed Room"
+    },
+    {
+      "row": 414,
+      "from_room": "0xDCFF",
+      "to_room": "0xDD2E",
+      "from_name": "Seaweed Room",
+      "to_name": "Tourian Recharge"
+    },
+    {
+      "row": 415,
+      "from_room": "0xDD2E",
+      "to_room": "0xDCFF",
+      "from_name": "Tourian Recharge (100% E)",
+      "to_name": "Seaweed Room"
+    },
+    {
+      "row": 416,
+      "from_room": "0xDCFF",
+      "to_room": "0xDDC4",
+      "from_name": "Seaweed Room",
+      "to_name": "Tourian Eye Door"
+    },
+    {
+      "row": 417,
+      "from_room": "0xDDC4",
+      "to_room": "0xDDF3",
+      "from_name": "Tourian Eye Door",
+      "to_name": "Rinka Shaft"
+    },
+    {
+      "row": 418,
+      "from_room": "0xDDF3",
+      "to_room": "0xDD58",
+      "from_name": "Rinka Shaft",
+      "to_name": "Mother Brain Room"
+    },
+    {
+      "row": 419,
+      "from_room": "0xDD58",
+      "to_room": "0xDE4D",
+      "from_name": "Mother Brain (suitless HELL Zeb Skip + MB1/2/3)",
+      "to_name": "Escape 1"
+    },
+    {
+      "row": 420,
+      "from_room": "0xDE4D",
+      "to_room": "0xDE7A",
+      "from_name": "Tourian Escape Room 1",
+      "to_name": "Escape Room 2"
+    },
+    {
+      "row": 421,
+      "from_room": "0xDE7A",
+      "to_room": "0xDEA7",
+      "from_name": "Tourian Escape Room 2",
+      "to_name": "Escape Room 3"
+    },
+    {
+      "row": 422,
+      "from_room": "0xDEA7",
+      "to_room": "0xDEDE",
+      "from_name": "Tourian Escape Room 3 (0-E spark)",
+      "to_name": "Escape Room 4"
+    },
+    {
+      "row": 423,
+      "from_room": "0xDEDE",
+      "to_room": "0x96BA",
+      "from_name": "Tourian Escape Room 4",
+      "to_name": "Climb"
+    },
+    {
+      "row": 424,
+      "from_room": "0x96BA",
+      "to_room": "0x92FD",
+      "from_name": "Escape Climb (0-E vertical spark)",
+      "to_name": "Parlor"
+    },
+    {
+      "row": 425,
+      "from_room": "0x92FD",
+      "to_room": "0x91F8",
+      "from_name": "Escape Parlor",
+      "to_name": "Landing Site"
+    },
+    {
+      "row": 426,
+      "from_room": "0x91F8",
+      "to_room": "0x91F8",
+      "from_name": "Landing Site Escape",
+      "to_name": "Credits",
+      "goal_phase": "ending_or_credits"
     }
   ]
 }

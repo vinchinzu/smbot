@@ -273,6 +273,145 @@ def play_sn_sponge_bath_to_ws_main(session: ControllerSession) -> SuperMetroidSt
     return play_door_leg(session, (spec,), ROOM_WS_MAIN, label=label, settle_frames=_DOOR_SETTLE)
 
 
+def _sn_ws_main_gunship_dip(session: ControllerSession, label: str) -> None:
+    """Zero-RNG Gunship 100% E/R/M/S/PB dip from unpowered WS Main (0xCAF6) -> Landing Site -> back to 0xCAF6."""
+    from super_metroid.routes.controller_common import beam_door_exit
+    from super_metroid.routes.super_norfair_rbo.kraid_tourian import _sn_kihunter_gunship_dip
+
+    # 1. Climb 273px up unpowered WS Main to the open blue WS Entrance door (r54 c64) -> 0xCA08.
+    fly_gates(
+        session,
+        [(1200, 1080), (1048, 1065), (1048, 995), (1168, 955), (1168, 882), (1096, 890)],
+        label=f"{label}_gd_up",
+        fall_speed=1,
+        x_tol=14,
+        timeout=520,
+        allowed_rooms=(ROOM_WS_MAIN, ROOM_WS_ENTRANCE),
+    )
+    beam_door_exit(
+        session, ROOM_WS_ENTRANCE, "LEFT", label=f"{label}_gd_ent",
+        shoot_y=(855, 925), keep_y=892, settle_frames=_DOOR_SETTLE,
+        allowed_rooms=(ROOM_WS_MAIN, ROOM_WS_ENTRANCE),
+    )
+    # 2. Exit WS -> West Ocean (0-E spark) -> Moat -> Crateria Kihunter -> Gunship 100% refill -> back to 0x948C!
+    play_sn_ws_entrance_to_west_ocean(session)
+    play_sn_west_ocean_to_moat(session)
+    play_sn_moat_to_kihunter(session)
+    _sn_kihunter_gunship_dip(session, f"{label}_gd")
+
+    # 3. Return east from 0x948C (west entry) -> Moat (0x95FF) -> West Ocean (0x93FE) -> WS Entrance (0xCA08) -> WS Main (0xCAF6).
+    w_kh = read_wram_u16(session.env, 0x07A5)
+    dcap_kh_e = 0x10002 + 2 * (6 * w_kh + (w_kh - 2))
+    st = session.state
+    spec_kh_e = BeamSpec(
+        room=ROOM_CRATERIA_KIHUNTER,
+        guide=((st.samus_x, st.samus_y), (200, 145), (376, 160), (550, 155), (710, 139), (748, 139)),
+        chords=_EAST_CHORDS,
+        goal="door",
+        goal_x=(725, 775),
+        goal_y=(96, 172),
+        watch=((dcap_kh_e, 0x1000), (0x0CCE, 1)),
+        reward=((dcap_kh_e, 0x1000, 8, 80.0), (dcap_kh_e, 0x1000, 0, 160.0)),
+        chunk=3,
+        width=200,
+        per_cell=24,
+        tube=140.0,
+        speed_weight=12.0,
+        energy_weight=3.0,
+        max_frames=360,
+        max_damage=60,
+        smooth=False,
+    )
+    play_door_leg(session, (spec_kh_e,), ROOM_MOAT, label=f"{label}_gd_kh_e", settle_frames=_DOOR_SETTLE)
+
+    # Moat eastbound: Space Jump over center pillar (232, 82) -> West Ocean (0x93FE).
+    ensure_beam_ready(session, label=f"{label}_gd_moat_b")
+    fly_gates(
+        session,
+        [(120, 102), (232, 80), (380, 105), (445, 128)],
+        label=f"{label}_gd_moat_e",
+        fall_speed=1,
+        x_tol=18,
+        timeout=420,
+        allowed_rooms=(ROOM_MOAT, ROOM_WEST_OCEAN),
+    )
+    beam_door_exit(
+        session, ROOM_WEST_OCEAN, "RIGHT", label=f"{label}_gd_moat_door",
+        shoot_y=(95, 175), keep_y=139, settle_frames=_DOOR_SETTLE,
+        allowed_rooms=(ROOM_MOAT, ROOM_WEST_OCEAN),
+    )
+
+    # West Ocean eastbound: Space Jump cleanly above water surface -> drop onto east ledge -> enter WS Entrance (0xCA08).
+    ensure_beam_ready(session, label=f"{label}_gd_wo_b")
+    fly_gates(
+        session,
+        [(180, 1115), (550, 1115), (950, 1115), (1350, 1115), (1710, 1135), (1975, 1140)],
+        label=f"{label}_gd_wo_e",
+        fall_speed=1,
+        x_tol=24,
+        timeout=1400,
+        allowed_rooms=(ROOM_WEST_OCEAN, ROOM_WS_ENTRANCE),
+    )
+    for _ in range(60):
+        st = session.state
+        if st.vertical_direction == 0 and st.samus_y <= 1185:
+            break
+        hold(session, 1, "RIGHT", reason=f"{label}_gd_wo_land")
+    # West Ocean -> WS Entrance door (r70 c126) is Green (0xC872): open with 1 Super if still locked!
+    from super_metroid.routes.controller_common import read_room_tile_type
+
+    if any(p["bx"] == 126 and p["by"] == 70 and 0xC872 <= p["id"] <= 0xC89C for p in snapshot_plms(session.env.get_ram())):
+        fast_select_weapon(session, 2, label=f"{label}_gd_wo_s_sel")
+        for _ in range(3):
+            st = session.state
+            if st.room_id == ROOM_WS_ENTRANCE or st.door_transition or read_room_tile_type(session.env, 70, 126) == 0:
+                break
+            hold(session, 2, "RIGHT", "X", reason=f"{label}_gd_wo_s")
+            for _ in range(16):
+                st = session.state
+                if st.room_id == ROOM_WS_ENTRANCE or st.door_transition or read_room_tile_type(session.env, 70, 126) == 0:
+                    break
+                hold(session, 1, "RIGHT", reason=f"{label}_gd_wo_sw")
+        if session.state.room_id == ROOM_WEST_OCEAN and not session.state.door_transition:
+            ensure_beam_ready(session, label=f"{label}_gd_wo_s_beam")
+            for _ in range(45):
+                st = session.state
+                if st.room_id == ROOM_WS_ENTRANCE or st.door_transition or read_room_tile_type(session.env, 70, 126) == 0:
+                    break
+                hold(session, 1, reason=f"{label}_gd_wo_sw2")
+    if session.state.room_id == ROOM_WS_ENTRANCE or session.state.door_transition:
+        wait_ordinary_room(session, ROOM_WS_ENTRANCE, settle_frames=_DOOR_SETTLE, label=f"{label}_gd_wo_door")
+    else:
+        beam_door_exit(
+            session, ROOM_WS_ENTRANCE, "RIGHT", label=f"{label}_gd_wo_door",
+            shoot_y=(1120, 1185), keep_y=1160, settle_frames=_DOOR_SETTLE,
+            allowed_rooms=(ROOM_WEST_OCEAN, ROOM_WS_ENTRANCE),
+        )
+
+    # WS Entrance eastbound: Speed Booster dash straight east into WS Main (0xCAF6) at (1048, 890)!
+    ensure_beam_ready(session, label=f"{label}_gd_wse_b")
+    for _ in range(280):
+        st = session.state
+        if st.room_id == ROOM_WS_MAIN or st.door_transition:
+            wait_ordinary_room(session, ROOM_WS_MAIN, settle_frames=_DOOR_SETTLE, label=f"{label}_gd_wse_in")
+            break
+        if st.samus_x >= 910:
+            break
+        hold(session, 1, "RIGHT", "B", reason=f"{label}_gd_wse_run")
+    if session.state.room_id != ROOM_WS_MAIN:
+        beam_door_exit(
+            session, ROOM_WS_MAIN, "RIGHT", label=f"{label}_gd_wse_door",
+            shoot_y=(95, 165), keep_y=139, settle_frames=_DOOR_SETTLE,
+            allowed_rooms=(ROOM_WS_ENTRANCE, ROOM_WS_MAIN),
+        )
+    print(
+        f"[{label}] pre-Phantoon Gunship dip complete -> E={session.state.health}/{session.state.max_health} "
+        f"R={session.state.reserve_health} M={session.state.missiles} S={session.state.super_missiles} "
+        f"PB={session.state.power_bombs} xy=({session.state.samus_x},{session.state.samus_y})",
+        flush=True,
+    )
+
+
 def play_sn_ws_main_to_basement(session: ControllerSession) -> SuperMetroidState:
     """WS Main Shaft (0xCAF6 -> 0xCC6F): drop from Sponge Bath door through r106..r112 shot maze to Basement."""
     from super_metroid.routes.controller_common import moonwalk_steer, read_room_tile_type
@@ -283,14 +422,51 @@ def play_sn_ws_main_to_basement(session: ControllerSession) -> SuperMetroidState
     if is_morph(session.state.pose):
         unmorph(session)
 
-    # 1. Zigzag down the main shaft (c65..66 past r80 -> c77..78 past r88..91 -> c66..67 past r101) to r105 (y=1675).
-    for _ in range(420):
+    # Low-E/low-S entry guard: if E+R < 600 and S < 11 (cannot CF in WS Basement after green door),
+    # dip out the open blue WS Entrance door to Landing Site Gunship for 100% E/R/M/S/PB refill!
+    st_in = session.state
+    if st_in.health + st_in.reserve_health < 600 and st_in.super_missiles < 11:
+        if st_in.health < 200 and st_in.reserve_health >= 50:
+            _sn_manual_reserve_refill(session, f"{label}_pre_gd_rsv")
+        _sn_ws_main_gunship_dip(session, label)
+    elif (
+        st_in.health + st_in.reserve_health < 210
+        and st_in.missiles >= 10
+        and st_in.super_missiles >= 12
+        and st_in.power_bombs >= 13
+    ):
+        if st_in.reserve_health > 0:
+            _sn_manual_reserve_refill(session, f"{label}_pre_rsv")
+        from super_metroid.routes.super_norfair_rbo.kraid_tourian import _sn_crystal_flash
+
+        if _sn_crystal_flash(session, f"{label}_pre_cf", lay_hp=76):
+            print(
+                f"[{label}] low-E entry CF -> E={session.state.health}/{session.state.max_health} "
+                f"R={session.state.reserve_health}/{session.state.max_reserve_health}",
+                flush=True,
+            )
+    elif st_in.health < 180 and st_in.reserve_health >= 50:
+        _sn_manual_reserve_refill(session, f"{label}_rsv")
+
+    # 1. Zigzag down the main shaft (works from BOTH y=890 WS Entrance AND y=1163 Sponge Bath!) to r105 (y=1675).
+    for _ in range(560):
         st = session.state
         if st.samus_y >= 1665 and st.vertical_direction == 0:
             break
         y = st.samus_y
-        tx = 1056 if y < 1295 else (1244 if y < 1475 else 1068)
-        hold(session, 1, *moonwalk_steer(st, tx, tol=6, dash=True), reason=f"{label}_drop1")
+        if y < 935:
+            tx = 1176
+        elif y < 1070:
+            tx = 1048
+        elif y < 1155:
+            tx = 1200
+        elif y < 1295:
+            tx = 1056
+        elif y < 1475:
+            tx = 1244
+        else:
+            tx = 1068
+        hold(session, 1, *moonwalk_steer(st, tx, tol=2 if 935 <= y < 1070 else 6, dash=True), reason=f"{label}_drop1")
     else:
         raise TimeoutError(f"{label}: stalled dropping to r105: {session.state}")
 
@@ -379,6 +555,29 @@ def play_sn_ws_basement_to_phantoon(session: ControllerSession) -> SuperMetroidS
     _enter_ws(session, ROOM_WS_BASEMENT, label)
     env = session.env
 
+    # Low-E guard before Phantoon: WS Basement + 3-round w=60 Phantoon burns ~400-450 HP in
+    # 12 E/s HELL heat. Unpowered WS Basement entry ledge is enemy-free; if E+R < 480, run a
+    # Clean Crystal Flash right here to enter Phantoon at full max_health + max_reserve!
+    st_in = session.state
+    if (
+        st_in.health + st_in.reserve_health < 480
+        and st_in.missiles >= 13
+        and st_in.super_missiles >= 10
+        and st_in.power_bombs >= 12
+    ):
+        if st_in.reserve_health > 0:
+            _sn_manual_reserve_refill(session, f"{label}_pre_rsv")
+        from super_metroid.routes.super_norfair_rbo.kraid_tourian import _sn_crystal_flash
+
+        if _sn_crystal_flash(session, f"{label}_pre_cf", lay_hp=76):
+            print(
+                f"[{label}] pre-Phantoon CF -> E={session.state.health}/{session.state.max_health} "
+                f"R={session.state.reserve_health}/{session.state.max_reserve_health}",
+                flush=True,
+            )
+    elif st_in.health < 160 and st_in.reserve_health >= 50:
+        _sn_manual_reserve_refill(session, f"{label}_rsv")
+
     # 1. Fly straight over the inactive Work Robot (x=880, y=192) and land in front of morph tunnel (x~960).
     fly_gates(
         session,
@@ -416,12 +615,13 @@ def play_sn_ws_basement_to_phantoon(session: ControllerSession) -> SuperMetroidS
             hold(session, 1, "RIGHT", reason=f"{label}_roll")
     unmorph(session)
 
-    # 2. Hop to Gadora eye height (y in 118..138) at x~1205, 1-shot Gadora on cycle #1 with horizontal RIGHT+X Super!
+    # 2. Hop to Gadora eye height (y in 118..138) at x~1205, kill Gadora with 1 Super (or 3 Missiles if S==0)!
     from super_metroid.routes.controller_common import read_room_tile_type
 
-    fast_select_weapon(session, 2, label=f"{label}_super")
+    use_super = session.state.super_missiles >= 1
+    fast_select_weapon(session, 2 if use_super else 1, label=f"{label}_gadora_wep")
     shot_cd = 0
-    for f in range(420):
+    for f in range(420 if use_super else 960):
         st = session.state
         if st.room_id == ROOM_PHANTOON or st.door_transition:
             return wait_ordinary_room(session, ROOM_PHANTOON, settle_frames=_DOOR_SETTLE, label=label)
@@ -438,8 +638,8 @@ def play_sn_ws_basement_to_phantoon(session: ControllerSession) -> SuperMetroidS
         elif st.vertical_direction == 0 and st.samus_y > 175:
             hold(session, 8, "RIGHT", "A", reason=f"{label}_step_up")
         elif inst == _GADORA_OPEN and 116 <= st.samus_y <= 142 and shot_cd == 0:
-            hold(session, 1, "RIGHT", "X", reason=f"{label}_eye_super")
-            shot_cd = 28
+            hold(session, 1, "RIGHT", "X", reason=f"{label}_eye_fire")
+            shot_cd = 28 if use_super else 14
         elif inst == _GADORA_OPEN and st.samus_y > 142:
             jump = st.vertical_direction == 1 or (st.vertical_direction == 0 or st.velocity_y >= 1)
             hold(session, 1, "RIGHT", *(("A",) if jump and (f % 4 < 3) else ()), reason=f"{label}_eye_hop")
@@ -545,7 +745,7 @@ def _sn_manual_reserve_refill(
         hold(session, 1, "DOWN", reason=f"{label}_row1")
         hold(session, 1, reason=f"{label}_row1_w")
     hold(session, 1, "A", reason=f"{label}_xfer")
-    for _ in range(320):
+    for _ in range(520):
         hold(session, 1, reason=f"{label}_xfer_wait")
         if session.state.reserve_health == 0 or session.state.health >= session.state.max_health:
             break
@@ -579,7 +779,7 @@ def _sn_manual_reserve_refill(
         best_extra = 0
         best_key = (1, 9999, 0, 9999)
         try:
-            for extra in range(24):
+            for extra in range(48):
                 env.em.set_state(paused_snap)
                 env.data.update_ram()
                 rp = RolloutSession(env)
@@ -758,17 +958,19 @@ def play_sn_phantoon_fight(session: ControllerSession) -> SuperMetroidState:
             hold(sess, 1, steer, "X", *(("A",) if jmp else ()), reason=f"{label}_hover")
 
         ensure_beam_ready(session, label=label)
-        if session.state.health < 460 and session.state.reserve_health >= 50:
+        if session.state.health < min(720, session.state.max_health - 100) and session.state.reserve_health >= 50:
             _sn_manual_reserve_refill(
                 session, label, align_phantoon_fast=True, phantoon_step_fn=_step_phantoon
             )
         else:
-            # High-HP entry (e.g. 10 E-Tanks, 1099 max_E): verify natural Round 1 hits fast (w<=60)
-            # without pausing; only do a quick pause-align if natural Round 1 rolls slow or misses.
+            # High-HP or zero-reserve entry: verify natural Round 1 hits fast (w<=60) AND avoids contact damage;
+            # otherwise pause-align Round 1 to dodge body hits and lock w=60!
             snap0 = env.em.get_state()
             hp0 = int(session.state.enemy0_hp)
+            er0 = int(session.state.health) + int(session.state.reserve_health)
             nat_w = 9999
             nat_hit = False
+            nat_end_er = -999
             try:
                 rp0 = RolloutSession(env)
                 for rf in range(1200):
@@ -784,13 +986,14 @@ def play_sn_phantoon_fight(session: ControllerSession) -> SuperMetroidState:
                             break
                     if nat_w < 9999 and int(rp0.state.enemy0_hp) < hp0:
                         nat_hit = True
+                        nat_end_er = int(rp0.state.health) + int(rp0.state.reserve_health)
                         break
                     _step_phantoon(rp0, rf)
             finally:
                 env.em.set_state(snap0)
                 env.data.update_ram()
-            if not (nat_hit and nat_w <= 60):
-                # Quick pause-align (no reserve transfer needed when E >= 460, or transfer if reserve helps).
+            if not (nat_hit and nat_w <= 60 and nat_end_er >= er0 - 125):
+                # Quick pause-align (transfer reserve too if it helps).
                 if session.state.reserve_health >= 50 and session.state.health < session.state.max_health - 150:
                     _sn_manual_reserve_refill(
                         session, label, align_phantoon_fast=True, phantoon_step_fn=_step_phantoon
@@ -805,7 +1008,7 @@ def play_sn_phantoon_fight(session: ControllerSession) -> SuperMetroidState:
                     best_k = (1, 9999, 0)
                     best_ex = 0
                     try:
-                        for ex in range(24):
+                        for ex in range(48):
                             env.em.set_state(psnap)
                             env.data.update_ram()
                             rp = RolloutSession(env)
@@ -835,10 +1038,15 @@ def play_sn_phantoon_fight(session: ControllerSession) -> SuperMetroidState:
                                     hf = rf
                                     break
                                 _step_phantoon(rp, rf)
-                            k = (0 if hf < 9999 else 1, w if w > 60 else 60, -(int(rp.state.health) + int(rp.state.reserve_health)))
+                            end_er = (
+                                int(rp.state.health) + int(rp.state.reserve_health)
+                                if (rp.state.health > 0 or rp.state.reserve_health > 0)
+                                else -999
+                            )
+                            k = (0 if hf < 9999 else 1, w if w > 60 else 60, -end_er)
                             if k < best_k:
                                 best_k, best_ex = k, ex
-                            if hf < 9999 and w <= 60:
+                            if hf < 9999 and w <= 60 and end_er >= er0 - 115:
                                 break
                     finally:
                         env.em.set_state(psnap)
@@ -927,7 +1135,9 @@ def play_sn_phantoon_fight(session: ControllerSession) -> SuperMetroidState:
             best_key = (1, 9999, 0, 9999)
             best_extra = 0
             try:
-                for extra in range(28):
+                for extra in range(96):
+                    if extra >= 48 and best_key[0] == 0 and best_key[1] <= 60 and (-best_key[2]) >= e0 - 150:
+                        break
                     env.em.set_state(snap)
                     env.data.update_ram()
                     rp = RolloutSession(env)
@@ -943,7 +1153,7 @@ def play_sn_phantoon_fight(session: ControllerSession) -> SuperMetroidState:
                         hold(rp, 1, "X", reason="upw")
                     w = 9999
                     hit_f = 9999
-                    for rf in range(560):
+                    for rf in range(720):
                         if rp.state.health <= 0 and rp.state.reserve_health == 0:
                             break
                         if rp.state.game_state != 8:
@@ -1021,17 +1231,18 @@ def play_sn_phantoon_fight(session: ControllerSession) -> SuperMetroidState:
         else:
             raise TimeoutError(f"{label}: Phantoon still alive HP={session.state.enemy0_hp}: {session.state}")
 
-        # Wait 45f hovering safely while lingering Phantoon flames clear, then if E < 225 and R == 0,
-        # run a 0-extra-frame Crystal Flash right inside Phantoon's mandatory 1,015f death explosion!
+        # Wait 45f hovering safely while lingering Phantoon flames clear, then if E+R < 900
+        # (since mandatory 1,015f death explosion drains ~210-250 HP in 12 E/s heat, leaving
+        # < 650 HP for the ~607 HP exit to Sloaters), run a 0-extra-frame Crystal Flash!
         for df in range(45):
             st = session.state
-            if st.health <= 48:
+            if st.health <= 52 and st.reserve_health == 0:
                 break
             jmp = (st.vertical_direction == 1 and st.samus_y > 75) or (st.samus_y > 95 and st.velocity_y >= 1 and df % 2 == 0)
             hold(session, 1, "LEFT" if st.samus_x > 64 else "RIGHT", *(("A",) if jmp else ()), reason=f"{label}_clear_flames")
         if (
-            session.state.health + session.state.reserve_health < 680
-            and session.state.health >= 42
+            session.state.health + session.state.reserve_health < 900
+            and session.state.health + session.state.reserve_health >= 36
             and session.state.missiles >= 10
             and session.state.super_missiles >= 10
             and session.state.power_bombs >= 11
@@ -1048,7 +1259,16 @@ def play_sn_phantoon_fight(session: ControllerSession) -> SuperMetroidState:
                 )
         _sn_wait_phantoon_death(session, label)
 
-    st = play_phantoon_fast_exit(session, min_energy=80, rom_path=use_rom)
+    st_pre_exit = session.state
+    if st_pre_exit.health + st_pre_exit.reserve_health < 640:
+        from super_metroid.routes.skills.beam import sweep_drops
+
+        sweep_drops(session, label=f"{label}_drops", exit_x=40)
+        st_pre_exit = session.state
+    want_e = max(80, min(int(st_pre_exit.max_health), 720 - int(st_pre_exit.reserve_health)))
+    st = play_phantoon_fast_exit(
+        session, min_energy=want_e, min_supers=6, min_pbs=6, rom_path=use_rom
+    )
     if st is None:
         st = play_phantoon_loot_exit(session, collect=True)
     if not phantoon_boss_bit_set(session):
@@ -1061,6 +1281,8 @@ def play_sn_ws_basement_to_main(session: ControllerSession) -> SuperMetroidState
     label = "sn_ws_basement_to_main"
     _enter_ws(session, ROOM_WS_BASEMENT, label)
     env = session.env
+    if session.state.health < 250 and session.state.reserve_health >= 50:
+        _sn_manual_reserve_refill(session, f"{label}_rsv")
 
     # 1. Drop off the Phantoon-door ledge onto the morph-tunnel floor and roll west past x <= 900.
     for _ in range(120):
@@ -1166,6 +1388,8 @@ def play_sn_ws_main_to_entrance(session: ControllerSession) -> SuperMetroidState
     label = "sn_ws_main_to_entrance"
     _enter_ws(session, ROOM_WS_MAIN, label)
     env = session.env
+    if session.state.health < 320 and session.state.reserve_health >= 50:
+        _sn_manual_reserve_refill(session, f"{label}_rsv")
     if is_morph(session.state.pose):
         unmorph(session)
 
@@ -1295,6 +1519,9 @@ def play_sn_ws_main_to_entrance(session: ControllerSession) -> SuperMetroidState
     # 4. Fast 3-leg searched climb out of c67..68 straight up to r54 c64 (0xCA08) — saves ~550f & ~150 HP!
     from super_metroid.routes.skills.beam import play_climb
 
+    if session.state.health < 220 and session.state.reserve_health >= 50:
+        _sn_manual_reserve_refill(session, f"{label}_climb_rsv")
+
     fly_gates(
         session,
         [(1088, 1658)],
@@ -1400,6 +1627,8 @@ def play_sn_ws_entrance_to_west_ocean(session: ControllerSession) -> SuperMetroi
     """WS Entrance (0xCA08 -> 0x93FE): Speed-Booster dash west, store 0-E shinespark at door, enter West Ocean."""
     label = "sn_ws_entrance_to_ocean"
     _enter_ws(session, ROOM_WS_ENTRANCE, label)
+    if session.state.health < 120 and session.state.reserve_health >= 50:
+        _sn_manual_reserve_refill(session, f"{label}_rsv")
     if is_morph(session.state.pose):
         unmorph(session)
     ensure_beam_ready(session, label=label)
@@ -1453,6 +1682,8 @@ def play_sn_west_ocean_to_moat(session: ControllerSession) -> SuperMetroidState:
 
     label = "sn_west_ocean_to_moat"
     _enter_ws(session, ROOM_WEST_OCEAN, label)
+    if session.state.health < 100 and session.state.reserve_health >= 50:
+        _sn_manual_reserve_refill(session, f"{label}_rsv")
     if is_morph(session.state.pose):
         unmorph(session)
     ensure_beam_ready(session, label=label)

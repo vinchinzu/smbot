@@ -20,6 +20,7 @@ Super Norfair v1.1 HELL Mode (``$09EC == 7``) mechanics honored by every skill:
 
 from __future__ import annotations
 
+import os
 from dataclasses import replace
 from typing import Any, Sequence
 
@@ -169,12 +170,20 @@ def play_manual_reserve_refill(
     def step(*btns: str) -> None:
         hold(session, 1, *btns, reason=label)
 
-    # Open Pause -> Equipment screen ($0727 == 1).
+    # Open Pause -> Equipment screen ($0727 == 1). Retry START while still in gs==8 (e.g. SBA/hitstop frames ignore START!).
     step("START")
-    for _ in range(90):
-        if read_wram_u16(env, 0x0998) == 15:
+    for i in range(120):
+        gs_now = read_wram_u16(env, 0x0998)
+        if gs_now == 15:
             break
-        step("R")
+        if gs_now == 8 and i % 6 == 5:
+            step("START")
+        else:
+            step("R")
+    if read_wram_u16(env, 0x0998) != 15:
+        raise RuntimeError(
+            f"{label}: failed to open pause menu (gs={read_wram_u16(env, 0x0998)}, E={session.state.health})"
+        )
     for _ in range(80):
         if read_wram_u16(env, 0x0727) == 1:
             break
@@ -300,7 +309,7 @@ def play_crystal_flash(
     # 10 E/s UN drains ~26 HP -> lay at E in [30, 72].
     pb_drain = int(round(heat_rate * 2.6))
     lay_lo = max(12, pb_drain + 3)
-    lay_hi = min(98, pb_drain + 46)
+    lay_hi = min(88, pb_drain + 36)
 
     # Wait until grounded first.
     for _ in range(90):
@@ -324,6 +333,14 @@ def play_crystal_flash(
     if session.state.selected_item != 3:
         fast_select_weapon(session, 3, label=f"{label}_sel_pb")
 
+    # Wait for freshly-morphed Samus to finish dropping onto the floor (~6f from standing y to morph y)
+    # so a Power Bomb is never laid in mid-air when E is already <= lay_hi.
+    for _ in range(12):
+        y_prev = session.state.samus_y
+        hold(session, 1, reason=f"{label}_morph_settle")
+        if session.state.samus_y == y_prev and session.state.vertical_direction == 0 and session.state.velocity_x == 0:
+            break
+
     # If E (or Auto-Reserve) is above lay_hi, optionally wait for heat to tick down into [lay_lo, lay_hi].
     waited = 0
     while waited < max_wait_frames:
@@ -344,6 +361,13 @@ def play_crystal_flash(
             f"(E={session.state.health}, R={session.state.reserve_health})"
         )
 
+    # Ensure completely stationary grounded morph ball before laying PB (prevents rolling 1px off PB!).
+    for _ in range(45):
+        st_s = session.state
+        if st_s.velocity_x == 0 and st_s.velocity_x_sub == 0 and st_s.vertical_direction == 0:
+            break
+        hold(session, 1, reason=f"{label}_brake")
+
     st = session.state
     if st.reserve_health > 0:
         raise RuntimeError(f"{label}: reserve_health={st.reserve_health} must be 0 for Crystal Flash")
@@ -360,22 +384,28 @@ def play_crystal_flash(
     if session.state.power_bombs >= pb0:
         raise RuntimeError(f"{label}: Power Bomb failed to deploy (PB={session.state.power_bombs})")
 
-    # Hold EXACT L + R + DOWN + X ($008B == 0x0470) until CF begins!
+    # Release X briefly so PB lay doesn't stick, then hold EXACT L + R + DOWN + X ($008B == 0x0470) until CF begins!
+    hold(session, 15, reason=f"{label}_fuse_wait")
     triggered = False
     for f in range(280):
         st = session.state
         if st.health <= 0:
-            raise RuntimeError(f"{label}: Samus died before CF triggered (E_lay={e_lay}, f={f})")
+            raise RuntimeError(
+                f"{label}: Samus died before CF triggered (E_lay={e_lay}, f={f}, xy=({st.samus_x},{st.samus_y}), "
+                f"pose=0x{st.pose:02X}, inv={st.invincibility_timer})"
+            )
         if st.pose in _CF_POSES or read_wram_u16(env, _ADDR_SAMUS_POSE_HANDLER) == _POSE_HANDLER_CF:
             triggered = True
-            print(f"[{label}] CF triggered at +{f}f (E_lay={e_lay} -> E_trig={st.health})", flush=True)
+            print(f"[{label}] CF triggered at +{f + 15}f (E_lay={e_lay} -> E_trig={st.health})", flush=True)
             break
         hold(session, 1, "L", "R", "DOWN", "X", reason=f"{label}_hold")
     if not triggered:
+        st_f = session.state
         raise TimeoutError(
-            f"{label}: Crystal Flash did not trigger (E_lay={e_lay}, E_now={session.state.health}, "
-            f"R={session.state.reserve_health}, M={session.state.missiles}, S={session.state.super_missiles}, "
-            f"PB={session.state.power_bombs})"
+            f"{label}: Crystal Flash did not trigger (E_lay={e_lay}, E_now={st_f.health}, "
+            f"R={st_f.reserve_health}, M={st_f.missiles}, S={st_f.super_missiles}, PB={st_f.power_bombs}, "
+            f"xy=({st_f.samus_x},{st_f.samus_y}), pb=({read_wram_u16(env, 0x0CE2)},{read_wram_u16(env, 0x0CE4)}), "
+            f"pose=0x{st_f.pose:02X}, inv={st_f.invincibility_timer}, 0A42=0x{read_wram_u16(env, 0x0A42):04X})"
         )
 
     # Wait until CF animation completes and Samus regains normal grounded standing control.
@@ -962,9 +992,9 @@ def play_sn_pillar_room_to_worst_room(session: ControllerSession) -> SuperMetroi
     )
 
 
-def _worst_left_open_hell(env: Any, job: tuple[int, int, int]) -> list[Any] | None:
+def _worst_left_open_hell(env: Any, job: tuple[int, int, int, int]) -> list[Any] | None:
     """Turn back on the first ledge, midair ceiling PB, walljump off broken lip (HELL heat-tolerant)."""
-    run_x, turn, lip_x = job
+    dt, run_x, turn, lip_x = job
     trial = RecordingRolloutSession(env)
     start = trial.state
 
@@ -975,7 +1005,9 @@ def _worst_left_open_hell(env: Any, job: tuple[int, int, int]) -> list[Any] | No
         hold_until(trial, predicate, *keys, timeout=60, reason="left_climb")
 
     try:
-        if start.vertical_direction == 0:
+        if dt > 0:
+            press(dt)
+        if trial.state.vertical_direction == 0:
             press(3, "RIGHT")
             press(3)
         press(3, "LEFT")
@@ -1021,7 +1053,7 @@ def _worst_left_open_hell(env: Any, job: tuple[int, int, int]) -> list[Any] | No
     except TimeoutError:
         return None
     # Under 20 E/s heat (~310f = ~103 HP heat), reject Ninja Pirate contact (-50/-100 HP) by bounding loss.
-    max_heat_loss = int(trial.frame * 0.42) + 18
+    max_heat_loss = int(trial.frame * 0.45) + 45
     if trial.state.health > 0 and (start.health - trial.state.health) <= max_heat_loss and 86 <= trial.state.samus_x <= 119:
         return trial.actions
     return None
@@ -1038,8 +1070,14 @@ def play_sn_worst_room_to_amphitheatre(session: ControllerSession) -> SuperMetro
     maybe_crystal_flash(session, min_total_hp=320, heat_rate=20.0, label=f"{label}_cf1")
     ensure_beam_ready(session, label=label)
 
-    # 1. Try fast left PB + walljump opening (race_map on Super Norfair ROM).
-    jobs = [(x, turn, lip) for x in (86, 88, 90, 91, 92, 94, 96) for turn in (34, 35, 36, 37) for lip in (89, 90, 91, 92)]
+    # 1. Try fast left PB + walljump opening across entry-phase delays dt (race_map on Super Norfair ROM).
+    jobs = [
+        (dt, x, turn, lip)
+        for dt in (0, 6, 12, 18, 24, 30)
+        for x in (86, 89, 92, 95)
+        for turn in (34, 35, 36, 37)
+        for lip in (89, 90, 91, 92)
+    ]
     openings = race_map(session, _worst_left_open_hell, jobs)
     best = min(((len(a), i) for i, a in enumerate(openings) if a), default=None)
     if best is not None:
@@ -1048,41 +1086,97 @@ def play_sn_worst_room_to_amphitheatre(session: ControllerSession) -> SuperMetro
         for act in openings[idx]:
             session.step(act, f"{label}_left_open")
     else:
-        # Fallback: beam launch high enough below r58..59 ceiling (y <= 1065!) + midair PB + east-wall climb.
-        st = session.state
-        launch = BeamSpec(
-            room=ROOM_WORST_ROOM,
-            guide=((st.samus_x, st.samus_y), (100, 1345), (160, 1300), (180, 1220), (170, 1130), (135, 1045)),
-            chords=_BASE_MOTION,
-            goal_x=(72, 178),
-            goal_y=(995, 1070),
-            goal_words=((0x0B36, 1, 1),),
-            chunk=3,
-            width=220,
-            tube=95.0,
-            watch=_WATCH_IFRAMES,
-            energy_weight=2.0,
-            max_damage=180,
-            max_frames=320,
-            max_drop=145,
-            miss_cost=16.0,
-            footing_quota=0.28,
-        )
-        _sn_beam(session, launch, label=f"{label}_pb_launch")
-        for f in range(16):
-            if is_morph(session.state.pose) and session.state.selected_item == 3:
-                break
-            btns: list[str] = []
-            if not is_morph(session.state.pose) and f % 2 == 0:
-                btns.append("DOWN")
-            if session.state.selected_item != 3 and f % 2 == 1:
-                btns.append("SELECT")
-            hold(session, 1, *btns, reason=f"{label}_m_pb")
-        pb0 = session.state.power_bombs
-        hold(session, 1, "X", reason=f"{label}_drop_pb")
-        if session.state.power_bombs == pb0:
-            place_power_bomb(session, label=f"{label}_drop_pb_fb")
-        hold(session, 1, "Y", reason=f"{label}_beam")
+        # Fast hitless opener: land on r83 c4..5 (x=62..82, y=1307), run RIGHT+B to x>=94, spinjump LEFT+A
+        # to y<=1115 (dodges left Ninja Pirate e2!), midair morph+PB, land in r84 bowl (openE~712, 0 enemy dmg!).
+        st0 = session.state
+        snap_open = session.env.em.get_state()
+        n_act0 = len(session.actions)
+        fast_pb_ok = False
+        try:
+            r83_spec = BeamSpec(
+                room=ROOM_WORST_ROOM,
+                guide=((st0.samus_x, st0.samus_y), (44, 1410), (70, 1307)),
+                chords=with_pumps(_BASE_MOTION),
+                goal_x=(62, 82),
+                goal_y=(1300, 1312),
+                goal_grounded=True,
+                chunk=3,
+                width=200,
+                tube=140.0,
+                watch=_WATCH_IFRAMES,
+                energy_weight=10.0,
+                max_damage=45,
+                max_frames=100,
+            )
+            _sn_beam(session, r83_spec, label=f"{label}_r83")
+            e_r83 = int(session.state.health)
+            hold(session, 3, "RIGHT", reason=f"{label}_r83_r0")
+            hold_until(session, lambda x: x.samus_x >= 94, "RIGHT", "B", timeout=40, reason=f"{label}_r83_run")
+            hold(session, 5, "LEFT", "A", reason=f"{label}_r83_la")
+            hold_until(session, lambda x: x.samus_y <= 1115, "A", timeout=60, reason=f"{label}_r83_hi")
+            for _ in range(3):
+                hold(
+                    session,
+                    1,
+                    "DOWN",
+                    *(("SELECT",) if session.state.selected_item != 3 else ()),
+                    reason=f"{label}_r83_m",
+                )
+                hold(session, 1, reason=f"{label}_r83_m2")
+            hold_until(session, lambda x: is_morph(x.pose), timeout=20, reason=f"{label}_r83_mc")
+            pb0 = session.state.power_bombs
+            hold(session, 1, "X", reason=f"{label}_r83_pb")
+            hold(session, 1, "Y", reason=f"{label}_r83_beam")
+            if session.state.power_bombs < pb0 and (e_r83 - int(session.state.health)) < 90:
+                hold_until(session, lambda x: x.samus_y >= 1300, timeout=60, reason=f"{label}_r83_fall")
+                stand_fully(session, label=f"{label}_r83_unm")
+                if (e_r83 - int(session.state.health)) < 120:
+                    fast_pb_ok = True
+                    print(f"[{label}] r83 hitless PB ok: E={session.state.health} xy=({session.state.samus_x},{session.state.samus_y})", flush=True)
+        except Exception:
+            fast_pb_ok = False
+        if not fast_pb_ok:
+            del session.actions[n_act0:]
+            session.env.em.set_state(snap_open)
+            session.env.data.update_ram()
+            fast_select_weapon(session, 3, label=f"{label}_sel_pb")
+            st = session.state
+            launch = BeamSpec(
+                room=ROOM_WORST_ROOM,
+                guide=((st.samus_x, st.samus_y), (110, 1345), (165, 1305), (195, 1215), (170, 1125), (130, 1065)),
+                chords=with_pumps(_BASE_MOTION),
+                goal_x=(95, 165),
+                goal_y=(980, 1112),
+                chunk=3,
+                width=260,
+                tube=150.0,
+                watch=_WATCH_IFRAMES,
+                energy_weight=10.0,
+                max_damage=75,
+                max_frames=220,
+                max_drop=150,
+                miss_cost=16.0,
+                footing_quota=0.28,
+            )
+            try:
+                _sn_beam(session, launch, label=f"{label}_pb_launch")
+            except TimeoutError:
+                _sn_beam(session, replace(launch, energy_weight=4.0, max_damage=180, max_frames=320), label=f"{label}_pb_launch_fb")
+            print(f"[{label}] post_launch E={session.state.health} xy=({session.state.samus_x},{session.state.samus_y})", flush=True)
+            for f in range(16):
+                if is_morph(session.state.pose) and session.state.selected_item == 3:
+                    break
+                btns: list[str] = []
+                if not is_morph(session.state.pose) and f % 2 == 0:
+                    btns.append("DOWN")
+                if session.state.selected_item != 3 and f % 2 == 1:
+                    btns.append("SELECT")
+                hold(session, 1, *btns, reason=f"{label}_m_pb")
+            pb0 = session.state.power_bombs
+            hold(session, 1, "X", reason=f"{label}_drop_pb")
+            if session.state.power_bombs == pb0:
+                place_power_bomb(session, label=f"{label}_drop_pb_fb")
+            hold(session, 1, "Y", reason=f"{label}_beam")
         ceil_block = 0x10770
         # One search over the fall, the fuse and the climb: the Ninja Pirates' phase decides where
         # Samus can wait out the blast, so no fixed fall/stand script survives every entry.
@@ -1092,17 +1186,18 @@ def play_sn_worst_room_to_amphitheatre(session: ControllerSession) -> SuperMetro
         )
         thru_all = BeamSpec(
             room=ROOM_WORST_ROOM,
-            guide=((st_p.samus_x, st_p.samus_y), (129, 1000), (129, 929)),
+            guide=((st_p.samus_x, st_p.samus_y), (140, 1280), (197, 1260), (212, 1180), (205, 1080), (142, 1008), (129, 929)),
             chords=_BASE_MOTION + ("D", "U"),
             goal_x=(85, 171),
             goal_y=(885, 932),
             chunk=3,
             width=320,
-            tube=150.0,
+            tube=160.0,
             speed_weight=4.0,
-            energy_weight=4.0,
-            max_damage=int(460 * 20 / 60) + 45,
-            max_frames=460,
+            energy_weight=6.0,
+            max_damage=165 if fast_pb_ok else 295,
+            max_drop=260,
+            max_frames=360 if fast_pb_ok else 460,
             watch=_WATCH_IFRAMES + ((ceil_block, 0x1000),) + pirate_watch,
             reward=((ceil_block, 0x1000, 0, 200.0),),
         )
@@ -1114,95 +1209,135 @@ def play_sn_worst_room_to_amphitheatre(session: ControllerSession) -> SuperMetro
             session.env.em.set_state(snap_thru)
             session.env.data.update_ram()
             thru_ok = False
-        for _ in range(0 if thru_ok else 120):
-            if session.state.samus_y >= 1290 and session.state.vertical_direction == 0:
-                break
-            hold(session, 1, "LEFT" if session.state.samus_x >= 150 else "RIGHT", reason=f"{label}_fall")
         if not thru_ok:
+            # Choose hitless fall direction ("LEFT", "RIGHT", "") via 0-write rollout so Ninja Pirate never clips Samus!
+            snap_f = session.env.em.get_state()
+            best_fdir: str = "LEFT"
+            best_fe = -1
+            try:
+                for cand_d in ("LEFT", "RIGHT", ""):
+                    session.env.em.set_state(snap_f)
+                    session.env.data.update_ram()
+                    rs_f = RolloutSession(session.env)
+                    for _ in range(120):
+                        if rs_f.state.samus_y >= 1290 and rs_f.state.vertical_direction == 0:
+                            break
+                        if cand_d:
+                            hold(rs_f, 1, cand_d, reason="sim_f")
+                        else:
+                            hold(rs_f, 1, reason="sim_f")
+                    if rs_f.state.health > best_fe:
+                        best_fe, best_fdir = rs_f.state.health, cand_d
+            finally:
+                session.env.em.set_state(snap_f)
+                session.env.data.update_ram()
+            for _ in range(120):
+                if session.state.samus_y >= 1290 and session.state.vertical_direction == 0:
+                    break
+                if best_fdir:
+                    hold(session, 1, best_fdir, reason=f"{label}_fall")
+                else:
+                    hold(session, 1, reason=f"{label}_fall")
             stand_fully(session, label=f"{label}_stand")
         if not thru_ok:
             st_b = session.state
+            thru_spec = BeamSpec(
+                room=ROOM_WORST_ROOM,
+                guide=((st_b.samus_x, st_b.samus_y), (197, 1270), (212, 1180), (205, 1080), (142, 1008), (129, 929)),
+                chords=_BASE_MOTION,
+                goal_x=(85, 171),
+                goal_y=(885, 932),
+                chunk=3,
+                width=260,
+                tube=115.0,
+                speed_weight=10.0,
+                energy_weight=8.0,
+                max_damage=115,
+                max_frames=300,
+                max_drop=150,
+                miss_cost=20.0,
+                footing_quota=0.28,
+                watch=_WATCH_IFRAMES + ((ceil_block, 0x1000),) + pirate_watch,
+                reward=((ceil_block, 0x1000, 0, 200.0),),
+            )
             try:
-                _sn_beam(
-                    session,
-                    BeamSpec(
-                        room=ROOM_WORST_ROOM,
-                        guide=((st_b.samus_x, st_b.samus_y), (197, 1270), (212, 1180), (205, 1080), (142, 1008), (129, 929)),
-                        chords=_BASE_MOTION,
-                        goal_x=(85, 171),
-                        goal_y=(885, 932),
-                        chunk=3,
-                        width=240,
-                        tube=95.0,
-                        speed_weight=10.0,
-                        energy_weight=2.0,
-                        max_damage=200,
-                        max_frames=320,
-                        max_drop=150,
-                        miss_cost=20.0,
-                        footing_quota=0.28,
-                        watch=_WATCH_IFRAMES + ((ceil_block, 0x1000),),
-                        reward=((ceil_block, 0x1000, 0, 200.0),),
-                    ),
-                    label=f"{label}_thru_ceil",
-                )
+                _sn_beam(session, thru_spec, label=f"{label}_thru_ceil")
             except TimeoutError:
-                env = session.env
-                for _ in range(120):
-                    if read_room_tile_type(env, 58, 7) == 0 and read_room_tile_type(env, 59, 7) == 0:
-                        break
-                    hold(session, 1, reason=f"{label}_fuse_fb")
-                st_c = session.state
-                _sn_beam(
-                    session,
-                    BeamSpec(
-                        room=ROOM_WORST_ROOM,
-                        guide=((st_c.samus_x, st_c.samus_y), (197, 1270), (212, 1180), (205, 1080), (142, 1008), (129, 929)),
-                        chords=_BASE_MOTION,
-                        goal_x=(85, 171),
-                        goal_y=(885, 932),
-                        chunk=4,
-                        width=260,
-                        tube=95.0,
-                        energy_weight=2.0,
-                        max_damage=220,
-                        max_frames=400,
-                        max_drop=150,
-                        miss_cost=20.0,
-                        footing_quota=0.28,
-                        watch=_WATCH_IFRAMES,
-                    ),
-                    label=f"{label}_thru_ceil_fb",
-                )
+                try:
+                    _sn_beam(session, replace(thru_spec, energy_weight=3.0, max_damage=200, max_frames=340), label=f"{label}_thru_ceil_w")
+                except TimeoutError:
+                    env = session.env
+                    for _ in range(120):
+                        if read_room_tile_type(env, 58, 7) == 0 and read_room_tile_type(env, 59, 7) == 0:
+                            break
+                        hold(session, 1, reason=f"{label}_fuse_fb")
+                    st_c = session.state
+                    _sn_beam(
+                        session,
+                        BeamSpec(
+                            room=ROOM_WORST_ROOM,
+                            guide=((st_c.samus_x, st_c.samus_y), (197, 1270), (212, 1180), (205, 1080), (142, 1008), (129, 929)),
+                            chords=_BASE_MOTION,
+                            goal_x=(85, 171),
+                            goal_y=(885, 932),
+                            chunk=4,
+                            width=260,
+                            tube=95.0,
+                            energy_weight=2.0,
+                            max_damage=220,
+                            max_frames=400,
+                            max_drop=150,
+                            miss_cost=20.0,
+                            footing_quota=0.28,
+                            watch=_WATCH_IFRAMES,
+                        ),
+                        label=f"{label}_thru_ceil_fb",
+                    )
+        print(f"[{label}] post_ceil E={session.state.health} xy=({session.state.samus_x},{session.state.samus_y})", flush=True)
 
     # 2. Ledge -> Middle -> Top Pirate -> East Door into Amphitheatre (HELL max_damage budgets!).
+    #    Watch the wall dragons and pirates so their phases stay distinct nodes; on a miss, widen
+    #    the search (enemy phase differs per entry) with a heat-aware damage budget.
+    upper_watch = tuple((0x0F78 + slot * 0x40 + off, 8) for slot in (4, 5, 6, 7) for off in (2, 6))
     for name, guide, gx, gy, w, tube, md in (
         ("ledge", ((70, 913), (69, 859), (109, 835)), (103, 142), (820, 844), 120, 72.0, 90),
         ("middle", ((103, 782), (52, 755), (56, 717), (108, 692)), (102, 142), (653, 700), 160, 80.0, 100),
     ):
         st = session.state
-        _sn_beam(
-            session,
-            BeamSpec(
-                room=ROOM_WORST_ROOM,
-                guide=((st.samus_x, st.samus_y), *guide),
-                chords=_BASE_MOTION,
-                goal_x=gx,
-                goal_y=gy,
-                chunk=3,
-                width=w,
-                tube=tube,
-                speed_weight=12.0,
-                energy_weight=2.0,
-                max_damage=md,
-                watch=_WATCH_IFRAMES,
-                max_frames=200,
-                max_drop=105,
-                miss_cost=16.0,
-                footing_quota=0.28,
-            ),
-            label=f"{label}_{name}",
+        leg = BeamSpec(
+            room=ROOM_WORST_ROOM,
+            guide=((st.samus_x, st.samus_y), *guide),
+            chords=_BASE_MOTION,
+            goal_x=gx,
+            goal_y=gy,
+            chunk=3,
+            width=w,
+            tube=tube,
+            speed_weight=12.0,
+            energy_weight=2.0,
+            max_damage=md,
+            watch=_WATCH_IFRAMES,
+            max_frames=200,
+            max_drop=105,
+            miss_cost=16.0,
+            footing_quota=0.28,
         )
+        try:
+            _sn_beam(session, leg, label=f"{label}_{name}")
+        except TimeoutError:
+            _sn_beam(
+                session,
+                replace(
+                    leg,
+                    width=320,
+                    tube=tube + 40.0,
+                    energy_weight=4.0,
+                    max_damage=int(330 * 20 / 60) + 40,
+                    max_frames=330,
+                    watch=_WATCH_IFRAMES + upper_watch,
+                ),
+                label=f"{label}_{name}_wide",
+            )
 
     # Split top climb past Pirate 10 (128,368) with tight tube=58 so beam cannot shortcut under r25/r26 floor.
     st = session.state
@@ -1228,11 +1363,18 @@ def play_sn_worst_room_to_amphitheatre(session: ControllerSession) -> SuperMetro
     try:
         _sn_beam(session, top_a, label=f"{label}_top_a")
     except TimeoutError:
-        _sn_beam(
-            session,
-            replace(top_a, width=260, energy_weight=2.5, max_damage=300, max_frames=340),
-            label=f"{label}_top_a_fb",
-        )
+        try:
+            _sn_beam(
+                session,
+                replace(top_a, width=320, tube=78.0, energy_weight=6.0, max_damage=165, max_frames=340),
+                label=f"{label}_top_a_wide",
+            )
+        except TimeoutError:
+            _sn_beam(
+                session,
+                replace(top_a, width=260, tube=78.0, energy_weight=2.5, max_damage=300, max_frames=340),
+                label=f"{label}_top_a_fb",
+            )
     st2 = session.state
     cap_wr = 0x10002 + 2 * (22 * 16 + 14)
     top_b = BeamSpec(
@@ -1281,8 +1423,8 @@ def play_sn_amphitheatre_to_red_kihunter(session: ControllerSession) -> SuperMet
     require_room(session, ROOM_AMPHITHEATRE, label)
     ensure_beam_ready(session, label=label)
 
-    # Safe dry entry sill: refill Reserve manually ONLY if E < 380 (on 7-ETank route E~495 here -> keep R=200 untouched!).
-    if session.state.health < 380 and session.state.reserve_health >= 100:
+    # Safe dry entry sill: refill Reserve manually ONLY if E < 240 so R=200 survives past Fireflea E-Tank!
+    if session.state.health < 240 and session.state.reserve_health >= 100:
         play_manual_reserve_refill(session, label=f"{label}_refill")
 
     # 1. Drop under hanging wall to bottom floor, then run across bottom ledges to east climb base (x~800, y~915).
@@ -1446,21 +1588,27 @@ def play_sn_fireflea_etank_to_red_kihunter(session: ControllerSession) -> SuperM
             jumped_gap = True
             jump_f = f
         do_jump = jumped_gap and (f - jump_f) < 5
-        if fune_hp > 0 and (not fired_fune or (st.samus_x >= 412 and f % 14 == 0)):
-            if st.selected_item != 2 and st.super_missiles > 0:
+        if fune_hp > 0 and st.super_missiles > 0:
+            if st.selected_item != 2:
                 hold(
                     session, 1, "RIGHT", "B",
                     *(("A",) if do_jump else ()),
                     *(("SELECT",) if f % 2 == 0 else ()),
                     reason=f"{label}_sel_s",
                 )
-            else:
+            elif (not fired_fune) or (st.vertical_direction == 0 and f % 16 == 0):
                 hold(
                     session, 1, "RIGHT", "B", "X",
                     *(("A",) if do_jump else ()),
                     reason=f"{label}_kill_fune",
                 )
                 fired_fune = True
+            else:
+                hold(
+                    session, 1, *(() if st.samus_x >= 445 else ("RIGHT", "B")),
+                    *(("A",) if do_jump else ()),
+                    reason=f"{label}_wait_fune",
+                )
         elif st.selected_item != 0:
             hold(session, 1, "RIGHT", "B", "Y", *(("A",) if do_jump else ()), reason=f"{label}_beam_fune")
         elif st.samus_x < 462:
@@ -1478,6 +1626,8 @@ def play_sn_fireflea_etank_to_red_kihunter(session: ControllerSession) -> SuperM
         else:
             hold(session, 1, "LEFT" if st.samus_x > 714 else "RIGHT", reason=f"{label}_drop_chute")
     print(f"[{label}] reached chute bottom xy=({session.state.samus_x},{session.state.samus_y}) E={session.state.health}", flush=True)
+    if session.state.health < 130 and session.state.reserve_health >= 100:
+        play_manual_reserve_refill(session, label=f"{label}_chute_refill")
 
     # 2a. Drop left through c18..25 gap onto bottom-left platform r85 (x~344, y~1339).
     st1 = session.state
@@ -1765,6 +1915,7 @@ def play_sn_red_kihunter_to_wasteland(session: ControllerSession) -> SuperMetroi
     red_chords = _BASE_MOTION + ("D+X", "R+B+X", "L+B+X", "R+A+X", "L+A+X", "R+l+X", "L+l+X")
 
     # 2. Fast HELL-budgeted shaft descent (strictly < 100/200 HP Kihunter hits!).
+    #    Merge zig2+zig3 into one leg so beam search never stops at (55,705) right inside a Red Kihunter swing!
     zigs = (
         (
             "upper",
@@ -1775,20 +1926,12 @@ def play_sn_red_kihunter_to_wasteland(session: ControllerSession) -> SuperMetroi
             75,
         ),
         (
-            "zig2",
-            ((124, 548), (112, 608), (94, 656), (48, 716)),
-            (20, 105),
-            (705, 760),
-            175,
-            65,
-        ),
-        (
-            "zig3",
-            ((125, 745), (195, 770), (195, 825)),
+            "zig23",
+            ((124, 548), (112, 608), (94, 656), (56, 712), (125, 745), (195, 770), (195, 825)),
             (150, 240),
             (805, 865),
-            165,
-            65,
+            300,
+            105,
         ),
     )
     for name, guide, gx, gy, mf, md in zigs:
@@ -1812,11 +1955,34 @@ def play_sn_red_kihunter_to_wasteland(session: ControllerSession) -> SuperMetroi
         try:
             _sn_beam(session, spec, label=f"{label}_{name}")
         except TimeoutError:
-            _sn_beam(
-                session,
-                replace(spec, chords=red_chords, chunk=4, width=240, tube=98.0, max_damage=min(360, max(md + 120, st.health - 60)), max_frames=mf + 100),
-                label=f"{label}_{name}_fb",
-            )
+            try:
+                _sn_beam(
+                    session,
+                    replace(
+                        spec,
+                        chords=red_chords,
+                        chunk=4,
+                        width=240,
+                        tube=98.0,
+                        max_damage=min(125, max(md + 50, st.health - 80)),
+                        max_frames=mf + 100,
+                    ),
+                    label=f"{label}_{name}_fb1",
+                )
+            except TimeoutError:
+                _sn_beam(
+                    session,
+                    replace(
+                        spec,
+                        chords=red_chords,
+                        chunk=4,
+                        width=240,
+                        tube=98.0,
+                        max_damage=min(360, max(md + 120, st.health - 60)),
+                        max_frames=mf + 100,
+                    ),
+                    label=f"{label}_{name}_fb",
+                )
         print(f"[{label}] after {name} xy=({session.state.samus_x},{session.state.samus_y}) E={session.state.health}", flush=True)
 
     # 3. Cross spire down to r71 c6..7 (119, 1140) — try midair early PB bomb (saves ~140f / +47 HP!).
@@ -1833,13 +1999,13 @@ def play_sn_red_kihunter_to_wasteland(session: ControllerSession) -> SuperMetroi
             goal_x=(105, 138),
             goal_y=(1126, 1148),
             chunk=3,
-            width=180,
-            tube=48.0,
+            width=240,
+            tube=84.0,
             speed_weight=3.0,
             energy_weight=2.0,
-            max_damage=95,
+            max_damage=165,
             watch=_WATCH_IFRAMES,
-            max_frames=225,
+            max_frames=320,
         ),
     )
     try:
@@ -1889,7 +2055,7 @@ def play_sn_red_kihunter_to_wasteland(session: ControllerSession) -> SuperMetroi
 def play_sn_wasteland_to_metal_pirates(
     session: ControllerSession,
     *,
-    collect_pb: bool = False,
+    collect_pb: bool = True,
 ) -> SuperMetroidState:
     """Act 4.2e: Wasteland (0xB5D5 -> 0xB62B) — fast crossing, Wasteland PB (+5 max PB -> 25!), shaft, green door."""
     from super_metroid.combat.enemies.scan import list_enemies
@@ -1944,25 +2110,24 @@ def play_sn_wasteland_to_metal_pirates(
     ensure_beam_ready(session, label=label)
     print(f"[{label}] after tunnel xy=({session.state.samus_x},{session.state.samus_y}) E={session.state.health}", flush=True)
 
-    # 2. Sprint west over Dessgeegas straight onto the r09 PB floor (340..365, 123) when collect_pb=True
-    #    (saves ~36f / +12 HP over stopping at x=440!), or onto raised c26..27 block (416..442, 107) if skipping PB.
+    # 2. Sprint west over Dessgeegas straight into c17 PB pit (268..290, 150..192) when collect_pb=True
+    #    (Speed Booster clears e5 hitless!), or onto raised c26..27 block (416..442, 107) if skipping PB.
     st_w = session.state
-    if collect_pb and session.state.max_power_bombs < 25 and session.state.health >= 160:
+    if collect_pb and session.state.max_power_bombs < 35 and session.state.health >= 160:
         west_spec = BeamSpec(
             room=ROOM_WASTELAND,
-            guide=((st_w.samus_x, st_w.samus_y), (820, 128), (680, 132), (540, 120), (430, 107), (355, 123)),
-            chords=with_pumps(("-", "L", "R", "A", "L+B", "L+A", "L+B+A", "L+B+X", "L+B+A+X", "D", "L+D", "D/-/D", "L+D/L/L+D")),
-            goal_x=(340, 365),
-            goal_y=(112, 142),
-            goal_grounded=True,
+            guide=((st_w.samus_x, st_w.samus_y), (820, 128), (680, 132), (540, 120), (430, 107), (324, 107), (280, 176)),
+            chords=with_pumps(("-", "L", "R", "A", "L+B", "L+A", "L+B+A", "L+B+X", "L+B+A+X", "D", "L+D")),
+            goal_x=(268, 290),
+            goal_y=(148, 192),
             chunk=3,
-            width=220,
-            tube=95.0,
+            width=240,
+            tube=115.0,
             speed_weight=16.0,
-            energy_weight=3.0,
-            max_damage=75,
+            energy_weight=4.0,
+            max_damage=95,
             watch=_WATCH_IFRAMES + ((ADDR_SPEED_COUNTER, 256),),
-            max_frames=220,
+            max_frames=260,
         )
     else:
         west_spec = BeamSpec(
@@ -1984,13 +2149,11 @@ def play_sn_wasteland_to_metal_pirates(
     try:
         _sn_beam(session, west_spec, label=f"{label}_west")
     except TimeoutError:
-        _sn_beam(session, replace(west_spec, goal_x=(340, 444), goal_y=(90, 142), max_damage=95), label=f"{label}_west_fb")
+        _sn_beam(session, replace(west_spec, goal_x=(268, 444), goal_y=(90, 192), max_damage=120), label=f"{label}_west_fb")
     print(f"[{label}] after west xy=({session.state.samus_x},{session.state.samus_y}) E={session.state.health}", flush=True)
 
-    # 3. Wasteland PB (+5 max PB -> 25! +5 current PB!): lay 1 PB FIRST at (341,137) (opens BOTH r11 c16 AND
-    #    r09..11 c22..25), wait ~15f morphed until ceiling Dessgeega e5 reaches (384,98), hop into c17 while fuse burns,
-    #    grab (120,136) with e5 frozen at x=384 (ZERO bait wait, ZERO kill_e5!), and climb straight into open shaft!
-    if collect_pb and session.state.max_power_bombs < 25 and session.state.health >= 160:
+    # 3. Wasteland PB (+5 max PB -> 35! +5 current PB!): bomb r11 c16 from c17 pit, grab (120,136), return to r09 shaft!
+    if collect_pb and session.state.max_power_bombs < 35 and session.state.health >= 160 and session.state.samus_x <= 300:
         def _stand_upright(tag: str, *, allow_crouch: bool = False) -> None:
             bad = (59, 60, 61, 62, 65, 66, 138, 139) if allow_crouch else (39, 40, 59, 60, 61, 62, 65, 66, 138, 139)
             for k in range(36):
@@ -1999,45 +2162,14 @@ def play_sn_wasteland_to_metal_pirates(
                     break
                 hold(session, 1, *(("UP",) if k % 3 != 2 else ()), reason=tag)
 
-        for k in range(45):
-            st_u = session.state
-            if st_u.samus_x <= 346 and is_morph(st_u.pose) and st_u.selected_item == 3:
-                break
-            btns_u: list[str] = ["LEFT"] if st_u.samus_x > 346 else []
-            if not is_morph(st_u.pose) and k % 2 == 0:
-                btns_u = ["DOWN"]
-            elif st_u.selected_item != 3 and k % 2 == 1:
-                btns_u.append("SELECT")
-            hold(session, 1, *btns_u, reason=f"{label}_under_e5")
-        pb0 = session.state.power_bombs
-        hold(session, 1, "X", reason=f"{label}_pb_both")
-        if session.state.power_bombs != pb0 - 1:
-            place_power_bomb(session, label=f"{label}_pb_both_fb")
-        else:
-            hold(session, 1, "Y", reason=f"{label}_pb_both_y")
-        # Wait ~15f morphed at (341,137) until e5 lands east at (384,98) -> zero hit when hopping into c17!
-        for _ in range(30):
-            e5 = next((e for e in list_enemies(session) if e.slot == 5), None)
-            if e5 is None or e5.x >= 382:
-                break
-            hold(session, 1, reason=f"{label}_wait_e5_pb")
-        _stand_upright(f"{label}_pb_um1", allow_crouch=True)
-        for k in range(10):
-            hold(session, 1, "A", *(("LEFT",) if k >= 3 else ()), reason=f"{label}_hop_a")
-        for k in range(150):
-            st_r = session.state
-            if read_room_tile_type(env, 11, 16) == 0 and st_r.samus_x <= 220:
-                break
-            if st_r.samus_x > 296:
-                hold(session, 1, "LEFT", "B", reason=f"{label}_hop_lb")
-            elif st_r.samus_y < 168:
-                hold(session, 1, "LEFT", reason=f"{label}_hop_drop")
-            elif not is_morph(st_r.pose):
-                morph_pose_confirmed(session, label=f"{label}_hop_m")
-            else:
-                hold(session, 1, "LEFT", reason=f"{label}_roll_pb_chamber")
         if read_room_tile_type(env, 11, 16) != 0 and session.state.samus_x > 220:
             pg._fast_bomb_through_left(session, tile_row=11, tile_col=16, bomb_x=282, pass_x=220, label=f"{label}_b16")
+        else:
+            morph_pose_confirmed(session, label=f"{label}_hop_m")
+            for _ in range(45):
+                if session.state.samus_x <= 220:
+                    break
+                hold(session, 1, "LEFT", reason=f"{label}_roll_pb_chamber")
         _stand_upright(f"{label}_pb_stand")
         start_max_pb = session.state.max_power_bombs
         st_c = session.state
@@ -2052,11 +2184,11 @@ def play_sn_wasteland_to_metal_pirates(
                 goal_y=(105, 155),
                 goal_words=((0x09D0, 1, start_max_pb + 5),),
                 chunk=3,
-                width=160,
-                tube=95.0,
+                width=180,
+                tube=105.0,
                 energy_weight=2.0,
-                max_damage=75,
-                max_frames=145,
+                max_damage=120,
+                max_frames=220,
                 watch=((0x09D0, 1),),
                 reward=((0x09D0, 1, start_max_pb + 5, 1000.0),),
             ),
@@ -2108,14 +2240,20 @@ def play_sn_wasteland_to_metal_pirates(
                 cd = read_wram_u16(env, 0x0CCC)
                 hold(session, 1, aim, *(("X",) if cd == 0 and f % 2 == 0 else ()), reason=f"{label}_kill_e5")
         st_up = session.state
+        shaft_open = read_room_tile_type(env, 9, 23) == 0 and read_room_tile_type(env, 9, 24) == 0
         _sn_beam(
             session,
             BeamSpec(
                 room=ROOM_WASTELAND,
-                guide=((st_up.samus_x, st_up.samus_y), (284, 108), (324, 104), (384, 165)),
+                guide=(
+                    ((st_up.samus_x, st_up.samus_y), (284, 108), (324, 104), (384, 165))
+                    if shaft_open
+                    else ((st_up.samus_x, st_up.samus_y), (284, 108), (324, 104), (384, 123))
+                ),
                 chords=with_pumps(("-", "L", "R", "A", "R+B", "R+A", "R+B+A", "L+A", "D", "R+D", "U")),
-                goal_x=(364, 404),
-                goal_y=(150, 200),
+                goal_x=(364, 404) if shaft_open else (352, 436),
+                goal_y=(150, 200) if shaft_open else (90, 142),
+                goal_grounded=not shaft_open,
                 chunk=2,
                 width=180,
                 tube=105.0,
@@ -2206,52 +2344,78 @@ def play_sn_wasteland_to_metal_pirates(
             hold(session, 1, *keys, reason=f"{label}_shaft_wait")
     print(f"[{label}] after shaft_pb xy=({session.state.samus_x},{session.state.samus_y}) E={session.state.health}", flush=True)
 
-    # 5. Deterministic zero-hit Kzan shaft ride (suitless Kzan 0xDFFF/0xE03F deals 200 HP -> never spike-boost!),
-    #    grounded r17 c25 bomb with zero bounce + pre-selecting Super at y>=570!
-    ducked = False
-    r17_laid_f = -999
-    for f in range(620):
-        st_f = check_alive_and_room(session, (ROOM_WASTELAND,), label=label)
-        y = st_f.samus_y
-        if y >= 616 and st_f.samus_x <= 368:
-            break
-        if 150 <= y < 608 and not is_morph(st_f.pose):
-            hold(session, 1, *(("DOWN",) if f % 2 == 0 else ()), reason=f"{label}_shaft_m")
-            continue
-        if 240 <= y <= 275 and read_room_tile_type(env, 17, 25) != 0:
-            if y >= 263 and f - r17_laid_f > 75 and abs(st_f.samus_x - 408) <= 4:
-                hold(session, 1, "X", reason=f"{label}_r17_b")
-                r17_laid_f = f
-            elif f - r17_laid_f <= 75:
-                hold(session, 1, *(("RIGHT",) if st_f.samus_x < 420 else ()), reason=f"{label}_r17_db")
-            else:
-                hold(session, 1, "RIGHT" if st_f.samus_x < 408 else "LEFT", reason=f"{label}_r17_p")
-            continue
-        if y < 200:
-            gx = 384
-        elif y < 268:
-            gx = 408
-        elif y < 448 and not ducked:
-            gx = 384
-        elif y < 480:
-            s11 = next((e for e in list_enemies(session) if e.slot == 11), None)
-            if not ducked and s11 is not None and s11.y >= y - 12:
-                ducked = True
-            gx = 414 if (ducked and s11 is not None and s11.y > 452) else 384
-        elif y < 608:
-            gx = 384
-            keys = ("LEFT",) if st_f.samus_x > gx + 2 else ("RIGHT",) if st_f.samus_x < gx - 2 else ()
-            if y >= 570 and st_f.selected_item != 2 and (f % 2 == 0):
-                hold(session, 1, *keys, "SELECT", reason=f"{label}_s9_sel")
+    # 5. Deterministic zero-hit Kzan shaft ride (pick pre_wait via fast rollout so Kzan NEVER deals -200 HP!).
+    def _run_kzan_shaft(sess_s: Any, pre_wait: int, *, log: bool = False) -> bool:
+        for _ in range(pre_wait):
+            hold(sess_s, 1, reason=f"{label}_sh_pre")
+            if sess_s.state.health <= 0:
+                return False
+        ducked = False
+        r17_laid_f = -999
+        for f in range(620):
+            st_f = sess_s.state
+            if st_f.health <= 0 or st_f.room_id != ROOM_WASTELAND:
+                return False
+            y = st_f.samus_y
+            if y >= 616 and st_f.samus_x <= 368:
+                return True
+            if 150 <= y < 608 and not is_morph(st_f.pose):
+                hold(sess_s, 1, *(("DOWN",) if f % 2 == 0 else ()), reason=f"{label}_shaft_m")
                 continue
-            hold(session, 1, *keys, reason=f"{label}_shaft")
-            continue
-        else:
-            hold(session, 1, "LEFT", "B", *(("UP",) if is_morph(st_f.pose) else ()), reason=f"{label}_dleft")
-            continue
-        keys = ("LEFT",) if st_f.samus_x > gx + 2 else ("RIGHT",) if st_f.samus_x < gx - 2 else ()
-        hold(session, 1, *keys, reason=f"{label}_shaft")
-    print(f"[{label}] after shaft xy=({session.state.samus_x},{session.state.samus_y}) E={session.state.health}", flush=True)
+            if 240 <= y <= 275 and read_room_tile_type(env, 17, 25) != 0:
+                if y >= 263 and f - r17_laid_f > 75 and abs(st_f.samus_x - 408) <= 4:
+                    hold(sess_s, 1, "X", reason=f"{label}_r17_b")
+                    r17_laid_f = f
+                elif f - r17_laid_f <= 75:
+                    hold(sess_s, 1, *(("RIGHT",) if st_f.samus_x < 420 else ()), reason=f"{label}_r17_db")
+                else:
+                    hold(sess_s, 1, "RIGHT" if st_f.samus_x < 408 else "LEFT", reason=f"{label}_r17_p")
+                continue
+            if y < 200:
+                gx = 384
+            elif y < 268:
+                gx = 408
+            elif y < 448 and not ducked:
+                gx = 384
+            elif y < 480:
+                s11 = next((e for e in list_enemies(sess_s) if e.slot == 11), None)
+                if not ducked and s11 is not None and s11.y >= y - 12:
+                    ducked = True
+                gx = 414 if (ducked and s11 is not None and s11.y > 452) else 384
+            elif y < 608:
+                gx = 384
+                keys = ("LEFT",) if st_f.samus_x > gx + 2 else ("RIGHT",) if st_f.samus_x < gx - 2 else ()
+                if y >= 570 and st_f.selected_item != 2 and (f % 2 == 0):
+                    hold(sess_s, 1, *keys, "SELECT", reason=f"{label}_s9_sel")
+                    continue
+                hold(sess_s, 1, *keys, reason=f"{label}_shaft")
+                continue
+            else:
+                hold(sess_s, 1, "LEFT", "B", *(("UP",) if is_morph(st_f.pose) else ()), reason=f"{label}_dleft")
+                continue
+            keys = ("LEFT",) if st_f.samus_x > gx + 2 else ("RIGHT",) if st_f.samus_x < gx - 2 else ()
+            hold(sess_s, 1, *keys, reason=f"{label}_shaft")
+        return sess_s.state.samus_y >= 616
+
+    snap_sh = env.em.get_state()
+    best_sh_w = 0
+    best_sh_e = -1
+    try:
+        for pw in (0, 18, 36, 54, 72, 90):
+            env.em.set_state(snap_sh)
+            env.data.update_ram()
+            rp_s = RolloutSession(env)
+            if _run_kzan_shaft(rp_s, pw) and rp_s.state.health > best_sh_e:
+                best_sh_e = rp_s.state.health
+                best_sh_w = pw
+                if best_sh_e >= session.state.health - 85:
+                    break
+    finally:
+        env.em.set_state(snap_sh)
+        env.data.update_ram()
+    _run_kzan_shaft(session, best_sh_w, log=True)
+    check_alive_and_room(session, (ROOM_WASTELAND,), label=label)
+    print(f"[{label}] after shaft (pw={best_sh_w}) xy=({session.state.samus_x},{session.state.samus_y}) E={session.state.health}", flush=True)
 
     # 6. Stand, open green door r38 c17 with 1 Super, sprint into 0xB62B Metal Pirates!
     for f in range(24):
@@ -2464,7 +2628,12 @@ def _mp_laser_dodge_hell(env: Any, horizon: int = 16, *, check_contact: bool = F
         env.em.set_state(snap)
 
 
-def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMetroidState:
+def play_sn_metal_pirates_to_plowerhouse(
+    session: ControllerSession,
+    *,
+    target_s: int = 20,
+    exit_dir: str = "WEST",
+) -> SuperMetroidState:
     """Act 4.2f: Metal Pirates Room (0xB62B -> 0xB482) — 0-ammo 0-E Speed Echo kills + drop sweep!"""
     from super_metroid.combat import metal_pirates as mp
 
@@ -2472,6 +2641,14 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
     require_room(session, ROOM_METAL_PIRATES, label)
     env = session.env
     ensure_beam_ready(session, label=label)
+
+    # If entered from WEST door (0xB482, on raised ledge x~48 y~139), drop cleanly onto arena floor first!
+    if session.state.samus_x < 120 and session.state.samus_y < 170:
+        for _ in range(70):
+            st_w = session.state
+            if st_w.samus_x >= 136 and st_w.samus_y >= 184 and st_w.vertical_direction == 0:
+                break
+            hold(session, 1, "RIGHT", "B", reason=f"{label}_west_drop")
 
     # 1. Try heat-aware 0-ammo 0-energy Speed Echo kills first (4,096 dmg one-shot per pirate!).
     if session.state.equipped_items & 0x2000:
@@ -2505,14 +2682,14 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
             # to roll 5-6/6 BigE (+100..+120 HP) drops on BOTH rounds so Plowerhouse always clears with margin!
             snap_r = env.em.get_state()
             n_pirates0 = len(pirates)
-            best_drop_score = (-1, -9999, -1, -9999)
+            best_drop_score = (-1, -1, -9999, -9999, -9999)
             try:
-                for cand_neg_k, cand_kf, cand_idx in ranked[:8]:
-                    if cand_neg_k != neg_k or cand_kf > kf + 60:
+                for cand_neg_k, cand_kf, cand_idx in ranked[:18]:
+                    if cand_neg_k != neg_k or cand_kf > kf + 70:
                         continue
                     c_chg, c_pln = jobs[cand_idx]
                     c_fl = mp._face_after(env, c_chg)
-                    # Snapshot right after c_chg so testing dt=0..11 only steps the ~85f spark+wait!
+                    # Snapshot right after c_chg so testing dt=0..36 only steps the ~85f spark+wait!
                     env.em.set_state(snap_r)
                     env.data.update_ram()
                     p_pre = RolloutSession(env)
@@ -2521,7 +2698,7 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
                     snap_post_chg = env.em.get_state()
                     s_acts = mp._spark_actions(c_fl, *c_pln)
                     idle_act = snes_action()
-                    max_dt_r = 10 if n_pirates0 >= 2 else 14
+                    max_dt_r = 24 if n_pirates0 >= 2 else 36
                     for dt_try in range(0, max_dt_r):
                         env.em.set_state(snap_post_chg)
                         env.data.update_ram()
@@ -2555,8 +2732,8 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
                         if p_sim.state.health <= 0 or p_sim.state.invincibility_timer > 0:
                             continue
                         rem_p_sim = mp._pirates(env)
-                        # On Round 1 (pirate alive), stay west (x<=325) so in-place hop Grapple & Round 2 Echo stay open!
-                        if rem_p_sim and p_sim.state.samus_x > 325:
+                        # On Round 1 (pirate alive), stay on west half (x<=325) so Grapple & R2 Echo stay open!
+                        if exit_dir == "WEST" and rem_p_sim and p_sim.state.samus_x > 325:
                             continue
                         ds_sim = mp._live_drops(env)
                         n_bige = sum(1 for d in ds_sim if d[0] == 4)
@@ -2564,25 +2741,46 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
                         n_sup = sum(1 for d in ds_sim if d[0] == 10)
                         est_e = p_sim.state.health + 20 * n_bige + 5 * n_sme
                         est_s = p_sim.state.super_missiles + n_sup
-                        # When energy has plenty of surplus for Plowerhouse (est_e >= 165), maximize Supers (S -> 9..10)
-                        # so 0xB37A can immediately cast CF #2A without slow pre-CF Super farming!
-                        if est_e >= 165 and est_s <= 11:
-                            sc = (1, est_s, est_e, -(cand_kf + dt_try))
+                        if rem_p_sim:
+                            # Round 1: maximize Supers while keeping E >= 115 for R2 + in-room CF#2!
+                            sc = (
+                                1 if est_e >= 120 else 0,
+                                1 if est_e >= 110 else 0,
+                                min(est_s, target_s),
+                                est_e,
+                                -(cand_kf + dt_try),
+                            )
                         else:
-                            sc = (0, est_e, est_s, -(cand_kf + dt_try))
+                            # Final round: maximize Supers while keeping E >= 88 for in-room CF#2!
+                            sc = (
+                                1 if (est_e >= 90 and est_s >= 10) else 0,
+                                1 if (est_e >= 82 and est_s >= 10) else 0,
+                                min(est_s, target_s),
+                                est_e,
+                                -(cand_kf + dt_try),
+                            )
                         if sc > best_drop_score:
                             best_drop_score = sc
                             kf, idx, spark_dt = cand_kf + dt_try, cand_idx, dt_try
-                        if n_bige >= 6 and dt_try <= 6 and est_e < 165:
+                        if rem_p_sim:
+                            if best_drop_score[0] == 1 and best_drop_score[2] >= 14:
+                                break
+                        else:
+                            if best_drop_score[0] == 1 and best_drop_score[2] >= min(20, target_s):
+                                break
+                    if n_pirates0 >= 2:
+                        if best_drop_score[0] == 1 and best_drop_score[2] >= 14:
                             break
-                    if best_drop_score[0] == 0 and best_drop_score[1] >= session.state.health + 15:
-                        break
+                    else:
+                        if best_drop_score[0] == 1 and best_drop_score[2] >= min(20, target_s):
+                            break
             finally:
                 env.em.set_state(snap_r)
                 env.data.update_ram()
             charge, plan = jobs[idx]
-            est_e_log = best_drop_score[2] if best_drop_score[0] == 1 else best_drop_score[1]
-            print(f"[{label}] Speed Echo round {round_idx+1}: kills={-neg_k} in {kf}f dt={spark_dt} plan={plan} estE={est_e_log}", flush=True)
+            est_e_log = best_drop_score[3]
+            est_s_log = best_drop_score[2]
+            print(f"[{label}] Speed Echo round {round_idx+1}: kills={-neg_k} in {kf}f dt={spark_dt} plan={plan} estE={est_e_log} estS={est_s_log}", flush=True)
             fl = mp._face_after(env, charge)
             for a in list(charge) + ([snes_action()] * spark_dt) + mp._spark_actions(fl, *plan):
                 session.step(a, f"{label}_echo_spark")
@@ -2699,7 +2897,7 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
                                 hold(sess_g, 1, "LEFT" if sess_g.state.samus_x > back_tx else "RIGHT", "B", reason="r1_back")
 
                     snap_g = env.em.get_state()
-                    best_g: tuple[tuple[int, int, int], tuple[str, int, int]] | None = None
+                    best_g: tuple[tuple[int, int, int, int], tuple[str, int, int]] | None = None
                     cands_g = (
                         [("hop", pf, 0) for pf in (4, 6, 8, 10)]
                         + [("jump", pf, ha) for pf in (6, 10, 14, 18, 22) for ha in (10, 14, 18)]
@@ -2720,7 +2918,10 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
                                 and abs(rs_g.state.samus_x - back_tx) <= 18
                                 and (not rem_ps or abs(rem_ps[0]["x"] - rs_g.state.samus_x) >= 165)
                             ) else 0
-                            sc_g = (safe_p, rs_g.state.health, rs_g.state.super_missiles)
+                            if rs_g.state.health >= 112 and session.state.super_missiles < target_s:
+                                sc_g = (safe_p, 1, min(rs_g.state.super_missiles, target_s), rs_g.state.health)
+                            else:
+                                sc_g = (safe_p, 0, rs_g.state.health, rs_g.state.super_missiles)
                             if best_g is None or sc_g > best_g[0]:
                                 best_g = (sc_g, (m_g, pf_g, ha_g))
                     finally:
@@ -2768,8 +2969,14 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
                                         break
                                     hold(p_sw, 1, "LEFT", "B", reason="sim_sw_l")
                                     f_sw += 1
-                                # Estimate exit HP: each 12px closer to door saves ~1 E.
-                                sc_sw = (p_sw.state.health - p_sw.state.samus_x // 12, p_sw.state.health, p_sw.state.super_missiles, -f_sw)
+                                # Score R2 scoop: maximize Supers while keeping E >= 76 for in-room CF#2!
+                                sc_sw = (
+                                    1 if (p_sw.state.health >= 76 and p_sw.state.super_missiles >= 10) else 0,
+                                    1 if p_sw.state.health >= 76 else 0,
+                                    min(p_sw.state.super_missiles, target_s),
+                                    p_sw.state.health,
+                                    -f_sw,
+                                )
                                 if best_sw is None or sc_sw > best_sw[0]:
                                     best_sw = (sc_sw, (trig, hold_a))
                     finally:
@@ -2885,6 +3092,37 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
                 else:
                     hold(session, 1, "X", reason=f"{label}_chg")
 
+    # 2b. Cast CF #2 right on the empty Metal Pirates floor whenever E < 175 (or < 320 on return) -> exit at full max_E + 200R!
+    st_cf = session.state
+    cf_e_cap = 320 if exit_dir == "EAST" else 175
+    if (
+        not mp._pirates(env)
+        and st_cf.health < cf_e_cap
+        and st_cf.reserve_health == 0
+        and _has_cf_ammo(st_cf)
+    ):
+        ensure_beam_ready(session, label=label)
+        play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=1800, label=f"{label}_cf2")
+        stand_fully(session, label=f"{label}_cf2_stand")
+        ensure_beam_ready(session, label=label)
+        # Top off Supers post-CF2 (1 fast Speed Echo cycle -> S>=12) so 14_ln_farming_in pre_s can fill M->98!
+        if (
+            exit_dir == "WEST"
+            and session.state.max_super_missiles >= 20
+            and session.state.super_missiles < 12
+            and session.state.health >= 820
+        ):
+            _mp_bige_topoff_in_room(session, target_s=12, min_e=760, label=f"{label}_post_s")
+            for _ in range(50):
+                st_l = session.state
+                if st_l.vertical_direction == 0 and st_l.samus_y >= 178:
+                    break
+                hold(session, 1, "LEFT", "B", reason=f"{label}_post_s_land")
+            ensure_beam_ready(session, label=label)
+
+    if exit_dir == "EAST":
+        return session.state
+
     # 3. Fast full-speed sprint + midair Wave-Beam door exit west into 0xB482 Plowerhouse (~60f / -20 HP!).
     if session.state.selected_item != 0:
         hold(session, 1, "LEFT", "B", "Y", reason=f"{label}_ex_beam")
@@ -2893,7 +3131,7 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
         j_rem = 0
         jumped = False
         shot_cd = 0
-        for f_e in range(115):
+        for f_e in range(155):
             st_c = sess_e.state
             if st_c.health <= 0:
                 return False
@@ -2921,8 +3159,8 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
     snap_ex = env.em.get_state()
     best_ex: tuple[tuple[int, int], tuple[int, int]] | None = None
     try:
-        for jx in (185, 170, 155, 140, 125):
-            for ha in (10, 14, 18, 22):
+        for jx in (200, 185, 170, 155, 140, 125):
+            for ha in (10, 14, 18, 22, 26):
                 env.em.set_state(snap_ex)
                 env.data.update_ram()
                 rs_e = RolloutSession(env)
@@ -2952,13 +3190,13 @@ def play_sn_metal_pirates_to_plowerhouse(session: ControllerSession) -> SuperMet
         goal="door",
         goal_x=(0, 40),
         goal_y=(96, 162),
-        chunk=2,
-        width=200,
-        tube=115.0,
+        chunk=3,
+        width=220,
+        tube=140.0,
         speed_weight=20.0,
         energy_weight=3.0,
-        max_damage=max(75, st_ex.health + 120),
-        max_frames=190,
+        max_damage=max(120, st_ex.health + 120),
+        max_frames=280,
         watch=_WATCH_IFRAMES + ((cap, 0x1000), (0x0CCE, 1), (ADDR_SPEED_COUNTER, 256)),
         reward=((cap, 0x1000, 8, 160.0), (cap, 0x1000, 0, 240.0)),
     )
@@ -2989,9 +3227,9 @@ def play_sn_plowerhouse_to_ln_farming(session: ControllerSession) -> SuperMetroi
         chunk=3,
         width=260,
         tube=115.0,
-        speed_weight=24.0,
-        energy_weight=3.0,
-        max_damage=min(56, max(50, st.health - 55)),
+        speed_weight=28.0,
+        energy_weight=6.0,
+        max_damage=min(52, max(46, st.health - 55)),
         max_frames=170,
         watch=_WATCH_IFRAMES,
     )
@@ -3015,21 +3253,32 @@ def play_sn_plowerhouse_to_ln_farming(session: ControllerSession) -> SuperMetroi
         goal_x=(0, 48),
         goal_y=(88, 162),
         chunk=3,
-        width=260,
-        tube=120.0,
+        width=280,
+        tube=125.0,
         speed_weight=24.0,
-        energy_weight=3.0,
-        max_damage=min(56, max(48, st2.health - 20)) if st2.health >= 70 else max(46, st2.health - 1),
+        energy_weight=6.0,
+        max_damage=min(48, max(44, st2.health - 20)) if st2.health >= 70 else max(46, st2.health - 1),
         max_frames=185,
         extra_frames=12,
         watch=_WATCH_IFRAMES + ((cap, 0x1000), (0x0CCE, 1)),
+        reward=((cap, 0x1000, 0, 60.0),),
     )
     try:
         return _sn_door_leg(session, (spec2,), ROOM_LN_FARMING, label=f"{label}_l2", keep=4)
     except (RuntimeError, TimeoutError):
         return _sn_door_leg(
             session,
-            (replace(spec2, width=300, tube=130.0, energy_weight=1.5, max_damage=max(60, st2.health - 1), max_frames=240),),
+            (
+                replace(
+                    spec2,
+                    width=300,
+                    tube=130.0,
+                    energy_weight=1.5,
+                    max_damage=max(60, st2.health - 1),
+                    max_frames=280,
+                    reward=((cap, 0x1000, 0, 80.0),),
+                ),
+            ),
             ROOM_LN_FARMING,
             label=f"{label}_l2_fb",
             keep=4,
@@ -3086,7 +3335,41 @@ def _ln_farm_sweep_once(session: ControllerSession, *, want_kinds: tuple[str, ..
             label=f"{label}_to_pillar",
         )
     if session.state.power_bombs < 1:
-        return
+        # Kill the pillar Zeela/Metaree (0xDABF, 30 HP, 99.6% PB drop!) with Wave+Spazer to seed PB >= 1!
+        from super_metroid.combat.enemies.scan import list_enemies
+
+        ensure_beam_ready(session, label=label)
+        for f_pb in range(90):
+            if session.state.power_bombs >= 1:
+                break
+            pb_drops = [d for d in _scan_ln_farm_drops(env) if d[0] == "PB" and 500 <= d[1] <= 610]
+            if pb_drops:
+                dx = pb_drops[0][1]
+                st_p = session.state
+                if abs(st_p.samus_x - dx) <= 6:
+                    hold(session, 1, reason=f"{label}_seed_wait")
+                else:
+                    hold(session, 1, "LEFT" if st_p.samus_x > dx else "RIGHT", reason=f"{label}_seed_grab")
+                continue
+            cands = [e for e in list_enemies(session) if e.enemy_id == 0xDABF and 500 <= e.x <= 610]
+            if not cands:
+                break
+            tgt = min(cands, key=lambda e: abs(e.x - session.state.samus_x))
+            st_p = session.state
+            want_l = tgt.x <= st_p.samus_x
+            btns_p: list[str] = []
+            if want_l and not st_p.facing_left:
+                btns_p.append("LEFT")
+            elif not want_l and st_p.facing_left:
+                btns_p.append("RIGHT")
+            else:
+                if abs(tgt.y - st_p.samus_y) >= 12 and tgt.y > st_p.samus_y:
+                    btns_p.append("L")
+                if f_pb % 3 == 0:
+                    btns_p.append("X")
+            hold(session, 1, *btns_p, reason=f"{label}_seed_shoot")
+        if session.state.power_bombs < 1:
+            return
     place_power_bomb(session, label=f"{label}_pb")
     hold(session, 155, reason=f"{label}_fuse")
     stand_fully(session, label=f"{label}_stand")
@@ -3147,118 +3430,650 @@ def _ln_farm_sweep_once(session: ControllerSession, *, want_kinds: tuple[str, ..
 def _bounce_east_door_ln_farm(session: ControllerSession, label: str) -> None:
     """Exit east into Plowerhouse (0xB482) and immediately re-enter LN Farming (0xB37A) to respawn all 11 enemies!"""
     st = session.state
-    _sn_door_leg(
-        session,
-        (BeamSpec(
-            room=ROOM_LN_FARMING,
-            guide=((st.samus_x, st.samus_y), (660, 124), (745, 139)),
-            chords=with_pumps(("-", "R", "R+B", "A", "R+A", "R+B+A", "R+X", "R+B+X", "R+A+X")),
-            goal="door",
-            goal_x=(720, 768),
-            goal_y=(90, 162),
-            chunk=3,
-            width=140,
-            tube=100.0,
-            speed_weight=16.0,
-            energy_weight=2.0,
-            max_damage=90,
-            max_frames=160,
-        ),),
-        ROOM_PLOWERHOUSE,
-        label=f"{label}_out_e",
-        keep=4,
-    )
-    # Immediately shoot and re-enter east door back into 0xB37A!
-    beam_door_exit(
-        session, ROOM_LN_FARMING, "LEFT", label=f"{label}_reenter",
-        shoot_y=(96, 158), keep_y=139, allowed_rooms=(ROOM_PLOWERHOUSE, ROOM_LN_FARMING),
-    )
+    if st.samus_x >= 700 and st.samus_y <= 165:
+        beam_door_exit(
+            session, ROOM_PLOWERHOUSE, "RIGHT", label=f"{label}_out_e",
+            shoot_y=(96, 158), keep_y=139, allowed_rooms=(ROOM_LN_FARMING, ROOM_PLOWERHOUSE),
+        )
+    else:
+        _sn_door_leg(
+            session,
+            (BeamSpec(
+                room=ROOM_LN_FARMING,
+                guide=((st.samus_x, st.samus_y), (660, 124), (745, 139)),
+                chords=with_pumps(("-", "R", "R+B", "A", "R+A", "R+B+A", "R+X", "R+B+X", "R+A+X")),
+                goal="door",
+                goal_x=(720, 768),
+                goal_y=(90, 162),
+                chunk=3,
+                width=140,
+                tube=100.0,
+                speed_weight=16.0,
+                energy_weight=2.0,
+                max_damage=90,
+                max_frames=160,
+            ),),
+            ROOM_PLOWERHOUSE,
+            label=f"{label}_out_e",
+            keep=4,
+        )
+    # Immediately shoot and re-enter west door of 0xB482 back into 0xB37A!
+    ensure_beam_ready(session, label=label)
+    for k in range(300):
+        if session.state.room_id == ROOM_LN_FARMING and session.state.game_state == 8 and not session.state.door_transition:
+            break
+        hold(session, 1, "LEFT", *(["X"] if k % 6 == 0 else []), reason=f"{label}_reenter")
+    ensure_beam_ready(session, label=label)
 
 
 def play_sn_ln_farming_to_ridley(
     session: ControllerSession,
     *,
     target_e: int = 560,
-    target_s: int = 13,
-    target_pb: int = 8,
+    target_s: int = 15,
+    target_pb: int = 1,
     need_reserve: bool = True,
 ) -> SuperMetroidState:
-    """Act 4.2h: LN Farming Room (0xB37A -> 0xB32E) — farm + CF #2 + stock for Ridley + 1-Super Gadora kill!"""
+    """Act 4.2h: LN Farming Room (0xB37A -> 0xB32E) — CF #2 on safe east sill + fast c39 Super/PB top-off + 1-Super Gadora!"""
+    from super_metroid.routes.skills.beam import live_drops
+
     label = "sn_rbo_ln_farming_to_ridley"
     require_room(session, ROOM_LN_FARMING, label)
     ensure_beam_ready(session, label=label)
     env = session.env
 
-    # 1. Farm + CF #2 loop on the safe dry c34..35 pillar so Samus enters Ridley heavily stocked!
-    did_cf = False
-    for cycle in range(6):
-        st = session.state
-        have_e = st.health >= target_e and (not need_reserve or st.reserve_health >= 180 or st.max_reserve_health == 0)
-        have_ammo = st.super_missiles >= target_s and st.power_bombs >= target_pb
-        if have_e and have_ammo:
-            break
-        # Trigger CF #2 once we have CF ammo (M>=10, S>=10, PB>=11) and need HP or full Reserve!
-        if (
-            not did_cf
-            and _has_cf_ammo(st)
-            and (st.health < target_e or (need_reserve and st.reserve_health < 180 and st.max_reserve_health > 0))
-            and st.health <= 210
-        ):
-            if st.samus_y > 140 or not (538 <= st.samus_x <= 582):
+    def _c39_topoff_pre_ridley(
+        want_s: int,
+        want_pb: int,
+        min_e: int,
+        tag: str,
+        *,
+        want_m: int = 0,
+        max_k: int = 1800,
+    ) -> None:
+        for _ in range(18):
+            if session.state.pose not in (135, 136, 137, 138):
+                break
+            hold(session, 1, "RIGHT" if session.state.samus_x < 632 else "LEFT", reason=f"{label}_{tag}_kb")
+        st_c39 = session.state
+        if not (625 <= st_c39.samus_x <= 639 and 158 <= st_c39.samus_y <= 176 and st_c39.vertical_direction == 0):
+            c39_guide = (
+                ((st_c39.samus_x, st_c39.samus_y), (680, 128), (632, 171))
+                if st_c39.samus_x > 645
+                else ((st_c39.samus_x, st_c39.samus_y), (600, 128), (632, 171))
+            )
+            c39_chords = (
+                _WEST_PUMP_CHORDS + ("R", "R+A")
+                if st_c39.samus_x > 645
+                else _EAST_PUMP_CHORDS + ("L", "L+A")
+            )
+            c39_spec = BeamSpec(
+                room=ROOM_LN_FARMING,
+                guide=c39_guide,
+                chords=c39_chords,
+                goal_x=(625, 639),
+                goal_y=(158, 176),
+                goal_grounded=True,
+                chunk=2,
+                width=160,
+                tube=130.0,
+                speed_weight=20.0,
+                energy_weight=3.0,
+                max_damage=65,
+                max_frames=120,
+                watch=_WATCH_IFRAMES,
+            )
+            try:
+                _sn_beam(session, c39_spec, label=f"{label}_{tag}_c39")
+            except TimeoutError:
                 _sn_beam(
                     session,
-                    BeamSpec(
-                        room=ROOM_LN_FARMING,
-                        guide=((st.samus_x, st.samus_y), (650, 124), (556, 123)),
-                        chords=with_pumps(_BASE_MOTION),
-                        goal_x=(540, 578),
-                        goal_y=(108, 134),
-                        goal_grounded=True,
-                        chunk=3,
-                        width=160,
-                        tube=100.0,
-                        energy_weight=2.0,
-                        max_damage=120,
-                        max_frames=180,
-                    ),
-                    label=f"{label}_cf_pillar",
+                    replace(c39_spec, width=220, tube=165.0, energy_weight=1.5, max_damage=135, max_frames=180),
+                    label=f"{label}_{tag}_c39_fb",
                 )
-            if session.state.reserve_health > 0:
-                play_manual_reserve_refill(session, label=f"{label}_cf_empty_r")
-            if session.state.health <= 210 and session.state.reserve_health == 0 and _has_cf_ammo(session.state):
-                play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=420, label=f"{label}_cf2")
-                did_cf = True
-                # Respawn enemies once right after CF #2 to refill Supers & PBs back up while HP is ~695/699!
-                if session.state.super_missiles < target_s or session.state.power_bombs < target_pb:
-                    _bounce_east_door_ln_farm(session, f"{label}_postcf")
+        for _ in range(12):
+            if 630 <= session.state.samus_x <= 634:
+                break
+            hold(session, 1, "RIGHT" if session.state.samus_x < 632 else "LEFT", reason=f"{label}_{tag}_al")
+        skip_until: dict[tuple[int, int], int] = {}
+        for k in range(max_k):
+            st_z = check_alive_and_room(session, (ROOM_LN_FARMING,), label=label)
+            eff_min_e = min_e if st_z.power_bombs >= want_pb else max(min_e, 215)
+            if st_z.samus_y > 180 or (st_z.health + st_z.reserve_health) < eff_min_e:
+                break
+            if st_z.missiles >= want_m and st_z.super_missiles >= want_s and st_z.power_bombs >= want_pb:
+                break
+            ram = env.get_ram()
+            hp5 = int(ram[0x0F78 + 5 * 0x40 + 20]) | (int(ram[0x0F78 + 5 * 0x40 + 21]) << 8)
+            x5 = int(ram[0x0F78 + 5 * 0x40 + 2]) | (int(ram[0x0F78 + 5 * 0x40 + 3]) << 8)
+            y5 = int(ram[0x0F78 + 5 * 0x40 + 6]) | (int(ram[0x0F78 + 5 * 0x40 + 7]) << 8)
+            frz5 = int(ram[0x0F78 + 5 * 0x40 + 0x26]) | (int(ram[0x0F78 + 5 * 0x40 + 0x27]) << 8)
+            hp6 = int(ram[0x0F78 + 6 * 0x40 + 20]) | (int(ram[0x0F78 + 6 * 0x40 + 21]) << 8)
+            x6 = int(ram[0x0F78 + 6 * 0x40 + 2]) | (int(ram[0x0F78 + 6 * 0x40 + 3]) << 8)
+            y6 = int(ram[0x0F78 + 6 * 0x40 + 6]) | (int(ram[0x0F78 + 6 * 0x40 + 7]) << 8)
+            frz6 = int(ram[0x0F78 + 6 * 0x40 + 0x26]) | (int(ram[0x0F78 + 6 * 0x40 + 0x27]) << 8)
+            hp1 = int(ram[0x0F78 + 1 * 0x40 + 20]) | (int(ram[0x0F78 + 1 * 0x40 + 21]) << 8)
+            x1 = int(ram[0x0F78 + 1 * 0x40 + 2]) | (int(ram[0x0F78 + 1 * 0x40 + 3]) << 8)
+            y1 = int(ram[0x0F78 + 1 * 0x40 + 6]) | (int(ram[0x0F78 + 1 * 0x40 + 7]) << 8)
+            drops = [
+                d
+                for d in _drop_kinds_with_size(ram)
+                if 572 <= d[1] <= 730
+                and skip_until.get((d[1], d[2]), -1) <= k
+                and (
+                    (d[0] == "M" and st_z.missiles < st_z.max_missiles)
+                    or (d[0] == "S" and st_z.super_missiles < st_z.max_super_missiles)
+                    or (d[0] == "PB" and st_z.power_bombs < st_z.max_power_bombs)
+                    or (d[0] == "bE" and st_z.health <= st_z.max_health - 12)
+                    or (
+                        d[0] == "sE"
+                        and st_z.health <= st_z.max_health - 4
+                        and abs(d[1] - st_z.samus_x) <= 18
+                        and abs(d[2] - st_z.samus_y) <= 22
+                    )
+                )
+            ]
+            danger = (hp5 > 0 and frz5 == 0 and y5 <= 192) or (hp6 > 0 and frz6 == 0 and y6 <= 192)
+            safe_refill = (
+                not danger
+                and (hp5 == 0 or frz5 > 0 or y5 > 218)
+                and (hp6 == 0 or frz6 > 0 or y6 > 218)
+            )
+            if safe_refill and st_z.reserve_health >= 50 and st_z.health <= st_z.max_health - 200:
+                play_manual_reserve_refill(session, label=f"{label}_{tag}_refill")
                 continue
+            if drops and not danger:
+                _kind, dx, dy = min(drops, key=lambda d: abs(d[1] - st_z.samus_x))
+                if abs(dx - st_z.samus_x) <= 18 and abs(dy - st_z.samus_y) <= 22:
+                    hold(session, 2, "LEFT" if dx < st_z.samus_x else "RIGHT", reason=f"{label}_{tag}_touch")
+                    continue
+                wd = "LEFT" if dx < st_z.samus_x else "RIGHT"
+                cand_aims: tuple[tuple[str, ...], ...] = (
+                    (("R",), (), ("L",)) if dy < 158 else (((), ("L",), ("R",)) if dy <= 180 else (("L",), (), ("R",)))
+                )
+                snap_gr = env.em.get_state()
+                best_gr_acts: list[Any] | None = None
+                try:
+                    for ab in cand_aims:
+                        env.em.set_state(snap_gr)
+                        env.data.update_ram()
+                        rs_gr = RecordingRolloutSession(env)
+                        e_gr0 = rs_gr.state.health
+                        m_gr0 = rs_gr.state.missiles
+                        s_gr0 = rs_gr.state.super_missiles
+                        pb_gr0 = rs_gr.state.power_bombs
+                        fast_select_weapon(rs_gr, 4, label="gr_s")
+                        for _ in range(8):
+                            s_t = rs_gr.state
+                            if (s_t.facing_left if wd == "LEFT" else s_t.facing_right) and s_t.pose not in (37, 38):
+                                break
+                            hold(rs_gr, 1, wd, reason="gr_f")
+                        if not any(
+                            d[0] == _kind and abs(d[1] - dx) <= 16 and abs(d[2] - dy) <= 16
+                            for d in _drop_kinds_with_size(env.get_ram())
+                        ):
+                            hold(rs_gr, 1, "Y", reason="gr_b0")
+                            best_gr_acts = list(rs_gr.actions)
+                            break
+                        if ab:
+                            hold(rs_gr, 2, *ab, reason="gr_a")
+                        got_ab = False
+                        for j in range(18):
+                            if j == 2 and read_wram_u16(env, 0x0D32) == 0xC4F0:
+                                hold(rs_gr, 1, *ab, reason="gr_re")
+                            else:
+                                hold(rs_gr, 1, *ab, "X", reason="gr_x")
+                            st_g = rs_gr.state
+                            if st_g.health <= e_gr0 - 15:
+                                break
+                            if (
+                                (_kind == "M" and st_g.missiles > m_gr0)
+                                or (_kind == "S" and st_g.super_missiles > s_gr0)
+                                or (_kind == "PB" and st_g.power_bombs > pb_gr0)
+                                or (_kind == "bE" and st_g.health > e_gr0 + 4)
+                                or (_kind == "sE" and st_g.health > e_gr0)
+                            ):
+                                got_ab = True
+                                break
+                        if got_ab:
+                            hold(rs_gr, 1, "Y", reason="gr_b")
+                            best_gr_acts = list(rs_gr.actions)
+                            break
+                finally:
+                    env.em.set_state(snap_gr)
+                    env.data.update_ram()
+                if best_gr_acts is not None:
+                    for act in best_gr_acts:
+                        session.step(act, f"{label}_{tag}_gr_win")
+                else:
+                    skip_until[(dx, dy)] = k + 60
+                continue
+            if not danger and st_z.vertical_direction == 0 and (st_z.samus_x < 627 or st_z.samus_x > 637):
+                hold(session, 1, "RIGHT" if st_z.samus_x < 632 else "LEFT", reason=f"{label}_{tag}_rec")
+                continue
+            need_g = st_z.missiles < want_m or st_z.super_missiles < want_s
+            td5 = "LEFT" if x5 < st_z.samus_x else "RIGHT"
+            td6 = "LEFT" if x6 < st_z.samus_x else "RIGHT"
+            target: tuple[int, str, int, bool] | None = None
+            unfrz_cands: list[tuple[int, int, str, int]] = []
+            if hp5 > 0 and frz5 == 0 and y5 <= 190:
+                unfrz_cands.append((abs(x5 - st_z.samus_x) + abs(y5 - st_z.samus_y), y5, td5, 5))
+            if hp6 > 0 and frz6 == 0 and y6 <= 190:
+                unfrz_cands.append((abs(x6 - st_z.samus_x) + abs(y6 - st_z.samus_y), y6, td6, 6))
+            if unfrz_cands:
+                _, ty_u, td_u, sl_u = min(unfrz_cands)
+                target = (ty_u, td_u, sl_u, False)
+            elif need_g and hp5 > 0 and frz5 > 0:
+                target = (y5, td5, 5, True)
+            elif need_g and hp6 > 0 and frz6 > 0:
+                target = (y6, td6, 6, True)
+            elif hp1 > 0 and st_z.power_bombs < want_pb and x1 >= 572 and 140 <= y1 <= 192:
+                target = (y1, "LEFT" if x1 < st_z.samus_x else "RIGHT", 1, False)
+            if target is not None:
+                ty, td, slot_i, is_frz = target
+                if not (st_z.facing_left if td == "LEFT" else st_z.facing_right) or st_z.pose in (37, 38):
+                    hold(session, 1, td, reason=f"{label}_{tag}_t")
+                else:
+                    ab = ("R",) if ty < 156 else (("L",) if ty >= 182 else ())
+                    if slot_i in (5, 6) and is_frz:
+                        aims_try = (ab,) + tuple(a for a in ((), ("R",), ("L",), ("DOWN",), ("UP",)) if a != ab)
+                        want_k = tuple(
+                            x
+                            for x, cond in (
+                                ("M", st_z.missiles < want_m),
+                                ("S", st_z.super_missiles < want_s),
+                                ("PB", st_z.power_bombs < want_pb),
+                            )
+                            if cond
+                        )
+                        fb_k = ("bE",) if st_z.health <= st_z.max_health - 15 else ()
+                        picked = None
+                        rare_k = tuple(x for x in ("M", "PB") if x in want_k)
+                        if rare_k and st_z.super_missiles < want_s:
+                            p_m = _pick_kill_aim_dt(
+                                env,
+                                enemy_slot=slot_i,
+                                want_kinds=rare_k,
+                                aims=aims_try,
+                                max_dt=16,
+                                watch_frames=52,
+                            )
+                            if p_m is not None and p_m[1] >= 0:
+                                picked = p_m
+                        if picked is None:
+                            picked = _pick_kill_aim_dt(
+                                env,
+                                enemy_slot=slot_i,
+                                want_kinds=want_k,
+                                fallback_kinds=fb_k,
+                                aims=aims_try,
+                                max_dt=(26 if st_z.super_missiles >= want_s else 18),
+                                watch_frames=52,
+                            )
+                        if picked is not None:
+                            ab_hit, dt_pick = picked
+                            if dt_pick >= 0:
+                                if dt_pick:
+                                    hold(session, dt_pick, *ab_hit, reason=f"{label}_{tag}_dt")
+                                hold(session, 1, *ab_hit, "X", reason=f"{label}_{tag}_sx")
+                                hold(session, 3, *ab_hit, reason=f"{label}_{tag}_sf")
+                                if "DOWN" in ab_hit:
+                                    hold(session, 1, "UP", reason=f"{label}_{tag}_su")
+                                continue
+                            # Hitting aim found, but no want_k drop in next 24f (or static RNG): kill now to cycle next Gamet!
+                            if read_wram_u16(env, 0x0CCC) == 0:
+                                hold(session, 1, *ab_hit, "X", reason=f"{label}_{tag}_sk")
+                                hold(session, 3, *ab_hit, reason=f"{label}_{tag}_skf")
+                                if "DOWN" in ab_hit:
+                                    hold(session, 1, "UP", reason=f"{label}_{tag}_su")
+                            else:
+                                hold(session, 1, *ab_hit, reason=f"{label}_{tag}_skcd")
+                                if "DOWN" in ab_hit:
+                                    hold(session, 1, "UP", reason=f"{label}_{tag}_su")
+                            continue
+                        hold(session, 4, *ab, reason=f"{label}_{tag}_dtw")
+                        continue
+                    if read_wram_u16(env, 0x0CCC) == 0:
+                        hold(session, 1, *ab, "X", reason=f"{label}_{tag}_s")
+                        if not is_frz and slot_i in (5, 6):
+                            hold(session, 3, *ab, reason=f"{label}_{tag}_frw")
+                    else:
+                        hold(session, 1, *ab, reason=f"{label}_{tag}_cd")
+            else:
+                hold(session, 1, reason=f"{label}_{tag}_w")
+        ensure_beam_ready(session, label=label)
+        st_f = session.state
+        print(
+            f"[{label}_{tag}] E={st_f.health}/{st_f.max_health} R={st_f.reserve_health} "
+            f"M={st_f.missiles} S={st_f.super_missiles} PB={st_f.power_bombs}",
+            flush=True,
+        )
 
-        if cycle > 0:
-            _bounce_east_door_ln_farm(session, f"{label}_c{cycle}")
-        want = ("BIG_E", "S", "PB", "M") if (st.health < st.max_health - 40 or not did_cf) else ("S", "PB", "BIG_E")
-        _ln_farm_sweep_once(session, want_kinds=want, label=f"{label}_farm{cycle}")
+    def _c34_grab_2pb_pre(want_pb: int, min_e: int, tag: str, *, max_grab: int = 2) -> None:
+        ensure_beam_ready(session, label=label)
+        if session.state.samus_x >= 690:
+            for _ in range(10):
+                if session.state.samus_x <= 713:
+                    break
+                hold(session, 1, "LEFT", reason=f"{label}_{tag}_sl")
+            if not session.state.facing_left:
+                hold(session, 1, "LEFT", reason=f"{label}_{tag}_fl")
+            hold(session, 1, "X", reason=f"{label}_{tag}_s1")
+            hold(session, 11, reason=f"{label}_{tag}_w1")
+            hold(session, 4, "LEFT", "B", reason=f"{label}_{tag}_w1m")
+            hold(session, 1, "LEFT", "B", "X", reason=f"{label}_{tag}_s2")
+        if not (542 <= session.state.samus_x <= 576 and 112 <= session.state.samus_y <= 132):
+            c34_spec = BeamSpec(
+                room=ROOM_LN_FARMING,
+                guide=((session.state.samus_x, session.state.samus_y), (656, 120), (558, 123)),
+                chords=with_pumps(("-", "L", "R", "A", "L+B", "L+A", "L+B+A", "R+A")),
+                goal_x=(544, 574),
+                goal_y=(108, 132),
+                goal_grounded=True,
+                chunk=2,
+                width=160,
+                tube=130.0,
+                speed_weight=20.0,
+                energy_weight=3.0,
+                max_damage=60,
+                max_frames=120,
+                watch=_WATCH_IFRAMES,
+            )
+            try:
+                _sn_beam(session, c34_spec, label=f"{label}_{tag}_c34")
+            except TimeoutError:
+                _sn_beam(
+                    session,
+                    replace(c34_spec, width=200, tube=150.0, energy_weight=2.0, max_damage=110, max_frames=150),
+                    label=f"{label}_{tag}_c34_fb",
+                )
+        pb_cap = min(want_pb, session.state.power_bombs + max_grab)
+        last_kill_k = -999
+        prev_alive = 2
+        for k in range(210):
+            st_c = check_alive_and_room(session, (ROOM_LN_FARMING,), label=label)
+            if st_c.samus_y > 140 or st_c.health < min_e or st_c.power_bombs >= pb_cap:
+                break
+            ram = env.get_ram()
+            x0 = int(ram[0x0F7A]) | (int(ram[0x0F7B]) << 8)
+            y0 = int(ram[0x0F7E]) | (int(ram[0x0F7F]) << 8)
+            hp0 = int(ram[0x0F8C]) | (int(ram[0x0F8D]) << 8)
+            x1 = int(ram[0x0FBA]) | (int(ram[0x0FBB]) << 8)
+            y1 = int(ram[0x0FBE]) | (int(ram[0x0FBF]) << 8)
+            hp1 = int(ram[0x0FCC]) | (int(ram[0x0FCD]) << 8)
+            cur_alive = (1 if hp0 > 0 else 0) + (1 if hp1 > 0 else 0)
+            if cur_alive < prev_alive:
+                last_kill_k = k
+            prev_alive = cur_alive
+            pb_drops = [d for d in _drop_kinds_with_size(ram) if d[0] == "PB" and 526 <= d[1] <= 594 and d[2] <= 156]
+            if hp0 == 0 and (max_grab < 2 or hp1 == 0) and not pb_drops and k >= max(10, last_kill_k + 38):
+                break
+            if pb_drops:
+                _, dx, _dy = min(pb_drops, key=lambda d: abs(d[1] - st_c.samus_x))
+                tx = max(552, min(570, dx))
+                if abs(st_c.samus_x - tx) > 2:
+                    hold(session, 1, "LEFT" if tx < st_c.samus_x else "RIGHT", reason=f"{label}_{tag}_gpb")
+                else:
+                    hold(session, 1, "DOWN", reason=f"{label}_{tag}_cpb")
+                continue
+            sova = (x1, y1) if (max_grab >= 2 and hp1 > 0 and y1 <= 156) else ((x0, y0) if (hp0 > 0 and y0 <= 156) else None)
+            if sova is not None:
+                sx, _sy = sova
+                if sx >= 566 and st_c.samus_x > 558:
+                    hold(session, 1, "LEFT", reason=f"{label}_{tag}_sp_l")
+                elif sx <= 552 and st_c.samus_x < 562:
+                    hold(session, 1, "RIGHT", reason=f"{label}_{tag}_sp_r")
+                else:
+                    td = "LEFT" if sx < st_c.samus_x else "RIGHT"
+                    if not (st_c.facing_left if td == "LEFT" else st_c.facing_right) or st_c.pose in (37, 38):
+                        hold(session, 1, td, reason=f"{label}_{tag}_ft")
+                    elif read_wram_u16(env, 0x0CCC) == 0:
+                        hold(session, 1, "L", "X", reason=f"{label}_{tag}_sh")
+                    else:
+                        hold(session, 1, "L", reason=f"{label}_{tag}_cd")
+                continue
+            if st_c.samus_x < 554:
+                hold(session, 1, "RIGHT", reason=f"{label}_{tag}_mc")
+            elif st_c.samus_x > 560:
+                hold(session, 1, "LEFT", reason=f"{label}_{tag}_mc")
+            else:
+                hold(session, 1, reason=f"{label}_{tag}_wt")
+        stand_fully(session, label=f"{label}_{tag}_st")
+        ensure_beam_ready(session, label=label)
+
+    def _hop_east_sill_pre(tag: str) -> None:
+        s_r = session.state
+        if 708 <= s_r.samus_x <= 730 and 126 <= s_r.samus_y <= 146 and s_r.vertical_direction == 0:
+            return
+        spec_s = BeamSpec(
+            room=ROOM_LN_FARMING,
+            guide=((s_r.samus_x, s_r.samus_y), (665, 118), (722, 139)),
+            chords=_EAST_PUMP_CHORDS + ("L", "L+A", "A"),
+            goal_x=(710, 730),
+            goal_y=(126, 146),
+            goal_grounded=True,
+            chunk=2,
+            width=200,
+            tube=135.0,
+            speed_weight=22.0,
+            energy_weight=4.5,
+            max_damage=40,
+            max_frames=120,
+            watch=_WATCH_IFRAMES,
+        )
+        try:
+            _sn_beam(session, spec_s, label=f"{label}_sill_{tag}")
+        except TimeoutError:
+            _sn_beam(
+                session,
+                replace(spec_s, goal_x=(706, 736), width=220, tube=155.0, energy_weight=2.5, max_damage=95, max_frames=160),
+                label=f"{label}_sill_{tag}_fb",
+            )
+
+    def _fast_bounce_east(tag: str) -> None:
+        _hop_east_sill_pre(tag)
+        ensure_beam_ready(session, label=label)
+        for k in range(300):
+            if session.state.room_id == ROOM_PLOWERHOUSE and session.state.game_state == 8 and not session.state.door_transition:
+                break
+            hold(session, 1, "RIGHT", *(["X"] if k % 6 == 0 else []), reason=f"{label}_{tag}_out")
+        ensure_beam_ready(session, label=label)
+        for k in range(300):
+            if session.state.room_id == ROOM_LN_FARMING and session.state.game_state == 8 and not session.state.door_transition:
+                break
+            hold(session, 1, "LEFT", *(["X"] if k % 6 == 0 else []), reason=f"{label}_{tag}_in")
+        ensure_beam_ready(session, label=label)
+
+    def _cast_cf_on_east_sill(tag: str) -> None:
+        # Stand cleanly on safe east sill 716<=x<=728 (clear of Alcoon fireballs AND west of x=742 east door)!
+        if is_morph(session.state.pose):
+            stand_fully(session, label=f"{label}_{tag}_unm")
+        for _ in range(60):
+            s_l = session.state
+            if 716 <= s_l.samus_x <= 728 and s_l.velocity_x == 0 and s_l.momentum_x == 0 and s_l.vertical_direction == 0:
+                break
+            d_l = ("RIGHT",) if s_l.samus_x < 716 else (("LEFT",) if s_l.samus_x > 728 else ())
+            hold(session, 1, *d_l, reason=f"{label}_{tag}_ledge_r")
+        if session.state.reserve_health > 0:
+            play_manual_reserve_refill(session, label=f"{label}_{tag}_empty_r")
+        play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=3600, label=f"{label}_{tag}")
+
+    # 1. Ensure Ridley-ready ammo + full 999/999 + 200R heal on safe east sill before crossing west!
+    st = session.state
+    did_local_cf = False
+    if (
+        _has_cf_ammo(st)
+        and (st.health < target_e or (need_reserve and st.reserve_health < 180 and st.max_reserve_health > 0))
+        and st.health <= 210
+    ):
+        _cast_cf_on_east_sill("cf2a")
+        stand_fully(session, label=f"{label}_cf2a_stand")
+        ensure_beam_ready(session, label=label)
+        did_local_cf = True
+
+    # 1b. If not yet Ridley-ready (E >= 900, R >= 180, S >= 10, PB >= 1) after CF #2 in Metal Pirates:
+    #     farm PB -> 12 on c34 (2 PB/bounce; starting from PB=3 only needs 5 bounces!), then farm c39 S -> 20
+    #     (and M -> 92), then cast CF #3 right on the safe east sill -> E=991/999 R=200/200 M>=75 S=10 PB>=1!
+    if (
+        session.state.super_missiles < 10
+        or session.state.power_bombs < target_pb
+        or session.state.health < 900
+    ):
+        want_cf_s = min(20, session.state.max_super_missiles)
+        want_cf_m = min(90, session.state.max_missiles)
+        want_cf_pb = min(12, session.state.max_power_bombs)
+        just_bounced = False
+        # Farm S->20 and M->90 FIRST on c39 (proven task-323: M=90, S=20, PB=11 at E=214!),
+        # then pack PB->13..15 on c34 before CF #3 -> Ridley enters E~840, R=200, M=80, S=9, PB=2..4!
+        if not did_local_cf and session.state.health >= 560 and (
+            session.state.super_missiles < want_cf_s or session.state.missiles < want_cf_m
+        ):
+            if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 180:
+                play_manual_reserve_refill(session, label=f"{label}_pre_s_ref")
+            _c39_topoff_pre_ridley(
+                want_cf_s,
+                want_cf_pb,
+                min_e=155,
+                tag="pre_s",
+                want_m=want_cf_m,
+                max_k=3800,
+            )
+            if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 200:
+                play_manual_reserve_refill(session, label=f"{label}_post_s_ref")
+        want_c34_pb = min(16, session.state.max_power_bombs) if session.state.super_missiles >= want_cf_s else want_cf_pb
+        did_c34 = False
+        for pb_pass in range(9):
+            if session.state.power_bombs >= want_c34_pb:
+                break
+            if session.state.power_bombs >= want_cf_pb and session.state.health < 195 and session.state.reserve_health == 0:
+                break
+            if session.state.health < 240 and session.state.reserve_health >= 100:
+                play_manual_reserve_refill(session, label=f"{label}_pb{pb_pass}_ref")
+            if session.state.health < 105 and session.state.reserve_health == 0:
+                break
+            if pb_pass > 0 or did_local_cf or not just_bounced:
+                _fast_bounce_east(f"pb{pb_pass}")
+                did_local_cf = False
+            just_bounced = False
+            _c34_grab_2pb_pre(want_c34_pb, 85, f"pb{pb_pass}", max_grab=2)
+            did_c34 = True
+        # Only chase extra Missiles if M<90 and surplus HP remains.
+        if (
+            session.state.power_bombs >= want_cf_pb
+            and session.state.super_missiles >= want_cf_s
+            and session.state.missiles < want_cf_m
+            and session.state.health >= 230
+            and session.state.reserve_health == 0
+        ):
+            _fast_bounce_east("post_pb")
+            _c39_topoff_pre_ridley(
+                want_cf_s,
+                want_cf_pb,
+                min_e=155,
+                tag="post_pb_m",
+                want_m=want_cf_m,
+                max_k=1800,
+            )
+        if (
+            did_c34
+            and (session.state.power_bombs < want_cf_pb or session.state.super_missiles < want_cf_s)
+            and (session.state.health >= 175 or session.state.reserve_health >= 50)
+        ):
+            # Fresh room bounce straight to c39 (33f!) where Sova #1 drops the 12th PB while farming S->20!
+            _fast_bounce_east("c39_pb")
+        if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 200:
+            # Refill Reserve on the safe east sill BEFORE jumping onto c39 so c39 runs uninterrupted!
+            play_manual_reserve_refill(session, label=f"{label}_pre_c39_ref")
+        for c_i in range(8):
+            if session.state.super_missiles >= want_cf_s and session.state.power_bombs >= want_cf_pb:
+                break
+            if session.state.health < 240 and session.state.reserve_health >= 100:
+                play_manual_reserve_refill(session, label=f"{label}_c39_{c_i}_ref")
+            if session.state.health < 160 and session.state.reserve_health == 0:
+                break
+            _c39_topoff_pre_ridley(
+                want_cf_s,
+                want_cf_pb,
+                min_e=155 if session.state.reserve_health == 0 else 220,
+                tag=f"pre_cf3_{c_i}",
+                want_m=want_cf_m,
+                max_k=2600,
+            )
+            if session.state.health < 240 and session.state.reserve_health >= 100:
+                play_manual_reserve_refill(session, label=f"{label}_c39_{c_i}_ref2")
+        if _has_cf_ammo(session.state) and (session.state.health < 900 or session.state.reserve_health < 180):
+            s_cf = session.state
+            if 542 <= s_cf.samus_x <= 576 and 112 <= s_cf.samus_y <= 132 and s_cf.vertical_direction == 0:
+                # Finish any remaining c34 Sova (#0/#1) right here (~6f = 2 HP) so c34 CF #3 is 100% enemy-free!
+                for _ in range(36):
+                    ram_cf = env.get_ram()
+                    hp0 = int(ram_cf[0x0F8C]) | (int(ram_cf[0x0F8D]) << 8)
+                    hp1 = int(ram_cf[0x0FCC]) | (int(ram_cf[0x0FCD]) << 8)
+                    if hp0 == 0 and hp1 == 0:
+                        break
+                    sx_s = (int(ram_cf[0x0F7A]) | (int(ram_cf[0x0F7B]) << 8)) if hp0 > 0 else (int(ram_cf[0x0FBA]) | (int(ram_cf[0x0FBB]) << 8))
+                    td_s = "LEFT" if sx_s < session.state.samus_x else "RIGHT"
+                    if not (session.state.facing_left if td_s == "LEFT" else session.state.facing_right):
+                        hold(session, 1, td_s, reason=f"{label}_cf3_cl_t")
+                    elif read_wram_u16(env, 0x0CCC) == 0:
+                        hold(session, 1, "L", "X", reason=f"{label}_cf3_cl_s")
+                    else:
+                        hold(session, 1, "L", reason=f"{label}_cf3_cl_cd")
+            ram_cf = env.get_ram()
+            sova_clear = (
+                (int(ram_cf[0x0F8C]) | (int(ram_cf[0x0F8D]) << 8)) == 0
+                and (int(ram_cf[0x0FCC]) | (int(ram_cf[0x0FCD]) << 8)) == 0
+            )
+            s_cf = session.state
+            if sova_clear and 542 <= s_cf.samus_x <= 576 and 112 <= s_cf.samus_y <= 132 and s_cf.vertical_direction == 0:
+                if s_cf.reserve_health > 0:
+                    play_manual_reserve_refill(session, label=f"{label}_cf3_empty_r")
+                play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=3600, label=f"{label}_cf3")
+            else:
+                _hop_east_sill_pre("cf3")
+                _cast_cf_on_east_sill("cf3")
+            stand_fully(session, label=f"{label}_cf3_stand")
+            ensure_beam_ready(session, label=label)
+        if session.state.power_bombs < target_pb:
+            _fast_bounce_east("postcf_pb")
+            _c34_grab_2pb_pre(target_pb, 720, "postcf_pb", max_grab=1)
+    print(
+        f"[{label}] pre-west E={session.state.health}/{session.state.max_health} R={session.state.reserve_health} "
+        f"M={session.state.missiles} S={session.state.super_missiles} PB={session.state.power_bombs}",
+        flush=True,
+    )
 
     # 2. Cross pillars west to Ridley Gadora door (x~42, y~134).
     st = session.state
+    w_pts = [(st.samus_x, st.samus_y)]
+    if st.samus_x > 680:
+        w_pts.append((656, 118))
+    elif st.samus_x > 585 and st.samus_y > 145:
+        w_pts.append((596, 128))
+    w_pts.extend(((554, 118), (455, 118), (360, 118), (260, 122), (160, 126), (104, 128), (44, 134)))
     west_spec = BeamSpec(
         room=ROOM_LN_FARMING,
-        guide=(
-            (st.samus_x, st.samus_y), (554, 118), (455, 118),
-            (360, 118), (260, 122), (160, 126), (104, 128), (44, 134),
-        ),
+        guide=tuple(w_pts),
         chords=with_pumps(("-", "L", "R", "A", "L+B", "L+A", "L+B+A", "L+X", "L+B+X", "L+A+X", "L+B+A+X")),
         goal_x=(34, 60),
         goal_y=(96, 162),
         chunk=3,
-        width=180,
-        tube=90.0,
-        speed_weight=16.0,
+        width=220,
+        tube=105.0,
+        speed_weight=20.0,
         energy_weight=2.5,
         max_damage=min(180, max(40, st.health - 20)),
         watch=_WATCH_IFRAMES + ((ADDR_SPEED_COUNTER, 256),),
-        max_frames=360,
+        max_frames=420,
     )
-    _sn_beam(session, west_spec, label=f"{label}_west")
+    try:
+        _sn_beam(session, west_spec, label=f"{label}_west")
+    except TimeoutError:
+        _sn_beam(
+            session,
+            replace(west_spec, width=260, tube=125.0, energy_weight=1.5, max_damage=min(240, max(60, st.health - 15)), max_frames=480),
+            label=f"{label}_west_fb",
+        )
 
     # 3. Position at x~42, 1-Super Gadora kill, and hop cleanly into Ridley's Room (0xB32E)!
     for f in range(55):
@@ -3428,6 +4243,7 @@ def _plan_ridley_hell(
     rom_path: str | None = None,
     wave_sba: bool = False,
     min_kill_e: int = 195,
+    allow_partial: bool = False,
 ) -> list[tuple[str, ...]]:
     """HELL-mode Ridley beam search: Pareto multi-slope (eff_rHP - w*E) avoids 160-HP face-tanks & stalling."""
     import time
@@ -3440,7 +4256,8 @@ def _plan_ridley_hell(
     t0, start_state = time.time(), env.em.get_state()
     has_plasma = bool(read_wram_u16(env, 0x09A6) & rmod.BEAM_PLASMA_BIT)
     backend = common.state_backend(start_state)
-    skip_dsp = backend == "snes9x"
+    # Keep DSP enabled on Super Norfair: skip_dsp=True desyncs SPC700 audio phase from stock snes9x over >1100f Ridley fights!
+    skip_dsp = False
     n_jobs = max(1, min(jobs, common.rollout_jobs(backend, jobs)))
     resolved_rom = str(Path(rom_path).resolve()) if rom_path else common.env_rom_path(env)
     pool, owned = get_pool(
@@ -3486,9 +4303,9 @@ def _plan_ridley_hell(
                             # Prefer maximum (damage dealt + 24*E) when finishing Wave SBA phase!
                             rk = (0 if obs[2] >= 240 else 1, int(obs[12] - 24 * obs[2]), tot_f, -obs[2])
                         else:
-                            # Must survive ~490f death seq (~165 E) + left exit (~30 E) -> rank by post-c538 energy!
+                            # Must survive ~490f death seq (~165 E) + left exit (~25 E) -> rank by post-c538 energy!
                             post_c538_e = obs[2] - (c538 // 3)
-                            tier = 0 if post_c538_e >= max(155, min_kill_e - 25) else (1 if post_c538_e >= 120 else 2)
+                            tier = 0 if post_c538_e >= max(175, min_kill_e) else (1 if post_c538_e >= 145 else 2)
                             rk = (tier, -post_c538_e, tot_f, -obs[2])
                         if best_win is None or rk < best_win[0]:
                             best_win = (rk, new_path, obs, c538, n_pb, n_s, pred_e, min_x)
@@ -3508,18 +4325,21 @@ def _plan_ridley_hell(
                         cands.append((eff_rhp(obs), cur_node, (mid, chunk), new_path, obs, node_idx))
 
             have_tier0 = first_tier0_step is not None
-            if best_win is not None and (
+            check_now = (
                 (wave_sba and first_kill_step is not None and step_idx >= first_kill_step + 4)
-                or (not wave_sba and have_tier0 and step_idx >= first_tier0_step + 8)
-                or (not wave_sba and not have_tier0 and first_kill_step is not None and step_idx >= first_kill_step + 32)
+                or (not wave_sba and have_tier0 and step_idx >= first_tier0_step + 10)
+                or (not wave_sba and not have_tier0 and first_kill_step is not None and step_idx >= first_kill_step + 32 and (step_idx - first_kill_step) % 10 == 2)
+                or (not wave_sba and first_kill_step is not None and step_idx >= first_kill_step + 48)
                 or not cands
-            ):
+            )
+            if best_win is not None and check_now:
                 _wrk, win_path, wobs, wc538, wpb, ws, wpe, wmx = best_win
+                keep_going = False
                 # For real kills, simulate the exact 0xC538->0xC600 death sequence on the top candidates so we NEVER pick an acid-dip death!
                 if not wave_sba and kill_pool:
                     best_real: tuple[tuple[int, int, int], list[tuple[str, ...]], tuple[int, ...], int] | None = None
                     seen_p: set[tuple[int, ...]] = set()
-                    for _rk, cand_path, cobs, cc538 in sorted(kill_pool, key=lambda x: x[0])[:20]:
+                    for _rk, cand_path, cobs, cc538 in sorted(kill_pool, key=lambda x: x[0])[:14]:
                         if cand_path in seen_p:
                             continue
                         seen_p.add(cand_path)
@@ -3563,7 +4383,7 @@ def _plan_ridley_hell(
                         real_key = (1 if (bit_ok and end_e >= 25 and end_y <= 413) else 0, end_e, -len(cflat))
                         if best_real is None or real_key > best_real[0]:
                             best_real = (real_key, cflat, cobs, cc538)
-                    if best_real is not None and best_real[0][1] > 0:
+                    if best_real is not None and best_real[0][1] >= 22:
                         flat, wobs, wc538 = best_real[1], best_real[2], best_real[3]
                         rmod._restore_state(env, start_state)
                         print(
@@ -3572,23 +4392,38 @@ def _plan_ridley_hell(
                             flush=True,
                         )
                         return flat
-                rmod._restore_state(env, start_state)
-                flat = []
-                for mid in win_path:
-                    flat.extend(
-                        rmod._run_ridley_macro(
-                            env, mid, chunk,
-                            super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor, wave_sba=wave_sba,
-                        )[0]
+                    if cands and first_kill_step is not None and step_idx < first_kill_step + 48:
+                        # No candidate survived death wait yet: keep expanding frontier rather than returning a dying kill!
+                        rmod._restore_state(env, start_state)
+                        first_tier0_step = None
+                        keep_going = True
+                    elif best_real is not None and best_real[0][1] > 0:
+                        flat, wobs, wc538 = best_real[1], best_real[2], best_real[3]
+                        rmod._restore_state(env, start_state)
+                        print(
+                            f"[ridley_hell] HELL-KILL at chunk {step_idx} ({len(flat)}f, rHP={wobs[12]}, c538={wc538}f, "
+                            f"bit_E={best_real[0][1]}, {time.time()-t0:.1f}s): E={wobs[2]} S={wobs[4]} M={wobs[3]} PB={wobs[5]}",
+                            flush=True,
+                        )
+                        return flat
+                if not keep_going:
+                    rmod._restore_state(env, start_state)
+                    flat = []
+                    for mid in win_path:
+                        flat.extend(
+                            rmod._run_ridley_macro(
+                                env, mid, chunk,
+                                super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor, wave_sba=wave_sba,
+                            )[0]
+                        )
+                    rmod._restore_state(env, start_state)
+                    tag = "HELL-SBA" if wave_sba else "HELL-KILL"
+                    print(
+                        f"[ridley_hell] {tag} at chunk {step_idx} ({len(flat)}f, rHP={wobs[12]}, c538={wc538}f, "
+                        f"{time.time()-t0:.1f}s): E={wobs[2]} S={wobs[4]} M={wobs[3]} PB={wobs[5]}",
+                        flush=True,
                     )
-                rmod._restore_state(env, start_state)
-                tag = "HELL-SBA" if wave_sba else "HELL-KILL"
-                print(
-                    f"[ridley_hell] {tag} at chunk {step_idx} ({len(flat)}f, rHP={wobs[12]}, c538={wc538}f, "
-                    f"{time.time()-t0:.1f}s): E={wobs[2]} S={wobs[4]} M={wobs[3]} PB={wobs[5]}",
-                    flush=True,
-                )
-                return flat
+                    return flat
 
             if not cands:
                 raise RuntimeError(f"ridley_hell: all beam branches died at chunk {step_idx}")
@@ -3641,20 +4476,27 @@ def _plan_ridley_hell(
                     flush=True,
                 )
 
-        if wave_sba and frontier:
-            best_idx = min(range(len(last_obs)), key=lambda i: (1 if last_obs[i][11] == 2 else 0, eff_rhp(last_obs[i]) - 24.0 * last_obs[i][2]))
+        if (wave_sba or allow_partial) and frontier:
+            best_idx = min(
+                range(len(last_obs)),
+                key=lambda i: (
+                    1 if (wave_sba and last_obs[i][11] == 2) else 0,
+                    eff_rhp(last_obs[i]) - (24.0 if wave_sba else 18.0) * last_obs[i][2],
+                ),
+            )
             win_path = frontier[best_idx][2]
             rmod._restore_state(env, start_state)
             flat = [
                 b for mid in win_path
                 for b in rmod._run_ridley_macro(
                     env, mid, chunk,
-                    super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor, wave_sba=True,
+                    super_floor=super_floor, missile_floor=missile_floor, pb_floor=pb_floor, wave_sba=wave_sba,
                 )[0]
             ]
             rmod._restore_state(env, start_state)
             bo = last_obs[best_idx]
-            print(f"[ridley_hell] SBA partial at {max_chunks} ({len(flat)}f, rHP={bo[12]}, E={bo[2]} PB={bo[5]})", flush=True)
+            ptag = "SBA" if wave_sba else "P2-STAGE1"
+            print(f"[ridley_hell] {ptag} partial at {max_chunks} ({len(flat)}f, rHP={bo[12]}, E={bo[2]} S={bo[4]} M={bo[3]} PB={bo[5]})", flush=True)
             return flat
     finally:
         if slots is not None:
@@ -3685,15 +4527,19 @@ def play_sn_ridley_boss_to_tank(session: ControllerSession) -> SuperMetroidState
     can_sba = (collected & rmod.BEAM_WAVE_ONLY_MASK) == rmod.BEAM_WAVE_ONLY_MASK
 
     # Phase 1: Single 0-hit opening Wave SBA (1,200 dmg during intro) + safe right-side Super volley until E<=698 (zero Reserve cap waste!), then combined Pause -> 0x1007 + Reserve!
-    if can_sba and session.state.power_bombs >= 1:
+    if can_sba and session.state.power_bombs >= 1 and read_wram_u16(env, 0x0FA8) not in rmod.AI_DEATH:
         if read_wram_u16(env, 0x09A6) != rmod.BEAM_WAVE_ONLY_MASK:
             rmod.ensure_wave_only_beams(session, label=label)
         _intro_wave_sba_hell(session, pb_floor=0, label=label)
 
-        # Dump safe Supers from x~158 while Ridley rises (1,800-3,600 free dmg + drains E into [max-200] so full 200 R transfers!).
-        if session.state.super_missiles >= 1 and read_wram_u16(env, 0x0FA8) not in rmod.AI_DEATH:
+        # Dump safe Supers from x~158 only while E is above Reserve transfer threshold (else let Phase 2 beam search aim all Supers!).
+        e_pause_target = max(480, session.state.max_health - session.state.reserve_health - 1)
+        if (
+            session.state.super_missiles >= 1
+            and session.state.health > e_pause_target
+            and read_wram_u16(env, 0x0FA8) not in rmod.AI_DEATH
+        ):
             fast_select_weapon(session, 2, label=f"{label}_intro_sel_s")
-            e_pause_target = max(480, session.state.max_health - session.state.reserve_health - 1)
             for k in range(115):
                 st_i = session.state
                 rx_i, ry_i = read_wram_u16(env, 0x0F7A), read_wram_u16(env, 0x0F7E)
@@ -3718,26 +4564,108 @@ def play_sn_ridley_boss_to_tank(session: ControllerSession) -> SuperMetroidState
             if session.state.selected_item != 0:
                 hold(session, 1, "Y", reason=f"{label}_intro_beam")
 
-        # Wait up to 24f if Ridley overlaps Samus before pausing (prevents 160-HP hit during fade!).
+        # Phase 1b (proven task-371 2-stage opener!): 800f uninterrupted opening Super+Missile burst drops
+        # rHP 16.8k->~8.3k while draining E->~520 so zero-hit pause refills full +180 HP into fresh 160-wide Phase 2!
+        sba_pb_floor = max(1, session.state.power_bombs - 1) if session.state.power_bombs >= 2 else 0
+        if (
+            session.state.power_bombs > sba_pb_floor
+            and session.state.health >= 450
+            and read_wram_u16(env, 0x0FA8) not in rmod.AI_DEATH
+            and read_wram_u16(env, 0x0F8C) > 3600
+        ):
+            sba_plan = _plan_ridley_hell(
+                env,
+                super_floor=0,
+                missile_floor=min(session.state.missiles, 34 if session.state.missiles >= 78 else 24),
+                pb_floor=sba_pb_floor,
+                width=96,
+                chunk=10,
+                max_chunks=83,
+                jobs=int(os.environ.get("RETRO_SM_MAX_JOBS", "6")),
+                steer=True,
+                rom_path=resolved_rom,
+                wave_sba=True,
+                min_kill_e=220,
+            )
+            for btns in sba_plan:
+                hold(session, 1, *btns, reason=f"{label}_sba")
+
+        # Clean zero-hit pause selector: probe short dodge-then-pause offsets so we get +175..180 HP refill
+        # with zero Ridley contact hits during pause/unpause fade!
         if read_wram_u16(env, 0x0FA8) not in rmod.AI_DEATH and read_wram_u16(env, 0x0F8C) > 0:
-            for _ in range(24):
-                st_p = session.state
-                rx_p, ry_p = read_wram_u16(env, 0x0F7A), read_wram_u16(env, 0x0F7E)
-                if st_p.samus_y <= 412 and (abs(st_p.samus_x - rx_p) >= 44 or ry_p <= 310):
-                    break
-                if st_p.samus_y > 412:
-                    hold(session, 1, *rmod._hi_jump_pit_escape(st_p), reason=f"{label}_p1_safe_pit")
+            need_ref_p1 = session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 120
+            if need_ref_p1:
+                snap_p1 = env.em.get_state()
+                e_orig_p = session.state.health
+                best_p1: tuple[int, list[Any]] | None = None
+                try:
+                    for mode_i in (0, 1, 2):
+                        for wait_f in (0, 2, 4, 6, 8, 12, 16, 20, 28):
+                            if mode_i > 0 and wait_f == 0:
+                                continue
+                            env.em.set_state(snap_p1)
+                            env.data.update_ram()
+                            rs_p = RecordingRolloutSession(env)
+                            e_start_p = rs_p.state.health
+                            ok_p = True
+                            for wf in range(wait_f):
+                                st_p = rs_p.state
+                                if st_p.health <= max(80, e_start_p - 60):
+                                    ok_p = False
+                                    break
+                                rx_p = read_wram_u16(env, 0x0F7A)
+                                if st_p.samus_y > 412:
+                                    hold(rs_p, 1, *rmod._hi_jump_pit_escape(st_p), reason="p1p_pit")
+                                else:
+                                    if mode_i == 0:
+                                        d_a = "RIGHT" if (st_p.samus_x >= rx_p and st_p.samus_x < 192) or st_p.samus_x < 84 else "LEFT"
+                                        hold(rs_p, 1, d_a, "B", reason="p1p_d0")
+                                    elif mode_i == 1:
+                                        d_a = "LEFT" if st_p.samus_x > 84 else "RIGHT"
+                                        hold(rs_p, 1, d_a, "B", *(("A",) if wf < 8 and st_p.vertical_direction == 0 else ()), reason="p1p_d1")
+                                    else:
+                                        d_a = "RIGHT" if st_p.samus_x < 192 else "LEFT"
+                                        hold(rs_p, 1, d_a, "B", *(("A",) if wf < 8 and st_p.vertical_direction == 0 else ()), reason="p1p_d2")
+                            if not ok_p or read_wram_u16(env, 0x0CCC) == 2 or read_wram_u16(env, 0x0CEE) != 0:
+                                continue
+                            try:
+                                st_after = play_manual_reserve_refill(
+                                    rs_p,
+                                    beams_mask=0x1007,
+                                    exact_beams=False,
+                                    restore_auto=True,
+                                    label=f"{label}_p1p_try",
+                                )
+                            except RuntimeError:
+                                continue
+                            if st_after.room_id == ROOM_RIDLEY and st_after.health > 0:
+                                sc_p = st_after.health
+                                if best_p1 is None or sc_p > best_p1[0]:
+                                    best_p1 = (sc_p, list(rs_p.actions))
+                                if sc_p >= e_start_p + 175:
+                                    break
+                        if best_p1 is not None and best_p1[0] >= e_orig_p + 175:
+                            break
+                finally:
+                    env.em.set_state(snap_p1)
+                    env.data.update_ram()
+                if best_p1 is not None:
+                    e_pre = session.state.health
+                    for act in best_p1[1]:
+                        session.step(act, f"{label}_p1_p2_refill")
+                    print(
+                        f"[{label}_p1_p2_refill] zero-hit pause selected: E:{e_pre}->{session.state.health}/{session.state.max_health} "
+                        f"R:{session.state.reserve_health} beams=0x{session.state.equipped_beams:04X}",
+                        flush=True,
+                    )
                 else:
-                    d_away = "RIGHT" if (st_p.samus_x >= rx_p and st_p.samus_x < 192) or st_p.samus_x < 84 else "LEFT"
-                    hold(session, 1, d_away, "B", reason=f"{label}_p1_safe")
-            if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 120:
-                play_manual_reserve_refill(
-                    session,
-                    beams_mask=0x1007,
-                    exact_beams=False,
-                    restore_auto=True,
-                    label=f"{label}_p1_p2_refill",
-                )
+                    play_manual_reserve_refill(
+                        session,
+                        beams_mask=0x1007,
+                        exact_beams=False,
+                        restore_auto=True,
+                        label=f"{label}_p1_p2_refill",
+                    )
             else:
                 rmod.ensure_beams_equipped(session, rmod.BEAM_SPAZER_MASK)
     else:
@@ -3755,7 +4683,20 @@ def play_sn_ridley_boss_to_tank(session: ControllerSession) -> SuperMetroidState
                 d_away = "RIGHT" if (st_p.samus_x >= rx_p and st_p.samus_x < 192) or st_p.samus_x < 84 else "LEFT"
                 hold(session, 1, d_away, "B", reason=f"{label}_p2_safe")
             play_manual_reserve_refill(session, restore_auto=True, label=f"{label}_p2_refill")
-        if (
+        rhp_p2 = read_wram_u16(env, 0x0F8C)
+        if rhp_p2 <= 9500 and session.state.missiles >= 42:
+            m_floor = 10
+        elif session.state.missiles >= 86 and session.state.health >= 820:
+            m_floor = min(18, max(14, session.state.missiles - 74))
+        elif session.state.missiles >= 78 and session.state.health >= 860:
+            m_floor = 10
+        elif (
+            session.state.missiles >= 74
+            and session.state.health >= 840
+            and (session.state.super_missiles >= 9 or rhp_p2 <= 16500)
+        ):
+            m_floor = min(12, max(2, session.state.missiles - 72))
+        elif (
             session.state.missiles >= 30
             and session.state.super_missiles >= 10
             and session.state.health + 4 * (session.state.missiles - 20) >= 895
@@ -3769,22 +4710,24 @@ def play_sn_ridley_boss_to_tank(session: ControllerSession) -> SuperMetroidState
             m_floor = 10
         else:
             m_floor = 0
-        min_kill_e = 185 if session.state.reserve_health < 100 else 50
-        for btns in _plan_ridley_hell(
-            env,
-            super_floor=0,
-            missile_floor=m_floor,
-            pb_floor=session.state.power_bombs,
-            width=64,
-            chunk=10,
-            max_chunks=420,
-            jobs=6,
-            steer=True,
-            rom_path=resolved_rom,
-            wave_sba=False,
-            min_kill_e=min_kill_e,
-        ):
-            hold(session, 1, *btns, reason=f"{label}_fight")
+        min_kill_e = 175 if session.state.reserve_health < 100 else 50
+        if read_wram_u16(env, 0x0FA8) not in rmod.AI_DEATH:
+            p2_plan = _plan_ridley_hell(
+                env,
+                super_floor=0,
+                missile_floor=m_floor,
+                pb_floor=session.state.power_bombs,
+                width=160,
+                chunk=10,
+                max_chunks=320,
+                jobs=int(os.environ.get("RETRO_SM_MAX_JOBS", "6")),
+                steer=True,
+                rom_path=resolved_rom,
+                wave_sba=False,
+                min_kill_e=min_kill_e,
+            )
+            for btns in p2_plan:
+                hold(session, 1, *btns, reason=f"{label}_fight")
 
     # Death grab & drops: survive ~460f death animation under 20 E/s heat (manual Reserve refill at 0xC5DA if low!).
     refilled_death = False
@@ -3809,7 +4752,7 @@ def play_sn_ridley_boss_to_tank(session: ControllerSession) -> SuperMetroidState
         elif ai in rmod.AI_DEATH[1:5]:
             hold(session, 1, reason=f"{label}_death_wait")
         else:
-            if st.samus_x > 100 and st.vertical_direction == 0:
+            if st.samus_x > 100 and st.vertical_direction == 0 and st.health >= 160:
                 hold(session, 1, "LEFT", "B", reason=f"{label}_stage_west")
             else:
                 hold(session, 1, reason=f"{label}_wait_bit")
@@ -3817,14 +4760,20 @@ def play_sn_ridley_boss_to_tank(session: ControllerSession) -> SuperMetroidState
     if not rmod.ridley_bit_set(env):
         raise RuntimeError(f"{label}: Ridley boss bit not set after fight: {session.state}")
 
-    # Sweep nearby S/PB/M/BigE drops before exiting left into 0xB698 Ridley E-Tank (instant full heal to 999!).
+    # Sweep nearby S/PB/M/BigE drops before exiting left into 0xB698 Ridley E-Tank (instant full heal; survives E>=12!).
+    # Always allow grabbing a nearby BigE (+20 HP!) when E < 35 so we enter 0xB698 with comfortable HP!
     for f in range(130):
         st = session.state
-        if st.health < 42:
-            break
-        if st.power_bombs >= 9 and st.super_missiles >= 5 and st.missiles >= 12:
-            break
-        drops = [d for d in rmod.ridley_drops(env) if d[0] in (10, 6, 8, 4) and 68 <= d[1] <= 204]
+        all_drops = [d for d in rmod.ridley_drops(env) if d[0] in (10, 6, 8, 4) and 64 <= d[1] <= 204]
+        big_e_near = [d for d in all_drops if d[0] == 4 and abs(d[1] - st.samus_x) <= 44]
+        if st.health < 28:
+            if not big_e_near or st.health < 8:
+                break
+            drops = big_e_near
+        else:
+            if st.power_bombs >= 9 and st.super_missiles >= 5 and st.missiles >= 12 and st.health >= 45:
+                break
+            drops = all_drops
         if not drops:
             if f >= 18:
                 break
@@ -4019,47 +4968,97 @@ def _pick_kill_dt(
     want_kinds: tuple[str, ...],
     aim: tuple[str, ...] = (),
     max_dt: int = 14,
-    watch_frames: int = 48,
+    watch_frames: int = 36,
 ) -> int | None:
     """Clean lookahead (0 RAM writes): smallest dt >= beam_cd where aim+X kills enemy_slot & drops want_kinds nearby."""
+    picked = _pick_kill_aim_dt(
+        env,
+        enemy_slot=enemy_slot,
+        want_kinds=want_kinds,
+        aims=(aim,),
+        max_dt=max_dt,
+        watch_frames=watch_frames,
+    )
+    if picked is None or picked[1] < 0:
+        return None
+    return picked[1]
+
+
+def _pick_kill_aim_dt(
+    env: Any,
+    *,
+    enemy_slot: int,
+    want_kinds: tuple[str, ...],
+    fallback_kinds: tuple[str, ...] = (),
+    aims: tuple[tuple[str, ...], ...] = ((),),
+    max_dt: int = 24,
+    watch_frames: int = 48,
+) -> tuple[tuple[str, ...], int] | None:
+    """Fast Clean lookahead: pick first hitting aim, then smallest dt dropping want_kinds (or fallback_kinds, else -1)."""
     snap = env.em.get_state()
     hp_addr = 0x0F78 + enemy_slot * 0x40 + 20
     ex0 = read_wram_u16(env, 0x0F78 + enemy_slot * 0x40 + 2)
     cd = read_wram_u16(env, 0x0CCC)
+
+    def _probe_one(aim_btn: tuple[str, ...], dt: int) -> tuple[bool, bool, bool]:
+        """Return (killed, dropped_want, dropped_fallback)."""
+        env.em.set_state(snap)
+        env.data.update_ram()
+        rs = RolloutSession(env)
+        e0 = rs.state.health
+        d0 = [d for d in _drop_kinds_with_size(env.get_ram()) if abs(d[1] - ex0) <= 28]
+        before_want = sum(1 for d in d0 if d[0] in want_kinds)
+        before_fb = sum(1 for d in d0 if d[0] in fallback_kinds) if fallback_kinds else 0
+        before_any = len(d0)
+        for _ in range(dt):
+            hold(rs, 1, *aim_btn, reason="dt_w")
+            if rs.state.health <= e0 - 15 or read_wram_u16(env, hp_addr) == 0:
+                return (False, False, False)
+        hold(rs, 1, *aim_btn, "X", reason="dt_s")
+        killed = False
+        post_kill = 0
+        for f_w in range(watch_frames):
+            if read_wram_u16(env, hp_addr) == 0:
+                killed = True
+                post_kill += 1
+            elif f_w >= 18:
+                # Stationary frozen Gamet is within 5 tiles; beam hits in <=14f if aim intersects!
+                return (False, False, False)
+            if not killed and rs.state.health <= e0 - 15:
+                return (False, False, False)
+            if killed:
+                d_now = [d for d in _drop_kinds_with_size(env.get_ram()) if abs(d[1] - ex0) <= 28]
+                if sum(1 for d in d_now if d[0] in want_kinds) > before_want:
+                    return (True, True, False)
+                if fallback_kinds and sum(1 for d in d_now if d[0] in fallback_kinds) > before_fb:
+                    return (True, False, True)
+                if len(d_now) > before_any or post_kill >= 32:
+                    # Drop materialized as a non-wanted kind (or enemy rolled no drop).
+                    return (True, False, False)
+            hold(rs, 1, *aim_btn, reason="dt_f")
+        return (killed, False, False)
+
     try:
-        for dt in range(cd, cd + max_dt):
-            env.em.set_state(snap)
-            env.data.update_ram()
-            rs = RolloutSession(env)
-            e0 = rs.state.health
-            before_cnt = sum(
-                1 for d in _drop_kinds_with_size(env.get_ram())
-                if d[0] in want_kinds and abs(d[1] - ex0) <= 28
-            )
-            ok = True
-            for _ in range(dt):
-                hold(rs, 1, *aim, reason="dt_w")
-                if rs.state.health <= e0 - 15 or read_wram_u16(env, hp_addr) == 0:
-                    ok = False
-                    break
-            if not ok:
-                continue
-            hold(rs, 1, *aim, "X", reason="dt_s")
-            killed = False
-            for _ in range(watch_frames):
-                if read_wram_u16(env, hp_addr) == 0:
-                    killed = True
-                if not killed and rs.state.health <= e0 - 15:
-                    break
-                if killed:
-                    after_cnt = sum(
-                        1 for d in _drop_kinds_with_size(env.get_ram())
-                        if d[0] in want_kinds and abs(d[1] - ex0) <= 28
-                    )
-                    if after_cnt > before_cnt:
-                        return dt
-                hold(rs, 1, *aim, reason="dt_f")
-        return None
+        hit_aim: tuple[str, ...] | None = None
+        fb_dt: int | None = None
+        for aim_try in aims:
+            killed, got, got_fb = _probe_one(aim_try, cd)
+            if got:
+                return (aim_try, cd)
+            if killed:
+                hit_aim = aim_try
+                if got_fb:
+                    fb_dt = cd
+                break
+        if hit_aim is None:
+            return None
+        for dt in range(cd + 1, cd + max_dt):
+            _killed, got, got_fb = _probe_one(hit_aim, dt)
+            if got:
+                return (hit_aim, dt)
+            if got_fb and fb_dt is None:
+                fb_dt = dt
+        return (hit_aim, fb_dt if fb_dt is not None else -1)
     finally:
         env.em.set_state(snap)
         env.data.update_ram()
@@ -4071,6 +5070,7 @@ def play_sn_ln_farming_to_plowerhouse(
     min_m: int = 10,
     min_s: int = 10,
     min_pb: int = 23,
+    east_ms_topoff: bool = False,
 ) -> SuperMetroidState:
     """Act 4.3d: LN Farming Room eastbound (0xB37A -> 0xB482) — dry c39 Ice-freeze dt Super + DABF PB + optional CF #1."""
     from super_metroid.routes.skills.beam import live_drops
@@ -4125,6 +5125,7 @@ def play_sn_ln_farming_to_plowerhouse(
         tag: str,
         *,
         want_m: int = 0,
+        want_gamet_pb: int = 0,
         bounce_for_pb: bool = False,
     ) -> None:
         """Zero-hit zero-lava c39 (632,171) 0xF1D3 (Ice-freeze + Clean dt Super/Missile) + 0xDABF (99.6% PB) farm!"""
@@ -4145,15 +5146,17 @@ def play_sn_ln_farming_to_plowerhouse(
         prev_d_alive = 2
         for k in range(max_k):
             st_z = check_alive_and_room(session, (ROOM_LN_FARMING,), label=label)
-            if st_z.samus_y > 180 or st_z.health < min_e:
+            if st_z.samus_y > 180 or (st_z.health + st_z.reserve_health) < min_e:
                 break
             if st_z.missiles >= want_m and st_z.super_missiles >= want_s and st_z.power_bombs >= want_pb:
                 break
             ram = env.get_ram()
             hp5 = int(ram[0x0F78 + 5 * 0x40 + 20]) | (int(ram[0x0F78 + 5 * 0x40 + 21]) << 8)
+            x5 = int(ram[0x0F78 + 5 * 0x40 + 2]) | (int(ram[0x0F78 + 5 * 0x40 + 3]) << 8)
             y5 = int(ram[0x0F78 + 5 * 0x40 + 6]) | (int(ram[0x0F78 + 5 * 0x40 + 7]) << 8)
             frz5 = int(ram[0x0F78 + 5 * 0x40 + 0x26]) | (int(ram[0x0F78 + 5 * 0x40 + 0x27]) << 8)
             hp6 = int(ram[0x0F78 + 6 * 0x40 + 20]) | (int(ram[0x0F78 + 6 * 0x40 + 21]) << 8)
+            x6 = int(ram[0x0F78 + 6 * 0x40 + 2]) | (int(ram[0x0F78 + 6 * 0x40 + 3]) << 8)
             y6 = int(ram[0x0F78 + 6 * 0x40 + 6]) | (int(ram[0x0F78 + 6 * 0x40 + 7]) << 8)
             frz6 = int(ram[0x0F78 + 6 * 0x40 + 0x26]) | (int(ram[0x0F78 + 6 * 0x40 + 0x27]) << 8)
             hp1 = int(ram[0x0F78 + 1 * 0x40 + 20]) | (int(ram[0x0F78 + 1 * 0x40 + 21]) << 8)
@@ -4163,64 +5166,134 @@ def play_sn_ln_farming_to_plowerhouse(
             if cur_d_alive < prev_d_alive:
                 last_kill_k = k
             prev_d_alive = cur_d_alive
-            # Only reel drops strictly EAST of solid c34..35 pillar (x>=572); e0 drops at x=536 are behind rock!
+            # Only reel useful drops strictly EAST of solid c34..35 pillar (x>=572); e0 drops at x=536 are behind rock!
             drops = [
-                d for d in live_drops(ram, include_enemy_drops=True)
-                if 572 <= d[1] <= 730 and skip_until.get((d[1], d[2]), -1) <= k
+                d
+                for d in _drop_kinds_with_size(ram)
+                if 572 <= d[1] <= 730
+                and skip_until.get((d[1], d[2]), -1) <= k
+                and (
+                    (d[0] == "M" and st_z.missiles < st_z.max_missiles)
+                    or (d[0] == "S" and st_z.super_missiles < st_z.max_super_missiles)
+                    or (d[0] == "PB" and st_z.power_bombs < st_z.max_power_bombs)
+                    or (d[0] == "bE" and st_z.health <= st_z.max_health - 12)
+                    or (
+                        d[0] == "sE"
+                        and st_z.health <= st_z.max_health - 4
+                        and abs(d[1] - st_z.samus_x) <= 18
+                        and abs(d[2] - st_z.samus_y) <= 22
+                    )
+                )
             ]
-            if st_z.missiles >= want_m and st_z.super_missiles >= want_s and hp1 == 0 and not drops and k >= max(45, last_kill_k + 40):
+            e1_reachable = hp1 > 0 and st_z.power_bombs < max(want_pb, 11) and x1 >= 572 and 140 <= y1 <= 192
+            if st_z.missiles >= want_m and st_z.super_missiles >= want_s and st_z.power_bombs >= max(want_gamet_pb, 0) and not e1_reachable and not drops:
                 break
-            danger = (hp5 > 0 and frz5 == 0 and y5 <= 205) or (hp6 > 0 and frz6 == 0 and y6 <= 205)
+            danger = (hp5 > 0 and frz5 == 0 and y5 <= 192) or (hp6 > 0 and frz6 == 0 and y6 <= 192)
+            safe_refill = (
+                not danger
+                and (hp5 == 0 or frz5 > 0 or y5 > 218)
+                and (hp6 == 0 or frz6 > 0 or y6 > 218)
+            )
+            if safe_refill and st_z.reserve_health >= 50 and st_z.health <= st_z.max_health - 200:
+                play_manual_reserve_refill(session, label=f"{label}_{tag}_refill")
+                continue
             if drops and not danger:
                 _kind, dx, dy = min(drops, key=lambda d: abs(d[1] - st_z.samus_x))
+                # If drop is right next to Samus on c39 (<=18px), collect by stepping 2f instead of Grapple!
+                if abs(dx - st_z.samus_x) <= 18 and abs(dy - st_z.samus_y) <= 22:
+                    wd = "LEFT" if dx < st_z.samus_x else "RIGHT"
+                    hold(session, 2, wd, reason=f"{label}_{tag}_touch")
+                    continue
                 wd = "LEFT" if dx < st_z.samus_x else "RIGHT"
-                fast_select_weapon(session, 4, label=f"{label}_{tag}_gr")
-                for _ in range(12):
-                    s_t = session.state
-                    ok_f = s_t.facing_left if wd == "LEFT" else s_t.facing_right
-                    if ok_f and s_t.pose not in (37, 38):
-                        break
-                    hold(session, 1, wd, reason=f"{label}_{tag}_gf")
-                got = False
+                # Zero-waste Clean rollout: find the shortest aim that actually reels this drop (0 frames wasted on misses!).
                 if dy < 158:
-                    aims: tuple[tuple[str, ...], ...] = (("R",), (), ("L",))
-                elif dy <= 182:
-                    aims = ((), ("L",), ("R",))
+                    cand_aims: tuple[tuple[str, ...], ...] = (("R",), (), ("L",))
+                elif dy <= 180:
+                    cand_aims = ((), ("L",), ("R",))
                 else:
-                    aims = (("L",), ())
-                for ab in aims:
-                    if ab:
-                        hold(session, 2, *ab, reason=f"{label}_{tag}_ga")
-                    n0 = sum(1 for d in live_drops(env.get_ram(), include_enemy_drops=True) if 572 <= d[1] <= 730)
-                    for j in range(18):
-                        if j == 2 and read_wram_u16(env, 0x0D32) == 0xC4F0:
-                            hold(session, 1, *ab, reason=f"{label}_{tag}_re")
-                        else:
-                            hold(session, 1, *ab, "X", reason=f"{label}_{tag}_gx")
-                        if sum(1 for d in live_drops(env.get_ram(), include_enemy_drops=True) if 572 <= d[1] <= 730) < n0:
-                            got = True
+                    cand_aims = (("L",), (), ("R",))
+                snap_gr = env.em.get_state()
+                best_gr_acts: list[Any] | None = None
+                try:
+                    for ab in cand_aims:
+                        env.em.set_state(snap_gr)
+                        env.data.update_ram()
+                        rs_gr = RecordingRolloutSession(env)
+                        e_gr0 = rs_gr.state.health
+                        m_gr0 = rs_gr.state.missiles
+                        s_gr0 = rs_gr.state.super_missiles
+                        pb_gr0 = rs_gr.state.power_bombs
+                        fast_select_weapon(rs_gr, 4, label="gr_s")
+                        for _ in range(8):
+                            s_t = rs_gr.state
+                            if (s_t.facing_left if wd == "LEFT" else s_t.facing_right) and s_t.pose not in (37, 38):
+                                break
+                            hold(rs_gr, 1, wd, reason="gr_f")
+                        if not any(
+                            d[0] == _kind and abs(d[1] - dx) <= 16 and abs(d[2] - dy) <= 16
+                            for d in _drop_kinds_with_size(env.get_ram())
+                        ):
+                            hold(rs_gr, 1, "Y", reason="gr_b0")
+                            best_gr_acts = list(rs_gr.actions)
                             break
-                    hold(session, 1, reason=f"{label}_{tag}_grl")
-                    if got:
-                        break
-                hold(session, 1, "Y", reason=f"{label}_{tag}_gb")
-                if not got:
-                    skip_until[(dx, dy)] = k + 75
+                        if ab:
+                            hold(rs_gr, 2, *ab, reason="gr_a")
+                        got_ab = False
+                        for j in range(18):
+                            if j == 2 and read_wram_u16(env, 0x0D32) == 0xC4F0:
+                                hold(rs_gr, 1, *ab, reason="gr_re")
+                            else:
+                                hold(rs_gr, 1, *ab, "X", reason="gr_x")
+                            st_g = rs_gr.state
+                            if st_g.health <= e_gr0 - 15:
+                                break
+                            if (
+                                (_kind == "M" and st_g.missiles > m_gr0)
+                                or (_kind == "S" and st_g.super_missiles > s_gr0)
+                                or (_kind == "PB" and st_g.power_bombs > pb_gr0)
+                                or (_kind == "bE" and st_g.health > e_gr0 + 4)
+                                or (_kind == "sE" and st_g.health > e_gr0)
+                            ):
+                                got_ab = True
+                                break
+                        if got_ab:
+                            hold(rs_gr, 1, "Y", reason="gr_b")
+                            if best_gr_acts is None or len(rs_gr.actions) < len(best_gr_acts):
+                                best_gr_acts = list(rs_gr.actions)
+                            break
+                finally:
+                    env.em.set_state(snap_gr)
+                    env.data.update_ram()
+                if best_gr_acts is not None:
+                    for act in best_gr_acts:
+                        session.step(act, f"{label}_{tag}_gr_win")
+                else:
+                    skip_until[(dx, dy)] = k + 60
                 continue
-            # 1) Early L+X freeze any unfrozen rising e[5]/e[6] at y<=214 (~30.3 E/Super, 0 hits!).
-            # 2) If M<want_m or S<want_s, shatter frozen e[5]/e[6] with Clean dt lookahead (M first, S fallback!).
+            # Keep Samus centered at midpoint x=631..633 of the two Gamet pipes (600 & 664) when safe!
+            if not danger and st_z.vertical_direction == 0 and (st_z.samus_x < 627 or st_z.samus_x > 637):
+                hold(session, 1, "RIGHT" if st_z.samus_x < 632 else "LEFT", reason=f"{label}_{tag}_rec")
+                continue
+            # 1) Early L+X freeze any unfrozen rising e[5]/e[6] at y<=194 (0 hits!).
+            # 2) If M<want_m or S<want_s, shatter frozen e[5]/e[6] with Clean dt lookahead (bE fallback!).
             # 3) Kill e[1] when east of c34..35 wall (x>=572) for +1 PB if needed.
-            need_gamet = st_z.missiles < want_m or st_z.super_missiles < want_s
+            need_gamet = st_z.missiles < want_m or st_z.super_missiles < want_s or st_z.power_bombs < want_gamet_pb
+            td5 = "LEFT" if x5 < st_z.samus_x else "RIGHT"
+            td6 = "LEFT" if x6 < st_z.samus_x else "RIGHT"
             target: tuple[int, str, int, bool] | None = None
-            if hp6 > 0 and frz6 == 0 and y6 <= 214:
-                target = (y6, "LEFT", 6, False)
-            elif hp5 > 0 and frz5 == 0 and y5 <= 214:
-                target = (y5, "RIGHT", 5, False)
+            unfrz_cands: list[tuple[int, int, str, int]] = []
+            if hp5 > 0 and frz5 == 0 and y5 <= 190:
+                unfrz_cands.append((abs(x5 - st_z.samus_x) + abs(y5 - st_z.samus_y), y5, td5, 5))
+            if hp6 > 0 and frz6 == 0 and y6 <= 190:
+                unfrz_cands.append((abs(x6 - st_z.samus_x) + abs(y6 - st_z.samus_y), y6, td6, 6))
+            if unfrz_cands:
+                _, ty_u, td_u, sl_u = min(unfrz_cands)
+                target = (ty_u, td_u, sl_u, False)
             elif need_gamet and hp5 > 0 and frz5 > 0:
-                target = (y5, "RIGHT", 5, True)
+                target = (y5, td5, 5, True)
             elif need_gamet and hp6 > 0 and frz6 > 0:
-                target = (y6, "LEFT", 6, True)
-            elif hp1 > 0 and st_z.power_bombs < want_pb and x1 >= 572 and 140 <= y1 <= 192:
+                target = (y6, td6, 6, True)
+            elif hp1 > 0 and st_z.power_bombs < max(want_pb, 11) and x1 >= 572 and 140 <= y1 <= 192:
                 target = (y1, "LEFT", 1, False)
             if target is not None:
                 ty, td, slot_i, is_frz = target
@@ -4228,20 +5301,59 @@ def play_sn_ln_farming_to_plowerhouse(
                 if not ok_dir or st_z.pose in (37, 38):
                     hold(session, 1, td, reason=f"{label}_{tag}_t")
                 else:
-                    ab = ("R",) if ty < 156 else (("L",) if ty >= 185 else ())
+                    ab = ("R",) if ty < 156 else (("L",) if ty >= 182 else ())
                     if slot_i in (5, 6) and is_frz:
-                        dt_pick: int | None = None
-                        if st_z.missiles < want_m:
-                            dt_pick = _pick_kill_dt(env, enemy_slot=slot_i, want_kinds=("M",), aim=ab, max_dt=35, watch_frames=48)
-                        if dt_pick is None and st_z.super_missiles < want_s:
-                            dt_pick = _pick_kill_dt(env, enemy_slot=slot_i, want_kinds=("S",), aim=ab, max_dt=16, watch_frames=48)
-                        if dt_pick is not None:
-                            if dt_pick:
-                                hold(session, dt_pick, *ab, reason=f"{label}_{tag}_dt")
-                            hold(session, 1, *ab, "X", reason=f"{label}_{tag}_sx")
-                            hold(session, 3, *ab, reason=f"{label}_{tag}_sf")
+                        aims_try = (ab,) + tuple(a for a in ((), ("R",), ("L",), ("DOWN",), ("UP",)) if a != ab)
+                        want_k = tuple(
+                            x
+                            for x, cond in (
+                                ("M", st_z.missiles < want_m),
+                                ("S", st_z.super_missiles < want_s),
+                                ("PB", st_z.power_bombs < want_pb),
+                            )
+                            if cond
+                        )
+                        fb_k = ("bE",) if st_z.health <= st_z.max_health - 15 else ()
+                        picked = None
+                        rare_k = tuple(x for x in ("M", "PB") if x in want_k)
+                        if rare_k and st_z.super_missiles < want_s and (st_z.missiles < want_m or st_z.power_bombs < max(want_gamet_pb, 5)):
+                            p_m = _pick_kill_aim_dt(
+                                env, enemy_slot=slot_i, want_kinds=rare_k, aims=aims_try, max_dt=16, watch_frames=52
+                            )
+                            if p_m is not None and p_m[1] >= 0:
+                                picked = p_m
+                        if picked is None:
+                            picked = _pick_kill_aim_dt(
+                                env,
+                                enemy_slot=slot_i,
+                                want_kinds=want_k,
+                                fallback_kinds=fb_k,
+                                aims=aims_try,
+                                max_dt=(26 if st_z.super_missiles >= want_s else 18),
+                                watch_frames=52,
+                            )
+                        if picked is not None:
+                            ab_hit, dt_pick = picked
+                            if dt_pick >= 0:
+                                if dt_pick:
+                                    hold(session, dt_pick, *ab_hit, reason=f"{label}_{tag}_dt")
+                                hold(session, 1, *ab_hit, "X", reason=f"{label}_{tag}_sx")
+                                hold(session, 3, *ab_hit, reason=f"{label}_{tag}_sf")
+                                if "DOWN" in ab_hit:
+                                    hold(session, 1, "UP", reason=f"{label}_{tag}_su")
+                                continue
+                            # Hitting aim found, but no want_k drop in next 24f (or static RNG): kill now to cycle next Gamet!
+                            if read_wram_u16(env, 0x0CCC) == 0:
+                                hold(session, 1, *ab_hit, "X", reason=f"{label}_{tag}_sk")
+                                hold(session, 3, *ab_hit, reason=f"{label}_{tag}_skf")
+                                if "DOWN" in ab_hit:
+                                    hold(session, 1, "UP", reason=f"{label}_{tag}_su")
+                            else:
+                                hold(session, 1, *ab_hit, reason=f"{label}_{tag}_skcd")
+                                if "DOWN" in ab_hit:
+                                    hold(session, 1, "UP", reason=f"{label}_{tag}_su")
                             continue
-                        hold(session, 1, *ab, reason=f"{label}_{tag}_dtw")
+                        hold(session, 4, *ab, reason=f"{label}_{tag}_dtw")
                         continue
                     if read_wram_u16(env, 0x0CCC) == 0:
                         hold(session, 1, *ab, "X", reason=f"{label}_{tag}_s")
@@ -4261,7 +5373,7 @@ def play_sn_ln_farming_to_plowerhouse(
     def _exit_east(tag: str) -> SuperMetroidState:
         st_e = session.state
         if st_e.samus_x < 600 and 108 <= st_e.samus_y <= 142:
-            # From c34..35, hop straight onto east sill (~76f) + walk 10f through door (~28 E vs 44 E)!
+            # From c34..35, hop straight onto east sill (~89f) + walk 10f through door (fast & consistent Sova phase!).
             try:
                 _hop_to_east_sill(tag)
                 st_e = session.state
@@ -4301,13 +5413,13 @@ def play_sn_ln_farming_to_plowerhouse(
         sill_spec = BeamSpec(
             room=ROOM_LN_FARMING,
             guide=((s_r.samus_x, s_r.samus_y), (665, 118), (722, 139)),
-            chords=_EAST_PUMP_CHORDS,
+            chords=_EAST_PUMP_CHORDS + ("L", "L+A", "A"),
             goal_x=(706, 738),
             goal_y=(126, 146),
             goal_grounded=True,
             chunk=2,
-            width=140,
-            tube=125.0,
+            width=200,
+            tube=135.0,
             speed_weight=22.0,
             energy_weight=3.5,
             max_damage=70,
@@ -4332,7 +5444,23 @@ def play_sn_ln_farming_to_plowerhouse(
 
     def _hop_to_c39(tag: str) -> None:
         s_r = session.state
-        if s_r.samus_x < 600:
+        if s_r.samus_y > 176:
+            spec = BeamSpec(
+                room=ROOM_LN_FARMING,
+                guide=((s_r.samus_x, s_r.samus_y), (632, 138), (632, 171)),
+                chords=with_pumps(_BASE_MOTION),
+                goal_x=(625, 639),
+                goal_y=(158, 176),
+                goal_grounded=True,
+                chunk=2,
+                width=180,
+                tube=130.0,
+                energy_weight=2.0,
+                max_damage=160,
+                max_frames=120,
+                watch=_WATCH_IFRAMES,
+            )
+        elif s_r.samus_x < 600:
             # High arc from c34..35 over e1 (576,136) onto dry c39 (632,171)!
             spec = BeamSpec(
                 room=ROOM_LN_FARMING,
@@ -4409,11 +5537,12 @@ def play_sn_ln_farming_to_plowerhouse(
                 goal_y=(108, 132),
                 goal_grounded=True,
                 chunk=2,
-                width=140,
-                tube=120.0,
-                energy_weight=3.5,
-                max_damage=45,
-                max_frames=110,
+                width=160,
+                tube=130.0,
+                speed_weight=20.0,
+                energy_weight=3.0,
+                max_damage=60,
+                max_frames=120,
                 watch=_WATCH_IFRAMES,
             )
             try:
@@ -4421,7 +5550,7 @@ def play_sn_ln_farming_to_plowerhouse(
             except TimeoutError:
                 _sn_beam(
                     session,
-                    replace(c34_spec, energy_weight=3.0, max_damage=55),
+                    replace(c34_spec, width=200, tube=150.0, energy_weight=2.0, max_damage=110, max_frames=150),
                     label=f"{label}_c34_{tag}_fb",
                 )
         # Collect e0 (+ e1 when max_grab >= 2) PB drops right on top of c34..35 using L+X diagonal shots (0 hits!).
@@ -4486,14 +5615,23 @@ def play_sn_ln_farming_to_plowerhouse(
             flush=True,
         )
 
-    # Three-CF Bootstrap Return Path (M>=20 surviving Ridley!):
-    # Cycle 1: west -> c39 (E=840) + M:20->28, S:0->10, PB:12->13 (E~420) + 3 c34 bounces -> PB=19 -> CF #1!
-    #          Leaves E=990+200R, M=18, S=0, PB=8!
-    # Cycle 2: c39 (M:18->20, S:0->13, PB:8->9) + R=200 refill (E~720) + 6..7 c34 bounces -> PB=21..22 -> CF #2!
-    #          Leaves E=990+200R, M=10, S=3, PB=10..11!
-    # Post-CF2: single c39 visit (+ 0..1 c34 visit) -> exits Step 18 at E~665..720/999 + R=200/200 (865..920 E!!),
-    #           M=10, S=10, PB=12 (1 PB for Wasteland + 11 for CF #3 in 23_fireflea; 0 PB in 27_bubble)!
-    if session.state.missiles >= 20 and session.state.reserve_health == 0:
+    if east_ms_topoff:
+        _hop_to_c39("ms_top")
+        for rec_m in range(4):
+            if session.state.missiles >= min_m and session.state.super_missiles >= min_s:
+                break
+            if (session.state.health + session.state.reserve_health) < 760:
+                break
+            if rec_m > 0 and (session.state.samus_y > 180 or not (624 <= session.state.samus_x <= 640)):
+                _hop_to_c39(f"ms_top_r{rec_m}")
+            _c39_infinite_farm(min_s, 0, 760, 2200, f"ms_top_{rec_m}", want_m=min_m)
+        return _exit_east("ms_top_out")
+
+    # Unified Self-Sustaining Return CF Bootstrap (works cleanly for any M>=20 or M<20 entry!):
+    # Direct west -> c34..35 (+2 FREE PBs!) -> c39 (y<=194 hitless) -> c34 PB bounces -> CF!
+    # With M>=20 surviving Ridley, CF #1 leaves M>=10, PB>=4..5; CF #2 leaves M>=10, PB>=7..9;
+    # Final Stock exits Step 18 with E+R >= 750, M >= 10, S >= 10, PB >= 12!
+    if False:  # superseded by unified Return CF Bootstrap below
         want_c1_s = min(10, session.state.max_super_missiles)
         want_c2_s = min(13, session.state.max_super_missiles)
         want_pre_pb = min(19, session.state.max_power_bombs)
@@ -4535,7 +5673,7 @@ def play_sn_ln_farming_to_plowerhouse(
             res_st = _exit_east(f"s_e{scyc}")
         # Step 2: Fast c34 PB bounces (+2 PB each -> PB=19); guard E>=95 on c34 so hop_to_east_sill lands >= 60!
         on_east_sill = False
-        for cyc in range(1, 6):
+        for cyc in range(1, 8):
             s_c = session.state
             if s_c.power_bombs >= want_pre_pb or s_c.health < 135:
                 break
@@ -4551,6 +5689,12 @@ def play_sn_ln_farming_to_plowerhouse(
         if _has_cf_ammo(session.state) and session.state.missiles >= 20 and session.state.reserve_health == 0:
             if not on_east_sill:
                 _reenter_east("cf1")
+            for _ in range(36):
+                s_l = session.state
+                if 718 <= s_l.samus_x <= 728 and s_l.momentum_x == 0 and s_l.vertical_direction == 0:
+                    break
+                d_l = ("RIGHT",) if s_l.samus_x < 718 else (("LEFT",) if s_l.samus_x > 728 else ())
+                hold(session, 1, *d_l, reason=f"{label}_cf1_ledge")
             for _ in range(200):
                 if session.state.health <= 85:
                     break
@@ -4586,6 +5730,12 @@ def play_sn_ln_farming_to_plowerhouse(
                         _reenter_east("cf2")
                     if session.state.reserve_health > 0:
                         play_manual_reserve_refill(session, label=f"{label}_cf2_refill")
+                    for _ in range(36):
+                        s_l = session.state
+                        if 718 <= s_l.samus_x <= 728 and s_l.momentum_x == 0 and s_l.vertical_direction == 0:
+                            break
+                        d_l = ("RIGHT",) if s_l.samus_x < 718 else (("LEFT",) if s_l.samus_x > 728 else ())
+                        hold(session, 1, *d_l, reason=f"{label}_cf2_ledge")
                     for _ in range(300):
                         if session.state.health <= 85:
                             break
@@ -4594,23 +5744,23 @@ def play_sn_ln_farming_to_plowerhouse(
             # Step 4: Always bounce east sill (~21 E) so e0+e1 are 100% fresh for single post-CF c34 + c39 visit!
             res_st = _exit_east("post_cf_re0")
             _reenter_east("post_cf_re0")
-            for pcyc in range(4):
+            for pcyc in range(6):
                 s_p = session.state
-                if (s_p.super_missiles >= eff_s and s_p.power_bombs >= want_post_pb) or s_p.health < 620:
+                if (s_p.super_missiles >= eff_s and s_p.power_bombs >= want_post_pb) or s_p.health < 550:
                     break
                 if pcyc > 0:
                     _reenter_east(f"pcf{pcyc}")
                 pb_gap = want_post_pb - session.state.power_bombs
                 need_s = session.state.super_missiles < eff_s
                 if pb_gap >= 2 or (pb_gap >= 1 and not need_s):
-                    _east_sill_to_c34_grab_2pb(want_post_pb, 650, f"pcf{pcyc}", fresh_entry=True, max_grab=2)
+                    _east_sill_to_c34_grab_2pb(want_post_pb, 560, f"pcf{pcyc}", fresh_entry=True, max_grab=2)
                     if session.state.power_bombs >= want_post_pb and session.state.super_missiles < eff_s:
                         _hop_to_c39(f"pcf{pcyc}")
-                        _c39_infinite_farm(eff_s, want_post_pb, 600, 1400, f"pcf{pcyc}")
+                        _c39_infinite_farm(eff_s, want_post_pb, 520, 1400, f"pcf{pcyc}")
                 else:
                     # pb_gap <= 1 and need_s: straight to c39 for S->10 + e1 (+1 PB -> 12 for FREE!)
                     _hop_to_c39(f"pcf{pcyc}")
-                    _c39_infinite_farm(eff_s, want_post_pb, 600, 1600, f"pcf{pcyc}")
+                    _c39_infinite_farm(eff_s, want_post_pb, 520, 1600, f"pcf{pcyc}")
                 res_st = _exit_east(f"pcf_e{pcyc}")
                 if session.state.super_missiles >= eff_s and session.state.power_bombs >= want_post_pb:
                     return res_st
@@ -4621,45 +5771,246 @@ def play_sn_ln_farming_to_plowerhouse(
             return _exit_east("pre_cf_e")
         return res_st
 
-    # Initial west -> c39 (632,171) dry crossing for Single-CF Return Path (M < 20).
-    init_c39_spec = BeamSpec(
+    # Self-Sustaining Return CF Bootstrap (M < 20):
+    # Direct west -> c34..35 (proven E=867, PB=3!) -> c39 (M=10, S=10, PB>=5) -> fast 59f-door c34 bounces -> CF #1!
+    # Then loop CF cycles until post-CF has enough surplus (M>=10, PB>=7) to top off S->10 and PB->12..13
+    # and exit east with E+R >= 750, M >= 10, S >= 10, PB >= 12.
+    pb_init0 = st.power_bombs
+    init_c34_spec = BeamSpec(
         room=ROOM_LN_FARMING,
-        guide=((st.samus_x, st.samus_y), (130, 128), (240, 122), (350, 118), (460, 118), (558, 123), (632, 171)),
+        guide=((st.samus_x, st.samus_y), (130, 128), (210, 139), (285, 118), (360, 123), (460, 118), (558, 123)),
         chords=_EAST_PUMP_CHORDS,
-        goal_x=(624, 640),
-        goal_y=(158, 176),
+        goal_x=(544, 574),
+        goal_y=(108, 132),
         goal_grounded=True,
         chunk=3,
         width=220,
-        tube=115.0,
-        watch=_WATCH_IFRAMES,
+        tube=120.0,
+        watch=_WATCH_IFRAMES + ((0x09CE, 1),),
+        reward=(
+            (0x09CE, 1, pb_init0 + 1, 220.0),
+            (0x09CE, 1, pb_init0 + 2, 440.0),
+            (0x09CE, 1, pb_init0 + 3, 660.0),
+            (0x09CE, 1, pb_init0 + 4, 880.0),
+        ),
         speed_weight=18.0,
         energy_weight=2.5,
         max_damage=160,
-        max_frames=380,
+        max_frames=360,
     )
     try:
-        _sn_beam(session, init_c39_spec, label=f"{label}_init_c39")
+        _sn_beam(session, init_c34_spec, label=f"{label}_init_c34")
     except TimeoutError:
         _sn_beam(
             session,
-            replace(init_c39_spec, width=260, tube=135.0, energy_weight=1.5, max_damage=240, max_frames=440),
-            label=f"{label}_init_c39_fb",
+            replace(init_c34_spec, width=260, tube=140.0, energy_weight=1.5, max_damage=240, max_frames=420),
+            label=f"{label}_init_c34_fb",
+        )
+    _east_sill_to_c34_grab_2pb(min(12, session.state.max_power_bombs), 760, "init_pb", fresh_entry=False, max_grab=2)
+    # Bounce east door before hopping to c39 so e5/e6 reset cleanly to y=240 (prevents 170-HP mid-flight lava hit!)
+    # and e1 respawns for +1 FREE PB on c39!
+    _exit_east("init_o")
+    _reenter_east("init_i")
+    _hop_to_c39("init")
+
+    def _can_exit_boot(s_chk: SuperMetroidState) -> bool:
+        return (
+            s_chk.missiles >= 10
+            and s_chk.super_missiles >= 10
+            and s_chk.power_bombs >= 12
+            and (s_chk.health + s_chk.reserve_health) >= 1100
         )
 
-    # Single-CF Return Path (M < 20): stock S>=eff_s + PB>=13 without CF #1.
-    _c39_infinite_farm(eff_s, 13, 560, 2800, "init39")
-    res_st = _exit_east("e0")
-    for cyc in range(1, 7):
-        s_end = session.state
-        if (s_end.super_missiles >= eff_s and s_end.power_bombs >= 13) or s_end.health < 535:
-            return res_st
-        _reenter_east(f"s{cyc}")
-        _hop_to_c39(f"s{cyc}")
-        _c39_infinite_farm(eff_s, 13, 520, 420 if session.state.super_missiles >= eff_s else 1200, f"f{cyc}")
-        res_st = _exit_east(f"e{cyc}")
+    def _cast_cf_safe(cf_tag: str) -> None:
+        s_cf = session.state
+        if 542 <= s_cf.samus_x <= 576 and 112 <= s_cf.samus_y <= 132 and s_cf.vertical_direction == 0:
+            for _ in range(36):
+                ram_rcf = env.get_ram()
+                hp0 = int(ram_rcf[0x0F8C]) | (int(ram_rcf[0x0F8D]) << 8)
+                hp1 = int(ram_rcf[0x0FCC]) | (int(ram_rcf[0x0FCD]) << 8)
+                if hp0 == 0 and hp1 == 0:
+                    break
+                sx_s = (
+                    (int(ram_rcf[0x0F7A]) | (int(ram_rcf[0x0F7B]) << 8))
+                    if hp0 > 0
+                    else (int(ram_rcf[0x0FBA]) | (int(ram_rcf[0x0FBB]) << 8))
+                )
+                td_s = "LEFT" if sx_s < session.state.samus_x else "RIGHT"
+                if not (session.state.facing_left if td_s == "LEFT" else session.state.facing_right):
+                    hold(session, 1, td_s, reason=f"{label}_{cf_tag}_cl_t")
+                elif read_wram_u16(env, 0x0CCC) == 0:
+                    hold(session, 1, "L", "X", reason=f"{label}_{cf_tag}_cl_s")
+                else:
+                    hold(session, 1, "L", reason=f"{label}_{cf_tag}_cl_cd")
+        ram_rcf = env.get_ram()
+        sova_ok = (
+            (int(ram_rcf[0x0F8C]) | (int(ram_rcf[0x0F8D]) << 8)) == 0
+            and (int(ram_rcf[0x0FCC]) | (int(ram_rcf[0x0FCD]) << 8)) == 0
+        )
+        s_cf = session.state
+        cf_done = False
+        if sova_ok and 542 <= s_cf.samus_x <= 576 and 112 <= s_cf.samus_y <= 132 and s_cf.vertical_direction == 0:
+            # Probe c34 CF in a Clean rollout first (0s overhead; catches any Gamet knock-off like boot_cf4 before committing!).
+            snap_cf = env.em.get_state()
+            try:
+                for pre_mode in (0, 1, 2):
+                    env.em.set_state(snap_cf)
+                    env.data.update_ram()
+                    rs_cf = RecordingRolloutSession(env)
+                    if pre_mode == 1:
+                        # Shoot right to clear/freeze any Gamet approaching c34 from e[6] (x=600) before morphing!
+                        if rs_cf.state.facing_left:
+                            hold(rs_cf, 1, "RIGHT", reason="cfp_tr")
+                        hold(rs_cf, 1, "X", reason="cfp_sr")
+                        hold(rs_cf, 14, reason="cfp_wr")
+                    elif pre_mode == 2:
+                        # Step right toward x=566 (away from x=544 left cliff) & wait 18f to shift Gamet phase.
+                        for _ in range(18):
+                            d_p = ("RIGHT",) if rs_cf.state.samus_x < 564 else ()
+                            hold(rs_cf, 1, *d_p, reason="cfp_sh")
+                    if rs_cf.state.reserve_health > 0:
+                        play_manual_reserve_refill(rs_cf, label=f"{label}_{cf_tag}_er")
+                    try:
+                        play_crystal_flash(rs_cf, heat_rate=20.0, wait_drain=True, max_wait_frames=3600, label=f"{label}_{cf_tag}")
+                    except (RuntimeError, TimeoutError):
+                        continue
+                    if rs_cf.state.health >= rs_cf.state.max_health - 40:
+                        env.em.set_state(snap_cf)
+                        env.data.update_ram()
+                        for act in rs_cf.actions:
+                            session.step(act, f"{label}_{cf_tag}")
+                        cf_done = True
+                        break
+            finally:
+                if not cf_done:
+                    env.em.set_state(snap_cf)
+                    env.data.update_ram()
+        if not cf_done:
+            _hop_to_east_sill(cf_tag)
+            for _ in range(48):
+                s_l = session.state
+                if 716 <= s_l.samus_x <= 728 and s_l.velocity_x == 0 and s_l.momentum_x == 0 and s_l.vertical_direction == 0:
+                    break
+                d_l = ("RIGHT",) if s_l.samus_x < 716 else (("LEFT",) if s_l.samus_x > 728 else ())
+                hold(session, 1, *d_l, reason=f"{label}_{cf_tag}_sill")
+            if session.state.reserve_health > 0:
+                play_manual_reserve_refill(session, label=f"{label}_{cf_tag}_er")
+            play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=3600, label=f"{label}_{cf_tag}")
+        stand_fully(session, label=f"{label}_{cf_tag}_st")
+        ensure_beam_ready(session, label=label)
 
-    return res_st
+    for bcyc in range(12):
+        s_b = session.state
+        if _can_exit_boot(s_b):
+            return _exit_east(f"boot_done_{bcyc}")
+        # Check if current post-CF surplus can finish M>=10, S>=10, PB>=12 while leaving E+R >= 1120!
+        est_need = (
+            ((max(0, 10 - s_b.missiles) + 1) // 2) * 35
+            + max(0, 10 - s_b.super_missiles) * 26
+            + ((max(0, 12 - s_b.power_bombs) + 1) // 2) * 102
+        )
+        if bcyc > 0 and (s_b.health + s_b.reserve_health) - est_need >= 1120:
+            # Final stock pass: bounce east sill -> fresh c39 for M/S first (e5/e6 at y=240!), then c34 PB bounces -> EXIT!
+            _exit_east(f"fin_o_{bcyc}")
+            _reenter_east(f"fin_i_{bcyc}")
+            if session.state.missiles < 10 or session.state.super_missiles < 10:
+                _hop_to_c39(f"fin_{bcyc}")
+                for rec_f in range(4):
+                    if session.state.missiles >= 10 and session.state.super_missiles >= 10:
+                        break
+                    if (session.state.health + session.state.reserve_health) < 900:
+                        break
+                    if rec_f > 0 and (session.state.samus_y > 180 or not (624 <= session.state.samus_x <= 640)):
+                        _hop_to_c39(f"fin_{bcyc}_r{rec_f}")
+                    _c39_infinite_farm(10, 13, 900, 2200, f"fin_{bcyc}_{rec_f}", want_m=10)
+            for pbi in range(5):
+                s_p = session.state
+                if s_p.power_bombs >= 12 or (s_p.health + s_p.reserve_health) < 1140:
+                    break
+                if pbi > 0 or session.state.samus_x < 680:
+                    _exit_east(f"fin_po_{bcyc}_{pbi}")
+                    _reenter_east(f"fin_pi_{bcyc}_{pbi}")
+                need_pb = min(2, 12 - session.state.power_bombs)
+                _east_sill_to_c34_grab_2pb(
+                    12, max(900, 1100 - session.state.reserve_health), f"fin_pb_{bcyc}_{pbi}", fresh_entry=True, max_grab=max(1, need_pb)
+                )
+            if _can_exit_boot(session.state):
+                return _exit_east(f"fin_exit_{bcyc}")
+
+        # Surplus Build Cycle -> guaranteed CF at end of cycle!
+        tgt_pb = min(28, session.state.max_power_bombs) if (bcyc > 0 or session.state.missiles >= 10) else 12
+        if bcyc > 0:
+            _exit_east(f"b_o_{bcyc}")
+            _reenter_east(f"b_i_{bcyc}")
+            _hop_to_c39(f"b_{bcyc}")
+
+        # Phase 1 on c39: always hit mandatory M>=10, S>=10 first (only hunt 2% Gamet PB if M<10 on b0).
+        c39_min_e = 380 if bcyc == 0 else 440
+        _c39_infinite_farm(
+            10, tgt_pb, c39_min_e, 2800, f"b{bcyc}", want_m=10, want_gamet_pb=(5 if (bcyc == 0 and session.state.missiles < 10) else 0)
+        )
+        if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 200:
+            play_manual_reserve_refill(session, label=f"{label}_b{bcyc}_refill")
+        for rec_i in range(5):
+            if session.state.missiles >= 10 and session.state.super_missiles >= 10:
+                break
+            if (session.state.health + session.state.reserve_health) < 180:
+                break
+            if session.state.samus_y > 180 or not (624 <= session.state.samus_x <= 640):
+                _hop_to_c39(f"b{bcyc}_rec{rec_i}")
+            _c39_infinite_farm(10, tgt_pb, 160, 1600, f"b{bcyc}_top{rec_i}", want_m=10)
+
+        # Phase 2 on c39: on bcyc<3 keep proven zero-lava line; on bcyc>=3 only hunt surplus M/S once PB is high enough
+        # (on bcyc>=6 reserve HP for PB>=23 and hunt BOTH M->20 & S->20 so post-CF exits at E+R>=1100 with M>=10, S>=10, PB>=12!).
+        want_sm_pb = 23 if bcyc >= 6 else 11
+        if (
+            session.state.missiles >= 10
+            and session.state.super_missiles >= 10
+            and (
+                session.state.missiles < min(20, session.state.max_missiles)
+                or (bcyc >= 6 and session.state.super_missiles < min(20, session.state.max_super_missiles))
+            )
+            and (bcyc < 3 or session.state.power_bombs >= (14 if bcyc >= 6 else 13))
+        ):
+            bounces_for_11 = (max(0, want_sm_pb - session.state.power_bombs) + 1) // 2
+            pb_reserve = bounces_for_11 * 108 + 115
+            if (session.state.health + session.state.reserve_health) >= pb_reserve + 45:
+                if session.state.samus_y > 180 or not (624 <= session.state.samus_x <= 640):
+                    _hop_to_c39(f"b{bcyc}_sm_rec")
+                want_surp_m = min(20, session.state.max_missiles, session.state.missiles + 10)
+                want_surp_s = min(20, session.state.max_super_missiles) if bcyc >= 6 else 10
+                _c39_infinite_farm(want_surp_s, (tgt_pb if bcyc < 3 else 0), pb_reserve + 20, 2200, f"b{bcyc}_sm", want_m=want_surp_m)
+                if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 200:
+                    play_manual_reserve_refill(session, label=f"{label}_b{bcyc}_refill2")
+
+        for pbi in range(12):
+            if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 200:
+                play_manual_reserve_refill(session, label=f"{label}_b{bcyc}_pbr_{pbi}")
+            s_p = session.state
+            if s_p.power_bombs >= tgt_pb:
+                break
+            # Stop bonus PB bounces safely once PB>=11; keep bcyc<4 threshold=190 (zero-lava prefix) & 172 on bcyc>=4!
+            min_start_e = (172 if bcyc >= 4 else 190) if s_p.power_bombs >= 11 else 120
+            if s_p.health < min_start_e:
+                break
+            _exit_east(f"b{bcyc}_po_{pbi}")
+            _reenter_east(f"b{bcyc}_pi_{pbi}")
+            mg = 1 if (tgt_pb - session.state.power_bombs == 1 or (session.state.power_bombs >= 10 and session.state.health < 140)) else 2
+            grab_min_e = 62 if session.state.power_bombs >= 7 else 85
+            _east_sill_to_c34_grab_2pb(tgt_pb, grab_min_e, f"b{bcyc}_pb_{pbi}", fresh_entry=True, max_grab=mg)
+
+        if _has_cf_ammo(session.state):
+            _cast_cf_safe(f"boot_cf{bcyc}")
+            print(
+                f"[{label}_after_cf{bcyc}] E={session.state.health}/{session.state.max_health} "
+                f"R={session.state.reserve_health}/{session.state.max_reserve_health} "
+                f"M={session.state.missiles} S={session.state.super_missiles} PB={session.state.power_bombs}",
+                flush=True,
+            )
+        else:
+            break
+
+    return _exit_east("e_boot_fin")
 
 
 def play_sn_plowerhouse_to_metal_pirates(session: ControllerSession) -> SuperMetroidState:
@@ -4668,6 +6019,19 @@ def play_sn_plowerhouse_to_metal_pirates(session: ControllerSession) -> SuperMet
     require_room(session, ROOM_PLOWERHOUSE, label)
     ensure_beam_ready(session, label=label)
     env = session.env
+    st0 = session.state
+    if (
+        st0.power_bombs >= 12
+        and (st0.missiles < 10 or st0.super_missiles < 10)
+        and (st0.health + st0.reserve_health) >= 950
+        and st0.samus_x <= 72
+    ):
+        for k in range(300):
+            if session.state.room_id == ROOM_LN_FARMING and session.state.game_state == 8 and not session.state.door_transition:
+                break
+            hold(session, 1, "LEFT", *(["X"] if k % 6 == 0 else []), reason=f"{label}_re_farm")
+        play_sn_ln_farming_to_plowerhouse(session, min_m=10, min_s=10, east_ms_topoff=True)
+        ensure_beam_ready(session, label=label)
     rm_w = read_wram_u16(env, 0x07A5)
     cap = 0x10002 + 2 * (6 * rm_w + (rm_w - 2))
     chords = with_pumps(("-", "R", "L", "R+B", "R+A", "R+B+A", "R+B+X", "R+B+A+X", "R+X", "R+A+X", "A"))
@@ -4692,7 +6056,7 @@ def play_sn_plowerhouse_to_metal_pirates(session: ControllerSession) -> SuperMet
     try:
         _sn_beam(session, l1, label=f"{label}_l1")
     except TimeoutError:
-        _sn_beam(session, replace(l1, width=240, max_damage=min(140, max(70, st.health - 25)), max_frames=230), label=f"{label}_l1_fb")
+        _sn_beam(session, replace(l1, width=280, tube=130.0, energy_weight=2.0, max_damage=min(180, max(90, st.health - 25)), max_frames=260), label=f"{label}_l1_fb")
 
     # Leg 2: Island 2 -> Island 3 -> shoot east blue door cap (r6 c46) -> Metal Pirates (0xB62B)!
     st2 = session.state
@@ -4726,18 +6090,319 @@ def play_sn_plowerhouse_to_metal_pirates(session: ControllerSession) -> SuperMet
         )
 
 
+def _mp_bige_topoff_in_room(
+    session: ControllerSession,
+    *,
+    target_total_hp: int = 1220,
+    target_m: int | None = None,
+    target_s: int | None = None,
+    min_e: int = 100,
+    label: str,
+) -> None:
+    """Zero-ammo Speed Echo top-off in 0xB62B (fills Missiles/Supers when target_m/target_s set, else BigE, via west-door respawns)."""
+    from super_metroid.combat import metal_pirates as mp
+
+    env = session.env
+    if not (session.state.equipped_items & 0x2000):
+        return
+
+    def _tot(st: SuperMetroidState) -> int:
+        return int(st.health) + int(st.reserve_health)
+
+    def _done(st: SuperMetroidState) -> bool:
+        if target_s is not None or target_m is not None:
+            ok_s = target_s is None or st.super_missiles >= target_s
+            ok_m = target_m is None or st.missiles >= target_m
+            return (ok_s and ok_m) or _tot(st) < min_e
+        return _tot(st) >= target_total_hp
+
+    def _bounce_west(tag: str) -> None:
+        st_b = session.state
+        w_guide = [(st_b.samus_x, st_b.samus_y)]
+        for wx in (460, 260, 120):
+            if wx < st_b.samus_x - 24:
+                w_guide.append((wx, 187))
+        w_guide.extend(((66, 140), (16, 139)))
+        w_spec = BeamSpec(
+            room=ROOM_METAL_PIRATES,
+            guide=tuple(w_guide),
+            chords=_WEST_PUMP_CHORDS,
+            goal="door",
+            goal_x=(0, 44),
+            goal_y=(96, 162),
+            chunk=3,
+            width=180,
+            tube=80.0,
+            speed_weight=16.0,
+            energy_weight=4.0,
+            max_damage=120,
+            max_frames=300,
+            watch=_WATCH_IFRAMES,
+        )
+        _sn_door_leg(session, (w_spec,), ROOM_PLOWERHOUSE, label=f"{label}_bige_w{tag}", keep=4)
+        ensure_beam_ready(session, label=label)
+        for k in range(300):
+            if session.state.room_id == ROOM_METAL_PIRATES and session.state.game_state == 8 and not session.state.door_transition:
+                break
+            hold(session, 1, "RIGHT", *(["X"] if k % 6 == 0 else []), reason=f"{label}_bige_re{tag}")
+        ensure_beam_ready(session, label=label)
+
+    if not _done(session.state) and not mp._pirates(env):
+        _bounce_west("pre")
+
+    def _want_drop_kinds(st: SuperMetroidState) -> set[str]:
+        ks = {"bE", "sE"}
+        if target_m is not None and st.missiles < target_m:
+            ks.add("M")
+        if target_s is not None and st.super_missiles < target_s:
+            ks.add("S")
+        return ks
+
+    for cyc in range(8 if (target_s is not None or target_m is not None) else 10):
+        if _done(session.state):
+            return
+        ensure_beam_ready(session, label=label)
+        # Drop cleanly from west entry ledge onto arena floor (y >= 184).
+        if session.state.samus_x < 120 and session.state.samus_y < 170:
+            for _ in range(70):
+                st_w = session.state
+                if st_w.samus_x >= 136 and st_w.samus_y >= 184 and st_w.vertical_direction == 0:
+                    break
+                hold(session, 1, "RIGHT", "B", reason=f"{label}_bige_drop_{cyc}")
+
+        gained_any = False
+        for round_idx in range(3):
+            if _done(session.state):
+                return
+            pirates = mp._pirates(env)
+            if not pirates:
+                break
+            charges: list[list[Any]] = []
+            for d in (-1, 1):
+                for wu, pw in mp._CHARGE_VARIANTS:
+                    c = _mp_charge_hell(env, d, wu, pw)
+                    if c is not None and all(mp._key(c) != mp._key(x) for x in charges):
+                        charges.append(c)
+            jobs = []
+            for c in charges:
+                fl = mp._face_after(env, c)
+                jobs += [(c, p) for p in mp._SPARK_GRID if not (p[1] and (p[0] < 0) == fl)]
+            if not jobs:
+                break
+            res = race_map(session, _mp_echo_probe_hell, jobs)
+            ranked = sorted(
+                ((-r[1], r[0], i) for i, r in enumerate(res) if r is not None),
+                key=lambda t: (t[0], t[1]),
+            )
+            if not ranked:
+                break
+            neg_k, kf, idx = ranked[0]
+            spark_dt = 0
+            snap_r = env.em.get_state()
+            n_pirates0 = len(pirates)
+            best_sc = (-9999, -9999, -9999)
+            try:
+                for cand_neg_k, cand_kf, cand_idx in ranked[:12]:
+                    if cand_neg_k != neg_k or cand_kf > kf + 60:
+                        continue
+                    c_chg, c_pln = jobs[cand_idx]
+                    c_fl = mp._face_after(env, c_chg)
+                    env.em.set_state(snap_r)
+                    env.data.update_ram()
+                    p_pre = RolloutSession(env)
+                    for a in c_chg:
+                        p_pre.step(a, "sim_c")
+                    snap_post = env.em.get_state()
+                    s_acts = mp._spark_actions(c_fl, *c_pln)
+                    idle_act = snes_action()
+                    for dt_try in range(0, 24):
+                        env.em.set_state(snap_post)
+                        env.data.update_ram()
+                        p_sim = RolloutSession(env)
+                        hit = False
+                        for _ in range(dt_try):
+                            p_sim.step(idle_act, "sim_dt")
+                            if p_sim.state.invincibility_timer > 0 or p_sim.state.health <= 0:
+                                hit = True
+                                break
+                        if hit:
+                            continue
+                        for a in s_acts:
+                            p_sim.step(a, "sim_e")
+                            if p_sim.state.invincibility_timer > 0 or p_sim.state.health <= 0:
+                                hit = True
+                                break
+                        if hit:
+                            continue
+                        mp._echo_wait(env, lambda a: p_sim.step(a, "sim_w"))
+                        if p_sim.state.health <= 0 or len(mp._pirates(env)) > n_pirates0 + neg_k:
+                            continue
+                        for _ in range(34):
+                            if mp._grounded(env):
+                                break
+                            hold(p_sim, 1, reason="sim_l")
+                        for _ in range(8):
+                            if len(mp._live_drops(env)) >= 6:
+                                break
+                            hold(p_sim, 1, reason="sim_d")
+                        if p_sim.state.health <= 0 or p_sim.state.invincibility_timer > 0:
+                            continue
+                        ds_sim = _drop_kinds_with_size(env.get_ram())
+                        hp_drop = sum(20 if d[0] == "bE" else (5 if d[0] == "sE" else 0) for d in ds_sim)
+                        n_sup = sum(1 for d in ds_sim if d[0] == "S")
+                        n_mis = sum(2 for d in ds_sim if d[0] == "M")
+                        est_tot = _tot(p_sim.state) + hp_drop
+                        if target_s is not None or target_m is not None:
+                            need_m_rem = max(0, (target_m or 0) - p_sim.state.missiles)
+                            need_s_rem = max(0, (target_s or 0) - p_sim.state.super_missiles)
+                            ammo_score = min(n_mis, need_m_rem) * 3 + min(n_sup, need_s_rem) * 4
+                            sc = (ammo_score, est_tot, -(cand_kf + dt_try))
+                        else:
+                            sc = (est_tot, hp_drop, -(cand_kf + dt_try))
+                        if sc > best_sc:
+                            best_sc = sc
+                            kf, idx, spark_dt = cand_kf + dt_try, cand_idx, dt_try
+                        if (target_s is not None or target_m is not None) and (
+                            (target_m is None or p_sim.state.missiles + n_mis >= target_m)
+                            and (target_s is None or p_sim.state.super_missiles + n_sup >= target_s)
+                        ):
+                            break
+                        if target_s is None and target_m is None and hp_drop >= 100 * (-neg_k):
+                            break
+                    if (target_s is not None or target_m is not None) and best_sc[0] >= (
+                        max(0, (target_m or 0) - session.state.missiles) * 3
+                        + max(0, (target_s or 0) - session.state.super_missiles) * 4
+                    ) and best_sc[0] > 0:
+                        break
+                    if target_s is None and target_m is None and best_sc[1] >= 100 * (-neg_k):
+                        break
+            finally:
+                env.em.set_state(snap_r)
+                env.data.update_ram()
+            charge, plan = jobs[idx]
+            fl = mp._face_after(env, charge)
+            for a in list(charge) + ([snes_action()] * spark_dt) + mp._spark_actions(fl, *plan):
+                session.step(a, f"{label}_bige_sp")
+            mp._echo_wait(env, lambda a: session.step(a, f"{label}_bige_ew"))
+            for _ in range(38):
+                if mp._grounded(env):
+                    break
+                hold(session, 1, reason=f"{label}_bige_ld")
+            gained_any = True
+            # Sweep all wanted drops cleanly (if room clear or safely away from remaining pirate).
+            for _ in range(8):
+                if mp._live_drops(env):
+                    break
+                hold(session, 1, reason=f"{label}_bige_dw")
+            rem_ps = mp._pirates(env)
+            want_now = _want_drop_kinds(session.state)
+            if not rem_ps:
+                if any(d[0] in want_now for d in _drop_kinds_with_size(env.get_ram())):
+                    snap_sw = env.em.get_state()
+                    best_sw: tuple[tuple[int, int, int], tuple[int, int]] | None = None
+                    try:
+                        for trig in (16, 24, 34, 46):
+                            for hold_a in (4, 7, 10, 14):
+                                env.em.set_state(snap_sw)
+                                env.data.update_ram()
+                                p_sw = RolloutSession(env)
+                                j_rem = 0
+                                f_sw = 0
+                                for f_sw in range(72):
+                                    w_sw = _want_drop_kinds(p_sw.state)
+                                    ds_sw = [d for d in _drop_kinds_with_size(env.get_ram()) if d[0] in w_sw]
+                                    if not ds_sw:
+                                        break
+                                    tgt = min(ds_sw, key=lambda d: abs(d[1] - p_sw.state.samus_x))
+                                    dx = tgt[1] - p_sw.state.samus_x
+                                    dir_b = "RIGHT" if dx > 6 else "LEFT"
+                                    if j_rem == 0 and p_sw.state.vertical_direction == 0 and abs(dx) <= trig and tgt[2] <= 174:
+                                        j_rem = hold_a
+                                    btns_sw = [dir_b, "B"] + (["A"] if j_rem > 0 else [])
+                                    if j_rem > 0:
+                                        j_rem -= 1
+                                    hold(p_sw, 1, *btns_sw, reason="sim_sw")
+                                ammo_sw = (
+                                    (min(p_sw.state.missiles, target_m) * 3 if target_m is not None else 0)
+                                    + (min(p_sw.state.super_missiles, target_s) * 4 if target_s is not None else 0)
+                                )
+                                sc_sw = (ammo_sw, _tot(p_sw.state), -f_sw)
+                                if best_sw is None or sc_sw > best_sw[0]:
+                                    best_sw = (sc_sw, (trig, hold_a))
+                    finally:
+                        env.em.set_state(snap_sw)
+                        env.data.update_ram()
+                    if best_sw is not None:
+                        trig, hold_a = best_sw[1]
+                        j_rem = 0
+                        for _ in range(72):
+                            w_sw = _want_drop_kinds(session.state)
+                            ds_sw = [d for d in _drop_kinds_with_size(env.get_ram()) if d[0] in w_sw]
+                            if not ds_sw:
+                                break
+                            tgt = min(ds_sw, key=lambda d: abs(d[1] - session.state.samus_x))
+                            dx = tgt[1] - session.state.samus_x
+                            dir_b = "RIGHT" if dx > 6 else "LEFT"
+                            if j_rem == 0 and session.state.vertical_direction == 0 and abs(dx) <= trig and tgt[2] <= 174:
+                                j_rem = hold_a
+                            btns_sw = [dir_b, "B"] + (["A"] if j_rem > 0 else [])
+                            if j_rem > 0:
+                                j_rem -= 1
+                            hold(session, 1, *btns_sw, reason=f"{label}_bige_sw")
+            else:
+                # One pirate left: quick safe hop-grapple if wanted drops are on our side!
+                rem_px = rem_ps[0]["x"]
+                ds_r1 = [d for d in _drop_kinds_with_size(env.get_ram()) if d[0] in want_now and abs(d[1] - rem_px) >= 64]
+                if ds_r1:
+                    fast_select_weapon(session, 4, label=f"{label}_bige_g")
+                    for _ in range(3):
+                        w_now = _want_drop_kinds(session.state)
+                        ds_now = [d for d in _drop_kinds_with_size(env.get_ram()) if d[0] in w_now and abs(d[1] - rem_px) >= 64]
+                        if not ds_now:
+                            break
+                        tgt = min(ds_now, key=lambda d: abs(d[1] - session.state.samus_x))
+                        gf = "RIGHT" if tgt[1] >= session.state.samus_x else "LEFT"
+                        if (gf == "RIGHT" and not session.state.facing_right) or (gf == "LEFT" and not session.state.facing_left):
+                            hold(session, 1, gf, reason=f"{label}_bige_gf")
+                        hold(session, 1, "R", "X", reason=f"{label}_bige_gx1")
+                        hold(session, 12, "R", "X", reason=f"{label}_bige_gx2")
+                        hold(session, 2, reason=f"{label}_bige_grl")
+                    ensure_beam_ready(session, label=label)
+
+        print(
+            f"[{label}_bige_{cyc}] E={session.state.health}/{session.state.max_health} "
+            f"R={session.state.reserve_health}/{session.state.max_reserve_health} "
+            f"M={session.state.missiles} S={session.state.super_missiles}",
+            flush=True,
+        )
+        if _done(session.state) or not gained_any:
+            return
+        _bounce_west(str(cyc))
+
+
 def play_sn_metal_pirates_to_wasteland(session: ControllerSession) -> SuperMetroidState:
-    """Act 4.3f: Metal Pirates Room eastbound (0xB62B -> 0xB5D5) — fast Speed Booster floor sprint (~165f!)."""
+    """Act 4.3f: Metal Pirates Room eastbound (0xB62B -> 0xB5D5) — optional Speed Echo Super+CF #1 + Speed Booster sprint!"""
     label = "sn_rbo_metal_pirates_east"
     require_room(session, ROOM_METAL_PIRATES, label)
     ensure_beam_ready(session, label=label)
+    st0 = session.state
+    if (
+        st0.health < 450
+        and st0.reserve_health == 0
+        and st0.missiles >= 10
+        and st0.super_missiles < 10
+        and st0.power_bombs >= 11
+    ):
+        play_sn_metal_pirates_to_plowerhouse(session, target_s=12, exit_dir="EAST")
+        ensure_beam_ready(session, label=label)
     st = session.state
+    e_guide: list[tuple[int, int]] = [(st.samus_x, st.samus_y)]
+    for wx, wy in ((104, 182), (136, 188), (300, 188), (500, 188), (696, 188), (712, 172), (745, 148)):
+        if wx > st.samus_x + 20 or wx >= 696:
+            e_guide.append((wx, wy))
     spec = BeamSpec(
         room=ROOM_METAL_PIRATES,
-        guide=(
-            (st.samus_x, st.samus_y),
-            (104, 182), (136, 188), (300, 188), (500, 188), (696, 188), (712, 172), (745, 148),
-        ),
+        guide=tuple(e_guide),
         chords=_EAST_PUMP_CHORDS,
         goal="door",
         goal_x=(720, 768),
@@ -5157,131 +6822,80 @@ def play_sn_wasteland_to_red_kihunter(session: ControllerSession) -> SuperMetroi
         for off in (2, 6)
     )
     st = session.state
-    _sn_beam(
-        session,
-        BeamSpec(
-            room=ROOM_WASTELAND,
-            guide=((st.samus_x, st.samus_y), (384, 195), (384, 140), (428, 107)),
-            chords=_DASH_CLIMB_10,
-            goal_x=(416, 446),
-            goal_y=(96, 114),
-            goal_grounded=True,
-            chunk=3,
-            width=220,
-            tube=105.0,
-            speed_weight=14.0,
-            watch=_WATCH_IFRAMES + ((r09_addr, 1), (r11_addr, 1)) + hunters,
-            energy_weight=3.0,
-            max_damage=85,
-            max_frames=165,
-        ),
-        label=f"{label}_climb_out",
+    climb_out_spec = BeamSpec(
+        room=ROOM_WASTELAND,
+        guide=((st.samus_x, st.samus_y), (384, 195), (384, 140), (428, 107)),
+        chords=_DASH_CLIMB_10,
+        goal_x=(416, 446),
+        goal_y=(96, 114),
+        goal_grounded=True,
+        chunk=3,
+        width=220,
+        tube=105.0,
+        speed_weight=14.0,
+        watch=_WATCH_IFRAMES + ((r09_addr, 1), (r11_addr, 1)) + hunters,
+        energy_weight=3.0,
+        max_damage=85,
+        max_frames=165,
     )
+    try:
+        _sn_beam(session, climb_out_spec, label=f"{label}_climb_out")
+    except TimeoutError:
+        _sn_beam(
+            session,
+            replace(climb_out_spec, width=260, tube=125.0, energy_weight=2.0, max_damage=165, max_frames=220),
+            label=f"{label}_climb_out_fb",
+        )
     if is_morph(session.state.pose) or session.state.pose in (39, 40, 61, 62, 166):
         stand_fully(session, label=f"{label}_stand_out")
-    # Try hitless c27->r11 dodge + blue-speed mockball shattering c61 & c80 on a rollout first (0 dead frames on fail)!
-    blue_done = False
-    snap_bt = env.em.get_state()
-    hp_bt = session.state.health
+    ensure_beam_ready(session, label=label)
+    # Compact 10-chord hitless east sprint (0xDA3F Red Dessgeegas are Ice-immune; omit X bloat so beam dodges all 4 with 0 hits!).
+    st = session.state
+    hitless_spec = BeamSpec(
+        room=ROOM_WASTELAND,
+        guide=((st.samus_x, st.samus_y), (420, 107), (520, 171), (650, 171), (752, 110), (855, 171), (952, 150)),
+        chords=("-", "R", "L", "A", "R+B", "R+A", "R+B+A", "L+B", "L+A", "L+B+A"),
+        goal_x=(936, 972),
+        goal_y=(125, 168),
+        chunk=3,
+        width=320,
+        tube=200.0,
+        speed_weight=14.0,
+        watch=_WATCH_IFRAMES + hunters,
+        energy_weight=8.0,
+        max_damage=95,
+        max_frames=260,
+    )
     try:
-        r_bt = RecordingRolloutSession(env)
-        st_b = r_bt.state
-        r11_spec = BeamSpec(
-            room=ROOM_WASTELAND,
-            guide=((st_b.samus_x, st_b.samus_y), (442, 107), (505, 140), (555, 171), (610, 171)),
-            chords=with_pumps(("-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B", "L+B+A", "R+B+A")),
-            goal_x=(512, 680),
-            goal_y=(166, 176),
-            goal_grounded=True,
-            chunk=2,
-            width=220,
-            tube=140.0,
-            speed_weight=14.0,
-            watch=_WATCH_IFRAMES + hunters,
-            energy_weight=4.0,
-            max_damage=48,
-            max_frames=120,
-        )
-        try:
-            _sn_beam(r_bt, r11_spec, label=f"{label}_r11_dodge")
-        except TimeoutError:
-            _sn_beam(
-                r_bt,
-                replace(
-                    r11_spec,
-                    guide=((st_b.samus_x, st_b.samus_y), (515, 105), (610, 171)),
-                    chunk=3,
-                    width=260,
-                    energy_weight=1.2,
-                    max_damage=130,
-                    max_frames=170,
-                ),
-                label=f"{label}_r11_dodge_fb",
-            )
-        if is_morph(r_bt.state.pose) or r_bt.state.pose in (39, 40, 61, 62):
-            stand_fully(r_bt, label=f"{label}_r11_unm")
-        if _try_sn_wasteland_blue_tunnel(r_bt, min_hp=max(45, hp_bt - 165), label=label):
-            bt_acts = list(r_bt.actions)
-            env.em.set_state(snap_bt)
-            env.data.update_ram()
-            for act in bt_acts:
-                session.step(act, f"{label}_blue_full")
-            blue_done = True
+        _sn_beam(session, hitless_spec, label=f"{label}_sprint_east")
     except TimeoutError:
-        pass
-    finally:
-        if not blue_done:
-            env.em.set_state(snap_bt)
-            env.data.update_ram()
-
-    if not blue_done:
-        st = session.state
-        # Wave over floor Red Kihunters e3=(552,168) & e4=(752,168) and under ceiling e2=(648,90)!
-        sprint_spec = BeamSpec(
-            room=ROOM_WASTELAND,
-            guide=((st.samus_x, st.samus_y), (468, 108), (552, 105), (648, 168), (752, 108), (855, 168), (952, 150)),
-            chords=_EAST_PUMP_CHORDS + ("L", "L+A", "L+B+A", "L+B"),
-            goal_x=(936, 972),
-            goal_y=(125, 168),
-            chunk=3,
-            width=220,
-            tube=155.0,
-            speed_weight=16.0,
-            watch=_WATCH_IFRAMES + ((ADDR_SPEED_COUNTER, 256),) + hunters,
-            energy_weight=4.0,
-            max_damage=115,
-            max_frames=220,
+        _sn_beam(
+            session,
+            replace(hitless_spec, width=360, energy_weight=5.0, max_damage=220, max_frames=300),
+            label=f"{label}_sprint_east_fb",
         )
-        try:
-            _sn_beam(session, sprint_spec, label=f"{label}_sprint_east")
-        except TimeoutError:
-            _sn_beam(
-                session,
-                replace(sprint_spec, width=260, energy_weight=1.0, max_damage=240, max_frames=280),
-                label=f"{label}_sprint_east_fb",
-            )
 
-        pe._fast_morph(session, move="RIGHT", label=f"{label}_tunnel_morph")
-        if session.state.selected_item != 0:
-            fast_select_weapon(session, 0, label=f"{label}_tunnel_beam")
-        for tile_col, drop_x, lim in ((61, 962, 160), (80, 1266, 220)):
-            bomb_cd = 0
-            for _ in range(lim):
-                st = check_alive_and_room(session, (ROOM_WASTELAND,), label=label)
-                if read_room_tile_type(env, 9, tile_col) == 0:
-                    break
-                if st.samus_x >= drop_x and bomb_cd <= 0:
-                    hold(session, 2, "RIGHT", "X", reason=f"{label}_b{tile_col}")
-                    bomb_cd = 52
-                else:
-                    hold(session, 1, "RIGHT", reason=f"{label}_r{tile_col}")
-                    bomb_cd = max(0, bomb_cd - 1)
-            else:
-                raise TimeoutError(f"{label}: failed to bomb r09 c{tile_col}")
-        for _ in range(28):
-            if session.state.samus_x >= 1326:
+    pe._fast_morph(session, move="RIGHT", label=f"{label}_tunnel_morph")
+    if session.state.selected_item != 0:
+        fast_select_weapon(session, 0, label=f"{label}_tunnel_beam")
+    for tile_col, drop_x, lim in ((61, 962, 160), (80, 1266, 220)):
+        bomb_cd = 0
+        for _ in range(lim):
+            st = check_alive_and_room(session, (ROOM_WASTELAND,), label=label)
+            if read_room_tile_type(env, 9, tile_col) == 0:
                 break
-            hold(session, 1, "RIGHT", reason=f"{label}_exit_r80")
+            if st.samus_x >= drop_x and bomb_cd <= 0:
+                hold(session, 2, "RIGHT", "X", reason=f"{label}_b{tile_col}")
+                bomb_cd = 52
+            else:
+                hold(session, 1, "RIGHT", reason=f"{label}_r{tile_col}")
+                bomb_cd = max(0, bomb_cd - 1)
+        else:
+            raise TimeoutError(f"{label}: failed to bomb r09 c{tile_col}")
+    for _ in range(28):
+        if session.state.samus_x >= 1326:
+            break
+        hold(session, 1, "RIGHT", reason=f"{label}_exit_r80")
     for _ in range(14):
         st = session.state
         if not is_morph(st.pose) and st.pose not in (39, 40, 61, 62):
@@ -5471,7 +7085,7 @@ def play_sn_red_kihunter_to_fireflea(session: ControllerSession) -> SuperMetroid
         play_manual_reserve_refill(session, label=f"{label}_refill")
 
     # Optional CF #1 on the safe dry bottom-right entry sill if entering too low for the r72 bomb tunnel (~155 E).
-    if session.state.reserve_health == 0 and 56 <= session.state.health < 175 and _has_cf_ammo(session.state):
+    if session.state.reserve_health == 0 and 56 <= session.state.health < 215 and _has_cf_ammo(session.state):
         play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=720, label=f"{label}_cf_entry")
 
     # 1. Fast air-morph onto r72 + rolling c35/c12/c10/c9 tunnel (with reactive fallback).
@@ -5530,7 +7144,7 @@ def play_sn_red_kihunter_to_fireflea(session: ControllerSession) -> SuperMetroid
         ensure_beam_ready(session, label=label)
 
     # Safe dry shaft floor after r72 tunnel: trigger CF #1 here if E is too low to climb Red Kihunter (~270 E) + reach Fireflea CF (>=56 E)!
-    if session.state.reserve_health == 0 and 56 <= session.state.health < 340 and _has_cf_ammo(session.state):
+    if session.state.reserve_health == 0 and 56 <= session.state.health < 332 and _has_cf_ammo(session.state):
         play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=960, label=f"{label}_cf_shaft")
 
     # 2. Wall-jump shaft climb up Red Kihunter Shaft (strictly < 200 HP Red Kihunter contact hits!).
@@ -5632,29 +7246,33 @@ def play_sn_red_kihunter_to_fireflea(session: ControllerSession) -> SuperMetroid
             label=f"{label}_leg2b",
         )
         s = session.state
-        _sn_beam(
-            session,
-            BeamSpec(
-                room=ROOM_RED_KIHUNTER,
-                guide=((s.samus_x, s.samus_y), (145, 645), (195, 595), (145, 558), (186, 539)),
-                chords=_DASH_CLIMB_PUMP,
-                goal_x=(164, 232),
-                goal_y=(505, 554),
-                goal_grounded=False,
-                chunk=3,
-                width=240,
-                tube=110.0,
-                speed_weight=14.0,
-                energy_weight=3.0,
-                max_damage=100,
-                watch=_WATCH_IFRAMES + hunter_watch,
-                max_frames=210,
-                max_drop=120,
-                miss_cost=16.0,
-                footing_quota=0.28,
-            ),
-            label=f"{label}_leg2c",
+        leg2c_spec = BeamSpec(
+            room=ROOM_RED_KIHUNTER,
+            guide=((s.samus_x, s.samus_y), (145, 645), (195, 595), (145, 558), (186, 539)),
+            chords=_DASH_CLIMB_PUMP,
+            goal_x=(164, 232),
+            goal_y=(505, 554),
+            goal_grounded=False,
+            chunk=3,
+            width=260,
+            tube=115.0,
+            speed_weight=14.0,
+            energy_weight=3.0,
+            max_damage=115,
+            watch=_WATCH_IFRAMES + hunter_watch,
+            max_frames=230,
+            max_drop=120,
+            miss_cost=16.0,
+            footing_quota=0.28,
         )
+        try:
+            _sn_beam(session, leg2c_spec, label=f"{label}_leg2c")
+        except TimeoutError:
+            _sn_beam(
+                session,
+                replace(leg2c_spec, width=300, tube=135.0, max_damage=180, max_frames=280),
+                label=f"{label}_leg2c_fb",
+            )
 
     # 3. Upper climb + shoot (16,7)/(10,9)/(9,9) + east door into 0xB6EE Fireflea Room!
     b16 = 0x10002 + 2 * (16 * 48 + 7)
@@ -5755,6 +7373,8 @@ def play_sn_fireflea_to_spring_ball_maze(session: ControllerSession) -> SuperMet
     label = "sn_rbo_fireflea_return"
     require_room(session, ROOM_FIREFLEA, label)
     ensure_beam_ready(session, label=label)
+    if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 150:
+        play_manual_reserve_refill(session, label=f"{label}_refill")
     if session.state.reserve_health == 0 and 56 <= session.state.health < 360 and _has_cf_ammo(session.state):
         play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=1100, label=f"{label}_cf")
 
@@ -6025,8 +7645,9 @@ def _try_sn_o41_to_r44(session: ControllerSession, *, label: str) -> bool:
     best_hp = 0
     try:
         look.reset()
-        for pre_a in (0, 2, 4):
-            for air_f in range(18, 36, 2):
+        for pre_a in (0, 2, 4, 6):
+            air_range = range(18, 37, 1) if pre_a == 0 else range(12, 38, 2)
+            for air_f in air_range:
                 for seq in (
                     (a_d, a_a, a_ld, a_ld),
                     (a_d, a_a, a_ld, a_ld, a_ld, a_ld),
@@ -6044,17 +7665,15 @@ def _try_sn_o41_to_r44(session: ControllerSession, *, label: str) -> bool:
                         look.step(a)
                         acts.append(a)
                     ok = False
-                    for step_i in range(145):
-                        look.step(a_l)
-                        acts.append(a_l)
+                    for step_i in range(185):
+                        look.step(a_lb)
+                        acts.append(a_lb)
                         hp = u16(0x09C2)
                         if hp <= 30 or (best_key is not None and (hp0 - hp) > best_key[0] + 15):
                             break
                         sx, sy = u16(0x0AF6), u16(0x0AFA)
                         if sx <= 388 and sy >= 695:
                             ok = True
-                            break
-                        if step_i == 28 and sx > 578:
                             break
                     if ok:
                         hp = u16(0x09C2)
@@ -6082,44 +7701,86 @@ def play_sn_three_musketeers_to_single_chamber(session: ControllerSession) -> Su
     label = "sn_rbo_three_musketeers"
     require_room(session, ROOM_THREE_MUSKETEERS, label)
     ensure_beam_ready(session, label=label)
-    # Empty Reserve manually on safe entry sill so Samus has full HP buffer for r44 acid + 3 chimneys (and R==0 for UN CF #2!).
+    # Empty Reserve manually on safe entry sill so Samus has full HP buffer for r44 acid + 3 chimneys (and R==0 for CF!).
     if session.state.reserve_health >= 50 and session.state.health <= session.state.max_health - 150:
         play_manual_reserve_refill(session, label=f"{label}_refill")
-    elif session.state.reserve_health == 0 and 56 <= session.state.health < 240 and _has_cf_ammo(session.state):
-        play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=720, label=f"{label}_cf")
+    if session.state.reserve_health == 0 and 56 <= session.state.health < 750 and _has_cf_ammo(session.state):
+        for _ in range(18):
+            if session.state.vertical_direction == 0:
+                break
+            hold(session, 1, reason=f"{label}_cf_land")
+        play_crystal_flash(session, heat_rate=20.0, wait_drain=True, max_wait_frames=2600, label=f"{label}_cf")
 
-    # 1. Dry-air slalom (u56 -> o51 -> u46 -> o41) + fastcore air-morph drop through r44 acid tunnel (saves ~107 E!).
-    east_chords = with_pumps(("B", "L+B", "R+B", "B+A", "L+B+A", "R+B+A", "L+B+X", "L+B+A+X", "-", "L", "R", "A"))
-    hops = (
-        ("u56", ((945, 655), (896, 668), (856, 668)), (836, 886), (635, 708), 115, 55, east_chords),
-        ("o51", ((848, 592), (792, 592)), (756, 802), (555, 628), 140, 105, east_chords + ("D", "L+D")),
-        ("u46", ((784, 668), (744, 672), (696, 672)), (680, 728), (645, 708), 130, 55, east_chords),
-        ("o41", ((684, 592), (642, 592)), (630, 652), (565, 622), 140, 95, east_chords),
+    # 1. Fast 2-leg dry-air slalom (u56->o51, u46->air o41) + fastcore air-morph drop through r44 acid tunnel!
+    slalom_chords = with_pumps(("-", "L", "R", "A", "B", "L+B", "R+B", "L+A", "B+A", "L+B+A", "R+B+A", "D", "L+D"))
+    fast_hops = (
+        ("u56_o51", ((910, 665), (860, 668), (835, 592), (790, 592)), (758, 808), (555, 625), 190, 90),
+        ("u46_o41", ((744, 672), (696, 672), (675, 592), (632, 595)), (612, 646), (555, 608), 200, 90),
     )
-    for hop_name, pts, gx, gy, mf, md, h_chords in hops:
+    fast_ok = True
+    for hop_name, pts, gx, gy, mf, md in fast_hops:
         st = session.state
-        hop_spec = BeamSpec(
-            room=ROOM_THREE_MUSKETEERS,
-            guide=((st.samus_x, st.samus_y),) + pts,
-            chords=h_chords,
-            goal_x=gx,
-            goal_y=gy,
-            chunk=3,
-            width=180,
-            tube=120.0,
-            speed_weight=14.0,
-            energy_weight=4.0,
-            max_damage=md,
-            max_frames=mf,
-        )
         try:
-            _sn_beam(session, hop_spec, label=f"{label}_{hop_name}")
-        except TimeoutError:
             _sn_beam(
                 session,
-                replace(hop_spec, chords=h_chords + ("D", "L+D"), width=240, max_damage=md + 60, max_frames=mf + 80),
-                label=f"{label}_{hop_name}_fb",
+                BeamSpec(
+                    room=ROOM_THREE_MUSKETEERS,
+                    guide=((st.samus_x, st.samus_y),) + pts,
+                    chords=slalom_chords,
+                    goal="region",
+                    goal_x=gx,
+                    goal_y=gy,
+                    goal_grounded=False,
+                    chunk=2,
+                    width=240,
+                    per_cell=24,
+                    tube=120.0,
+                    speed_weight=18.0 if hop_name == "u46_o41" else 16.0,
+                    watch=_WATCH_IFRAMES,
+                    energy_weight=4.0,
+                    max_damage=md,
+                    max_frames=mf,
+                ),
+                label=f"{label}_{hop_name}",
             )
+        except TimeoutError:
+            fast_ok = False
+            break
+    if not fast_ok:
+        east_chords = ("-", "L", "R", "A", "B", "L+B", "R+B", "L+A", "B+A", "L+B+A", "R+B+A", "L+B+X")
+        hops = (
+            ("u56", ((945, 655), (896, 668), (856, 668)), (836, 886), (635, 708), 115, 40, east_chords),
+            ("o51", ((848, 592), (792, 592)), (756, 802), (555, 628), 130, 45, east_chords + ("D", "L+D")),
+            ("u46", ((784, 668), (744, 672), (696, 672)), (680, 728), (645, 708), 130, 45, east_chords + ("D", "L+D")),
+            ("o41", ((684, 592), (636, 592)), (608, 644), (565, 616), 130, 45, east_chords),
+        )
+        for hop_name, pts, gx, gy, mf, md, h_chords in hops:
+            if session.state.samus_x <= gx[1]:
+                continue
+            st = session.state
+            hop_spec = BeamSpec(
+                room=ROOM_THREE_MUSKETEERS,
+                guide=((st.samus_x, st.samus_y),) + pts,
+                chords=h_chords,
+                goal_x=gx,
+                goal_y=gy,
+                chunk=3,
+                width=220,
+                tube=120.0,
+                speed_weight=16.0,
+                watch=_WATCH_IFRAMES,
+                energy_weight=6.0,
+                max_damage=md,
+                max_frames=mf,
+            )
+            try:
+                _sn_beam(session, hop_spec, label=f"{label}_{hop_name}")
+            except TimeoutError:
+                _sn_beam(
+                    session,
+                    replace(hop_spec, chords=h_chords + ("D", "L+D"), width=260, max_damage=md + 85, max_frames=mf + 80),
+                    label=f"{label}_{hop_name}_fb",
+                )
 
     if not _try_sn_o41_to_r44(session, label=label):
         for _ in range(90):
@@ -6195,11 +7856,11 @@ def play_sn_three_musketeers_to_single_chamber(session: ControllerSession) -> Su
                 guide=(
                     (st0.samus_x, st0.samus_y),
                     (350, 625), (296, 610), (296, 540),
-                    (324, 515), (364, 515), (392, 496), (392, 412), (370, 384),
+                    (324, 515), (364, 515), (392, 496), (392, 405),
                 ),
                 chords=_DASH_CLIMB,
-                goal_x=(342, 380),
-                goal_y=(356, 396),
+                goal_x=(376, 408),
+                goal_y=(380, 422),
                 chunk=3,
                 width=260,
                 tube=115.0,
@@ -6265,28 +7926,32 @@ def play_sn_three_musketeers_to_single_chamber(session: ControllerSession) -> Su
 
     s3 = session.state
     kh3 = _ninja_watch(180, 420)
-    _sn_beam(
-        session,
-        BeamSpec(
-            room=ROOM_THREE_MUSKETEERS,
-            guide=((s3.samus_x, s3.samus_y), (336, 385), (296, 368), (296, 284), (340, 256)),
-            chords=_DASH_CLIMB,
-            goal_x=(332, 372),
-            goal_y=(235, 266),
-            chunk=3,
-            width=200,
-            tube=115.0,
-            speed_weight=14.0,
-            watch=_WATCH_IFRAMES + kh3,
-            energy_weight=5.0,
-            max_damage=115,
-            max_frames=220,
-            max_drop=120,
-            miss_cost=14.0,
-            footing_quota=0.28,
-        ),
-        label=f"{label}_c3",
+    c3_spec = BeamSpec(
+        room=ROOM_THREE_MUSKETEERS,
+        guide=((s3.samus_x, s3.samus_y), (390, 368), (345, 355), (296, 355), (296, 284), (340, 256)),
+        chords=_DASH_CLIMB + ("L+B+X", "L+X"),
+        goal_x=(332, 372),
+        goal_y=(235, 266),
+        chunk=3,
+        width=280,
+        tube=140.0,
+        speed_weight=14.0,
+        watch=_WATCH_IFRAMES + kh3,
+        energy_weight=5.0,
+        max_damage=170,
+        max_frames=260,
+        max_drop=120,
+        miss_cost=14.0,
+        footing_quota=0.28,
     )
+    try:
+        _sn_beam(session, c3_spec, label=f"{label}_c3")
+    except TimeoutError:
+        _sn_beam(
+            session,
+            replace(c3_spec, chords=r10_chords, width=300, energy_weight=5.0, max_damage=200, max_frames=260),
+            label=f"{label}_c3_fb",
+        )
     st_r = session.state
     top_kh = _ninja_watch(180, 340)
     _sn_beam(
@@ -6480,13 +8145,13 @@ def play_sn_single_chamber_to_bubble(session: ControllerSession) -> SuperMetroid
         goal_x=(12, 52),
         goal_y=(100, 155),
         chunk=2,
-        width=220,
-        per_cell=20,
+        width=240,
+        per_cell=22,
         tube=115.0,
-        speed_weight=12.0,
-        energy_weight=2.5,
-        max_damage=65,
-        max_frames=220,
+        speed_weight=14.0,
+        energy_weight=4.5,
+        max_damage=42,
+        max_frames=260,
         extra_frames=16,
         watch=((cap, 0x1000), (0x0CCE, 1), (0x0915, 4)),
         reward=((cap, 0x1000, 8, 160.0), (cap, 0x1000, 0, 240.0)),
@@ -6494,42 +8159,178 @@ def play_sn_single_chamber_to_bubble(session: ControllerSession) -> SuperMetroid
     door_dip = replace(
         door_spec,
         guide=((st.samus_x, st.samus_y), (176, 180), (170, 255), (156, 175), (128, 139), (20, 139)),
+        max_damage=48,
     )
     return _sn_door_leg(session, (door_spec, door_dip), ROOM_BUBBLE, label=f"{label}_door", keep=6)
 
 
 def play_sn_bubble_to_un_farm(session: ControllerSession) -> SuperMetroidState:
-    """Act 4.4b: Bubble Mountain (0xACB3 -> 0xAF72) under 10 E/s HELL heat (1 PB at r42, no Space Jump)."""
+    """Act 4.4b: Bubble Mountain (0xACB3 -> 0xAF72) under 10 E/s HELL heat (low-HP Bat Cave 5-stack Gamet refill + 1 PB at r42)."""
+    from super_metroid.routes.skills.beam import live_drops
+    from super_metroid.routes.super_norfair_rbo.norfair_upper import play_sn_bat_cave_to_bubble
+
     label = "sn_rbo_bubble_return"
     require_room(session, ROOM_BUBBLE, label)
     env = session.env
     ensure_beam_ready(session, label=label)
 
-    # 1. Climb over dividing pillar (x <= 250, y <= 175).
+    # 0. If entering low-HP (<130 E) with the top-right Bat Cave door already open (Act 3B),
+    #    dip into Bat Cave (0xB07A), farm the 5-stack 0xF213 Gamet pipe to E>=500 (+full M/S!),
+    #    and return to Bubble Mountain top-right (472, 133) already above the dividing wall!
+    bat_door_open = bool(int(env.get_ram()[0xD8B0 + (0x54 >> 3)]) & (1 << (0x54 & 7)))
+    if session.state.health < 130 and session.state.samus_x > 245 and bat_door_open:
+        st0 = session.state
+        cap_bat = 0x10002 + 2 * (6 * 32 + 30)
+        bat_chords = with_pumps((
+            "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B",
+            "L+A+B", "R+A+B", "R+X", "R+B+X", "R+A+X", "R+B+A+X",
+        ))
+        _sn_door_leg(
+            session,
+            (BeamSpec(
+                room=ROOM_BUBBLE,
+                guide=((st0.samus_x, st0.samus_y), (400, 350), (360, 240), (360, 138), (470, 139)),
+                chords=bat_chords,
+                goal="door",
+                goal_x=(460, 512),
+                goal_y=(96, 168),
+                chunk=2,
+                width=220,
+                per_cell=24,
+                tube=130.0,
+                speed_weight=14.0,
+                energy_weight=3.0,
+                max_damage=45,
+                max_frames=180,
+                extra_frames=12,
+                watch=((cap_bat, 0x1000), (0x0CCE, 1)),
+                reward=((cap_bat, 0x1000, 8, 160.0), (cap_bat, 0x1000, 0, 240.0)),
+            ),),
+            0xB07A,
+            label=f"{label}_to_bat",
+            keep=4,
+        )
+        ensure_beam_ready(session, label=label)
+        b1 = 0x10002 + 2 * (17 * 16 + 9)
+        b2 = 0x10002 + 2 * (10 * 16 + 10)
+        st_b = session.state
+        climb_chords = with_pumps((
+            "-", "R", "L", "R+B", "L+B", "A", "R+A", "L+A", "R+B+A", "L+B+A",
+            "U+X", "U+A", "U+A+X", "U+R+A+X", "r+R+B+X", "r+R+A+X", "r+R+B+A+X",
+            "R+X", "R+B+X", "R+A+X", "X",
+        ))
+        _sn_beam(
+            session,
+            BeamSpec(
+                room=0xB07A,
+                guide=((st_b.samus_x, st_b.samus_y), (110, 395), (150, 370), (152, 300), (154, 240), (164, 190), (170, 145), (185, 139)),
+                chords=climb_chords,
+                goal="region",
+                goal_x=(152, 215),
+                goal_y=(115, 146),
+                goal_grounded=True,
+                watch=((b1, 0x1000), (b2, 0x1000), (0x0CCE, 16)),
+                reward=((b1, 0x1000, 0, 260.0), (b2, 0x1000, 0, 260.0)),
+                chunk=3,
+                width=260,
+                per_cell=26,
+                tube=110.0,
+                max_drop=72,
+                miss_cost=16.0,
+                speed_weight=20.0,
+                energy_weight=6.0,
+                max_damage=47,
+                max_frames=280,
+            ),
+            label=f"{label}_bat_climb",
+        )
+        # Hop left over c10 shaft mouth onto solid c08 lip (x=123..128) and farm 5-stack 0xF213 Gamets!
+        for f in range(55):
+            st_h = check_alive_and_room(session, (0xB07A,), label=label)
+            if 122 <= st_h.samus_x <= 132 and st_h.samus_y <= 142 and st_h.vertical_direction == 0:
+                break
+            if f < 8:
+                hold(session, 1, "LEFT", "B", "A", reason=f"{label}_bat_hop")
+            elif st_h.samus_x > 130:
+                hold(session, 1, "LEFT", reason=f"{label}_bat_l")
+            else:
+                hold(session, 1, "RIGHT", reason=f"{label}_bat_r")
+        ensure_beam_ready(session, label=label)
+        for f in range(6500):
+            st_z = check_alive_and_room(session, (0xB07A,), label=label)
+            if st_z.health >= 500:
+                break
+            ram = env.get_ram()
+            vis = sum(
+                1 for i in range(0, 5)
+                if (int(ram[0x0F78 + i * 0x40 + 6]) | (int(ram[0x0F78 + i * 0x40 + 7]) << 8)) < 170
+                and (int(ram[0x0F78 + i * 0x40 + 20]) | (int(ram[0x0F78 + i * 0x40 + 21]) << 8)) > 0
+            )
+            drops = [d for d in live_drops(ram, include_enemy_drops=True) if 60 <= d[1] <= 150 and 95 <= d[2] <= 175]
+            if drops and vis == 0:
+                fast_select_weapon(session, 4, label=f"{label}_bat_gr")
+                for _ in range(6):
+                    if session.state.facing_left and session.state.pose not in (37, 38):
+                        break
+                    hold(session, 1, "LEFT", reason=f"{label}_bat_gf")
+                for _ in range(len(drops) + 2):
+                    cur_d = [d for d in live_drops(env.get_ram(), include_enemy_drops=True) if 60 <= d[1] <= 150]
+                    if not cur_d:
+                        break
+                    dy = cur_d[0][2] - session.state.samus_y
+                    aim = ("L",) if dy > 8 else (("R",) if dy < -14 else ())
+                    for _ in range(6):
+                        if read_wram_u16(env, 0x0D32) == 0xC4F0:
+                            break
+                        hold(session, 1, reason=f"{label}_bat_gid")
+                    if aim:
+                        hold(session, 1, *aim, reason=f"{label}_bat_ga")
+                    for _ in range(12):
+                        hold(session, 1, *aim, "X", reason=f"{label}_bat_gx")
+                    hold(session, 4, reason=f"{label}_bat_grl")
+                hold(session, 2, "Y", reason=f"{label}_bat_gb")
+                continue
+            if st_z.samus_x < 123:
+                hold(session, 1, "RIGHT", reason=f"{label}_bat_p")
+            elif st_z.samus_x > 128:
+                hold(session, 1, "LEFT", reason=f"{label}_bat_p")
+            elif not st_z.facing_left:
+                hold(session, 1, "LEFT", reason=f"{label}_bat_f")
+            else:
+                hold(session, 1, *(["X"] if f % 4 == 0 else []), reason=f"{label}_bat_sh")
+        play_sn_bat_cave_to_bubble(session)
+        ensure_beam_ready(session, label=label)
+
+    # 1. Climb/cross over dividing pillar (x <= 250, y <= 175).
     if session.state.samus_x > 245 and session.state.samus_y < 672:
         st = session.state
         chords = with_pumps((
             "-", "L", "R", "A", "L+A", "R+A", "L+B", "R+B",
             "L+A+B", "R+A+B", "L+B+X", "L+A+X", "L+B+A+X", "L+X",
         ))
+        guide = (
+            ((st.samus_x, st.samus_y), (390, 125), (310, 125), (235, 135))
+            if st.samus_y < 200
+            else ((st.samus_x, st.samus_y), (400, 340), (360, 240), (350, 135), (235, 135))
+        )
         _sn_beam(
             session,
             BeamSpec(
                 room=ROOM_BUBBLE,
-                guide=((st.samus_x, st.samus_y), (400, 340), (360, 240), (350, 140), (240, 140)),
+                guide=guide,
                 chords=chords,
                 goal="region",
                 goal_x=(180, 250),
                 goal_y=(90, 175),
                 goal_grounded=False,
-                chunk=3,
+                chunk=2,
                 width=240,
                 per_cell=24,
                 tube=130.0,
-                speed_weight=12.0,
-                energy_weight=2.5,
-                max_damage=75,
-                max_frames=240,
+                speed_weight=15.0,
+                energy_weight=3.0,
+                max_damage=45,
+                max_frames=180,
             ),
             label=f"{label}_chimney",
         )
@@ -6580,7 +8381,7 @@ def play_sn_bubble_to_un_farm(session: ControllerSession) -> SuperMetroidState:
                 hold(session, 1, "SELECT", *steer, reason=f"{label}_sel_pb")
                 hold(session, 1, *steer, reason=f"{label}_sel_rel")
                 continue
-            if is_morph(st_f.pose) and st_f.selected_item == 3 and st_f.samus_y >= 560:
+            if is_morph(st_f.pose) and st_f.selected_item == 3 and st_f.samus_y >= 500:
                 hold(session, 1, "X", *steer, reason=f"{label}_lay_pb")
                 if session.state.power_bombs < pb0:
                     pb_laid = True
@@ -6631,22 +8432,16 @@ def play_sn_un_farm_to_frog_speedway(session: ControllerSession) -> SuperMetroid
 
     label = "sn_rbo_un_farm"
     require_room(session, ROOM_UPPER_NORFAIR_FARM, label)
+    # Under Act 5-Pre (Landing Site Crystal Spark + Gunship refill), Act 4 exit only needs to reach
+    # 0xCEFB alive (~215 HP from here to Glass Tunnel); E>=310 leaves ~95+ HP at 0xCEFB with zero farming!
+    if session.state.reserve_health > 0 and session.state.health < 310:
+        play_manual_reserve_refill(session, label=f"{label}_empty_r")
     st0 = session.state
-    if (
-        st0.health >= st0.max_health - 55
-        and st0.reserve_health >= st0.max_reserve_health
-        and st0.super_missiles >= 10
-        and st0.power_bombs >= 4
-        and st0.missiles >= 15
-    ):
+    if st0.health >= 310:
         return bf.play_un_farm_to_frog_speedway(session)
 
     ensure_beam_ready(session, label=label)
     env = session.env
-
-    # Empty Reserve manually only when health is critically low before descending.
-    if session.state.reserve_health > 0 and session.state.health < 120:
-        play_manual_reserve_refill(session, label=f"{label}_empty_r")
 
     def _to_c20(tag: str) -> None:
         for k in range(120):
@@ -6774,13 +8569,7 @@ def play_sn_un_farm_to_frog_speedway(session: ControllerSession) -> SuperMetroid
         )
 
     def _stocked(st_z: SuperMetroidState) -> bool:
-        return (
-            st_z.health >= st_z.max_health - 15
-            and st_z.reserve_health >= st_z.max_reserve_health
-            and st_z.missiles >= 15
-            and st_z.super_missiles >= 10
-            and st_z.power_bombs >= 4
-        )
+        return st_z.health >= 310
 
     def _do_top_cf2() -> None:
         if session.state.samus_x < 300:
@@ -6817,13 +8606,7 @@ def play_sn_un_farm_to_frog_speedway(session: ControllerSession) -> SuperMetroid
         _climb_to_top("farm")
         if session.state.reserve_health == 0 and 45 <= session.state.health <= 240 and _has_cf_ammo(session.state):
             _do_top_cf2()
-        if (
-            session.state.health < session.state.max_health - 55
-            or session.state.reserve_health < session.state.max_reserve_health
-            or session.state.missiles < 15
-            or session.state.super_missiles < 10
-            or session.state.power_bombs < 4
-        ):
+        if not _stocked(session.state):
             _drop_to_bottom("post")
             _farm_c20(_stocked, 6000, "post")
             _climb_to_top("post")

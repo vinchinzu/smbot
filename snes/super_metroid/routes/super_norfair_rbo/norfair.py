@@ -2728,27 +2728,31 @@ def play_sn_gauntlet_entrance(session: ControllerSession) -> SuperMetroidState:
 
     # 4. Run west to c28 (hug c27 wall, x~444, y=187) and lay PB #2 to clear c26..27, c19..20 (and maybe c12..13).
     here = (int(session.state.samus_x), int(session.state.samus_y))
-    play_beam(
-        session,
-        BeamSpec(
-            room=ROOM_GAUNTLET_ENTRANCE,
-            guide=(here, (520, 187), (446, 187)),
-            chords=("-", "L", "R", "L+B", "L+A", "L+B+A", "A", "L+X"),
-            goal_x=(438, 456),
-            goal_y=(170, 195),
-            goal_grounded=True,
-            chunk=3,
-            width=120,
-            per_cell=16,
-            tube=80.0,
-            speed_weight=10.0,
-            energy_weight=15.0,
-            max_damage=24,
-            max_frames=160,
-            jobs=6,
-        ),
-        label=f"{label}_s3",
+    s3_spec = BeamSpec(
+        room=ROOM_GAUNTLET_ENTRANCE,
+        guide=(here, (520, 187), (446, 187)),
+        chords=("-", "L", "R", "L+B", "L+A", "L+B+A", "A", "L+X"),
+        goal_x=(438, 456),
+        goal_y=(170, 195),
+        goal_grounded=True,
+        chunk=3,
+        width=120,
+        per_cell=16,
+        tube=80.0,
+        speed_weight=10.0,
+        energy_weight=15.0,
+        max_damage=24,
+        max_frames=160,
+        jobs=6,
     )
+    try:
+        play_beam(session, s3_spec, label=f"{label}_s3")
+    except TimeoutError:
+        play_beam(
+            session,
+            replace(s3_spec, width=180, tube=120.0, max_damage=80, max_frames=240),
+            label=f"{label}_s3_fb",
+        )
     for _ in range(20):
         if int(session.state.samus_x) <= 443:
             break
@@ -2867,7 +2871,7 @@ def _bomb_jump_wall_left(session: ControllerSession, check_row: int, check_col: 
         raise RuntimeError(f"{label}: bomb wall ({check_row},{check_col}) did not clear at {session.state}")
 
 
-def play_sn_gauntlet_etank(session: ControllerSession) -> SuperMetroidState:
+def play_sn_gauntlet_etank(session: ControllerSession, *, require_etank: bool = True) -> SuperMetroidState:
     """R66: Gauntlet Energy Tank Room (0x965B -> 0x99BD): E-Tank #3 (+100 max_E -> 399/399 HP) + west exit."""
     from super_metroid.routes.controller_common import place_power_bomb
 
@@ -2878,13 +2882,19 @@ def play_sn_gauntlet_etank(session: ControllerSession) -> SuperMetroidState:
     max_e0 = int(session.state.max_health)
 
     # 1. Walk straight left to Gauntlet E-Tank at (83, 8) (x=1336, y=139) -> 399/399 HP full heal!
-    for _ in range(90):
-        if int(session.state.max_health) > max_e0:
-            break
-        hold(session, 1, "LEFT", "B", reason=f"{label}_to_etank")
-    if int(session.state.max_health) <= max_e0:
-        raise RuntimeError(f"{label}: Gauntlet E-Tank not collected: {session.state}")
-    wait_sn_message(session, label=f"{label}_msg")
+    if require_etank:
+        for _ in range(90):
+            if int(session.state.max_health) > max_e0:
+                break
+            hold(session, 1, "LEFT", "B", reason=f"{label}_to_etank")
+        if int(session.state.max_health) <= max_e0:
+            raise RuntimeError(f"{label}: Gauntlet E-Tank not collected: {session.state}")
+        wait_sn_message(session, label=f"{label}_msg")
+    else:
+        for _ in range(90):
+            if int(session.state.samus_x) <= 1342:
+                break
+            hold(session, 1, "LEFT", "B", reason=f"{label}_skip_etank")
 
     # 2. Drop onto r11 c86..87 (x=1384), bomb floor (F5), bomb c84 (F), roll west through r12 tunnel to c75 (x~1208).
     for _ in range(60):
@@ -2943,9 +2953,23 @@ def play_sn_gauntlet_etank(session: ControllerSession) -> SuperMetroidState:
     )
 
     # 4. Clear the 3 two-tile bomb walls (c57..58, c48..49, c40..41) with fast 1-bomb jumps (saves PBs!).
-    #    Each wall's bottom 2x2 bomb block leaves a 2-tile-high opening, so include morph/crouch chords.
+    #    When revisiting (require_etank=False) with plenty of PBs, fall back to 1 PB if a bomb jump misses.
+    def _clear_wall(row: int, col: int, stand_x: int, tag: str) -> None:
+        try:
+            _bomb_jump_wall_left(session, row, col, stand_x, label=f"{label}_{tag}")
+        except RuntimeError:
+            if require_etank:
+                raise
+            place_power_bomb(session, label=f"{label}_{tag}_pb", cancel_beam=True)
+            for _ in range(210):
+                if read_room_tile_type(env, row, col) == 0:
+                    break
+                hold(session, 1, reason=f"{label}_{tag}_pbw")
+            _stand_if_low(session, label=label)
+            ensure_beam_ready(session, label=label)
+
     gap_chords = ("-", "L", "R", "L+B", "L+A", "L+B+A", "A", "D", "D+L", "D+R", "D+A", "U", "U+L", "U+L+B")
-    _bomb_jump_wall_left(session, 8, 57, 948, label=f"{label}_w1")
+    _clear_wall(8, 57, 948, "w1")
     here = (int(session.state.samus_x), int(session.state.samus_y))
     play_beam(
         session,
@@ -2968,7 +2992,7 @@ def play_sn_gauntlet_etank(session: ControllerSession) -> SuperMetroidState:
         ),
         label=f"{label}_to_w2",
     )
-    _bomb_jump_wall_left(session, 8, 48, 804, label=f"{label}_w2")
+    _clear_wall(8, 48, 804, "w2")
     here = (int(session.state.samus_x), int(session.state.samus_y))
     play_beam(
         session,
@@ -2991,7 +3015,7 @@ def play_sn_gauntlet_etank(session: ControllerSession) -> SuperMetroidState:
         ),
         label=f"{label}_to_w3",
     )
-    _bomb_jump_wall_left(session, 8, 40, 676, label=f"{label}_w3")
+    _clear_wall(8, 40, 676, "w3")
 
     # 5. Cross the spike-ceiling pits (c20..39) to c20 (x~328) and lay 1 PB to blow ALL 4 cols c16..19 + enemies!
     here = (int(session.state.samus_x), int(session.state.samus_y))
